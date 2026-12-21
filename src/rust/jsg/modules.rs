@@ -81,3 +81,18 @@ pub fn add_builtin<T, F>(
         );
     }
 }
+
+/// Registers the resource type `T` for the RTTI export to describe although no module exports
+/// it, such as a type that the runtime passes to a handler. Registries that instantiate modules
+/// ignore it.
+///
+/// The type generator declares only TypeScript roots and the types they reach, and a type that a
+/// root reaches is already described, so registering `T` declares nothing unless `T` is itself a
+/// root: mark it `ts_root`.
+pub fn add_type<T: Resource + TypeInfo>(registry: Pin<&mut ffi::ModuleRegistry>) {
+    fn describe<T: TypeInfo>(cx: &mut Context) {
+        cx.describe_structure::<T>();
+    }
+
+    ffi::register_add_type(registry, describe::<T>);
+}

@@ -14,7 +14,7 @@ WD_STRONG_BOOL(ReportListenerExceptions);
 // The C++ half of the seam through which EventTarget subclasses implemented in the per-isolate
 // bootstrap (src/per_isolate/) reach the C++ EventTarget they extend: the parts of EventTarget
 // that C++ subclasses use but that are not exposed to JavaScript. The bootstrap exposes these as
-// `utils` members, which bootstrap code reaches only through
+// nativeOps('events'), which bootstrap code reaches only through
 // src/per_isolate/events/event-target-internals.ts; that module documents the contract.
 //
 // Every function throws a TypeError if `target` is not an EventTarget or `type` is not a string.

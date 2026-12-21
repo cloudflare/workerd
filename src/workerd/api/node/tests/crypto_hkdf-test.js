@@ -318,3 +318,32 @@ export const hkdf_shared_array_buffer = {
     assert.strictEqual(await promise, expected);
   },
 };
+
+export const hkdfOpenSslShaAliases = {
+  test() {
+    // Node (OpenSSL 3) accepts these names for the same digests.
+    const cases = {
+      sha1: ['SHA-1', 'ssl3-sha1'],
+      sha256: ['sha-256', 'SHA2-256', '2.16.840.1.101.3.4.2.1'],
+      sha512: ['SHA-512', 'sha2-512'],
+      'sha512-256': ['sha-512/256'],
+    };
+    for (const [canonical, aliases] of Object.entries(cases)) {
+      const expected = Buffer.from(
+        hkdfSync(canonical, 'key', 'salt', 'info', 32)
+      ).toString('hex');
+      for (const name of aliases) {
+        assert.strictEqual(
+          Buffer.from(hkdfSync(name, 'key', 'salt', 'info', 32)).toString(
+            'hex'
+          ),
+          expected,
+          name
+        );
+      }
+    }
+    assert.throws(() => hkdfSync('SHA512/256', 'key', 'salt', 'info', 32), {
+      message: /Invalid Hkdf digest/,
+    });
+  },
+};

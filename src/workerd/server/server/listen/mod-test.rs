@@ -43,7 +43,7 @@ fn the_peer_cf_blob_names_the_client() {
             .await
             .unwrap();
         let (stream, peer) = listener.accept().await.unwrap();
-        let accepted = Accepted::Socket(Socket::Tcp(stream), Some(peer));
+        let accepted = Accepted::Socket(Socket::Tcp(stream), Some(peer), None);
         let blob: serde_json::Value =
             serde_json::from_str(&peer_cf_blob(&accepted).unwrap()).unwrap();
         assert_eq!(blob["clientIp"], peer.to_string());
@@ -57,7 +57,7 @@ fn a_unix_peer_cf_blob_carries_credentials() {
     runtime().block_on(async {
         let (a, _b) = tokio::net::UnixStream::pair().unwrap();
         let uid = a.peer_cred().unwrap().uid();
-        let accepted = Accepted::Socket(Socket::Unix(a), None);
+        let accepted = Accepted::Socket(Socket::Unix(a), None, None);
         let blob: serde_json::Value =
             serde_json::from_str(&peer_cf_blob(&accepted).unwrap()).unwrap();
         assert_eq!(blob["clientUid"], u64::from(uid));

@@ -47,7 +47,7 @@ pub struct LoopbackStream {
 }
 
 impl LoopbackStream {
-    fn pair() -> (Self, Self) {
+    pub(crate) fn pair() -> (Self, Self) {
         let (a, b) = tokio::io::duplex(BUFFER_SIZE);
         let (a_alive, a_gone) = watch::channel(());
         let (b_alive, b_gone) = watch::channel(());

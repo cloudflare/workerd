@@ -1,11 +1,13 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Fully-unflagged legacy cell (C++ only): without
+# Fully-unflagged legacy cell: without
 # transformstream_enable_standard_constructor the codec transformer is
 # dropped and both classes fall back to identity streams; without
 # capture_async_api_throws invalid chunks throw synchronously. See
-# legacy-identity-fallback.js. The BUILD rule disables the
-# @all-compat-flags variant, which would turn the omitted flags back on.
+# legacy-identity-fallback.js. encoding-ts-legacy.wd-test runs the
+# transformstream_enable_standard_constructor tests against the TypeScript
+# implementation. The BUILD rule disables the @all-compat-flags variant,
+# which would turn the omitted flags back on.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -14,6 +16,7 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "main", esModule = embed "legacy-main.js"),
           (name = "legacy-identity-fallback", esModule = embed "legacy-identity-fallback.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
         ],
         compatibilityFlags = ["nodejs_compat"],
         bindings = [(name = "USING_TS_IMPL", json = "false")],

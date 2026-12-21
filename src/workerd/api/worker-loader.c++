@@ -23,7 +23,7 @@ constexpr size_t MAX_DYNAMIC_WORKER_ENV_SIZE = 1 * 1024 * 1024;
 
 }  // namespace
 
-jsg::Ref<Fetcher> WorkerStub::getEntrypoint(jsg::Lock& js,
+ServiceStub WorkerStub::getEntrypoint(jsg::Lock& js,
     jsg::Optional<kj::Maybe<kj::String>> name,
     jsg::Optional<EntrypointOptions> options) {
   Frankenvalue props;
@@ -45,7 +45,7 @@ jsg::Ref<Fetcher> WorkerStub::getEntrypoint(jsg::Lock& js,
   }
 
   auto subreqChannel = channel->getEntrypoint(kj::mv(entrypointName), kj::mv(props), limits);
-  return js.alloc<Fetcher>(IoContext::current().addObject(kj::mv(subreqChannel)));
+  return newServiceStub(js, ServiceTarget(IoContext::current().addObject(kj::mv(subreqChannel))));
 }
 
 jsg::Ref<DurableObjectClass> WorkerStub::getDurableObjectClass(jsg::Lock& js,
@@ -184,7 +184,7 @@ DynamicWorkerSource WorkerLoader::toDynamicWorkerSource(jsg::Lock& js,
   kj::Maybe<kj::Rc<IoChannelFactory::SubrequestChannel>> globalOutbound;
   KJ_IF_SOME(maybeOut, code.globalOutbound) {
     KJ_IF_SOME(out, maybeOut) {
-      auto channel = out->getSubrequestChannel(ioctx);
+      auto channel = out.getServiceTarget().getSubrequestChannel(ioctx);
       channel->requireAllowsTransfer();
       globalOutbound = kj::mv(channel);
     } else {
@@ -203,7 +203,7 @@ DynamicWorkerSource WorkerLoader::toDynamicWorkerSource(jsg::Lock& js,
   kj::Array<kj::Rc<IoChannelFactory::SubrequestChannel>> tailChannels;
   KJ_IF_SOME(tails, code.tails) {
     tailChannels = KJ_MAP(tail, tails) {
-      auto channel = tail->getSubrequestChannel(ioctx);
+      auto channel = tail.getServiceTarget().getSubrequestChannel(ioctx);
       channel->requireAllowsTransfer();
       return kj::mv(channel);
     };
@@ -216,7 +216,7 @@ DynamicWorkerSource WorkerLoader::toDynamicWorkerSource(jsg::Lock& js,
         "'allowExperimental: true' to the worker loader to use them");
 
     streamingTailChannels = KJ_MAP(tail, streamingTails) {
-      auto channel = tail->getSubrequestChannel(ioctx);
+      auto channel = tail.getServiceTarget().getSubrequestChannel(ioctx);
       channel->requireAllowsTransfer();
       return kj::mv(channel);
     };

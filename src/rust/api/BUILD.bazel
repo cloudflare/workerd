@@ -16,9 +16,13 @@ wd_rust_crate(
     proc_macro_deps = [
         "//src/rust/jsg-macros",
     ],
-    test_deps = ["//src/rust/jsg-test"],
+    test_deps = [
+        "//src/rust/jsg-test",
+        "@crates_vendor//serde_json",
+    ],
     visibility = ["//visibility:public"],
     deps = [
+        "//src/rust/compression",
         "//src/rust/histogram",
         "//src/rust/jsg",
         "@crates_vendor//ada-url",

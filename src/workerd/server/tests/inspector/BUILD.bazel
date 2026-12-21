@@ -1,4 +1,11 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
 load("//:build/wd_js_test.bzl", "wd_js_test")
+
+js_library(
+    name = "cdp-client",
+    srcs = ["cdp-client.mjs"],
+    visibility = ["//src/workerd/server/tests/memory-limits:__pkg__"],
+)
 
 wd_js_test(
     name = "inspector-test",
@@ -47,7 +54,7 @@ wd_js_test(
     size = "large",
     data = [
         ":backend-worker.mjs",
-        ":cdp-client.mjs",
+        ":cdp-client",
         ":debugger-config.capnp",
         ":debugger-worker.mjs",
         ":inspector-test-harness.mjs",

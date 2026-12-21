@@ -3,16 +3,13 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Argument conversion: order, Symbols, objects, and lone surrogates, which
-// a USVString conversion replaces with U+FFFD (ledger #17).
+// a USVString conversion replaces with U+FFFD, whatever the backend.
 
 import { throws, strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl, urlStandard } from 'which-impl';
 import { kLoneSurrogate } from 'helpers';
 
-// Whether arguments are USVStrings. The legacy C++ takes them as UTF-8,
-// which keeps a lone surrogate as its WTF-8 bytes.
-const usvStrings = urlStandard || usingTsImpl;
-const kEncodedSurrogate = usvStrings ? '%EF%BF%BD' : '%ED%A0%80';
+// U+FFFD, percent-encoded.
+const kEncodedSurrogate = '%EF%BF%BD';
 
 function logged(log, name, value) {
   return {
@@ -65,10 +62,8 @@ export const loneSurrogates = {
       params.toString(),
       `${kEncodedSurrogate}=x${kEncodedSurrogate}`
     );
-    if (usvStrings) {
-      strictEqual(params.get('\uFFFD'), 'x\uFFFD');
-      strictEqual(params.get(kLoneSurrogate), 'x\uFFFD');
-    }
+    strictEqual(params.get('\uFFFD'), 'x\uFFFD');
+    strictEqual(params.get(kLoneSurrogate), 'x\uFFFD');
   },
 };
 
@@ -81,16 +76,12 @@ export const recordKeysAreUsvStrings = {
       a: '2',
       '\uFFFD': '3',
     });
-    if (usvStrings) {
-      deepStrictEqual(
-        [...params],
-        [
-          ['\uFFFD', '3'],
-          ['a', '2'],
-        ]
-      );
-    } else {
-      strictEqual(params.size, 3);
-    }
+    deepStrictEqual(
+      [...params],
+      [
+        ['\uFFFD', '3'],
+        ['a', '2'],
+      ]
+    );
   },
 };

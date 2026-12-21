@@ -14,9 +14,9 @@
 
 namespace workerd::util {
 
+namespace {
 kj::Maybe<Autogate> globalAutogate;
 
-namespace {
 constexpr auto WORKERD_PREFIX = "workerd-autogate-"_kj;
 
 // Propagates the COMPRESSION_RS gate to the zlib routing layer, which cannot depend on autogate

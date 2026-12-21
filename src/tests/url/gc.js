@@ -8,8 +8,7 @@
 import { strictEqual } from 'node:assert';
 
 // Collects until `done()` holds, or a few times when there is no condition.
-// The C++ implementations free a URL and its searchParams over successive
-// collections, so one gc() reclaims only half of the pairs; and
+// One gc() need not reclaim every unreachable pair, and
 // FinalizationRegistry callbacks run in a later task.
 async function collect(done = () => false) {
   for (let i = 0; i < 10 && !done(); i++) {

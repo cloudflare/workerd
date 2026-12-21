@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "events-validate-args",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "events-validate-args-nodejs-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "node_events_args_standard"],
+        bindings = [ (name = "validates", json = "true") ],
+      )
+    ),
+    ( name = "events-validate-args-legacy",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "events-validate-args-nodejs-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "node_events_args_legacy"],
+        bindings = [ (name = "validates", json = "false") ],
+      )
+    ),
+  ],
+);

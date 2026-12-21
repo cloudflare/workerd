@@ -7,14 +7,7 @@
 // placement.
 
 import { deepStrictEqual, strictEqual, ok } from 'node:assert';
-import {
-  usingTsImpl,
-  urlPatternStandard,
-  setToStringTag,
-  webIdlAttributes,
-  nonWritablePrototype,
-  specCompliantPropertyAttributes,
-} from 'which-impl';
+import { urlPatternStandard, setToStringTag } from 'which-impl';
 import { attributes, memberNames, kAttributes } from 'helpers';
 
 export const prototypeMembers = {
@@ -45,8 +38,7 @@ export const memberAttributes = {
       const d = Object.getOwnPropertyDescriptor(proto, name);
       strictEqual(attributes(d), 'accessorec', name);
       strictEqual(d.set, undefined, name);
-      // Ledger #7.
-      strictEqual(d.get.name, webIdlAttributes ? `get ${name}` : '', name);
+      strictEqual(d.get.name, `get ${name}`, name);
       strictEqual(d.get.length, 0, name);
     }
   },
@@ -64,10 +56,9 @@ export const constructorAttributes = {
       'datac'
     );
     strictEqual(URLPattern.length, 0);
-    // Ledger #7.
     strictEqual(
       attributes(Object.getOwnPropertyDescriptor(URLPattern, 'prototype')),
-      nonWritablePrototype ? 'data' : 'dataw'
+      'data'
     );
     const c = Object.getOwnPropertyDescriptor(
       URLPattern.prototype,
@@ -153,17 +144,9 @@ export const globalPlacement = {
       Object.getPrototypeOf(globalThis),
       'URLPattern'
     );
-    // Ledger #7.
-    if (usingTsImpl) {
-      strictEqual(attributes(own), 'datawc');
-      strictEqual(inherited, undefined);
-    } else {
-      strictEqual(attributes(inherited), 'datawec');
-      if (specCompliantPropertyAttributes) {
-        strictEqual(attributes(own), 'datawc');
-      } else {
-        strictEqual(own, undefined);
-      }
-    }
+    // An own, non-enumerable property of the global, as WebIDL installs an
+    // interface, and not on its prototype.
+    strictEqual(attributes(own), 'datawc');
+    strictEqual(inherited, undefined);
   },
 };

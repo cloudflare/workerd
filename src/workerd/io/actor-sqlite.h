@@ -408,6 +408,11 @@ class ActorSqlite final: public ActorCacheInterface, private kj::TaskSet::ErrorH
   // behind it through alarmLaterInFlight.
   void trackLaterAlarmRequest(kj::Promise<void> settled);
 
+  // Requests `targetTime` from the alarm scheduler after any in-flight move-later request,
+  // tracking the request in `alarmLaterInFlight` (with errors caught so the chain stays usable)
+  // while returning an uncaught branch so the caller observes any scheduling failure.
+  kj::Promise<void> rescheduleTrackedAlarm(kj::Maybe<kj::Date> targetTime);
+
   // Resolves once any currently in-flight move-later request — and any pending one coalesced
   // behind it — has finished, without waiting for requests queued by later commits.
   kj::Promise<void> whenCurrentLaterAlarmRequestsFinished();

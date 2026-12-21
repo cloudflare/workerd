@@ -51,10 +51,11 @@ constexpr size_t MAIN_MODULE_NAMESPACE_SNAPSHOT_INDEX = 1;
 //   the zygote's original. A stateless type (Object::jsgSnapshotStateless) is recorded by its tag
 //   alone. Slots whose index never reached the blob hold no transfer.
 // * `bootstrapStateIndex` is the context-level SnapshotCreator::AddData index of the per-isolate
-//   bootstrap's JS-held state (require(), primordials, the autogates and utils objects, the
-//   require() cache), bundled into one object and pinned by the zygote right before CreateBlob. A worker started from the snapshot rebuilds its C++ BootstrapState from it instead
-//   of running the bootstrap scripts again. None when the zygote ran without the per-isolate
-//   bootstrap.
+//   bootstrap's JS-held state (require(), nativeOps(), primordials, the autogates object, the
+//   require() cache, the native ops objects), bundled into one object and pinned by the zygote
+//   right before CreateBlob. A worker started from the snapshot rebuilds its C++ BootstrapState
+//   from it instead of running the bootstrap scripts again. None when the zygote ran without the
+//   per-isolate bootstrap.
 // * `moduleRecords` are the module-registry handles pinned into the snapshot at
 //   PREPARE_SNAPSHOT, one (specifier, type, kind) -> context-level AddData index per handle,
 //   so the loading worker can build its entries around the baked module instances instead of
@@ -107,11 +108,6 @@ struct SnapshotArtifact: public kj::AtomicRefcounted {
 
   kj::Maybe<size_t> bootstrapStateIndex;
 
-  // The context-level AddData index of the state the context global's C++ object holds for its
-  // JavaScript (the process and Buffer values), when the zygote's top level left any. The
-  // restored Worker's fresh global object takes it over.
-  kj::Maybe<size_t> globalScopeStateIndex;
-
   struct ModuleRecord {
     kj::String specifier;
     uint8_t moduleType;
@@ -153,8 +149,9 @@ struct SnapshotArtifact: public kj::AtomicRefcounted {
 // SerializeInternalFieldsCallback registered with the snapshot's default context
 // (IsolateBase::setSnapshotDefaultContext). V8 runs it inside CreateBlob() for every embedder
 // field that does not hold a heap object (aligned pointers and empty slots alike) the context
-// reaches. A wrapper's internal field holds undefined, so this serializes nothing; `data` is a
-// uint32_t counter of non-null aligned pointers, which the snapshot would not carry. V8 reports
+// reaches. A wrapper has no internal fields and workerd stores nothing in other objects', so this
+// serializes nothing; `data` is a uint32_t counter of non-null aligned pointers, which the
+// snapshot would not carry. V8 reports
 // only pointers stored with the default tag, so others are not counted. V8 is built without
 // exceptions, so the callback only increments the counter and
 // IsolateBase::createSnapshotBlob() raises it after CreateBlob() returns.
@@ -303,6 +300,10 @@ void deserializeApiWrapperCallback(
 //   keeps the artifact alive for the isolate's entire life.
 struct MutableSnapshot {
   kj::Own<SnapshotArtifact> artifact;
+  // Whether the embedder's V8 can carry WebAssembly objects (modules, instances, memories, tables,
+  // globals and tags) in a startup snapshot, which upstream V8 can't. If not, the zygote is
+  // refused every one (IsolateBase::refuseWasmInZygote()).
+  bool canHoldWasm = false;
 };
 struct FinalizedSnapshot {
   kj::Arc<SnapshotArtifact> artifact;

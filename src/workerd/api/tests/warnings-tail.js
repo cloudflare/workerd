@@ -18,6 +18,10 @@ const EXPECTED_WARNINGS = [
   'FormData body was provided',
   // From Response constructor (http.c++) — null-body status with zero-length body.
   'Constructing a Response with a null body status',
+  // From the TypeScript streams' pipe (webstreams/readable.ts), through
+  // nativeOps('warnings').logWarningOnce() — a pipe that closes a cycle of transform streams
+  // (warnings-test-ts-streams.js).
+  'has made a cycle of 2 transform streams',
 ];
 // ================================================================================================
 

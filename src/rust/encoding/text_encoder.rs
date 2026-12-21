@@ -30,7 +30,7 @@ mod ffi {
         type MaybeLocal = jsg::v8::ffi::MaybeLocal;
     }
     unsafe extern "C++" {
-        include!("workerd/rust/encoding/text_encoder.h");
+        include!("workerd/rust/encoding/simdutf_shims.h");
 
         // simdutf's functions are noexcept, so none of these shims can throw.
         #[nothrow]
@@ -97,7 +97,7 @@ mod ffi {
     }
 }
 
-/// The outcomes of `simdutf_convert_utf16_to_utf8_safe`, numbered as in `text_encoder.h`.
+/// The outcomes of `simdutf_convert_utf16_to_utf8_safe`, numbered as in `simdutf_shims.h`.
 const SIMDUTF_OUTPUT_BUFFER_TOO_SMALL: u8 = 1;
 const SIMDUTF_SURROGATE: u8 = 2;
 
@@ -124,14 +124,25 @@ impl TextEncoderUtil {
     /// Encodes as much of `input` as fits in `dest`, never splitting a code point, and writes
     /// the code units read and bytes written to the first two elements of `counts`, which saves
     /// creating a result object here.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a `TypeError` if `dest` or `counts` is backed by an immutable `ArrayBuffer`.
     #[jsg_method]
     pub fn encode_into<'s>(
         lock: &mut jsg::Lock<'s>,
         input: jsg::JsString<'s>,
         dest: v8::Local<'s, v8::Uint8Array>,
         mut counts: v8::Local<'s, v8::Uint32Array>,
-    ) {
+    ) -> jsg::Result<()> {
         let mut dest: v8::Local<'_, v8::ArrayBufferView> = dest.into();
+        if dest.buffer(lock).is_immutable()
+            || v8::Local::<'_, v8::ArrayBufferView>::from(counts)
+                .buffer(lock)
+                .is_immutable()
+        {
+            return Err(jsg::Error::new_type_error("ArrayBufferView is immutable"));
+        }
         let (read, written) = encode_utf8_prefix(lock, input.into(), &mut dest);
         // SAFETY: no other Rust reference to the memory of `counts` is live, since
         // `encode_utf8_prefix()` has returned, and the TypeScript caller's `counts` is not shared.
@@ -141,14 +152,33 @@ impl TextEncoderUtil {
             *r = u32::try_from(read).unwrap_or(u32::MAX);
             *w = u32::try_from(written).unwrap_or(u32::MAX);
         }
+        Ok(())
     }
+}
+
+#[inline]
+pub(crate) fn to_well_formed_utf16_in_place(units: &mut [u16]) {
+    let ptr = units.as_mut_ptr();
+    // SAFETY: `units` is valid for its length, both pointers share one mutable provenance, and
+    // simdutf allows in-place replacement.
+    unsafe { ffi::simdutf_to_well_formed_utf16(ptr.cast_const(), units.len(), ptr) };
+}
+
+#[inline]
+pub(crate) fn to_well_formed_utf16(input: &[u16], output: &mut [u16]) {
+    assert_eq!(input.len(), output.len());
+    // SAFETY: `input` and `output` have the same length and do not alias.
+    unsafe { ffi::simdutf_to_well_formed_utf16(input.as_ptr(), input.len(), output.as_mut_ptr()) };
 }
 
 /// The longest scratch space kept on the stack rather than the heap, in elements, as in C++.
 const MAX_STACK_UNITS: usize = 4096;
 
 /// Calls `f` with `length` zeroed elements of scratch space.
-fn with_scratch<T: Copy + Default, R>(length: usize, f: impl FnOnce(&mut [T]) -> R) -> R {
+pub(crate) fn with_scratch<T: Copy + Default, R>(
+    length: usize,
+    f: impl FnOnce(&mut [T]) -> R,
+) -> R {
     if length > MAX_STACK_UNITS {
         return f(&mut vec![T::default(); length]);
     }
@@ -161,9 +191,31 @@ fn with_scratch<T: Copy + Default, R>(length: usize, f: impl FnOnce(&mut [T]) ->
     f(unsafe { std::slice::from_raw_parts_mut(scratch.as_mut_ptr().cast::<T>(), length) })
 }
 
-/// Encodes `input` as UTF-8, replacing lone surrogates with U+FFFD, as
-/// `encodeUtf8WithSimdutf()` in `api/encoding.c++` does, except that it reads a flat one-byte
-/// string in place twice, to measure it and then to encode it, where C++ encodes a copy.
+/// Like [`with_scratch`], but uses a fallible heap reservation (`try_reserve_exact`) instead of
+/// aborting on OOM.
+pub(crate) fn try_with_scratch<T: Copy + Default, R>(
+    length: usize,
+    f: impl FnOnce(&mut [T]) -> R,
+) -> Result<R, std::collections::TryReserveError> {
+    if length > MAX_STACK_UNITS {
+        let mut heap = Vec::new();
+        heap.try_reserve_exact(length)?;
+        heap.resize(length, T::default());
+        return Ok(f(&mut heap));
+    }
+    let mut stack = [MaybeUninit::<T>::uninit(); MAX_STACK_UNITS];
+    let scratch = &mut stack[..length];
+    for unit in &mut *scratch {
+        unit.write(T::default());
+    }
+    // SAFETY: each of the `length` elements was just initialized.
+    Ok(f(unsafe {
+        std::slice::from_raw_parts_mut(scratch.as_mut_ptr().cast::<T>(), length)
+    }))
+}
+
+/// Encodes `input` as UTF-8, replacing lone surrogates with U+FFFD. Reads a flat one-byte
+/// string in place twice (to measure it and then to encode it).
 fn encode_utf8<'s>(
     lock: &mut jsg::Lock<'s>,
     input: v8::Local<'s, v8::String>,
@@ -343,10 +395,7 @@ fn encode_utf16_copy<'s>(
         )
     };
     if has_surrogates {
-        // SAFETY: `utf16` is valid for its length, and simdutf allows the conversion in place.
-        unsafe {
-            ffi::simdutf_to_well_formed_utf16(utf16.as_ptr(), utf16.len(), utf16.as_mut_ptr());
-        };
+        to_well_formed_utf16_in_place(utf16);
     }
     let mut buffer = new_output_buffer(lock, utf8_length)?;
     // SAFETY: as in `encode_latin1_in_place`.
@@ -357,8 +406,7 @@ fn encode_utf16_copy<'s>(
     v8::Uint8Array::from_buffer(lock, &buffer, 0, utf8_length)
 }
 
-/// Encodes as much of `input` as fits in `dest`, as `TextEncoder::encodeInto()` in
-/// `api/encoding.c++` does. Returns the code units read and bytes written.
+/// Encodes as much of `input` as fits in `dest`, returning the code units read and bytes written.
 fn encode_utf8_prefix<'s>(
     lock: &mut jsg::Lock<'s>,
     input: v8::Local<'s, v8::String>,
@@ -379,8 +427,8 @@ fn encode_utf8_prefix<'s>(
     })
 }
 
-/// Encodes as much of the Latin-1 `input` as fits in `output`, as `encodeLatin1Prefix()` in
-/// `api/encoding.c++` does. Returns the code units read and bytes written.
+/// Encodes as much of the Latin-1 `input` as fits in `output`, returning the code units read and
+/// bytes written.
 fn encode_latin1_prefix(input: &[u8], output: &mut [u8]) -> (usize, usize) {
     // SAFETY: `input` is valid for at least this many bytes.
     let ascii =
@@ -414,8 +462,7 @@ fn encode_latin1_prefix(input: &[u8], output: &mut [u8]) -> (usize, usize) {
 }
 
 /// Encodes as much of the UTF-16 `input` as fits in `output`, replacing lone surrogates with
-/// U+FFFD, as `encodeUtf16Prefix()` in `api/encoding.c++` does. Returns the code units read and
-/// bytes written.
+/// U+FFFD, and returning the code units read and bytes written.
 fn encode_utf16_prefix(input: &[u16], output: &mut [u8]) -> (usize, usize) {
     let (read, written) = if output.len() / 3 >= input.len() {
         let mut ok = false;

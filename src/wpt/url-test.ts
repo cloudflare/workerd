@@ -4,30 +4,11 @@
 
 import { type TestRunnerConfig } from 'harness/harness';
 
-// The TypeScript URL (the TS_URL autogate) is only an own property of the
-// global, as WebIDL installs an interface; JSG puts the C++ one on the
-// global's prototype (src/tests/url/api-surface.js).
-const usingTsUrl = !Object.hasOwn(
-  Object.getPrototypeOf(globalThis) as object,
-  'URL'
-);
-
-// V8's DOMException (the V8_DOM_EXCEPTION autogate) brand-checks its
-// attributes, so its prototype is not a valid record for URLSearchParams; the
-// C++ one's are instance properties.
-const usingV8DomException = Error.isError(new DOMException());
-
 export default {
   'IdnaTestV2-removed.any.js': {},
   'IdnaTestV2.any.js': {},
   'historical.any.js': {},
-  'idlharness.any.js': {
-    comment:
-      'IDL tests fail because Workers exposes globals differently than browsers (not as own properties of self)',
-    expectedFailures: usingTsUrl
-      ? []
-      : ['URLSearchParams interface: iterable<USVString, USVString>'],
-  },
+  'idlharness.any.js': {},
   'javascript-urls.window.js': {
     comment: 'Implement `globalThis.document`',
     expectedFailures: [
@@ -72,12 +53,7 @@ export default {
     ],
   },
   'urlsearchparams-append.any.js': {},
-  'urlsearchparams-constructor.any.js': {
-    comment: 'The C++ DOMException.prototype converts to a record',
-    expectedFailures: usingV8DomException
-      ? []
-      : ['URLSearchParams constructor, DOMException as argument'],
-  },
+  'urlsearchparams-constructor.any.js': {},
   'urlsearchparams-delete.any.js': {},
   'urlsearchparams-foreach.any.js': {},
   'urlsearchparams-get.any.js': {},

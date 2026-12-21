@@ -328,11 +328,11 @@ The implementation under test is `src/node/internal/streams_readable.js`
 
 ## Compatibility flags
 
-`stream-cpp.wd-test` pins `streams_enable_constructors` (the toWeb adapters
-construct `new ReadableStream()`/`new WritableStream()`, gated under C++)
-and `transformstream_enable_standard_constructor` (the transform chains).
-`stream-ts.wd-test` omits both; its variants prove the TypeScript
-implementation is indifferent to them. `stream-cpp-pedantic.wd-test` runs
+Both main cells pin `streams_enable_constructors` (the toWeb adapters
+construct `new ReadableStream()`/`new WritableStream()`, gated in both
+implementations) and `transformstream_enable_standard_constructor` (the
+transform chains), which the TypeScript implementation consults as C++
+does. `stream-cpp-pedantic.wd-test` runs
 the full module set with `pedantic_wpt` added and asserts nothing changes.
 The three cells pass `--expose-gc` to V8 for `gc.js`.
 
@@ -381,7 +381,8 @@ Every entry is asserted on both sides via `usingTsImpl`.
 
 ## Legacy (unflagged) behaviors
 
-Guarded by `stream-cpp-legacy.wd-test` (C++ only):
+Guarded by `stream-cpp-legacy.wd-test`, and against the TypeScript
+implementation by `stream-ts-legacy.wd-test`:
 
 | Behavior | Asserted by |
 | --- | --- |

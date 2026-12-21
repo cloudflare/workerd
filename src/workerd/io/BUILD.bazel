@@ -6,6 +6,13 @@ load("//:build/wd_cc_library.bzl", "wd_cc_library")
 load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
 load("//:build/wd_test.bzl", "wd_test")
 
+wd_cc_library(
+    name = "datagram-channel",
+    hdrs = ["datagram-channel.h"],
+    visibility = ["//visibility:public"],
+    deps = ["@capnp-cpp//src/kj:kj-async-core"],
+)
+
 # TODO(cleanup): Split up into smaller targets, although this target is already relatively small and
 # not encumbered with many dependencies.
 wd_cc_library(
@@ -69,10 +76,24 @@ wd_cc_library(
 )
 
 wd_cc_library(
+    name = "span-url-tags",
+    srcs = ["span-url-tags.c++"],
+    hdrs = ["span-url-tags.h"],
+    implementation_deps = [
+        "//src/workerd/jsg:url",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":trace",
+    ],
+)
+
+wd_cc_library(
     name = "invocation-span",
     srcs = ["invocation-span.c++"],
     hdrs = ["invocation-span.h"],
     implementation_deps = [
+        ":span-url-tags",
         "//src/workerd/util:thread-scopes",
         "@capnp-cpp//src/capnp/compat:json",
     ],
@@ -129,6 +150,7 @@ wd_cc_library(
         ":async-trace-perfetto",
         ":async-trace-stacks",
         ":invocation-span",
+        ":span-url-tags",
         "//src/per_isolate",
         "//src/rust/jsg",
         "//src/workerd/api:compression",
@@ -161,6 +183,7 @@ wd_cc_library(
         ":cdp_capnp",
         ":compatibility-date",
         ":container_capnp",
+        ":datagram-channel",
         ":external-pusher",
         ":features",
         ":frankenvalue",
@@ -214,20 +237,14 @@ wd_cc_library(
 
 wd_cc_library(
     name = "compatibility-date",
-    srcs = [
-        "compatibility-date.c++",
-        # The C++ compiler, used unless the RUST_COMPAT_DATE autogate is on.
-        "compatibility-date-legacy.c++",
-    ],
+    srcs = ["compatibility-date.c++"],
     hdrs = [
         "compatibility-date.h",
-        "compatibility-date-legacy.h",
         "validation.h",
     ],
     implementation_deps = [
         ":compat-date",
         ":compat-date/bridge.rs@cxx",
-        "//src/workerd/util:autogate",
     ],
     visibility = ["//visibility:public"],
     deps = [
@@ -240,7 +257,7 @@ wd_cc_library(
     ],
 )
 
-# The Rust compiler behind compatibility-date.h, under the RUST_COMPAT_DATE autogate.
+# The compiler of compatibility dates and flags behind compatibility-date.h.
 wd_rust_crate(
     name = "compat-date",
     srcs = glob(["compat-date/**/*.rs"]) + [":compat-date/maximum_date.rs"],
@@ -591,7 +608,6 @@ wd_cc_library(
         "//src/rust/worker",
         "//src/rust/worker:bridge",
         "//src/rust/worker:failure.rs@cxx",
-        "//src/workerd/util:autogate",
     ],
 )
 
@@ -601,6 +617,8 @@ kj_test(
         ":worker-interface",
         "//src/workerd/util",
         "//src/workerd/util:stream-utils",
+        "@capnp-cpp//src/capnp:capnp-rpc",
+        "@capnp-cpp//src/capnp/compat:http-over-capnp",
     ],
 )
 
@@ -784,21 +802,6 @@ kj_test(
     ],
 )
 
-# Checks that the Rust compiler agrees with the C++ one in compatibility-date-legacy.c++.
-# It compiles about 5,400 configurations twice, which takes 10-25 s in a fastbuild and longer in
-# some debug builds, more than the 15 s .bazelrc gives a medium test.
-kj_test(
-    size = "large",
-    src = "compatibility-date-legacy-test.c++",
-    # The test turns RUST_COMPAT_DATE on itself.
-    generate_all_autogates_variant = False,
-    deps = [
-        ":compatibility-date",
-        ":maximum-compatibility-date",
-        "//src/workerd/util:autogate",
-    ],
-)
-
 kj_test(
     src = "features-test.c++",
     deps = [
@@ -826,6 +829,14 @@ kj_test(
 )
 
 kj_test(
+    src = "span-url-tags-test.c++",
+    deps = [
+        ":span-test-util",
+        ":span-url-tags",
+    ],
+)
+
+kj_test(
     src = "invocation-span-test.c++",
     deps = [
         ":invocation-span",
@@ -847,6 +858,7 @@ kj_test(
         ":invocation-span",
         ":otlp-span-submitter",
         ":span-test-util",
+        ":span-url-tags",
         "//src/opentelemetry:otlp_cc_proto",
         "//src/workerd/util:thread-scopes",
         "@protobuf//:differencer",
@@ -970,6 +982,8 @@ kj_test(
 
 kj_test(
     src = "async-trace-io-test.c++",
+    # Most cases start an isolate. Running them all in one process can exceed 15s on ARM64.
+    shard_count = 2,
     deps = [
         ":io",
         "//src/workerd/tests:test-fixture",
@@ -986,6 +1000,9 @@ kj_test(
 
 kj_test(
     src = "worker-entrypoint-test.c++",
+    # Each case creates a fresh TestFixture isolate; running them all in one process can exceed
+    # the 15s medium-test timeout in debug builds with all autogates enabled.
+    shard_count = 4,
     deps = [
         ":bench_capnp",
         ":timer-test-fixture",
@@ -1009,6 +1026,10 @@ kj_test(
 
 kj_test(
     src = "incoming-request-test.c++",
+    # Most cases start a fresh TestFixture isolate (some compiling Durable Object modules); running
+    # them all in one process can exceed the 15s medium-test timeout in debug builds with all
+    # autogates enabled.
+    shard_count = 4,
     deps = [
         ":io",
         ":on-hibernate-event",

@@ -897,6 +897,9 @@ impl Client<'_> {
         mut request_body: Pin<&'a mut AsyncInputStream>,
         response: ServiceResponse<'a>,
     ) -> Result<()> {
+        // This compares the variant, which a `Method::Other` built by hand with the name
+        // "CONNECT" would get past. The conversion from the bridge never builds one; for a
+        // stricter check that doesn't rely on that, compare the name too.
         if method == Method::CONNECT {
             return Err(failed("use connect() for CONNECT requests"));
         }
@@ -909,7 +912,12 @@ impl Client<'_> {
             return self.websocket(uri, head, headers, response).await;
         }
         head.claim(Protocol::Message);
-        let method = http::Method::from_bytes(format!("{method:?}").as_bytes()).map_err(failed)?;
+        // A variant is named as its method is on the wire.
+        let name = match method {
+            Method::Other(name) => name,
+            listed => format!("{listed:?}"),
+        };
+        let method = http::Method::from_bytes(name.as_bytes()).map_err(failed)?;
         let length = request_body.as_mut().try_get_length();
         // As kj: an empty GET or HEAD carries no Content-Length. One of unknown length is not
         // framed either: hyper sends it without a body.

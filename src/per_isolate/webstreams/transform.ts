@@ -38,7 +38,8 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const { markPromiseHandled } = utils;
+const { markPromiseHandled } = nativeOps('util');
+const { logWarningOnce } = nativeOps('warnings');
 
 const {
   isActualObject,
@@ -53,6 +54,8 @@ const {
   requireObject,
   convertQueuingStrategy,
   convertTransformer,
+  isInternalRecord,
+  requireStreamConstructors,
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
@@ -79,6 +82,37 @@ const {
   WritableStreamDefaultController,
   internalsForPipe: writableInternals,
 } = require('webstreams/writable');
+// The legacy TransformStream (see makeIdentityFallback) takes over an
+// identity stream's sides, typed here as the TransformStream's own.
+const { IdentityTransformStream, identityReadableOf, identityWritableOf } =
+  require('webstreams/identity') as {
+    IdentityTransformStream: new () => object;
+    identityReadableOf: <O>(stream: object) => ReadableStreamType<O>;
+    identityWritableOf: <I>(stream: object) => WritableStreamType<I>;
+  };
+
+// C++'s warning for a worker without
+// transformstream_enable_standard_constructor that passes the constructor
+// any argument.
+const kStandardConstructorWarning =
+  'To use the new TransformStream() constructor with a custom transformer, ' +
+  'enable the transformstream_enable_standard_constructor compatibility ' +
+  'flag. Refer to the docs for more information: ' +
+  'https://developers.cloudflare.com/workers/platform/compatibility-dates/' +
+  '#compatibility-flags';
+
+// Without transformstream_enable_standard_constructor, C++'s TransformStream
+// constructor ignores its arguments, warning if there are any (`warn`), and
+// makes an IdentityTransformStream, which it wraps as a TransformStream: what
+// is written comes out as bytes, a string as its UTF-8 encoding, and no
+// transformer runs. The TransformStream takes over the sides of the stream
+// this returns (identityReadableOf, identityWritableOf), so it is no
+// IdentityTransformStream either, and it has no controller: none of its own
+// algorithms run.
+function makeIdentityFallback(warn: boolean): object {
+  if (warn) logWarningOnce(kStandardConstructorWarning);
+  return new IdentityTransformStream();
+}
 
 const readableControllerEnqueue = uncurryThis(
   ReadableStreamDefaultController.prototype.enqueue
@@ -420,14 +454,37 @@ class TransformStream<I = unknown, O = unknown> {
       transform: transformFn,
       writableType,
     } = convertTransformer(transformer);
+    this.#backpressureChange = newHandledPending();
+
+    // The flags select C++'s constructor once the arguments have converted.
+    // The implementation's own transforms are made from records and are
+    // always standard.
+    if (!isInternalRecord(transformer)) {
+      if (
+        nativeOps('bootstrap').getCompatFlags()[
+          'transformstream_enable_standard_constructor'
+        ] !== true
+      ) {
+        const identity = makeIdentityFallback(
+          transformer !== kNullProtoObject ||
+            writableStrategy !== kNullProtoObject ||
+            readableStrategy !== kNullProtoObject
+        );
+        this.#readable = identityReadableOf<O>(identity);
+        this.#writable = identityWritableOf<I>(identity);
+        return;
+      }
+      // C++'s standard TransformStream builds its readable through the
+      // ReadableStream constructor, which streams_enable_constructors gates.
+      requireStreamConstructors('ReadableStream');
+    }
+
     if (readableType !== undefined) {
       throw new RangeError('transformer.readableType must be undefined');
     }
     if (writableType !== undefined) {
       throw new RangeError('transformer.writableType must be undefined');
     }
-
-    this.#backpressureChange = newHandledPending();
 
     // Both inner streams' start algorithms return THIS promise, so
     // neither side processes anything until transformer.start()
@@ -591,6 +648,11 @@ class TransformStream<I = unknown, O = unknown> {
         readableStrategyDict.size // size
       )
     );
+
+    // What is written comes out of the readable, which a pipe's cycle check
+    // follows. Recorded before the transformer starts: a start() that errors
+    // the pair drops it again.
+    writableInternals.setPairedReadable(this.#writable, this.#readable);
 
     // --- Start the transformer (the elided path has none to start) ---
     if (controller === undefined) {

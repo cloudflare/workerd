@@ -8,8 +8,6 @@
 #include <workerd/api/js-writable-stream.h>
 #include <workerd/api/streams/common.h>
 #include <workerd/api/streams/standard.h>
-#include <workerd/api/url-standard.h>
-#include <workerd/api/url.h>
 #include <workerd/io/features.h>
 #include <workerd/jsg/iterator.h>
 #include <workerd/jsg/jsg.h>
@@ -172,6 +170,14 @@ struct NativeCollection {
     return collectNativeSource(kj::mv(source), bound, declared);
   }
 
+  kj::Maybe<kj::ArrayPtr<const kj::byte>> tryGetBufferedBody() {
+    KJ_IF_SOME(bytes, source->tryGetBufferedBody()) {
+      // Let the collector handle limit and declared-length failures, including cancellation.
+      if (declared ? bytes.size() == bound : bytes.size() <= bound) return bytes;
+    }
+    return kj::none;
+  }
+
   static void signalEof(jsg::Lock& js, kj::Maybe<jsg::JsRef<jsg::JsFunction>>& onEof) {
     KJ_IF_SOME(resolve, onEof) {
       resolve.getHandle(js).call(js, js.undefined());
@@ -212,6 +218,11 @@ kj::Maybe<NativeCollection> tryExtractNativeSourceForCollection(
 template <typename Func>
 auto consumeReadableStreamArrayBuffer(jsg::Lock& js, jsg::JsObject obj, uint64_t limit, Func func) {
   KJ_IF_SOME(collection, tryExtractNativeSourceForCollection(js, obj, limit)) {
+    KJ_IF_SOME(bytes, collection.tryGetBufferedBody()) {
+      auto buffer = jsg::JsArrayBuffer::create(js, bytes);
+      NativeCollection::signalEof(js, collection.onEof);
+      return js.resolvedPromise(func(js, buffer));
+    }
     // The source may be fed by JavaScript in this isolate, so collecting it holds no pending
     // event; see awaitIoWithoutPendingEvent(). The legacy readAllBytes() waits the same way.
     return IoContext::current().awaitIoWithoutPendingEvent(js, collection.collect(),
@@ -229,11 +240,14 @@ auto consumeReadableStreamArrayBuffer(jsg::Lock& js, jsg::JsObject obj, uint64_t
   });
 }
 
-// The text of a body's bytes, with a UTF-8 byte order mark removed, as the legacy readAllText()
-// builds it: see JsReadableStream::text().
-kj::String consumedText(kj::ArrayPtr<const kj::byte> bytes) {
-  if (hasUtf8Bom(bytes)) {
-    bytes = bytes.slice(UTF8_BOM_SIZE);
+// The text of a body's bytes, as the legacy readAllText() builds it: under the
+// strip_bom_in_read_all_text compatibility flag, less a leading UTF-8 byte order mark. See
+// JsReadableStream::text().
+kj::String consumedText(jsg::Lock& js, kj::ArrayPtr<const kj::byte> bytes) {
+  KJ_IF_SOME(flags, FeatureFlags::tryGet(js)) {
+    if (flags.getStripBomInReadAllText() && hasUtf8Bom(bytes)) {
+      bytes = bytes.slice(UTF8_BOM_SIZE);
+    }
   }
   return kj::heapString(bytes.asChars());
 }
@@ -256,21 +270,26 @@ jsg::Promise<kj::String> getReadableStreamText(jsg::Lock& js, jsg::JsObject obj,
   // Collects bytes rather than decoded text, matching the legacy readAllText(): see
   // JsReadableStream::text(). Bytes collected in C++ never become an ArrayBuffer.
   KJ_IF_SOME(collection, tryExtractNativeSourceForCollection(js, obj, limit)) {
+    KJ_IF_SOME(bytes, collection.tryGetBufferedBody()) {
+      auto text = consumedText(js, bytes);
+      NativeCollection::signalEof(js, collection.onEof);
+      return js.resolvedPromise(kj::mv(text));
+    }
     // As in consumeReadableStreamArrayBuffer(), collecting holds no pending event.
     return IoContext::current().awaitIoWithoutPendingEvent(js, collection.collect(),
         [onEof = kj::mv(collection.onEof)](jsg::Lock& js, CollectedNativeBytes collected) mutable {
       NativeCollection::signalEof(js, onEof);
       if (collected.parts.size() == 1) {
         auto& part = collected.parts[0];
-        return consumedText(part.buffer.first(part.filled));
+        return consumedText(js, part.buffer.first(part.filled));
       }
       auto bytes = kj::heapArray<kj::byte>(collected.length);
       collected.copyTo(bytes);
-      return consumedText(bytes);
+      return consumedText(js, bytes);
     });
   }
   return consumeReadableStreamBuffer(js, obj, limit).then(js, [](jsg::Lock& js, jsg::Value record) {
-    return consumedText(consumedBuffer(js, record).asArrayPtr());
+    return consumedText(js, consumedBuffer(js, record).asArrayPtr());
   });
 }
 
@@ -876,13 +895,6 @@ JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::JsRef<jsg::JsBufferSource
 JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::Ref<Blob> blob)
     : impl(bufferBackedImpl(js, kj::arc<Buffer>(js, kj::mv(blob)))) {}
 
-JsReadableStream::JsReadableStream(jsg::Lock& js, jsg::Ref<api::URLSearchParams> urlSearchParams)
-    : JsReadableStream(js, urlSearchParams->toString()) {}
-
-JsReadableStream::JsReadableStream(
-    jsg::Lock& js, jsg::Ref<api::url::URLSearchParams> urlSearchParams)
-    : JsReadableStream(js, urlSearchParams->toString()) {}
-
 JsReadableStream JsReadableStream::create(
     jsg::Lock& js, IoContext& ioContext, kj::Own<ReadableStreamSource> source) {
   return JsReadableStream(Impl{.stream = newBackingStream(js, ioContext, kj::mv(source))});
@@ -959,58 +971,62 @@ JsReadableStream JsReadableStream::from(jsg::Lock& js, jsg::AsyncGenerator<jsg::
       constructor.newInstance(js, jsg::JsValue(sourceObj), jsg::JsValue(strategyObj)).addRef(js));
 }
 
-JsReadableStream JsReadableStream::fromPull(
-    jsg::Lock& js, kj::Function<jsg::Promise<kj::Maybe<jsg::Value>>(jsg::Lock&)> pull) {
+JsReadableStream JsReadableStream::fromPull(jsg::Lock& js,
+    jsg::Function<jsg::Promise<kj::Maybe<jsg::Value>>()> pull,
+    jsg::Function<jsg::Promise<void>()> cancel) {
   if (!isTypeScriptStreamsEnabled(js)) {
     UnderlyingSource underlyingSource;
-    underlyingSource.pull = [pull = kj::mv(pull)](jsg::Lock& js,
-                                UnderlyingSource::Controller c) mutable -> jsg::Promise<void> {
-      auto defaultController =
-          KJ_ASSERT_NONNULL(c.tryGet<jsg::Ref<ReadableStreamDefaultController>>()).addRef();
-      return pull(js).then(js,
-          [defaultController = kj::mv(defaultController)](
-              jsg::Lock& js, kj::Maybe<jsg::Value> value) mutable {
-        KJ_IF_SOME(v, value) {
-          defaultController->enqueue(js, jsg::JsValue(v.getHandle(js)));
-        } else {
-          defaultController->close(js);
-        }
-      });
-    };
-    return JsReadableStream(ReadableStream::constructor(
+    underlyingSource.cancel = JSG_VISITABLE_LAMBDA((cancel = kj::mv(cancel)), (cancel),
+        (jsg::Lock & js, jsg::JsValue) mutable { return cancel(js); });
+    underlyingSource.pull = JSG_VISITABLE_LAMBDA((pull = kj::mv(pull)), (pull),
+        (jsg::Lock & js, UnderlyingSource::Controller c) mutable->jsg::Promise<void> {
+          auto defaultController =
+              KJ_ASSERT_NONNULL(c.tryGet<jsg::Ref<ReadableStreamDefaultController>>()).addRef();
+          return pull(js).then(js,
+              JSG_VISITABLE_LAMBDA((defaultController = kj::mv(defaultController)),
+                  (defaultController), (jsg::Lock & js, kj::Maybe<jsg::Value> value) mutable {
+                    KJ_IF_SOME(v, value) {
+                    defaultController->enqueue(js, jsg::JsValue(v.getHandle(js)));
+                    } else {
+                    defaultController->close(js);
+                    }
+                  }));
+        });
+    return JsReadableStream(ReadableStream::createJsBacked(
         js, kj::mv(underlyingSource), StreamQueuingStrategy{.highWaterMark = 0}));
   }
 
   // TypeScript arm: same idea as from()'s TypeScript arm, but driving `pull` directly rather
   // than an async generator's next().
   auto tsPull = js.wrapPromiseReturningFunction(js.v8Context(),
-      [pull = kj::mv(pull)](
-          jsg::Lock& js, const v8::FunctionCallbackInfo<v8::Value>& info) mutable {
-    auto controller =
-        jsg::JsRef(js, KJ_ASSERT_NONNULL(jsg::JsValue(info[0]).tryCast<jsg::JsObject>()));
-    return pull(js).then(js,
-        [controller = kj::mv(controller)](
-            jsg::Lock& js, kj::Maybe<jsg::Value> value) mutable -> jsg::Promise<jsg::Value> {
-      KJ_IF_SOME(v, value) {
-        webstreams::dispatchCall(js, "readableControllerEnqueue",
-            jsg::JsValue(controller.getHandle(js)), jsg::JsValue(v.getHandle(js)));
-      } else {
-        webstreams::dispatchCall(
-            js, "readableControllerClose", jsg::JsValue(controller.getHandle(js)));
-      }
-      return js.resolvedPromise(js.v8Ref<v8::Value>(js.v8Undefined()));
-    });
-  });
+      JSG_VISITABLE_LAMBDA((pull = kj::mv(pull)), (pull),
+          (jsg::Lock & js, const v8::FunctionCallbackInfo<v8::Value>& info) mutable {
+            auto controller =
+                jsg::JsRef(js, KJ_ASSERT_NONNULL(jsg::JsValue(info[0]).tryCast<jsg::JsObject>()));
+            return pull(js).then(js,
+                JSG_VISITABLE_LAMBDA((controller = kj::mv(controller)), (controller),
+                    (jsg::Lock & js,
+                        kj::Maybe<jsg::Value> value) mutable->jsg::Promise<jsg::Value> {
+                      KJ_IF_SOME(v, value) {
+                      webstreams::dispatchCall(js, "readableControllerEnqueue",
+                          jsg::JsValue(controller.getHandle(js)), jsg::JsValue(v.getHandle(js)));
+                      } else {
+                      webstreams::dispatchCall(
+                          js, "readableControllerClose", jsg::JsValue(controller.getHandle(js)));
+                      }
+                      return js.resolvedPromise(js.v8Ref<v8::Value>(js.v8Undefined()));
+                    }));
+          }));
 
-  auto sourceObj = js.obj();
-  sourceObj.set(js, "pull"_kj, jsg::JsValue(tsPull));
-  // Demand-driven pulls only, matching from()'s TypeScript arm.
-  auto strategyObj = js.obj();
-  strategyObj.set(js, "highWaterMark"_kj, jsg::JsValue(js.num(0)));
-
-  auto constructor = webstreams::getCppExport(js, "ReadableStream");
-  return JsReadableStream(js,
-      constructor.newInstance(js, jsg::JsValue(sourceObj), jsg::JsValue(strategyObj)).addRef(js));
+  auto tsCancel = js.wrapPromiseReturningFunction(js.v8Context(),
+      JSG_VISITABLE_LAMBDA((cancel = kj::mv(cancel)), (cancel),
+          (jsg::Lock & js, const v8::FunctionCallbackInfo<v8::Value>&)mutable {
+            return cancel(js).then(
+                js, [](jsg::Lock& js) { return js.v8Ref<v8::Value>(js.v8Undefined()); });
+          }));
+  auto stream = webstreams::dispatchCall(
+      js, "createInternalReadableStream", jsg::JsValue(tsPull), jsg::JsValue(tsCancel));
+  return JsReadableStream(js, KJ_REQUIRE_NONNULL(JSG_TRY_CAST_OBJECT(stream)).addRef(js));
 }
 
 kj::Maybe<JsReadableStream> JsReadableStream::tryUnwrapTs(

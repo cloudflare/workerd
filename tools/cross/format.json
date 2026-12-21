@@ -27,7 +27,8 @@
   {
     "directory": ".",
     "globs": ["*.py"],
-    "formatter": "ruff"
+    "formatter": "ruff",
+    "excludes": ["site"]
   },
   {
     "directory": ".",

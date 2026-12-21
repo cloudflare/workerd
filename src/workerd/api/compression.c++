@@ -6,6 +6,9 @@
 
 #include <workerd/io/features.h>
 #include <workerd/jsg/util.h>
+#include <workerd/rust/compression-codec/lib.rs.h>
+#include <workerd/rust/jsg/ffi-inl.h>
+#include <workerd/util/autogate.h>
 
 #include <nbytes.h>
 
@@ -484,6 +487,19 @@ void newCompressionCodecCallback(const v8::FunctionCallbackInfo<v8::Value>& info
       }
     } else {
       JSG_FAIL_REQUIRE(TypeError, "The codec mode must be either 'compress' or 'decompress'.");
+    }
+
+    if (util::Autogate::isEnabled(util::AutogateKey::COMPRESSION_CODEC_RUST)) {
+      v8::Local<v8::Value> codec;
+      if (!::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(
+              ::workerd::rust::compression_codec::new_compression_codec(js.v8Isolate,
+                  codecMode == CodecStage::Mode::COMPRESS,
+                  ::rust::Str(format.begin(), format.size()),
+                  codecFlags == CodecStage::Flags::STRICT))
+               .ToLocal(&codec)) {
+        throw jsg::JsExceptionThrown();
+      }
+      return codec;
     }
 
     auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<CompressionCodec>>());

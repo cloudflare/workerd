@@ -22,7 +22,7 @@
 // customMetadata.
 //
 // The config that runs this module (`bundled = "/workerd/r2.js"`) is an
-// interface: cli/wrangler.rs and hand-written configs write it. Anything
+// interface: cli/project.rs and hand-written configs write it. Anything
 // added to it later must be optional. Its bindings:
 //
 //   BLOBS  a `bucket` service

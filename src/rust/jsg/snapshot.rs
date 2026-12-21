@@ -50,6 +50,13 @@ pub trait SnapshotTransfer: Resource {
     /// What the snapshot stores of an instance.
     type Snapshot: HoldsNoGcReferences + Send + Sync + 'static;
 
+    /// Whether this instance can cross a startup snapshot. Defaults to `true`; override to
+    /// return `false` when an instance holds transient state (such as a mid-stream decoder) that
+    /// must refuse the snapshot, matching C++ `Wrappable::snapshotClone()` returning `kj::none`.
+    fn can_snapshot(&self) -> bool {
+        true
+    }
+
     /// The state of this instance to store in the snapshot. Called in the zygote, under the
     /// isolate lock.
     #[must_use]
@@ -113,8 +120,9 @@ impl RestoredReferences<'_> {
 /// returns.
 #[doc(hidden)]
 pub trait ErasedSnapshotTransfer {
-    /// The object to store in the snapshot, owned by no `Wrappable` yet.
-    fn snapshot_copy(&self) -> SnapshotCopy;
+    /// The object to store in the snapshot, owned by no `Wrappable` yet, or `None` if this
+    /// instance refuses the snapshot.
+    fn snapshot_copy(&self) -> Option<SnapshotCopy>;
 
     /// The Wrappables of what [`SnapshotTransfer::snapshot_references`] adds; 0 for `None`.
     fn snapshot_references(&self) -> Vec<usize> {
@@ -129,11 +137,14 @@ pub trait ErasedSnapshotTransfer {
 }
 
 impl<R: SnapshotTransfer> ErasedSnapshotTransfer for R {
-    fn snapshot_copy(&self) -> SnapshotCopy {
-        SnapshotCopy::of(Stored::<R> {
+    fn snapshot_copy(&self) -> Option<SnapshotCopy> {
+        if !self.can_snapshot() {
+            return None;
+        }
+        Some(SnapshotCopy::of(Stored::<R> {
             snapshot: self.snapshot(),
             name: self.memory_name(),
-        })
+        }))
     }
 
     fn snapshot_references(&self) -> Vec<usize> {
@@ -177,8 +188,8 @@ impl<R: SnapshotTransfer> GarbageCollected for Stored<R> {
 }
 
 impl<R: SnapshotTransfer> ErasedSnapshotTransfer for Stored<R> {
-    fn snapshot_copy(&self) -> SnapshotCopy {
-        SnapshotCopy::of(R::restore(&self.snapshot))
+    fn snapshot_copy(&self) -> Option<SnapshotCopy> {
+        Some(SnapshotCopy::of(R::restore(&self.snapshot)))
     }
 }
 

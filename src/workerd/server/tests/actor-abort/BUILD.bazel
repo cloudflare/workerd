@@ -1,0 +1,15 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# Durable Objects that abort or delete every object, themselves included, from their own code.
+wd_test(
+    src = "actor-abort-test.wd-test",
+    args = ["--experimental"],
+    data = ["actor-abort-test.js"],
+)
+
+# A parent that deletes, aborts or clones over a facet from inside a call the facet waits for.
+wd_test(
+    src = "facet-end-test.wd-test",
+    args = ["--experimental"],
+    data = ["facet-end-test.js"],
+)

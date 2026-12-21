@@ -137,7 +137,7 @@ impl BenchController {
         let options_object = options.unwrap_or_else(|| lock.undefined());
         let options = BenchCaseOptions::from_js(lock, options_object)?;
         let mut budget = self.defaults;
-        if let Some(min_time) = &options.minTime {
+        if let Some(min_time) = &options.min_time {
             budget.min_time_ns = parse_duration(min_time, "minTime")?;
         }
         if let Some(warmup) = &options.warmup {

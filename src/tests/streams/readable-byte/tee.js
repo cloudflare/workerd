@@ -4,7 +4,8 @@
 
 // tee() on byte streams: per-branch chunk cloning, mixed reader types,
 // cancel composition, error propagation, released pending reads (incl. a
-// native body released mid-read), and a byobRequest held across tee().
+// native body released mid-read), and byobRequests across tee(): one held
+// across it, and one made for a branch's read.
 
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert';
 import { usingTsImpl } from 'which-impl';
@@ -214,6 +215,45 @@ export const teeErrorPropagatesToBothBranches = {
     await p2.catch((e) => (e2 = e));
     strictEqual(e1, err);
     strictEqual(e2, err);
+  },
+};
+
+// close() then error() in one turn, while a branch that has read every
+// byte waits in read(view) and its sibling still holds them: the drained
+// branch has closed, so its read resolves done (parity). The sibling is
+// ledger #18 of the readable suite: C++ ignores the error() after the
+// close, while TypeScript errors the sibling.
+export const teeCloseThenErrorResolvesDrainedBranchRead = {
+  async test() {
+    let controller;
+    const rs = new ReadableStream({
+      type: 'bytes',
+      start(c) {
+        controller = c;
+      },
+    });
+    const [drained, holding] = rs.tee();
+    controller.enqueue(new Uint8Array([1, 2, 3]));
+    const reader = drained.getReader({ mode: 'byob' });
+    deepStrictEqual(
+      [...(await reader.read(new Uint8Array(8))).value],
+      [1, 2, 3]
+    );
+    const pending = reader.read(new Uint8Array(8));
+    const err = new Error('boom');
+    controller.close();
+    controller.error(err);
+    const end = await pending;
+    strictEqual(end.done, true);
+    strictEqual(end.value.byteLength, 0);
+    strictEqual(await reader.closed, undefined);
+    const holder = holding.getReader();
+    if (usingTsImpl) {
+      strictEqual(await rejectionOf(holder.read()), err);
+    } else {
+      deepStrictEqual([...(await holder.read()).value], [1, 2, 3]);
+      strictEqual((await holder.read()).done, true);
+    }
   },
 };
 
@@ -527,7 +567,9 @@ export const teeNativeBodyAfterReleaseMidRead = {
       const read = mode ? reader.read(new Uint8Array(16)) : reader.read();
       if (!usingTsImpl) {
         throws(() => reader.releaseLock(), TypeError);
+        await env.SELF.fetch('http://test/release-delayed');
         await read;
+        await reader.cancel();
         return undefined;
       }
       reader.releaseLock();
@@ -539,19 +581,17 @@ export const teeNativeBodyAfterReleaseMidRead = {
       const response = await releasedMidRead(mode);
       if (response === undefined) continue;
       const [a, b] = response.body.tee();
-      deepStrictEqual(await Promise.all([text(a), text(b)]), [
-        'foobarbaz',
-        'foobarbaz',
-      ]);
+      const drained = Promise.all([text(a), text(b)]);
+      await env.SELF.fetch('http://test/release-delayed');
+      deepStrictEqual(await drained, ['foobarbaz', 'foobarbaz']);
     }
 
     const response = await releasedMidRead(undefined);
     if (response !== undefined) {
       const clone = response.clone();
-      deepStrictEqual(await Promise.all([response.text(), clone.text()]), [
-        'foobarbaz',
-        'foobarbaz',
-      ]);
+      const drained = Promise.all([response.text(), clone.text()]);
+      await env.SELF.fetch('http://test/release-delayed');
+      deepStrictEqual(await drained, ['foobarbaz', 'foobarbaz']);
     }
   },
 };
@@ -1036,5 +1076,62 @@ export const teeClosedNativeBodyLocksOriginal = {
         strictEqual((await branch.getReader().read()).done, true);
       }
     }
+  },
+};
+
+// What pull() saw of byobRequest for a BYOB read on tee branch a, its
+// sibling b cancelled first or not: null, or the request view's offset,
+// length and buffer length. pull() answers through the request if there
+// is one, and with an enqueue() if not.
+async function byobRequestForBranchRead(cancelSibling) {
+  const seen = [];
+  const rs = new ReadableStream({
+    type: 'bytes',
+    pull(c) {
+      const request = c.byobRequest;
+      if (request === null) {
+        seen.push(null);
+        c.enqueue(new Uint8Array([1, 2]));
+        return;
+      }
+      const { view } = request;
+      seen.push([view.byteOffset, view.byteLength, view.buffer.byteLength]);
+      view.set([1, 2]);
+      request.respond(2);
+    },
+  });
+  const [a, b] = rs.tee();
+  // Under TypeScript, as in the spec, a branch's cancel settles only once
+  // its sibling has ended too, so it is awaited after a's.
+  const cancelled = cancelSibling ? b.cancel() : undefined;
+  const reader = a.getReader({ mode: 'byob' });
+  const result = await reader.read(new Uint8Array(4));
+  const values = { a: [...result.value] };
+  if (cancelSibling) {
+    await reader.cancel();
+    await cancelled;
+  } else {
+    values.b = [...(await b.getReader().read()).value];
+  }
+  return { seen, ...values };
+}
+
+// DIVERGENCE (ledger #47): a BYOB read on a tee branch pulls the source.
+// C++ hands pull() a byobRequest over the read's view. TypeScript hands it
+// none while both branches share the queue (the queued tee model), so the
+// source enqueue()s; once the sibling has cancelled, it hands pull() the
+// request as C++ does (parity). Both branches receive the bytes either way.
+export const teeBranchByobReadByobRequest = {
+  async test() {
+    const request = [0, 4, 4];
+    deepStrictEqual(await byobRequestForBranchRead(false), {
+      seen: [usingTsImpl ? null : request],
+      a: [1, 2],
+      b: [1, 2],
+    });
+    deepStrictEqual(await byobRequestForBranchRead(true), {
+      seen: [request],
+      a: [1, 2],
+    });
   },
 };

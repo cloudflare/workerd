@@ -7,6 +7,8 @@
 // explicit (not `export *`) so that a name collision between two modules is
 // a load-time SyntaxError instead of a silently dropped test.
 
+import { crossRequestResponse } from 'cross-request';
+
 export {
   toStringTag,
   fixedLengthIsSubclassOfIdentity,
@@ -234,10 +236,17 @@ export {
   fixedLengthTeeAfterReadContentLength,
 } from 'content-length';
 
-// Echo handler for content-length.js: reports the Content-Length the
-// subrequest actually carried and echoes the body.
+export { crossRequestClose } from 'cross-request';
+
+// Serves cross-request.js at /cross-request/; otherwise the echo handler for
+// content-length.js, which reports the Content-Length the subrequest
+// actually carried and echoes the body.
 export default {
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/cross-request/')) {
+      return crossRequestResponse(url);
+    }
     return new Response(request.body, {
       headers: {
         'observed-content-length': String(

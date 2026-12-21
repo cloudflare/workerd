@@ -76,6 +76,7 @@ fn serve_options() {
         "--cluster-addr=0.0.0.0:7000",
         "--cluster-advertise=10.0.0.4:7000",
         "--data-dir=/var/lib/workerd",
+        "--multithreaded",
     ])
     .command
     else {
@@ -98,6 +99,7 @@ fn serve_options() {
     assert_eq!(serve.control_fd, Some(3));
     assert_eq!(serve.cluster_address.as_deref(), Some("0.0.0.0:7000"));
     assert_eq!(serve.cluster_advertise.as_deref(), Some("10.0.0.4:7000"));
+    assert!(serve.multithreaded);
     assert_eq!(serve_or_test.data_dir.as_deref(), Some("/var/lib/workerd"));
     assert_eq!(
         serve.socket_addr_overrides,
@@ -419,6 +421,9 @@ fn help_pages_are_complete() {
             assert!(!line.starts_with('-'), "{path}: unindented: {line}");
         }
         for arg in cmd.get_arguments() {
+            if arg.is_hide_set() {
+                continue;
+            }
             let long = arg.get_long().map(|l| format!("--{l}"));
             let short = arg.get_short().map(|s| format!("-{s}"));
             for flag in long.iter().chain(short.iter()) {
@@ -497,7 +502,7 @@ fn repl_process_wide_settings() {
         "--experimental",
         "--autogate=compression-rs",
         "--autogate",
-        "ts-url",
+        "startup-snapshot",
         "--v8-flag=--expose-gc",
         // A V8 flag looks like an option of its own.
         "--v8-flag",
@@ -507,7 +512,111 @@ fn repl_process_wide_settings() {
     let Command::Repl { repl } = main.command else {
         panic!("not repl");
     };
-    assert_eq!(repl.autogates, ["compression-rs", "ts-url"]);
+    assert_eq!(repl.autogates, ["compression-rs", "startup-snapshot"]);
     assert_eq!(repl.v8_flags, ["--expose-gc", "--jitless"]);
     assert_eq!(repl.config_file.as_deref(), Some("config.capnp"));
+}
+
+#[test]
+fn multithreaded_options() {
+    let main = parse(&["serve", "config.capnp"]);
+    let Command::Serve { serve, .. } = main.command else {
+        panic!("not serve");
+    };
+    assert!(!serve.multithreaded);
+    assert_eq!(serve.loops, None);
+    assert_eq!(serve.serve_mode(), entry::ServeMode::SingleThreaded);
+
+    let main = parse(&["serve", "--multithreaded", "config.capnp"]);
+    let Command::Serve { serve, .. } = main.command else {
+        panic!("not serve");
+    };
+    assert!(serve.multithreaded);
+    assert_eq!(serve.loops, None);
+    assert_eq!(
+        serve.serve_mode_for(1),
+        entry::ServeMode::SingleThreadedAuto
+    );
+    assert_eq!(
+        serve.serve_mode_for(4),
+        entry::ServeMode::Multithreaded { loops: 4 }
+    );
+    let default_loops = multithread::default_thread_cap();
+    let expected_mode = if default_loops <= 1 {
+        entry::ServeMode::SingleThreadedAuto
+    } else {
+        entry::ServeMode::Multithreaded {
+            loops: default_loops,
+        }
+    };
+    assert_eq!(serve.serve_mode(), expected_mode);
+
+    let main = parse(&["serve", "--multithreaded", "--loops=1", "config.capnp"]);
+    let Command::Serve { serve, .. } = main.command else {
+        panic!("not serve");
+    };
+    assert!(serve.multithreaded);
+    assert_eq!(serve.loops, Some(1));
+    assert_eq!(serve.serve_mode(), entry::ServeMode::SingleThreaded);
+
+    let main = parse(&["serve", "--multithreaded", "--loops=4", "config.capnp"]);
+    let Command::Serve { serve, .. } = main.command else {
+        panic!("not serve");
+    };
+    assert!(serve.multithreaded);
+    assert_eq!(serve.loops, Some(4));
+    assert_eq!(
+        serve.serve_mode(),
+        entry::ServeMode::Multithreaded { loops: 4 }
+    );
+
+    let main = parse(&["serve", "--multithreaded", "--loops=256", "config.capnp"]);
+    let Command::Serve { serve, .. } = main.command else {
+        panic!("not serve");
+    };
+    assert_eq!(serve.loops, Some(256));
+    assert_eq!(
+        serve.serve_mode(),
+        entry::ServeMode::Multithreaded { loops: 256 }
+    );
+
+    // `--loops` requires `--multithreaded` and rejects out-of-range values.
+    assert!(Main::try_parse_from(["workerd", "serve", "--loops=4", "config.capnp"]).is_err());
+    assert!(
+        Main::try_parse_from([
+            "workerd",
+            "serve",
+            "--multithreaded",
+            "--loops=0",
+            "config.capnp",
+        ])
+        .is_err()
+    );
+    assert!(
+        Main::try_parse_from([
+            "workerd",
+            "serve",
+            "--multithreaded",
+            "--loops=257",
+            "config.capnp",
+        ])
+        .is_err()
+    );
+
+    // Compiled binary accepts `--multithreaded` and `--loops` too.
+    assert!(CompiledMain::try_parse_from(["workerd", "--loops=2"]).is_err());
+    let compiled =
+        CompiledMain::try_parse_from(["workerd", "--multithreaded", "--loops=2"]).unwrap();
+    assert!(compiled.serve.multithreaded);
+    assert_eq!(compiled.serve.loops, Some(2));
+    assert_eq!(
+        compiled.serve.serve_mode(),
+        entry::ServeMode::Multithreaded { loops: 2 }
+    );
+    let compiled_one =
+        CompiledMain::try_parse_from(["workerd", "--multithreaded", "--loops=1"]).unwrap();
+    assert_eq!(
+        compiled_one.serve.serve_mode(),
+        entry::ServeMode::SingleThreaded
+    );
 }

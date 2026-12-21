@@ -155,15 +155,14 @@ export const pipeThroughIdentityStream = {
 export const circularPipeThrough = {
   async test() {
     // Piping a stream through ITSELF: its.readable.pipeThrough(its) pumps
-    // the stream into its own writable side — a deadlock generator with no
-    // legitimate use.
+    // the stream into its own writable side, a cycle with no legitimate
+    // use.
     const its = new IdentityTransformStream();
     if (usingTsImpl) {
-      // TODO(streams-ts): the circular pipe should fail, but currently
-      // does not — the call succeeds, returns its own readable, and locks
-      // both sides of the stream forever. When the TypeScript
-      // implementation learns to reject it, flip this branch to assert
-      // the failure.
+      // The pipe starts, as any cycle's does, and logs a warning that it
+      // made a cycle of 1 transform stream (the piping suite's cycles.js):
+      // the call returns the stream's own readable, and both sides stay
+      // locked until the pipe errors or is aborted.
       const out = its.readable.pipeThrough(its);
       strictEqual(out, its.readable);
       strictEqual(its.readable.locked, true);

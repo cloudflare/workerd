@@ -312,6 +312,12 @@ wd_test(
 )
 
 wd_test(
+    src = "zlib-string-utf8-legacy-test.wd-test",
+    args = ["--experimental"],
+    data = ["zlib-string-utf8-legacy-test.js"],
+)
+
+wd_test(
     src = "zlib-resizable-buffer-test.wd-test",
     args = ["--experimental"],
     data = ["zlib-resizable-buffer-test.js"],
@@ -518,6 +524,9 @@ wd_test(
 )
 
 wd_test(
+    # Runs ~25 sequential live DNS-over-HTTPS queries against cloudflare-dns.com; combined with
+    # arm64 debug @all-autogates startup overhead this can exceed the 15s medium timeout.
+    size = "large",
     src = "dns-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["dns-nodejs-test.js"],
@@ -680,6 +689,11 @@ wd_test(
     data = ["http-incoming-nodejs-test.js"],
 )
 
+wd_test(
+    src = "http-server-assign-socket-test.wd-test",
+    data = ["http-server-assign-socket-test.js"],
+)
+
 js_binary(
     name = "http-client-nodejs-server",
     entry_point = "http-client-nodejs-server.js",
@@ -808,9 +822,27 @@ wd_test(
 )
 
 wd_test(
+    src = "fs-flag-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-flag-test.js"],
+)
+
+wd_test(
     src = "fs-link-test.wd-test",
     args = ["--experimental"],
     data = ["fs-link-test.js"],
+)
+
+wd_test(
+    src = "fs-symlink-paths-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-symlink-paths-test.js"],
+)
+
+wd_test(
+    src = "fs-null-options-test.wd-test",
+    args = ["--experimental"],
+    data = ["fs-null-options-test.js"],
 )
 
 wd_test(
@@ -901,6 +933,12 @@ wd_test(
     src = "events-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["events-nodejs-test.js"],
+)
+
+wd_test(
+    src = "events-validate-args-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["events-validate-args-nodejs-test.js"],
 )
 
 wd_test(

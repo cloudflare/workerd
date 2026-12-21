@@ -6,9 +6,6 @@
 //! requests one at a time, and the config loading its servers use (server.rs).
 
 use std::path::Path;
-use std::pin::Pin;
-use std::pin::pin;
-use std::task::Poll;
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -18,16 +15,16 @@ use tokio::sync::oneshot;
 use workerd_server::run::RunOptions;
 
 use super::editor::Completion;
+use super::environment::Outcome;
 use super::environment::Session;
 use super::input;
 use super::input::ReplCandidate;
 use super::server;
 use crate::bridge::ffi;
 use crate::config::Config;
-use crate::dotenv::Vars;
 use crate::process::Process;
+use crate::project;
 use crate::watch::Watcher;
-use crate::wrangler;
 
 /// The most names tab completion offers.
 const MAX_COMPLETIONS: usize = 200;
@@ -50,6 +47,7 @@ pub enum Request {
 }
 
 /// What became of an input.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub enum Evaluated {
     /// The text to print: the rendered result, or, if the input `threw`, "Uncaught " followed by
     /// the exception.
@@ -93,45 +91,27 @@ pub async fn serve(
     session.drain().await
 }
 
-/// Evaluates the input `candidates` compile, unless abandoned or timed out first. Either drops the
-/// evaluation, which stops awaiting the input's promise. The timer runs only while the event loop
-/// does, so it can't time out JavaScript that runs without awaiting.
+/// Evaluates the input `candidates` compile, unless abandoned or timed out while awaiting its
+/// promise. The timer runs only while the event loop awaits that promise, so it can't time out
+/// JavaScript that runs without awaiting.
 async fn evaluate(
     session: &Session,
     candidates: Vec<ReplCandidate>,
     abandon: oneshot::Receiver<()>,
     timeout: Option<Duration>,
 ) -> Result<Evaluated, String> {
-    let mut evaluation = pin!(session.evaluate(candidates));
-    // None once the console has dropped its sender without sending: it never abandons then.
-    let mut abandon = Some(abandon);
-    let mut deadline = pin!(timeout.map(tokio::time::sleep));
-    std::future::poll_fn(|cx| {
-        if let Poll::Ready(result) = evaluation.as_mut().poll(cx) {
-            return Poll::Ready(
-                result
-                    .map(|evaluation| Evaluated::Printed {
-                        text: evaluation.text,
-                        threw: evaluation.threw,
-                    })
-                    .map_err(|error| error.description().to_owned()),
-            );
-        }
-        if let Some(receiver) = abandon.as_mut() {
-            match Pin::new(receiver).poll(cx) {
-                Poll::Ready(Ok(())) => return Poll::Ready(Ok(Evaluated::Abandoned)),
-                Poll::Ready(Err(_)) => abandon = None,
-                Poll::Pending => {}
-            }
-        }
-        if let (Some(timeout), Some(deadline)) = (timeout, deadline.as_mut().as_pin_mut())
-            && deadline.poll(cx).is_ready()
-        {
-            return Poll::Ready(Ok(Evaluated::TimedOut(timeout)));
-        }
-        Poll::Pending
-    })
-    .await
+    session
+        .evaluate_interruptible(candidates, abandon, timeout)
+        .await
+        .map(|outcome| match outcome {
+            Outcome::Evaluated(evaluation) => Evaluated::Printed {
+                text: evaluation.text,
+                threw: evaluation.threw,
+            },
+            Outcome::Abandoned => Evaluated::Abandoned,
+            Outcome::TimedOut(timeout) => Evaluated::TimedOut(timeout),
+        })
+        .map_err(|error| error.description().to_owned())
 }
 
 /// The global or property names that complete the name before the cursor.
@@ -210,8 +190,8 @@ impl server::Watcher for CliWatcher {
 }
 
 /// Loads the config at `path`, a Cap'n Proto config (with the constant `const_name`, if any) or a
-/// `wrangler.json(c)`, as an encoded `Config` message, adding each file it reads to `watcher`'s, if
-/// any. The error lists every problem.
+/// project, as `serve` finds its config, as an encoded `Config` message, adding each file it reads
+/// to `watcher`'s, if any. The error lists every problem.
 fn load_config(
     path: &str,
     const_name: Option<&str>,
@@ -220,25 +200,22 @@ fn load_config(
 ) -> Result<Vec<u64>, String> {
     // An empty `constName` names no constant, as none does.
     let const_name = const_name.filter(|name| !name.is_empty());
-    if !Path::new(path).is_file() {
+    if !Path::new(path).exists() {
         return Err(format!("{path}: No such file."));
     }
     let process = Process::new(None, watcher, Vec::new());
-    if wrangler::is_wrangler_config(path) {
+    if let Some(file) = project::named_config(path)? {
         if const_name.is_some() {
-            return Err(format!("{path}: A wrangler config has no named constants."));
+            return Err(format!(
+                "{path}: A build output or wrangler config has no named constants."
+            ));
         }
         let experimental = features == Features::Experimental;
-        return wrangler::load(
-            path,
-            &process,
-            &RunOptions::default(),
-            None,
-            experimental,
-            &Vars::default(),
-        )
-        .map(Config::into_words)
-        .map_err(|error| format!("{path}: {error}"));
+        let file = file.to_string_lossy();
+        let options = RunOptions::default();
+        return project::load_optional_secrets(&file, &process, &options, None, experimental)
+            .map(Config::into_words)
+            .map_err(|error| format!("{path}: {error}"));
     }
     let compiled = ffi::compile_config(path, &[], const_name.into(), &process)
         .map_err(|error| format!("{path}: {}", error.what()))?;

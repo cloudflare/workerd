@@ -915,6 +915,73 @@ fn handles_and_buffers() {
     });
 }
 
+#[jsg_resource(memory_info)]
+struct Wtf8Fields {
+    pub text: jsg::Wtf8String,
+    pub plain_dict: jsg::Dict<u32, jsg::Wtf8String>,
+    pub dict: jsg::Dict<String, jsg::Wtf8String>,
+}
+
+#[jsg_resource]
+impl Wtf8Fields {}
+
+/// A `Wtf8String` reports what it allocates, the byte spare for a NUL included, both as a field
+/// and as a dict key.
+#[test]
+fn wtf8_strings_report_their_capacity() {
+    let harness = crate::Harness::new();
+    harness.run_in_context(|lock, ctx| {
+        // Each string is at least 8 bytes, the least a `Vec<u8>` allocates, so that its
+        // capacity exceeds its length only by the spare byte.
+        let text = ctx.eval_raw(lock, "'abcdefgh\\uD800'").unwrap();
+        let text = jsg::Wtf8String::from_js(lock, text)?;
+        let plain_dict = ctx
+            .eval_raw(lock, "({ abcdefgh: 1, ijklmnopq: 2 })")
+            .unwrap();
+        let plain_dict = jsg::Dict::<u32, jsg::Wtf8String>::from_js(lock, plain_dict)?;
+        let dict = ctx.eval_raw(lock, "({ key: 'value' })").unwrap();
+        let dict = jsg::Dict::<String, jsg::Wtf8String>::from_js(lock, dict)?;
+        let fields = jsg::Rc::new(
+            lock,
+            Wtf8Fields {
+                text,
+                plain_dict,
+                dict,
+            },
+        );
+        expose(lock, ctx, "wtf8Fields", &fields)?;
+
+        let snapshot = Snapshot::take(lock);
+        let node = snapshot.find("Wtf8Fields");
+        let fields = fields.get(lock);
+
+        let text = snapshot.target(node, "text");
+        assert_eq!(snapshot.name(text), "workerd / Wtf8String");
+        assert!(fields.text.capacity() > fields.text.len());
+        assert_eq!(snapshot.size(text), fields.text.capacity());
+
+        let plain_dict = snapshot.target(node, "plain_dict");
+        let keys: usize = fields
+            .plain_dict
+            .iter()
+            .map(|(key, _)| key.capacity())
+            .sum();
+        assert!(keys > "abcdefghijklmnopq".len());
+        // The rest is whole entries, so the keys are counted by their capacity.
+        let entries = snapshot.size(plain_dict) - keys;
+        let entry = size_of::<(jsg::Wtf8String, u32)>();
+        assert!(entries >= 2 * entry);
+        assert_eq!(entries % entry, 0);
+
+        let dict = snapshot.target(node, "dict");
+        let key = snapshot.target(dict, "key");
+        assert_eq!(snapshot.name(key), "workerd / Wtf8String");
+        let (wtf8_key, _) = fields.dict.iter().next().unwrap();
+        assert_eq!(snapshot.size(key), wtf8_key.capacity());
+        Ok(())
+    });
+}
+
 /// A heap snapshot of one isolate leaves alone a handle and a resource of another that a
 /// resource of the first holds.
 #[test]

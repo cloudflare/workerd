@@ -10,8 +10,13 @@
 // TextDecoderStream passes bytes through UNDECODED. Without
 // capture_async_api_throws, an invalid chunk throws synchronously and the
 // stream survives.
+//
+// DIVERGENCE (ledger #9): the TypeScript classes build their pairs as the
+// implementation's own transforms, which are always standard: without the
+// flag they still encode and decode as with it.
 
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
+import { usingTsImpl } from 'which-impl';
 
 export const legacyEncoderIsIdentityPassThrough = {
   async test() {
@@ -45,16 +50,28 @@ export const legacyEncoderNoSurrogatePairing = {
       () => writer.close()
     );
     await drained;
-    deepStrictEqual(chunks, [
-      [0xef, 0xbf, 0xbd],
-      [0xef, 0xbf, 0xbd],
-    ]);
+    // TypeScript pairs them, as with the flag.
+    deepStrictEqual(
+      chunks,
+      usingTsImpl
+        ? [[0xf0, 0x9f, 0x98, 0x80]]
+        : [
+            [0xef, 0xbf, 0xbd],
+            [0xef, 0xbf, 0xbd],
+          ]
+    );
   },
 };
 
 export const legacyEncoderReadableSupportsByob = {
   test() {
-    ok(new TextEncoderStream().readable.getReader({ mode: 'byob' }));
+    const { readable } = new TextEncoderStream();
+    if (usingTsImpl) {
+      // A value stream, as with the flag.
+      throws(() => readable.getReader({ mode: 'byob' }), TypeError);
+    } else {
+      ok(readable.getReader({ mode: 'byob' }));
+    }
   },
 };
 
@@ -67,8 +84,13 @@ export const legacyDecoderDoesNotDecode = {
     const readPromise = reader.read();
     const writePromise = writer.write(Uint8Array.of(0xe4, 0xb8, 0xad));
     const { value } = await readPromise;
-    ok(value instanceof Uint8Array);
-    deepStrictEqual([...value], [0xe4, 0xb8, 0xad]);
+    if (usingTsImpl) {
+      // Decoded, as with the flag.
+      strictEqual(value, '\u4e2d');
+    } else {
+      ok(value instanceof Uint8Array);
+      deepStrictEqual([...value], [0xe4, 0xb8, 0xad]);
+    }
     await writePromise;
     await writer.close();
     // The option getters still reflect the real decoder.

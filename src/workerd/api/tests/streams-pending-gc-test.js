@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { ok, strictEqual } from 'node:assert';
+import { ok } from 'node:assert';
 
 async function collectGarbage() {
   for (let i = 0; i < 5; i++) {
@@ -34,43 +34,39 @@ export const idleStreamIsCollected = {
   },
 };
 
-// A stream with a pending read is collected only with the gc-complete-tracing autogate, which
-// streams-pending-gc-gate-off-test disables.
+// A stream with a pending read is collected once nothing else reaches it.
 export const streamWithPendingReadIsCollected = {
-  async test(ctrl, env) {
-    strictEqual(
+  async test() {
+    ok(
       await collected(() => {
         const stream = new ReadableStream({});
         stream.getReader().read();
         return stream;
-      }),
-      env.gcCompleteTracing
+      })
     );
   },
 };
 
 export const readerWithPendingReadIsCollected = {
-  async test(ctrl, env) {
-    strictEqual(
+  async test() {
+    ok(
       await collected(() => {
         const reader = new ReadableStream({}).getReader();
         reader.read();
         return reader;
-      }),
-      env.gcCompleteTracing
+      })
     );
   },
 };
 
 export const byteStreamWithPendingByobReadIsCollected = {
-  async test(ctrl, env) {
-    strictEqual(
+  async test() {
+    ok(
       await collected(() => {
         const stream = new ReadableStream({ type: 'bytes' });
         stream.getReader({ mode: 'byob' }).read(new Uint8Array(8));
         return stream;
-      }),
-      env.gcCompleteTracing
+      })
     );
   },
 };

@@ -480,7 +480,9 @@ fn experimental_bindings_are_refused_without_the_flag() {
         class.init_durable_object_class().set_name("svc");
         let mut loader = bindings.reborrow().get(3);
         loader.set_name("LOADER");
-        loader.init_worker_loader().set_id("loader-id");
+        let mut wl = loader.init_worker_loader();
+        wl.set_id("loader-id");
+        wl.init_limits().set_memory_mb(64);
         let mut anonymous_loader = bindings.reborrow().get(4);
         anonymous_loader.set_name("ANON_LOADER");
         anonymous_loader.init_worker_loader();
@@ -544,14 +546,50 @@ fn experimental_bindings_are_refused_without_the_flag() {
             WorkerLoaderDesignator {
                 name: "loader-id".to_owned(),
                 id: Some("loader-id".to_owned()),
+                memory_limit_mb: 64,
             },
             WorkerLoaderDesignator {
                 name: "ANON_LOADER".to_owned(),
                 id: None,
+                memory_limit_mb: 0,
             },
         ]
     );
     assert!(compiled.has_debug_port);
+}
+
+#[test]
+fn worker_loader_accepts_maximum_memory_limit() {
+    let message = worker_message(1, |bindings| {
+        let mut loader = bindings.get(0);
+        loader.set_name("SANDBOX");
+        loader
+            .init_worker_loader()
+            .init_limits()
+            .set_memory_mb(MAX_ISOLATE_MEMORY_MB);
+    });
+    let compiled = compile(&message, &no_actors(), true);
+    assert_eq!(
+        compiled.worker_loaders[0].memory_limit_mb,
+        MAX_ISOLATE_MEMORY_MB
+    );
+}
+
+#[test]
+fn worker_loader_rejects_excessive_memory_limit() {
+    let message = worker_message(1, |bindings| {
+        let mut loader = bindings.get(0);
+        loader.set_name("SANDBOX");
+        loader
+            .init_worker_loader()
+            .init_limits()
+            .set_memory_mb(4096);
+    });
+    let compiled = compile(&message, &no_actors(), true);
+    assert_eq!(
+        compiled.errors,
+        ["workerLoader binding \"SANDBOX\" limits.memoryMb (4096) cannot exceed 3584 MiB."]
+    );
 }
 
 #[test]

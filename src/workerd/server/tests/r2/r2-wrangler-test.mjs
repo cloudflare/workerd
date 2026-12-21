@@ -91,7 +91,7 @@ test('r2_buckets in a wrangler.jsonc', async () => {
 
   const refused = await serve(dir, []);
   assert.notStrictEqual(refused.code, 0);
-  assert.match(refused.stderr, /r2_buckets.*--experimental/s);
+  assert.match(refused.stderr, /r2 bindings.*--experimental/s);
 
   // Past one 8 MiB chunk.
   const big = 'x'.repeat(9 * 1024 * 1024);
@@ -121,6 +121,6 @@ test('r2_buckets in a wrangler.jsonc', async () => {
   assert.strictEqual(await get('/A/k'), null);
   assert.strictEqual(await get('/B/k'), 'in b');
   await server.stop();
-  const storage = join(dir, '.wrangler/state/workerd/r2');
+  const storage = join(dir, '.cloudflare/state/workerd/v1/r2');
   assert.ok((await stat(join(storage, 'objects'))).isDirectory());
 });

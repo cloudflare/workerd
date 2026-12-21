@@ -12,11 +12,11 @@
 // `get()` resolves to the secret's value or throws `Secret "<name>" not
 // found`, as Miniflare's does. As on Cloudflare, a Worker can only read a
 // secret. Nothing is stored: the value is this Worker's binding
-// `env:<secret_name>`, which cli/wrangler.rs binds `fromEnvironment`, so a
+// `env:<secret_name>`, which cli/project.rs binds `fromEnvironment`, so a
 // secret of one name has one value in every store.
 //
 // The config that runs this module (`bundled = "/workerd/secrets-store.js"`)
-// is an interface: cli/wrangler.rs and hand-written configs write it.
+// is an interface: cli/project.rs and hand-written configs write it.
 // Anything added to it later must be optional.
 
 import { WorkerEntrypoint } from 'cloudflare:workers';

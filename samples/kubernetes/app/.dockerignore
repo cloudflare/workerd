@@ -1,4 +1,5 @@
 # Local state from running the project outside the image, and files the image does not need.
+.cloudflare/state
 .wrangler
 node_modules
 Dockerfile

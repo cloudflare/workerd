@@ -1,0 +1,13 @@
+load("//:build/wd_js_test.bzl", "wd_js_test")
+
+# `workerd serve` of a project's .cloudflare/output.
+wd_js_test(
+    name = "build-output-test",
+    data = [
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests:wrangler-serve_js_lib",
+    ] + glob(["fixtures/**"]),
+    entry_point = "build-output-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
+)

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
-import { strictEqual, throws } from 'node:assert';
+import { rejects, strictEqual, throws } from 'node:assert';
 import {
   openSync,
   closeSync,
@@ -115,6 +115,115 @@ export const fileHandleNegativePosition = {
     strictEqual(buf.toString(), 'cd');
     await fh.readv([buf], -1);
     strictEqual(buf.toString(), 'ef');
+    await fh.close();
+  },
+};
+
+// Node.js passes a write, writev or readv position to its binding
+// unchecked, and the binding takes any number that isn't a safe integer,
+// and any other type, as the fd's current position.
+const ignoredPositions = [
+  1.5,
+  -1.5,
+  NaN,
+  Infinity,
+  -Infinity,
+  2 ** 53,
+  '2',
+  true,
+  {},
+];
+
+// Opens a file holding 'abcdef' with the fd's position moved to 1.
+function openAtOne(path) {
+  writeFileSync(path, 'abcdef');
+  const fd = openSync(path, 'r+');
+  strictEqual(readSync(fd, Buffer.alloc(1), 0, 1, null), 1);
+  return fd;
+}
+
+export const writeSyncIgnoredPosition = {
+  test() {
+    const path = '/tmp/write-sync-ignored.txt';
+    for (const position of ignoredPositions) {
+      const writes = [
+        (fd) => writeSync(fd, Buffer.from('XY'), 0, 2, position),
+        (fd) => writeSync(fd, Buffer.from('XY'), { position }),
+        (fd) => writeSync(fd, 'XY', position),
+        (fd) => writeSync(fd, 'XY', position, 'latin1'),
+        (fd) => writevSync(fd, [Buffer.from('XY')], position),
+      ];
+      for (const write of writes) {
+        const fd = openAtOne(path);
+        strictEqual(write(fd), 2);
+        closeSync(fd);
+        strictEqual(readFileSync(path, 'latin1'), 'aXYdef');
+      }
+    }
+  },
+};
+
+export const writeIgnoredPosition = {
+  async test() {
+    const path = '/tmp/write-cb-ignored.txt';
+    for (const position of ignoredPositions) {
+      const fd = openAtOne(path);
+      strictEqual(await call(write, fd, Buffer.from('XY'), 0, 2, position), 2);
+      strictEqual(await call(writev, fd, [Buffer.from('Z')], position), 1);
+      closeSync(fd);
+      strictEqual(readFileSync(path, 'latin1'), 'aXYZef');
+    }
+  },
+};
+
+export const readvIgnoredPosition = {
+  async test() {
+    const path = '/tmp/readv-ignored.txt';
+    const buf = Buffer.alloc(2);
+    for (const position of ignoredPositions) {
+      const fd = openAtOne(path);
+      strictEqual(readvSync(fd, [buf], position), 2);
+      strictEqual(buf.toString(), 'bc');
+      strictEqual(await call(readv, fd, [buf], position), 2);
+      strictEqual(buf.toString(), 'de');
+      closeSync(fd);
+    }
+  },
+};
+
+export const fileHandleIgnoredPosition = {
+  async test() {
+    const path = '/tmp/filehandle-ignored.txt';
+    const buf = Buffer.alloc(1);
+    for (const position of ignoredPositions) {
+      // Like openAtOne(), but with a FileHandle.
+      writeFileSync(path, 'abcdef');
+      const fh = await promises.open(path, 'r+');
+      await fh.read(buf, 0, 1, null);
+      await fh.write(Buffer.from('X'), 0, 1, position);
+      await fh.write(Buffer.from('Y'), { position });
+      await fh.writev([Buffer.from('Z')], position);
+      await fh.readv([buf], position);
+      strictEqual(buf.toString(), 'e');
+      await fh.close();
+      strictEqual(readFileSync(path, 'latin1'), 'aXYZef');
+    }
+  },
+};
+
+export const readKeepsPositionValidation = {
+  async test() {
+    const path = '/tmp/read-strict.txt';
+    writeFileSync(path, 'abcdef');
+    const fd = openSync(path, 'r');
+    const buf = Buffer.alloc(2);
+    throws(() => readSync(fd, buf, 0, 2, 1.5), { code: 'ERR_OUT_OF_RANGE' });
+    throws(() => readSync(fd, buf, 0, 2, '2'), {
+      code: 'ERR_INVALID_ARG_TYPE',
+    });
+    closeSync(fd);
+    const fh = await promises.open(path, 'r');
+    await rejects(fh.read(buf, 0, 2, 1.5), { code: 'ERR_OUT_OF_RANGE' });
     await fh.close();
   },
 };

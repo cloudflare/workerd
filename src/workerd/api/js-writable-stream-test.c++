@@ -633,19 +633,24 @@ KJ_TEST("JsWritableStream create honors the closure waitable") {
 // TypeScript-backed streams
 
 // Builds a TestFixture with the TS_WEB_STREAMS autogate enabled, so the TypeScript streams
-// implementation is active.
-TestFixture makeTsStreamsFixture() {
-  return TestFixture({.autogateKeys = kj::arr(util::AutogateKey::TS_WEB_STREAMS)});
-}
-
-// Like makeTsStreamsFixture(), but with an actor, so the Durable Object output gate is in
-// play (used by the output-gate tests below).
-TestFixture makeTsStreamsActorFixture(kj::StringPtr actorName) {
-  Worker::Actor::Id actorId = kj::str(actorName);
+// implementation is active, and with streams_enable_constructors, which it consults as the C++
+// implementation does, for the JavaScript-backed streams the tests construct. With `actorId`,
+// the fixture has an actor, so the Durable Object output gate is in play.
+TestFixture makeTsStreamsFixture(kj::Maybe<Worker::Actor::Id> actorId = kj::none) {
+  // The fixture copies the flags as it is constructed.
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setStreamsJavaScriptControllers(true);
   return TestFixture({
+    .featureFlags = flags.asReader(),
     .autogateKeys = kj::arr(util::AutogateKey::TS_WEB_STREAMS),
     .actorId = kj::mv(actorId),
   });
+}
+
+// makeTsStreamsFixture() with an actor (used by the output-gate tests below).
+TestFixture makeTsStreamsActorFixture(kj::StringPtr actorName) {
+  return makeTsStreamsFixture(Worker::Actor::Id(kj::str(actorName)));
 }
 
 // A ReadableStreamSource serving fixed content with a known length (for pipe tests).

@@ -13,7 +13,7 @@
 #include <workerd/jsg/exception.h>
 #include <workerd/jsg/macro-meta.h>
 #include <workerd/jsg/memory.h>
-#include <workerd/util/autogate.h>
+#include <workerd/util/sentry.h>
 #include <workerd/util/strong-bool.h>
 #include <workerd/util/thread-scopes.h>
 
@@ -87,7 +87,9 @@ namespace workerd::jsg {
     jsgSuper::jsgVisitForGc(visitor);                                                              \
     ::workerd::jsg::visitSubclassForGc<Type>(this, visitor);                                       \
   }                                                                                                \
-  static void jsgConfiguration(__VA_ARGS__);                                                       \
+  /* Declared only so that JSG can read its parameter type in unevaluated contexts; it is never */ \
+  /* defined or called. */                                                                         \
+  [[maybe_unused]] static void jsgConfiguration(__VA_ARGS__);                                      \
   /* This declaration is part of JSG's registration protocol but is not instantiated for every */  \
   /* resource type, so retaining it and allowing it to be unused is intentional. */                \
   template <typename Registry, typename Self>                                                      \
@@ -317,8 +319,9 @@ namespace workerd::jsg {
 //
 // WARNING: This is usually not what you want. Usually you want JSG_PROTOTYPE_PROPERTY instead.
 // Note that V8 implements instance properties by modifying the instance immediately after
-// construction, which is inefficient and can break some optimizations. For example, any object
-// with an instance property will not be possible to collect during minor GCs, only major GCs.
+// construction, which is inefficient and can break some optimizations. For example, once a lazy
+// instance property has been read, or the object has been modified some other way, it can't be
+// collected during minor GCs, only major GCs.
 // Prototype properties are on the prototype, so have no runtime overhead until they are used.
 #define JSG_INSTANCE_PROPERTY(name, getter, setter)                                                \
   do {                                                                                             \
@@ -512,8 +515,9 @@ namespace workerd::jsg {
 //       }
 //     };
 //
-// C++ reads it with JsObject::getPrivate(js, "kUniqueSymbol"); bootstrap code uses
-// utils.getPrivate(object, "kUniqueSymbol"). Both resolve the same isolate-local key.
+// C++ reads it with JsObject::getPrivate(js, "kUniqueSymbol"); bootstrap code reads
+// object[nativeOps('util').getPrivateSymbol("kUniqueSymbol")]. Both resolve the same
+// isolate-local key.
 // Ordinary JavaScript symbols, including API-registry symbols, do not address this slot.
 #define JSG_PRIVATE_SYMBOL(name)                                                                   \
   do {                                                                                             \
@@ -670,7 +674,8 @@ using HasGetTemplateOverload = decltype(kj::instance<T&>().getTemplate(
 // Like JSG_STRUCT_TS_OVERRIDE, however it enables dynamic selection of TS_OVERRIDE.
 // Should be placed adjacent to the JSG_STRUCT declaration, inside the same struct definition.
 #define JSG_STRUCT_TS_OVERRIDE_DYNAMIC(...)                                                        \
-  static void jsgConfiguration(__VA_ARGS__);                                                       \
+  /* Declared only for its parameter type; see JSG_RESOURCE_TYPE. */                               \
+  [[maybe_unused]] static void jsgConfiguration(__VA_ARGS__);                                      \
   template <typename Registry>                                                                     \
   static void registerTypeScriptDynamicOverride(Registry& registry, ##__VA_ARGS__)
 
@@ -2515,9 +2520,6 @@ bool isInGcDestructor();
 // example a `RingBuffer` element relocated as the buffer grows, is traced again by the
 // container's next visit.
 //
-// Making handles strong is behind the gc-complete-tracing autogate; with the gate disabled, a
-// `TracedOwn<T>` behaves like a `kj::Own<T>`.
-//
 // `T` must not be refcounted. Another `kj::Own` from `kj::addRef()` could keep the object alive
 // after the `TracedOwn` is destroyed, with traced handles that nothing visits any more.
 template <typename T>
@@ -2566,15 +2568,17 @@ class TracedOwn {
   // Makes the object's handles strong now, for an owner that is about to stop visiting it while
   // still holding it.
   void makeStrong() {
-    if (visitedIn != nullptr) {
-      if (inner.get() != nullptr &&
-          util::Autogate::isEnabled(util::AutogateKey::GC_COMPLETE_TRACING)) {
-        KJ_ASSERT(v8::Locker::IsLocked(visitedIn), "TracedOwn moved without the isolate lock");
-        KJ_DASSERT(!isInGcDestructor(), "TracedOwn moved during GC finalization");
-        GcVisitor::makeStrong(visitedIn, *inner);
+    if (visitedIn != nullptr && inner.get() != nullptr) {
+      KJ_ASSERT(v8::Locker::IsLocked(visitedIn), "TracedOwn moved without the isolate lock");
+      // The handles' targets may have died in the GC that is finalizing the owner, so the moved
+      // object would fail later, far from this move. Release builds log it rather than abort,
+      // since a move whose targets are still alive works.
+      if (isInGcDestructor()) {
+        DEBUG_FATAL_RELEASE_LOG(ERROR, "TracedOwn moved during GC finalization");
       }
-      visitedIn = nullptr;
+      GcVisitor::makeStrong(visitedIn, *inner);
     }
+    visitedIn = nullptr;
   }
 
   // Hands out the object with its handles strong, so it can outlive the owner that visited it.
@@ -2736,6 +2740,18 @@ concept CoercibleType = kj::isSameType<kj::String, T>() || kj::isSameType<USVStr
 template <CoercibleType T>
 struct NonCoercible {
   T value;
+};
+
+// A Required<T> is a `required` member of a Web IDL dictionary. A JSG_STRUCT field of a type
+// like kj::String converts an undefined value like any other value, so a missing member becomes
+// the string "undefined". A Required<T> field rejects undefined with a TypeError instead, and
+// otherwise converts exactly like T, coercion included. It derives from T, so it can be read
+// wherever a T can. T must be a class type, such as kj::String.
+template <typename T>
+class Required: public T {
+ public:
+  Required() = default;
+  Required(T&& value): T(kj::mv(value)) {}
 };
 
 // -----------------------------------------------------------------------------
@@ -2904,7 +2920,6 @@ class JsRef;
   V(Dispose)                                                                                       \
   V(AsyncDispose)
 
-class DOMException;
 class ExternalMemoryAdjustment;
 
 // Used to save a reference to an isolate that is responsible for external memory usage.
@@ -3057,6 +3072,10 @@ class Lock {
     return Ref<T>(kj::refcounted<T>(kj::fwd<Params>(params)...));
   }
 
+  // Like alloc, except it returns the wrapped JS object.
+  template <typename T, typename... Params>
+  JsObject allocWrapped(Params&&... params);
+
   // Like alloc() but attaches an external memory adjustment of size indicated by `accountedSize`.
   template <typename T, typename... Params>
   Ref<T> allocAccounted(size_t accountedSize, Params&&... params) {
@@ -3208,14 +3227,6 @@ class Lock {
     return errorHandler(kj::mv(error));
   }
 
-  // Like tryCatch() but returns a Promise<T> that resolves to the result of func() or
-  // rejects with the result of errorHandler() if an exception is thrown.
-  template <typename T, typename Func>
-  Promise<T> tryOrReject(Func&& func) {
-    return tryCatch([&]() -> Promise<T> { return toPromise(func()); },
-        [&](Value&& error) -> Promise<T> { return rejectedPromise<T>(kj::mv(error)); });
-  }
-
   // ---------------------------------------------------------------------------
   // Promise-related stuff
 
@@ -3289,19 +3300,15 @@ class Lock {
   v8::Local<v8::Value> v8Null();
 
   v8::Local<v8::Value> v8Error(kj::StringPtr message);
-  v8::Local<v8::Value> v8TypeError(kj::StringPtr message);
 
   void v8Set(v8::Local<v8::Object> obj, V8Ref<v8::String>& name, Value& value);
   void v8Set(v8::Local<v8::Object> obj, kj::StringPtr name, v8::Local<v8::Value> value);
   void v8Set(v8::Local<v8::Object> obj, kj::StringPtr name, Value& value);
   v8::Local<v8::Value> v8Get(v8::Local<v8::Object> obj, kj::StringPtr name);
   v8::Local<v8::Value> v8Get(v8::Local<v8::Array> obj, uint idx);
-  bool v8Has(v8::Local<v8::Object> obj, kj::StringPtr name);
-  bool v8HasOwn(v8::Local<v8::Object> obj, kj::StringPtr name);
 
   template <typename T>
   V8Ref<T> v8Ref(v8::Local<T> local);
-  Data v8Data(v8::Local<v8::Data> data);
 
   kj::String serializeJson(v8::Local<v8::Value> value);
 
@@ -3520,7 +3527,6 @@ class Lock {
   JsString strExtern(kj::ArrayPtr<const uint16_t>) KJ_WARN_UNUSED_RESULT;
   JsString strExtern(kj::Arc<OwnedUtf16>) KJ_WARN_UNUSED_RESULT;
   JsSymbol symbol(kj::StringPtr) KJ_WARN_UNUSED_RESULT;
-  JsSymbol symbolShared(kj::StringPtr) KJ_WARN_UNUSED_RESULT;
   JsSymbol symbolInternal(kj::StringPtr) KJ_WARN_UNUSED_RESULT;
   JsObject obj() KJ_WARN_UNUSED_RESULT;
   JsObject obj(kj::ArrayPtr<const kj::StringPtr> keys,
@@ -3529,7 +3535,6 @@ class Lock {
   JsObject objNoProto(
       kj::ArrayPtr<kj::StringPtr> keys, kj::ArrayPtr<jsg::JsValue> values) KJ_WARN_UNUSED_RESULT;
   JsMap map() KJ_WARN_UNUSED_RESULT;
-  JsValue external(void*) KJ_WARN_UNUSED_RESULT;
   JsValue error(kj::StringPtr message) KJ_WARN_UNUSED_RESULT;
   JsValue typeError(kj::StringPtr message) KJ_WARN_UNUSED_RESULT;
   JsValue rangeError(kj::StringPtr message) KJ_WARN_UNUSED_RESULT;
@@ -3553,7 +3558,7 @@ class Lock {
   // - You have raw pointers to V8 heap data (e.g., from view.data8(), view.data16())
   //
   // Safe pattern: Copy V8 string data to off-heap memory FIRST (e.g., via JsString::writeInto()
-  // into kj::SmallArray), THEN call allocBackingStore(). See TextEncoder::encode() for example.
+  // into kj::SmallArray), THEN call allocBackingStore().
   std::unique_ptr<v8::BackingStore> allocBackingStore(
       size_t size, AllocOption init_mode = AllocOption::ZERO_INITIALIZED) KJ_WARN_UNUSED_RESULT;
 
@@ -3713,13 +3718,6 @@ class Lock {
   virtual v8::Local<v8::Object> getPrototypeFor(const std::type_info& type) = 0;
   virtual v8::Local<v8::FunctionTemplate> getTemplateFor(const std::type_info& type) = 0;
   virtual v8::CppHeapPointerTagRange getWrappableTagRangeFor(const std::type_info& type) = 0;
-
-  // domException() and tryGetDomExceptionInfo() for the C++ DOMException class
-  // (jsg/dom-exception.h), the global without the V8_DOM_EXCEPTION autogate, which needs the
-  // isolate's TypeWrapper.
-  virtual JsObject newCppDomException(
-      kj::String name, kj::String message, kj::Maybe<kj::String> stackValue) = 0;
-  virtual kj::Maybe<DomExceptionInfo> tryGetCppDomExceptionInfo(const JsValue& value) = 0;
 };
 
 template <typename T>
@@ -3845,10 +3843,6 @@ inline kj::Maybe<T> PropertyReflection<T>::get(Lock& js, kj::StringPtr name) {
 template <typename T>
 inline V8Ref<T> Lock::v8Ref(v8::Local<T> local) {
   return V8Ref(v8Isolate, local);
-}
-
-inline Data Lock::v8Data(v8::Local<v8::Data> local) {
-  return Data(v8Isolate, local);
 }
 
 inline v8::Local<v8::Value> Lock::v8Undefined() {

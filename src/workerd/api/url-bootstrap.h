@@ -8,7 +8,8 @@
 
 namespace workerd::api {
 
-// The native backend of the per-isolate bootstrap's URL implementation, exposed as utils members.
+// The native backend of the per-isolate bootstrap's URL implementation, exposed as
+// nativeOps('url').
 // The ada members are stateless: the TypeScript side keeps a URL as its href and the offsets these
 // write, and passes the href back for each change. The legacy members make a LegacyUrlHandle
 // (api/url.h), which holds a kj::Url.

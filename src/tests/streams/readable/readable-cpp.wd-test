@@ -11,6 +11,8 @@ using ReadableModules = import "readable-modules.capnp";
 #   subject); unflagged side guarded by the legacy cell.
 # - transformstream_enable_standard_constructor: the tee-reentrancy tests
 #   drive tee through JS TransformStreams.
+# - strip_bom_in_read_all_text: integration-body-bom.js; unflagged side
+#   guarded by the legacy cell.
 # - fixup-transform-stream-backpressure: same tests observe transform
 #   backpressure.
 # - capture_async_api_throws: locked-stream pipeTo() rejects instead of
@@ -22,6 +24,8 @@ using ReadableModules = import "readable-modules.capnp";
 #   integration tests' pipe interactions.
 # - fetch_iterable_type_support: string-chunks.js sends an async
 #   generator as a request body.
+# - handle_cross_request_promise_resolution: cross-request-reentry.js
+#   re-enters operations through the warning it emits.
 const unitTests :Workerd.Config = (
   services = [
     ( name = "streams-readable-cpp",
@@ -31,6 +35,7 @@ const unitTests :Workerd.Config = (
           "nodejs_compat",
           "streams_enable_constructors",
           "transformstream_enable_standard_constructor",
+          "strip_bom_in_read_all_text",
           "fixup-transform-stream-backpressure",
           "capture_async_api_throws",
           "workers_api_getters_setters_on_prototype",
@@ -38,6 +43,7 @@ const unitTests :Workerd.Config = (
           "writable_stream_spec_compliant_writer",
           "fetch_iterable_type_support",
           "enable_weak_ref",
+          "handle_cross_request_promise_resolution",
         ],
         bindings = [
           ( name = "SELF", service = "streams-readable-cpp" ),

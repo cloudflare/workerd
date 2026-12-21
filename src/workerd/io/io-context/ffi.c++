@@ -148,9 +148,8 @@ void writeMessage(IoContext& context, uint32_t channel, kj::ArrayPtr<const capnp
 }
 
 // Calls `write(context)` now or, in a Durable Object, once the output gate opens, so that the
-// message does not leave before the storage writes that precede it are confirmed, as in
-// AnalyticsEngine::writeDataPoint(). A later write runs in a waitUntil task, which fails if it
-// throws.
+// message does not leave before the storage writes that precede it are confirmed. A later write
+// runs in a waitUntil task, which fails if it throws.
 template <typename Write>
 void afterOutputLocks(IoContext& context, Write write) {
   KJ_IF_SOME(outputLocks, context.waitForOutputLocksIfNecessary()) {
@@ -183,6 +182,46 @@ kj::Exception io_context_memory_limit_exception() {
 
 kj::Own<IsolateWeakRef> io_context_isolate_weak_ref(uint64_t id) {
   return kj::heap<IsolateWeakRef>(currentWithId(id).getWorker().getIsolate().getWeakRef());
+}
+
+kj::Own<IoContextWeakRef> io_context_weak_ref(uint64_t id) {
+  return kj::heap<IoContextWeakRef>(currentWithId(id).getWeakRef());
+}
+
+bool io_context_weak_ref_is_alive(const IoContextWeakRef& weakRef) {
+  return weakRef.ref->isValid();
+}
+
+kj::Maybe<kj::Own<OutputLocksWait>> io_context_weak_ref_try_wait_for_output_locks(
+    const IoContextWeakRef& weakRef) {
+  return weakRef.ref->tryGet().map([](IoContext& context) {
+    // waitForOutputLocks() reports a broken output gate by rejecting the promise. kj::evalNow()
+    // guards against a synchronous throw all the same, as io_context_wait_for_output_locks() does.
+    return kj::heap<OutputLocksWait>(context.wrapCanceledWithContext(
+        kj::evalNow([&]() { return context.waitForOutputLocks(); })));
+  });
+}
+
+kj::Promise<void> output_locks_wait(kj::Own<OutputLocksWait> wait) {
+  return kj::mv(wait->promise);
+}
+
+bool io_context_has_output_gate(uint64_t id) {
+  return currentWithId(id).hasOutputGate();
+}
+
+kj::Maybe<::rust::String> io_context_actor_id(uint64_t id) {
+  KJ_IF_SOME(actor, currentWithId(id).getActor()) {
+    KJ_IF_SOME(actorId, actor.getId().tryGet<kj::Own<ActorIdFactory::ActorId>>()) {
+      auto text = actorId->toString();
+      return ::rust::String(text.begin(), text.size());
+    }
+  }
+  return kj::none;
+}
+
+kj::Rc<ExternalPusherImpl> io_context_external_pusher(uint64_t id) {
+  return currentWithId(id).getExternalPusher();
 }
 
 bool isolate_weak_ref_has_excessively_exceeded_heap_limit(const IsolateWeakRef& weakRef) {
@@ -317,8 +356,9 @@ void io_context_await_io_and_run(
 
 namespace {
 
-// The body of the IoContext::run() lambda of incoming_request_run_in_wait_until() and
-// incoming_request_run(), which `binding` names in the failure of a function that panics.
+// The body of the IoContext::run() lambda of incoming_request_run_in_wait_until(),
+// incoming_request_run() and addRunInWaitUntil(), which `binding` names in the failure of a
+// function that panics.
 kj::Promise<void> runInContext(Worker::Lock& lock,
     IoContext& context,
     RunPrelude& prelude,
@@ -339,31 +379,82 @@ kj::Promise<void> runInContext(Worker::Lock& lock,
       throwPendingToRun();
     case IoCallbackOutcome::Panicked:
       // As in io_context_await_io_and_run().
-      KJ_FAIL_ASSERT(kj::str("the function of IoContext::IncomingRequest::", binding, " panicked"));
+      KJ_FAIL_ASSERT(kj::str("the function of ", binding, " panicked"));
   }
   KJ_UNREACHABLE;
+}
+
+// context.run(...) for incoming_request_run() and io_context_weak_ref_run(), which `binding`
+// names in the failure of a function that panics.
+kj::Own<RunPromise> startRun(IoContext& context,
+    kj::Own<RunPrelude> prelude,
+    ::rust::Box<RunInContext> run,
+    kj::ConstString binding) {
+  return kj::heap<RunPromise>(
+      context.run([prelude = kj::mv(prelude), run = kj::mv(run), binding = kj::mv(binding)](
+                      Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
+    return runInContext(lock, context, *prelude, kj::mv(run), binding);
+  }));
+}
+
+void addRunInWaitUntil(IoContext& context,
+    kj::Own<RunPrelude> prelude,
+    ::rust::Box<RunInContext> run,
+    WaitUntilFailure failure,
+    kj::ConstString binding) {
+  auto promise =
+      context.run([prelude = kj::mv(prelude), run = kj::mv(run), binding = kj::mv(binding)](
+                      Worker::Lock& lock, IoContext& context) mutable {
+    return runInContext(lock, context, *prelude, kj::mv(run), binding);
+  });
+  if (failure == WaitUntilFailure::Ignore) {
+    promise = promise.catch_([](kj::Exception&&) {});
+  }
+  context.addWaitUntil(kj::mv(promise));
 }
 
 }  // namespace
 
 void incoming_request_run_in_wait_until(
-    IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run) {
-  auto& context = request.getContext();
-  context.addWaitUntil(
-      context.run([prelude = kj::mv(prelude), run = kj::mv(run)](
-                      Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
-    return runInContext(lock, context, *prelude, kj::mv(run), "run_in_wait_until()"_kj);
-  }));
+    const IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run) {
+  addRunInWaitUntil(const_cast<IncomingRequest&>(request).getContext(), kj::mv(prelude),
+      kj::mv(run), WaitUntilFailure::Report, "IoContext::IncomingRequest::run_in_wait_until()"_kjc);
 }
 
 kj::Own<RunPromise> incoming_request_run(
-    IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run) {
-  auto& context = request.getContext();
-  return kj::heap<RunPromise>(
-      context.run([prelude = kj::mv(prelude), run = kj::mv(run)](
-                      Worker::Lock& lock, IoContext& context) mutable -> kj::Promise<void> {
-    return runInContext(lock, context, *prelude, kj::mv(run), "run()"_kj);
-  }));
+    const IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run) {
+  return startRun(const_cast<IncomingRequest&>(request).getContext(), kj::mv(prelude), kj::mv(run),
+      "IoContext::IncomingRequest::run()"_kjc);
+}
+
+kj::Own<RunPromise> io_context_weak_ref_run(
+    const IoContextWeakRef& weakRef, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run) {
+  auto& context = KJ_REQUIRE_NONNULL(weakRef.ref->tryGet(), "the IoContext is gone");
+  return startRun(context, kj::mv(prelude), kj::mv(run), "IoContextWeakRef::run()"_kjc);
+}
+
+void io_context_run_in_wait_until(uint64_t id,
+    kj::Own<RunPrelude> prelude,
+    ::rust::Box<RunInContext> run,
+    WaitUntilFailure failure) {
+  addRunInWaitUntil(currentWithId(id), kj::mv(prelude), kj::mv(run), failure,
+      "IoContextRef::run_in_wait_until()"_kjc);
+}
+
+bool io_context_weak_ref_run_in_wait_until(const IoContextWeakRef& weakRef,
+    kj::Own<RunPrelude> prelude,
+    ::rust::Box<RunInContext> run,
+    WaitUntilFailure failure) {
+  KJ_IF_SOME(context, weakRef.ref->tryGet()) {
+    // With a current request, run() doesn't throw when called: it fails its promise instead, as
+    // when the IoContext is aborted.
+    if (context.hasCurrentIncomingRequest()) {
+      addRunInWaitUntil(context, kj::mv(prelude), kj::mv(run), failure,
+          "IoContextWeakRef::run_in_wait_until()"_kjc);
+      return true;
+    }
+  }
+  return false;
 }
 
 kj::Promise<void> run_promise_wait(kj::Own<RunPromise> promise) {
@@ -421,36 +512,64 @@ kj::Own<RunPrelude> run_prelude_empty(::rust::Slice<const kj::byte> spanName) {
       kj::StringPtr(reinterpret_cast<const char*>(spanName.data()), spanName.size() - 1));
 }
 
-ReentryCallback::ReentryCallback(IoContext& context, ::rust::Box<ReentryFn> function)
-    : callback(context.makeReentryCallbackWeak([function = kj::mv(function)](Worker::Lock& lock,
-                                                   IoContext&,
-                                                   ::rust::Box<ReentryCall> call) mutable
-          -> kj::Promise<void> {
-        switch (reentry_fn_run(reinterpret_cast<uintptr_t>(lock.getIsolate()), *function, *call)) {
-          case ReentryOutcome::Started:
-            return reentry_call_wait(kj::mv(call));
-          case ReentryOutcome::Terminated:
-            // The termination is pending in V8. run() then handles it as for C++ code it runs: it
-            // leaves the scope of the limit enforcer, fails with the exceeded limit or the
-            // exception the request was aborted with, and has its microtask checkpoint cancel the
-            // microtasks queued meanwhile.
-            throwPendingToRun();
-          case ReentryOutcome::Panicked:
-            // jsg::catch_panic() threw an internal error and requested a termination, which run()'s
-            // microtask checkpoint delivers. run() would convert a JsExceptionThrown, running
-            // JavaScript first, so the call fails with a KJ exception instead.
-            KJ_FAIL_ASSERT("the function of IoContext::make_reentry_callback_weak() panicked");
-        }
-        KJ_UNREACHABLE;
-      })) {}
+namespace {
+
+// The function that the callback of a ReentryCallback runs in IoContext::run(), for each call.
+auto reentryBody(::rust::Box<ReentryFn> function) {
+  return [function = kj::mv(function)](Worker::Lock& lock, IoContext&,
+             ::rust::Box<ReentryCall> call) mutable -> kj::Promise<void> {
+    switch (reentry_fn_run(reinterpret_cast<uintptr_t>(lock.getIsolate()), *function, *call)) {
+      case ReentryOutcome::Started:
+        return reentry_call_wait(kj::mv(call));
+      case ReentryOutcome::Terminated:
+        // The termination is pending in V8. run() then handles it as for C++ code it runs: it
+        // leaves the scope of the limit enforcer, fails with the exceeded limit or the exception
+        // the request was aborted with, and has its microtask checkpoint cancel the microtasks
+        // queued meanwhile.
+        throwPendingToRun();
+      case ReentryOutcome::Panicked:
+        // jsg::catch_panic() threw an internal error and requested a termination, which run()'s
+        // microtask checkpoint delivers. run() would convert a JsExceptionThrown, running
+        // JavaScript first, so the call fails with a KJ exception instead.
+        KJ_FAIL_ASSERT("the function of IoContextRef::make_reentry_callback() panicked");
+    }
+    KJ_UNREACHABLE;
+  };
+}
+
+// The callback of `context` for `function`, as `hold` and `topUp` say. The flags are template
+// arguments in C++, so each combination is its own instantiation.
+kj::Function<kj::Promise<void>(::rust::Box<ReentryCall>)> makeCallback(
+    IoContext& context, ReentryHold hold, ReentryTopUp topUp, ::rust::Box<ReentryFn> function) {
+  auto body = reentryBody(kj::mv(function));
+  switch (hold) {
+    case ReentryHold::Open:
+      if (topUp == ReentryTopUp::Yes) {
+        return context.makeReentryCallback<IoContext::TOP_UP>(kj::mv(body));
+      }
+      return context.makeReentryCallback(kj::mv(body));
+    case ReentryHold::Weak:
+      if (topUp == ReentryTopUp::Yes) {
+        return context.makeReentryCallbackWeak<IoContext::TOP_UP>(kj::mv(body));
+      }
+      return context.makeReentryCallbackWeak(kj::mv(body));
+  }
+  KJ_UNREACHABLE;
+}
+
+}  // namespace
+
+ReentryCallback::ReentryCallback(
+    IoContext& context, ReentryHold hold, ReentryTopUp topUp, ::rust::Box<ReentryFn> function)
+    : callback(makeCallback(context, hold, topUp, kj::mv(function))) {}
 
 kj::Promise<void> ReentryCallback::call(::rust::Box<ReentryCall> call) const {
   return callback(kj::mv(call));
 }
 
-kj::Own<ReentryCallback> io_context_make_reentry_callback_weak(
-    uint64_t id, ::rust::Box<ReentryFn> function) {
-  return kj::heap<ReentryCallback>(currentWithId(id), kj::mv(function));
+kj::Own<ReentryCallback> io_context_make_reentry_callback(
+    uint64_t id, ReentryHold hold, ReentryTopUp topUp, ::rust::Box<ReentryFn> function) {
+  return kj::heap<ReentryCallback>(currentWithId(id), hold, topUp, kj::mv(function));
 }
 
 kj::Own<ReentryPromise> reentry_callback_call(

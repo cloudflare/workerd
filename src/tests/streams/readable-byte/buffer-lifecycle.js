@@ -88,6 +88,47 @@ export const respondAfterViewDetached = {
   },
 };
 
+// enqueue() while the pending read's buffer is detached throws TypeError
+// before it changes anything (spec ReadableByteStreamControllerEnqueue
+// step 8.2): the byobRequest stays, the read stays pending, and the
+// refused chunk counts toward no expectedLength, so a close() falls short
+// of it. C++ does not enforce expectedLength (ledger #42).
+export const enqueueWithDetachedPullIntoChangesNothing = {
+  async test() {
+    let controller;
+    const rs = new ReadableStream({
+      type: 'bytes',
+      expectedLength: 1,
+      start(c) {
+        controller = c;
+      },
+    });
+    const reader = rs.getReader({ mode: 'byob' });
+    const read = reader.read(new Uint8Array(4));
+    const request = controller.byobRequest;
+    request.view.buffer.transfer();
+    throws(() => controller.enqueue(new Uint8Array([1])), {
+      name: 'TypeError',
+      message: usingTsImpl
+        ? "The pending read's buffer has been detached"
+        : 'The byobRequest.view is zero-length or was detached',
+    });
+    strictEqual(controller.byobRequest, request);
+    if (usingTsImpl) {
+      throws(() => controller.close(), {
+        name: 'RangeError',
+        message:
+          'byte source closed before producing its declared expectedLength',
+      });
+      await rejects(read, RangeError);
+    } else {
+      const reason = new Error('cleanup');
+      controller.error(reason);
+      await rejects(read, (error) => error === reason);
+    }
+  },
+};
+
 // respondWithNewView() requires a view over the SAME buffer region:
 // a foreign buffer throws RangeError on both sides.
 export const respondWithNewViewForeignBuffer = {

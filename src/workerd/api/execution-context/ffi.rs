@@ -132,8 +132,8 @@ impl bridge::Tracing {
     }
 }
 
-/// The `ctx.cache` of the current request: the embedder's `CacheContext`, of either
-/// implementation, or `undefined`, as outside a request.
+/// The `ctx.cache` of the current request: the embedder's `CacheContext`, or `undefined`, as
+/// outside a request.
 pub fn current_cache_context<'s>(
     lock: &mut jsg::Lock<'s>,
 ) -> jsg::Result<v8::Local<'s, v8::Value>> {

@@ -97,7 +97,7 @@ impl<T: Traced> Traced for Arguments<T> {
     }
 }
 
-impl<T: crate::HoldsNoGcReferences> crate::HoldsNoGcReferences for Arguments<T> {}
+impl<T: crate::NoGcReferences> crate::NoGcReferences for Arguments<T> {}
 
 /// Described as C++ RTTI describes `jsg::Arguments<T>`, without its element type.
 impl<T> rtti::TypeInfo for Arguments<T> {

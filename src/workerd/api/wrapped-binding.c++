@@ -31,7 +31,7 @@ jsg::Ref<WrappedBinding> instantiateWrapper(jsg::Lock& js,
 void WrappedBinding::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
   auto& moduleName = KJ_REQUIRE_NONNULL(wrapperModule, "wrapped binding module was not set");
   KJ_REQUIRE_NONNULL(fetcher, "serializable wrapped binding has no fetcher")
-      ->serialize(js, serializer);
+      .serialize(js, serializer);
   serializer.writeLengthDelimited(moduleName);
 }
 

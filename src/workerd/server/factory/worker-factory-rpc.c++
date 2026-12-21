@@ -23,6 +23,24 @@ namespace workerd::server {
 // =======================================================================================
 // WorkerdBootstrap
 
+namespace {
+// A span context without a trace or a span continues no trace, as an in-process caller without a
+// trace passes none.
+bool isValidUserSpanContext(const tracing::SpanContext& context) {
+  auto spanId = context.getSpanId().orDefault(tracing::SpanId::nullId);
+  return context.getTraceId() != tracing::TraceId::nullId && spanId != tracing::SpanId::nullId;
+}
+
+void setValidUserSpanContext(
+    rpc::WorkerdBootstrap::StartEventParams::Builder request, RequestMetadata& metadata) {
+  KJ_IF_SOME(context, metadata.userSpanParent.toSpanContext()) {
+    if (isValidUserSpanContext(context)) {
+      context.toCapnp(request.initUserSpanContext());
+    }
+  }
+}
+}  // namespace
+
 // Dispatches one event to the bootstrap's service.
 class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatcher::Server {
  public:
@@ -32,14 +50,16 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
       Persistent fromPersistentStub,
       FromHandoff fromHandoff,
       kj::Maybe<kj::String> forwardedBy,
-      kj::Array<kj::String> causedBy)
+      kj::Array<kj::String> causedBy,
+      kj::Maybe<tracing::SpanContext> userSpanContext)
       : httpOverCapnpFactory(httpOverCapnpFactory),
         service(kj::mv(service)),
         cfBlobJson(kj::mv(cfBlobJson)),
         fromPersistentStub(fromPersistentStub),
         fromHandoff(fromHandoff),
         forwardedBy(kj::mv(forwardedBy)),
-        causedBy(kj::mv(causedBy)) {}
+        causedBy(kj::mv(causedBy)),
+        userSpanContext(kj::mv(userSpanContext)) {}
 
   kj::Promise<void> getHttpService(GetHttpServiceContext context) override {
     IoChannelFactory::SubrequestMetadata metadata;
@@ -48,6 +68,7 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
     metadata.fromHandoff = fromHandoff;
     metadata.forwardedBy = kj::mv(forwardedBy);
     metadata.causedBy = kj::mv(causedBy);
+    metadata.userSpanParent = takeUserSpanParent();
     context.initResults(capnp::MessageSize{4, 1})
         .setHttp(httpOverCapnpFactory.kjToCapnp(getService()->startRequest(kj::mv(metadata))));
     return kj::READY_NOW;
@@ -86,6 +107,10 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
     return api::UdpConnectCustomEvent::receiveRpc(context, workerRef).attach(kj::mv(worker));
   }
 
+  kj::Promise<void> openUdp(OpenUdpContext context) override {
+    return api::UdpEgressCustomEvent::receiveRpc(context, getWorker());
+  }
+
   kj::Promise<void> tailStreamSession(TailStreamSessionContext context) override {
     auto customEvent = tracing::TailStreamCustomEvent::fromRpc(context.getParams());
     auto cap = customEvent->getCap();
@@ -97,7 +122,7 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
     context.initResults(capnp::MessageSize{4, 1}).setTopLevel(kj::mv(cap));
 
     auto worker = getWorker();
-    auto result = co_await worker->customEvent(kj::mv(customEvent)).attach(kj::mv(worker));
+    auto result = co_await worker->customEventReportingFailure(*customEvent).attach(kj::mv(worker));
     context.getResults().setResult(result.outcome);
   }
 
@@ -109,6 +134,7 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
   FromHandoff fromHandoff;
   kj::Maybe<kj::String> forwardedBy;
   kj::Array<kj::String> causedBy;
+  kj::Maybe<tracing::SpanContext> userSpanContext;
 
   kj::Rc<IoChannelFactory::SubrequestChannel> getService() {
     auto result =
@@ -120,10 +146,22 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
   // Events other than HTTP carry no cf blob.
   kj::Own<WorkerInterface> getWorker() {
     IoChannelFactory::SubrequestMetadata metadata;
+    metadata.fromPersistentStub = fromPersistentStub;
     metadata.fromHandoff = fromHandoff;
     metadata.forwardedBy = kj::mv(forwardedBy);
     metadata.causedBy = kj::mv(causedBy);
+    metadata.userSpanParent = takeUserSpanParent();
     return getService()->startRequest(kj::mv(metadata));
+  }
+
+  // The caller's user span, which the event's spans continue, or none.
+  SpanParent takeUserSpanParent() {
+    KJ_IF_SOME(context, userSpanContext) {
+      auto parent = SpanParent::fromSpanContext(kj::mv(context));
+      userSpanContext = kj::none;
+      return parent;
+    }
+    return SpanParent(nullptr);
   }
 
   [[noreturn]] void throwUnsupported() {
@@ -132,9 +170,11 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
 };
 
 WorkerdBootstrapImpl::WorkerdBootstrapImpl(kj::Rc<IoChannelFactory::SubrequestChannel> service,
-    capnp::HttpOverCapnpFactory& httpOverCapnpFactory)
+    capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
+    TrustCallerTrace trustCallerTrace)
     : service(kj::mv(service)),
-      httpOverCapnpFactory(httpOverCapnpFactory) {}
+      httpOverCapnpFactory(httpOverCapnpFactory),
+      trustCallerTrace(trustCallerTrace) {}
 
 kj::Promise<void> WorkerdBootstrapImpl::startEvent(StartEventContext context) {
   auto params = context.getParams();
@@ -142,20 +182,28 @@ kj::Promise<void> WorkerdBootstrapImpl::startEvent(StartEventContext context) {
   if (params.hasCfBlobJson()) cfBlobJson = kj::str(params.getCfBlobJson());
   kj::Maybe<kj::String> forwardedBy;
   if (params.hasForwardedBy()) forwardedBy = kj::str(params.getForwardedBy());
+  kj::Maybe<tracing::SpanContext> userSpanContext;
+  if (trustCallerTrace && params.hasUserSpanContext()) {
+    auto spanContext = tracing::SpanContext::fromCapnp(params.getUserSpanContext());
+    if (isValidUserSpanContext(spanContext)) {
+      userSpanContext = kj::mv(spanContext);
+    }
+  }
   context.initResults(capnp::MessageSize{4, 1})
       .setDispatcher(
           kj::heap<EventDispatcherImpl>(httpOverCapnpFactory, service->addRef(), kj::mv(cfBlobJson),
               Persistent(params.getFromPersistentStub()), FromHandoff(params.getFromHandoff()),
-              kj::mv(forwardedBy),
-              KJ_MAP(object, params.getCausedBy()) { return kj::str(object); }));
+              kj::mv(forwardedBy), KJ_MAP(object, params.getCausedBy()) { return kj::str(object); },
+              kj::mv(userSpanContext)));
   return kj::READY_NOW;
 }
 
 kj::Promise<void> factory_accept_bootstrap(const WorkerFactory& factory,
     kj::Own<kj::AsyncIoStream> stream,
     ::rust::Box<SubrequestChannel> target) {
-  capnp::TwoPartyServer server(kj::heap<WorkerdBootstrapImpl>(
-      subrequest_channel_into_kj(kj::mv(target)), factory.getImpl().httpOverCapnpFactory));
+  capnp::TwoPartyServer server(
+      kj::heap<WorkerdBootstrapImpl>(subrequest_channel_into_kj(kj::mv(target)),
+          factory.getImpl().httpOverCapnpFactory, TrustCallerTrace::NO));
   co_await server.accept(*stream);
 }
 
@@ -176,7 +224,8 @@ kj::Promise<void> WorkerdDebugPortImpl::getEntrypoint(GetEntrypointContext conte
   auto target = subrequest_channel_into_kj(server->resolve_debug_entrypoint(
       toRust(params.getService()), toRust(entrypoint), kj::mv(props)));
   context.initResults(capnp::MessageSize{4, 1})
-      .setEntrypoint(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
+      .setEntrypoint(kj::heap<WorkerdBootstrapImpl>(
+          kj::mv(target), httpOverCapnpFactory, TrustCallerTrace::NO));
   return kj::READY_NOW;
 }
 
@@ -185,7 +234,8 @@ kj::Promise<void> WorkerdDebugPortImpl::getActor(GetActorContext context) {
   auto target = subrequest_channel_into_kj(server->resolve_debug_actor(
       toRust(params.getService()), toRust(params.getEntrypoint()), toRust(params.getActorId())));
   context.initResults(capnp::MessageSize{4, 1})
-      .setActor(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
+      .setActor(kj::heap<WorkerdBootstrapImpl>(
+          kj::mv(target), httpOverCapnpFactory, TrustCallerTrace::NO));
   return kj::READY_NOW;
 }
 
@@ -216,12 +266,17 @@ class ClusterPeerPortImpl final: public rpc::WorkerdDebugPort::Server {
 
   kj::Promise<void> getActor(GetActorContext context) override {
     auto params = context.getParams();
-    auto name = params.getActorName();
-    auto target = subrequest_channel_into_kj(server->resolve_peer_actor(*session,
-        toRust(params.getService()), toRust(params.getEntrypoint()), toRust(params.getActorId()),
-        ::rust::Slice<const uint8_t>(name.asBytes().begin(), name.size())));
+    kj::Maybe<::rust::Slice<const uint8_t>> actorName;
+    if (params.hasActorName()) {
+      auto bytes = params.getActorName().asBytes();
+      actorName = ::rust::Slice<const uint8_t>(bytes.begin(), bytes.size());
+    }
+    auto target =
+        subrequest_channel_into_kj(server->resolve_peer_actor(*session, toRust(params.getService()),
+            toRust(params.getEntrypoint()), toRust(params.getActorId()), actorName));
     context.initResults(capnp::MessageSize{4, 1})
-        .setActor(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
+        .setActor(kj::heap<WorkerdBootstrapImpl>(
+            kj::mv(target), httpOverCapnpFactory, TrustCallerTrace::YES));
     return kj::READY_NOW;
   }
 
@@ -229,13 +284,56 @@ class ClusterPeerPortImpl final: public rpc::WorkerdDebugPort::Server {
     auto target = subrequest_channel_into_kj(
         server->resolve_peer_cache(*session, toRust(context.getParams().getService())));
     context.initResults(capnp::MessageSize{4, 1})
-        .setEntrypoint(kj::heap<WorkerdBootstrapImpl>(kj::mv(target), httpOverCapnpFactory));
+        .setEntrypoint(kj::heap<WorkerdBootstrapImpl>(
+            kj::mv(target), httpOverCapnpFactory, TrustCallerTrace::YES));
     return kj::READY_NOW;
   }
 
  private:
   ::rust::Box<ServerHandle> server;
   ::rust::Box<PeerSession> session;
+  capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
+};
+
+// What an in-process multithreaded loop session serves: `getActor` for Durable Objects owned by
+// this worker thread (preserving `hasActorName()` so `idFromName("")` stays distinct from an
+// unnamed id), and `getEntrypoint` for coordinator-hosted services (such as clustered caches).
+class LoopPortImpl final: public rpc::WorkerdDebugPort::Server {
+ public:
+  LoopPortImpl(::rust::Box<ServerHandle> server,
+      LoopOrigin origin,
+      capnp::HttpOverCapnpFactory& httpOverCapnpFactory)
+      : server(kj::mv(server)),
+        origin(origin),
+        httpOverCapnpFactory(httpOverCapnpFactory) {}
+
+  kj::Promise<void> getActor(GetActorContext context) override {
+    auto params = context.getParams();
+    kj::Maybe<::rust::Slice<const uint8_t>> actorName;
+    if (params.hasActorName()) {
+      auto bytes = params.getActorName().asBytes();
+      actorName = ::rust::Slice<const uint8_t>(bytes.begin(), bytes.size());
+    }
+    auto target = subrequest_channel_into_kj(server->resolve_loop_actor(toRust(params.getService()),
+        toRust(params.getEntrypoint()), toRust(params.getActorId()), actorName, origin));
+    context.initResults(capnp::MessageSize{4, 1})
+        .setActor(kj::heap<WorkerdBootstrapImpl>(
+            kj::mv(target), httpOverCapnpFactory, TrustCallerTrace::YES));
+    return kj::READY_NOW;
+  }
+
+  kj::Promise<void> getEntrypoint(GetEntrypointContext context) override {
+    auto target = subrequest_channel_into_kj(
+        server->resolve_loop_service(toRust(context.getParams().getService())));
+    context.initResults(capnp::MessageSize{4, 1})
+        .setEntrypoint(kj::heap<WorkerdBootstrapImpl>(
+            kj::mv(target), httpOverCapnpFactory, TrustCallerTrace::YES));
+    return kj::READY_NOW;
+  }
+
+ private:
+  ::rust::Box<ServerHandle> server;
+  LoopOrigin origin;
   capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
 };
 
@@ -342,6 +440,14 @@ kj::Promise<void> factory_accept_cluster_peer(const WorkerFactory& factory,
   }
 }
 
+kj::Promise<void> factory_accept_loop_port(
+    const WorkerFactory& factory, kj::Own<kj::AsyncIoStream> stream, LoopOrigin origin) {
+  auto& impl = factory.getImpl();
+  capnp::TwoPartyServer rpcServer(rpc::WorkerdDebugPort::Client(
+      kj::heap<LoopPortImpl>(impl.getServer().server_clone(), origin, impl.httpOverCapnpFactory)));
+  co_await rpcServer.accept(*stream);
+}
+
 // =======================================================================================
 // RPC client
 
@@ -361,16 +467,17 @@ kj::Own<RpcClient> rpc_client_debug_actor(const RpcClient& session,
     ::rust::Str service,
     ::rust::Str className,
     ::rust::Str actorId,
-    ::rust::Slice<const uint8_t> actorName) {
+    kj::Maybe<::rust::Slice<const uint8_t>> actorName) {
   auto& impl = session.getImpl();
   auto peer = impl.session->bootstrap.castAs<rpc::WorkerdDebugPort>();
   auto request = peer.getActorRequest();
   request.setService(kj::str(service));
   request.setEntrypoint(kj::str(className));
   request.setActorId(kj::str(actorId));
-  // `Text` carries the name's bytes as they are, UTF-8 or not.
-  request.setActorName(
-      kj::heapString(reinterpret_cast<const char*>(actorName.data()), actorName.size()));
+  KJ_IF_SOME(name, actorName) {
+    // `Text` carries the name's bytes as they are, UTF-8 or not.
+    request.setActorName(kj::heapString(reinterpret_cast<const char*>(name.data()), name.size()));
+  }
   return kj::heap<RpcClient>(kj::heap<RpcClient::Impl>(
       impl.factory, kj::addRef(*impl.session), request.send().getActor()));
 }
@@ -398,8 +505,22 @@ kj::Promise<rust::worker::CustomEventResult> rpc_client_custom_event(const RpcCl
   co_return rust::worker::CustomEventResult{.outcome = rust::worker::toRustOutcome(result.outcome)};
 }
 
-kj::Own<WorkerInterface> rpc_client_start_request(
-    const RpcClient& client, kj::Own<RequestMetadata> metadata) {
+namespace {
+FrankenvalueHandler& getMultithreadUnsupportedFrankenvalueHandler() {
+  class MultithreadUnsupportedFrankenvalueHandler final: public FrankenvalueHandler {
+   public:
+    void toCapnp(Frankenvalue& value, rpc::Frankenvalue::Builder builder) override {
+      JSG_FAIL_REQUIRE(
+          Error, "ctx.restore() is not supported across threads in --multithreaded mode.");
+    }
+  };
+  static MultithreadUnsupportedFrankenvalueHandler instance;
+  return instance;
+}
+
+kj::Own<WorkerInterface> startRpcRequest(const RpcClient& client,
+    kj::Own<RequestMetadata> metadata,
+    FrankenvalueHandler& frankenvalueHandler) {
   auto& impl = client.getImpl();
   auto request = impl.target.startEventRequest(capnp::MessageSize{4, 0});
   KJ_IF_SOME(cf, metadata->cfBlobJson) request.setCfBlobJson(cf);
@@ -408,19 +529,32 @@ kj::Own<WorkerInterface> rpc_client_start_request(
   KJ_IF_SOME(node, metadata->forwardedBy) request.setForwardedBy(node);
   auto causedBy = request.initCausedBy(metadata->causedBy.size());
   for (auto i: kj::indices(metadata->causedBy)) causedBy.set(i, metadata->causedBy[i]);
+  setValidUserSpanContext(request, *metadata);
   auto dispatcher = request.send().getDispatcher();
   auto& factory = impl.factory.getImpl();
   return kj::heap<RpcWorkerInterface>(factory.httpOverCapnpFactory, factory.byteStreamFactory,
-      getUnsupportedFrankenvalueHandler(), kj::mv(dispatcher));
+      frankenvalueHandler, kj::mv(dispatcher));
+}
+}  // namespace
+
+kj::Own<WorkerInterface> rpc_client_start_request(
+    const RpcClient& client, kj::Own<RequestMetadata> metadata) {
+  return startRpcRequest(client, kj::mv(metadata), getUnsupportedFrankenvalueHandler());
+}
+
+kj::Own<WorkerInterface> rpc_client_start_loop_request(
+    const RpcClient& client, kj::Own<RequestMetadata> metadata) {
+  return startRpcRequest(client, kj::mv(metadata), getMultithreadUnsupportedFrankenvalueHandler());
 }
 
 kj::Own<HttpCall> http_call(kj::Own<WorkerInterface> interface,
-    kj::HttpMethod::Known method,
+    kj::rust::HttpMethod method,
     ::rust::Str url,
     const kj::HttpHeaders& headers,
     uint64_t length) {
   auto client = kj::newHttpClient(*interface).attach(kj::mv(interface));
-  auto request = client->request(kj::HttpMethod(method), kj::str(url), headers, length);
+  auto request =
+      client->request(kj::rust::httpMethodFromRust(method), kj::str(url), headers, length);
   return kj::heap<HttpCall>(kj::mv(client), kj::mv(request));
 }
 
@@ -551,13 +685,19 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
         }
         auto decoded = kj::decodeUriComponent(path);
         kj::StringPtr id = decoded;
-        kj::Maybe<kj::Own<const Worker::Isolate::WeakIsolateRef>&> found;
-        if (!decoded.hadErrors) {
-          found = isolates.find(id);
-        }
-        if (found == kj::none) {
-          id = url.slice(pos + 1);
-          found = isolates.find(id);
+        kj::Maybe<kj::Own<const Worker::Isolate::WeakIsolateRef>> found;
+        {
+          auto locked = isolates.lockShared();
+          auto lookup = [&](kj::StringPtr name) {
+            return locked->find(name).map([](auto& weak) { return weak->addRef(); });
+          };
+          if (!decoded.hadErrors) {
+            found = lookup(id);
+          }
+          if (found == kj::none) {
+            id = url.slice(pos + 1);
+            found = lookup(id);
+          }
         }
         KJ_IF_SOME(isolate, found) {
           // The isolate is held weakly so that it need not know about the inspector; a weak ref
@@ -579,7 +719,7 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
               kj::throwException(kj::mv(exception));
             }
           } else {
-            isolates.erase(id);
+            removeIsolate(id, *isolate);
           }
         }
         KJ_LOG(INFO, kj::str("Unknown worker session [", id, "]"));
@@ -603,9 +743,11 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
       auto baseWsUrl = KJ_UNWRAP_OR(headers.get(kj::HttpHeaderId::HOST),
           { co_return co_await response.sendError(400, "Bad Request", responseHeaders); });
 
-      kj::Vector<kj::String> entries(isolates.size());
-      kj::Vector<kj::String> toRemove;
-      for (auto& entry: isolates) {
+      auto snapshot = KJ_MAP(entry, *isolates.lockShared()) {
+        return IsolateMap::Entry{kj::str(entry.key), entry.value->addRef()};
+      };
+      kj::Vector<kj::String> entries(snapshot.size());
+      for (auto& entry: snapshot) {
         // Upgrading the weak ref tells whether the isolate still exists.
         KJ_IF_SOME(ref, entry.value->tryAddStrongRef()) {
           (void)ref;
@@ -625,11 +767,8 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
           fields.add(kj::str("\"url\":\"https://workers.dev\""));
           entries.add(kj::str('{', kj::strArray(fields, ","), '}'));
         } else {
-          toRemove.add(kj::str(entry.key));
+          removeIsolate(entry.key, *entry.value);
         }
-      }
-      for (auto& key: toRemove) {
-        isolates.erase(key);
       }
 
       auto content = kj::str('[', kj::strArray(entries, ","), ']');
@@ -647,7 +786,7 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
   }
 
   void registerIsolate(kj::StringPtr name, Worker::Isolate& isolate) {
-    isolates.insert(kj::str(name), isolate.getWeakRef());
+    isolates.lockExclusive()->upsert(kj::str(name), isolate.getWeakRef());
   }
 
   // Ends every session as its client closing it would, and stops listening. Resolves once the
@@ -669,11 +808,21 @@ class InspectorService final: public kj::HttpService, public kj::HttpServerError
   kj::Own<const kj::Executor> isolateThreadExecutor;
   kj::Timer& timer;
   kj::HttpHeaderTable& headerTable;
-  kj::HashMap<kj::String, kj::Own<const Worker::Isolate::WeakIsolateRef>> isolates;
+  using IsolateMap = kj::HashMap<kj::String, kj::Own<const Worker::Isolate::WeakIsolateRef>>;
+  kj::MutexGuarded<IsolateMap> isolates;
   kj::HttpServer server;
   kj::Maybe<InspectorServiceIsolateRegistrar&> registrar;
   kj::StickyFlag closing;
   kj::Maybe<kj::ForkedPromise<void>> stopped;
+
+  void removeIsolate(kj::StringPtr id, const Worker::Isolate::WeakIsolateRef& isolate) {
+    auto locked = isolates.lockExclusive();
+    KJ_IF_SOME(current, locked->find(id)) {
+      if (current.get() == &isolate) {
+        locked->erase(id);
+      }
+    }
+  }
 };
 
 InspectorServiceIsolateRegistrar::~InspectorServiceIsolateRegistrar() noexcept(true) {

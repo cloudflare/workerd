@@ -1,0 +1,165 @@
+---
+// The body font starts downloading with the page instead of after the CSS.
+// The repo's public/fonts (public/fonts here is a symlink to it).
+const bodyFont = "/fonts/Geist-Variable.woff2";
+import "../styles/globals.css";
+import "../styles/prose.css";
+import "../styles/workerd.css";
+import { ClientRouter } from "astro:transitions";
+import { config } from "virtual:nimbus/config";
+import {
+  getPublishedLlmsUrl,
+  getPageLanguage,
+  getVersionStatus,
+  withBase,
+} from "@cloudflare/nimbus-docs/runtime";
+import AgentDirective from "@/components/AgentDirective.astro";
+import { SearchDialog } from "@/components/ui/search";
+import NimbusHead from "@cloudflare/nimbus-docs/components/NimbusHead.astro";
+import WebMCP from "@/components/WebMCP.astro";
+import type { BasePageProps } from "@cloudflare/nimbus-docs/types";
+
+type Props = BasePageProps;
+
+const {
+  title,
+  description,
+  noindex,
+  markdownUrl,
+  socialImage,
+  socialImageSize,
+  socialImageAlt,
+  locale,
+  lastUpdated,
+  head: pageHead = [],
+  collection,
+  entryId,
+  apiVersion,
+  coordinate,
+} = Astro.props;
+
+// The page's language, or the site's; `dir="rtl"` for a right-to-left one.
+const { lang, dir } = await getPageLanguage(locale);
+// Per-page agent-index pointer. For pages in non-primary or version
+// collections, this resolves to `/<prefix>/llms.txt` (e.g. `/v0/llms.txt`
+// for a v0 docs page, `/blog/llms.txt` for a blog post). Falls back to
+// the root `/llms.txt` when no collection is provided.
+// Hidden-version pages don't advertise an agent index (the per-version
+// llms.txt isn't emitted for them); suppress the AgentDirective entirely.
+const versionStatusKey =
+  apiVersion && collection ? `${collection}@${apiVersion}` : collection;
+const versionStatus = versionStatusKey
+  ? await getVersionStatus(versionStatusKey)
+  : null;
+const isHiddenVersion = versionStatus?.isHidden === true;
+// `null` when no route of the site serves an index; the directive then
+// names only the page's Markdown, or nothing.
+const llmsIndexPath = await getPublishedLlmsUrl(collection ?? undefined);
+const baseUrl = import.meta.env.BASE_URL;
+const basedLlmsUrl = llmsIndexPath ? withBase(llmsIndexPath, baseUrl) : null;
+const llmsUrl = basedLlmsUrl
+  ? Astro.site
+    ? new URL(basedLlmsUrl, Astro.site).href
+    : basedLlmsUrl
+  : null;
+const basedMarkdownUrl = markdownUrl ? withBase(markdownUrl, baseUrl) : undefined;
+const resolvedMarkdownUrl =
+  basedMarkdownUrl && Astro.site
+    ? new URL(basedMarkdownUrl, Astro.site).href
+    : basedMarkdownUrl;
+---
+
+<!doctype html>
+<html lang={lang} dir={dir}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="preload" href={bodyFont} as="font" type="font/woff2" crossorigin />
+    <WebMCP />
+
+    <script is:inline>
+      (() => {
+        const KEY = "ui-mode";
+        const media = window.matchMedia("(prefers-color-scheme: dark)");
+        // A choice storage refused, kept until the page unloads.
+        let unsaved = null;
+
+        const readPref = () => {
+          if (unsaved) return unsaved;
+          try {
+            const v = localStorage.getItem(KEY);
+            return v === "dark" || v === "light" ? v : null;
+          } catch {
+            return null;
+          }
+        };
+
+        const resolveMode = () => readPref() ?? (media.matches ? "dark" : "light");
+
+        const applyTheme = () => {
+          const root = document.documentElement;
+          const mode = resolveMode();
+          if (mode === "dark") root.setAttribute("data-mode", "dark");
+          else root.removeAttribute("data-mode");
+          root.style.colorScheme = mode;
+          document.querySelectorAll("[data-nb-theme-toggle]").forEach((b) => {
+            b.setAttribute("data-nb-state", mode);
+            b.setAttribute("aria-pressed", String(mode === "dark"));
+          });
+        };
+
+        applyTheme();
+        document.addEventListener("astro:after-swap", applyTheme);
+        media.addEventListener("change", () => {
+          if (!readPref()) applyTheme();
+        });
+        window.addEventListener("storage", (e) => {
+          if (e.key === KEY) applyTheme();
+        });
+
+        // The toggle passes a mode only when storage refused it.
+        window.__nbApplyTheme = (mode) => {
+          if (mode === "dark" || mode === "light") unsaved = mode;
+          applyTheme();
+        };
+      })();
+    </script>
+
+    <NimbusHead
+      title={title}
+      description={description}
+      noindex={noindex}
+      markdownUrl={markdownUrl}
+      socialImage={socialImage}
+      socialImageSize={socialImageSize}
+      socialImageAlt={socialImageAlt}
+      locale={locale}
+      lastUpdated={lastUpdated}
+      head={pageHead}
+      collection={collection}
+      entryId={entryId}
+      apiVersion={apiVersion}
+      coordinate={coordinate}
+    />
+    <ClientRouter />
+  </head>
+  <body class="min-h-screen bg-background text-foreground antialiased">
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:absolute focus:start-2 focus:top-2 focus:z-100 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:no-underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+    >
+      Skip to content
+    </a>
+    {!isHiddenVersion && (
+      <AgentDirective markdownUrl={resolvedMarkdownUrl ?? null} llmsUrl={llmsUrl} />
+    )}
+    <slot />
+    {config.search !== false && <SearchDialog />}
+
+    <script>
+      import { codeCopy, headingAnchors } from "@cloudflare/nimbus-docs/client";
+      codeCopy();
+      headingAnchors();
+    </script>
+  </body>
+</html>

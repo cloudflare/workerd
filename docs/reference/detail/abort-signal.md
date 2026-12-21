@@ -123,7 +123,8 @@ event, so each copy counts as external memory until its last delivery is done (a
 
 ## Signals received over RPC
 
-`AbortSignal` is a DOM/Fetch API with no standard RPC specification. Under `enable_abortsignal_rpc`,
+`AbortSignal` is a DOM/Fetch API with no standard RPC specification. Under `enable_abortsignal_rpc`
+(on by default for compatibility dates from 2027-01-12; `disable_abortsignal_rpc` turns it off),
 passing one over JS RPC creates a linked clone on the receiver (in either direction, nested in
 values/`Request`s, or across hops) with standard local abort semantics, structured-cloned reasons
 (falling back to a fresh `DataCloneError` so `abort()` never throws), no session-lifetime
@@ -138,19 +139,24 @@ A deserialized signal's pending abort reason arrives through a mutex-guarded, at
 refcounted box (`ExternalPusherImpl::PendingAbortReasonBox`) written by the receiving
 request's RPC machinery and readable from any context — so `getAborted()`/`getReason()`
 answer correctly even for signals that crossed request boundaries before the abort was
-processed. Actually *reacting* to the abort (running `triggerAbort`) requires the
-subscription armed via `subscribeToRpcAbort()`, which happens automatically when an `abort`
-listener, `onabort` handler, or any native registration is added, or when the signal is
-re-serialized for another RPC (so its new clone receives the abort). Only the receiving
-request's context can arm it — the underlying promise belongs to that context — so arming
-requested from any other context is routed there through the signal's
-`IoCrossContextExecutor` and takes effect on that context's next turn (for an idle actor, its
-next event); the signal queues at most one such request. If the receiving IoContext is
-destroyed, or its idle actor's onHibernate event starts, first, the routing is dropped: no
-delivery is possible anymore.
-Polling stays accurate regardless: the box holds any abort the peer delivered before the
-receiving request ended, and a signal whose trigger capability is dropped without an abort
-never aborts.
+processed. Deserializing a pending reason caches it on the signal so repeated reads of
+`signal.reason` and `throwIfAborted()` preserve object identity. Actually *reacting* to the
+abort (running `triggerAbort`) requires the subscription armed via `subscribeToRpcAbort()`,
+which happens automatically when an `abort` listener, `onabort` handler, or any native
+registration is added, or when the signal is re-serialized for another RPC (so its new clone
+receives the abort). While an `awaitIo()` delivery is armed on an unaborted signal,
+`PendingAbortReasonBox::deliveryPending` hides the box from synchronous polling until the
+callback enters the receiving context (respecting its input gate, such as an actor's
+`blockConcurrencyWhile()` critical section) and runs `triggerAbort()`. That prevents JS from
+observing `signal.aborted === true` before registered listeners and abort algorithms run.
+Only the receiving request's context can arm the subscription — the underlying promise belongs
+to that context — so arming requested from any other context is routed there through the
+signal's `IoCrossContextExecutor` and takes effect on that context's next turn (for an idle
+actor, its next event); the signal queues at most one such request. If the receiving IoContext
+is destroyed, or its idle actor's onHibernate event starts, first, the routing is dropped and
+any armed continuation's RAII `DeliveryGuard` clears `deliveryPending` from any thread: no
+delivery is possible anymore, and polling resumes seeing any abort the peer delivered into the
+box (while a signal whose trigger capability is dropped without an abort never aborts).
 Registrations made after that point observe a delivered abort through the already-aborted
 pre-checks instead.
 

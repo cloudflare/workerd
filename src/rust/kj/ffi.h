@@ -13,6 +13,7 @@
 namespace kj::rust {
 
 struct HttpConnectSettings;
+struct HttpMethod;
 
 // --- Async IO
 
@@ -147,11 +148,21 @@ inline kj::Maybe<::rust::Slice<const kj::byte>> get_header_by_name(
 using kj::AsyncInputStream;
 using kj::AsyncIoStream;
 using ConnectResponse = kj::HttpService::ConnectResponse;
-using HttpMethod = kj::HttpMethod::Known;
+using HttpMethodId = kj::HttpMethod::Known;
 using kj::HttpService;
 using HttpServiceResponse = kj::HttpService::Response;
 using kj::TlsStarterCallback;
 using kj::WebSocket;
+
+// A method crosses the bridge as HttpMethod: its id and, for OTHER, its name. Like connect(), the
+// functions that take one are out-of-line, in ffi.c++.
+
+// `method` as Rust gets it.
+HttpMethod httpMethodToRust(const kj::HttpMethod& method);
+
+// The method Rust passed. Throws for an OTHER name that kj::HttpMethod::parse() refuses, as Rust's
+// Method holds any name.
+kj::HttpMethod httpMethodFromRust(const HttpMethod& method);
 
 inline kj::Own<AsyncOutputStream> response_send(HttpServiceResponse& response,
     uint32_t statusCode,
@@ -181,15 +192,12 @@ inline kj::Own<AsyncOutputStream> connect_response_reject(ConnectResponse& respo
   return response.reject(statusCode, kj::str(statusText), headers, expectedBodySize);
 }
 
-inline kj::Promise<void> request(HttpService& service,
+kj::Promise<void> request(HttpService& service,
     HttpMethod method,
     ::rust::Slice<const kj::byte> url,
     const HttpHeaders& headers,
     AsyncInputStream& request_body,
-    HttpServiceResponse& response) {
-  auto strUrl = kj::str(url.as<kj_rs::Kj>().asChars());
-  co_await service.request(kj::HttpMethod(method), strUrl, headers, request_body, response);
-}
+    HttpServiceResponse& response);
 
 kj::Promise<void> connect(HttpService& service,
     ::rust::Slice<const kj::byte> host,

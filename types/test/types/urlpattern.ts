@@ -28,3 +28,5 @@ if (result !== null) {
   // @ts-expect-error an optional group that does not match is undefined.
   void result.pathname.groups.id.length;
 }
+
+expectType<typeof URLPattern>(self.URLPattern);

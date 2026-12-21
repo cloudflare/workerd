@@ -5,14 +5,27 @@
 // parks the thread inside `tokio::Runtime::block_on`, driving the whole tokio scheduler, so
 // every Rust task on the loop's runtime makes progress while C++ is "blocked".
 //
+// A loop that never runs out of events never sleeps, so tokio also gets a turn while KJ is busy:
+// on TokioAsyncIoContext's WaitScope, a promise.wait() polls the port after every turn, and on
+// those polls, at most every BUSY_POLL_INTERVAL (tokio-event-port.c++), the port runs tokio and
+// fires the KJ timers that came due. Otherwise every task on the runtime -- tokio sockets
+// and timers, and the Rust futures they wake -- and every kj::Timer would wait out the whole of a
+// busy stretch, which a server taking over many objects at once keeps up for seconds, and a
+// request awaiting an in-process Durable Object in a loop keeps up for good. A waitScope.poll()
+// or promise.poll() polls the port only once KJ's queue is empty, so it runs tokio only then.
+//
 // Notes on the kj::EventPort contract (see kj/async.h):
 //  - wait()/poll() return true iff wake() latched. This is load-bearing: kj::Executor's
-//    executeAsync and kj::newPromiseAndCrossThreadFulfiller only get drained on `true`.
-//  - The kj::TimerImpl is advanced after every wait()/poll(). A due timer fires without the
-//    thread sleeping. A pending one fires on tokio's timer wheel, which rounds the deadline up
-//    to the end of a 1 ms tick and sleeps whole ticks, so up to 2 ms late. (KJ's own port is
-//    less than 1 ms late on Linux, where epoll_wait() takes milliseconds, and close to exact on
-//    macOS, where kevent() takes nanoseconds.)
+//    executeAsync and kj::newPromiseAndCrossThreadFulfiller only get drained on `true`. A busy
+//    poll() that skips tokio still consumes and reports the latch.
+//  - The kj::TimerImpl is advanced after every wait(), every poll() that finds KJ's queue
+//    empty, and every busy poll() that runs tokio, but not by the busy polls in between, which
+//    only check the wake latch: within a short burst of turns a due timer fires after the work
+//    queued ahead of it, as on a loop that does not busy poll. Once advanced, a due timer fires
+//    without the thread sleeping. A pending one fires on tokio's timer wheel, which rounds the
+//    deadline up to the end of a 1 ms tick and sleeps whole ticks, so up to 2 ms late. (KJ's own
+//    port is less than 1 ms late on Linux, where epoll_wait() takes milliseconds, and close to
+//    exact on macOS, where kevent() takes nanoseconds.)
 //  - One TokioEventPort (and hence one runtime, one kj::EventLoop) per thread, matching KJ's
 //    one-loop-per-thread model. The port owns its EventLoop: the loop is constructed on the port
 //    and destroyed before any of the port's other members, so the port can always ask the loop
@@ -53,7 +66,8 @@
 //
 //   Progress (`kj_rs_tokio::Progress`, progress.rs), once started:
 //       TokioEventPort::ProgressProbe         -- a KJ event that counts once per pass through a
-//                                                busy run queue, re-armed by wait() and poll()
+//                                                busy run queue, re-armed by wait() and by a
+//                                                poll() that finds the queue empty
 //       a beat task on LOOP_LOCAL_SET         -- counts while the loop sleeps
 //
 //   Wake sources -> SharedState.notify: wake() from any thread (kj::Executor,
@@ -99,8 +113,10 @@ class TokioEventPort final: public kj::EventPort, private kj::TimerImpl::SleepHo
   }
 
   // Timer fed by this port. now() is frozen while KJ events run and advances only when the loop
-  // waits/polls, preserving stock KJ timer semantics (the port calls timerImpl.advanceTo() after
-  // every wait()/poll() return; timers would silently never fire otherwise).
+  // waits, polls with KJ's queue empty, or busy polls and runs tokio (every BUSY_POLL_INTERVAL),
+  // as stock KJ timers advance on every wait and poll (the port calls timerImpl.advanceTo() after
+  // each of those; timers would silently never fire otherwise). The busy polls in between leave
+  // it, so a due timer fires after the work a short burst of turns queued ahead of it.
   kj::Timer &getTimer() {
     assertOwnerThread();
     return timerImpl;
@@ -142,6 +158,8 @@ class TokioEventPort final: public kj::EventPort, private kj::TimerImpl::SleepHo
 
   const kj::ThreadId ownerThread;
   const kj::MonotonicClock &clock;
+  // Reads cost a busy poll nothing to speak of; it ticks every few milliseconds.
+  const kj::MonotonicClock &coarseClock;
   // Declaration order is destruction order in reverse, and it matters: the progress probe, an
   // event in the loop's queue, is destroyed before `loop`, `loop` before `rustPort` (the
   // runtime), and that before `timerImpl`. The destructor body cancels spawned tasks before any
@@ -150,6 +168,18 @@ class TokioEventPort final: public kj::EventPort, private kj::TimerImpl::SleepHo
   ::rust::Box<TokioPort> rustPort;
   kj::Own<kj::EventLoop> loop;
   kj::Maybe<kj::Own<ProgressProbe>> progressProbe;
+
+  // When tokio last ran, on the coarse clock: a wait() or a poll() that ran it returned. A poll()
+  // while KJ still has events queued runs tokio, and advances the timer, again only once
+  // BUSY_POLL_INTERVAL has passed since. Loop thread only.
+  kj::TimePoint lastTokioTurn;
+
+  // Whether KJ has been turning events since a wait() returned or a busy poll, so that a poll()
+  // that finds the queue empty most likely follows the turn that emptied it, and KJ waits next.
+  // Cleared by that poll(). Loop thread only.
+  // TODO(cleanup): Remove `turning` and `poll_once()` once Cap'n Proto skips the empty-queue busy
+  // poll in waitImpl() (https://github.com/capnproto/capnproto/pull/3007).
+  bool turning = false;
 
   // The earliest timer deadline wait() computed its sleep from (none = no timer; sleep forever).
   // updateNextTimerEvent() compares against it so only a *sooner* deadline ends the park. Loop
@@ -173,7 +203,14 @@ class TokioEventPort final: public kj::EventPort, private kj::TimerImpl::SleepHo
 struct TokioAsyncIoContext {
   TokioAsyncIoContext()
       : port(kj::heap<TokioEventPort>()),
-        waitScope(kj::heap<kj::WaitScope>(port->getLoop())) {}
+        waitScope(kj::heap<kj::WaitScope>(port->getLoop())) {
+    // Inside promise.wait(), KJ polls the port after every turn, and the port decides how often
+    // that runs tokio. A poll every n turns would let tokio wait n turns, and turns can be long:
+    // a Durable Object's start takes tens of milliseconds in a slow build. A poll costs a turn a
+    // coarse clock read. waitScope.poll() and promise.poll() take no busy polls: they poll the
+    // port only once the queue is empty.
+    waitScope->setBusyPollInterval(0);
+  }
   ~TokioAsyncIoContext() noexcept(false);
   KJ_DISALLOW_COPY_AND_MOVE(TokioAsyncIoContext);
 
@@ -196,6 +233,10 @@ struct TokioAsyncIoContext {
   // For `kj_rs_tokio::Runtime::block_on` (runtime.rs): blocks in promise.wait() on the WaitScope
   // until the task block_on spawned on the LocalSet has ended (`task` awaits it).
   void blockOn(::rust::Box<BlockOnTask> task);
+
+  // `kj::WaitScope::poll()`: turns events until none is queued, giving tokio a bounded pass
+  // between rounds (TokioEventPort::poll()); never sleeps.
+  void poll();
 };
 
 TokioAsyncIoContext setupTokioAsyncIo();

@@ -202,10 +202,12 @@ export const pipeThroughJsToInternalErroredDest = {
   async test() {
     const enc = new TextEncoder();
     const transform = new IdentityTransformStream();
+    const canceled = Promise.withResolvers();
     const rs = new ReadableStream({
       start(c) {
         c.enqueue(enc.encode('hello'));
       },
+      cancel: canceled.resolve,
     });
     const readable = rs.pipeThrough(transform);
 
@@ -214,11 +216,13 @@ export const pipeThroughJsToInternalErroredDest = {
     ok(rs.locked);
     ok(transform.writable.locked);
 
-    reader.cancel(new Error('boom'));
+    const cancel = reader.cancel(new Error('boom'));
     reader.releaseLock();
 
-    // Allow the cancel to propagate back to the source.
-    await scheduler.wait(1);
+    // pipeThrough hides the pipe promise. Wait for cancellation at the source,
+    // then let the pipe's finalization microtasks release the locks.
+    await Promise.all([cancel, canceled.promise]);
+    await scheduler.wait(0);
 
     ok(!rs.locked);
     ok(!transform.readable.locked);
@@ -479,12 +483,9 @@ export const pipeToInternalToJsClose = {
 
     const ws = new WritableStream({});
 
-    readable.pipeTo(ws);
+    const pipe = readable.pipeTo(ws);
 
-    writable.close();
-
-    // Allow the close to propagate through the pipe.
-    await scheduler.wait(1);
+    await Promise.all([pipe, writable.close()]);
 
     const writer = ws.getWriter();
     await rejects(writer.write('hello'), {
@@ -500,12 +501,9 @@ export const pipeToInternalToJsClosePrevent = {
 
     const ws = new WritableStream({});
 
-    readable.pipeTo(ws, { preventClose: true });
+    const pipe = readable.pipeTo(ws, { preventClose: true });
 
-    writable.close();
-
-    // Allow the pipe to finish without closing the destination.
-    await scheduler.wait(1);
+    await Promise.all([pipe, writable.close()]);
 
     const writer = ws.getWriter();
     await writer.write('hello');
@@ -1099,7 +1097,8 @@ export const pipeToJsToJsCloseQueuedDestination = {
 
     // The spec's "closing must be propagated backward" rejects the pipe promise
     // with the TypeError above. Without pipe_to_backward_propagation the pipe loop
-    // bails out once the pipe lock is gone, so the promise resolves instead.
+    // bails out once the pipe lock is gone, so the promise resolves instead
+    // (piping-cpp-legacy-backward.wd-test).
     if (pipeToBackwardPropagation) {
       await rejects(pipePromise, {
         name: 'TypeError',
@@ -1162,8 +1161,9 @@ export const pipeToJsToJsCloseQueuedDestinationPreventCancel = {
     const reader = rs.getReader();
 
     // Close the source to settle the pipe's still-pending read, which lets the
-    // pipe promise settle without pipe_to_backward_propagation. With it, the
-    // pipe has already rejected with the backward-propagated close.
+    // pipe promise settle without pipe_to_backward_propagation
+    // (piping-cpp-legacy-backward.wd-test). With it, the pipe has already
+    // rejected with the backward-propagated close.
     rc.close();
     await reader.closed;
     if (pipeToBackwardPropagation) {

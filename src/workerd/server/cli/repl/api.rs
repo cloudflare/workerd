@@ -15,12 +15,6 @@
 //! environment, not the last handle's garbage collection, ends it. What starts, reloads or closes
 //! isolates runs as I/O, outside the lock of the REPL's isolate.
 
-// `#[jsg_struct]` binds each field to a local of the same name in the code it generates.
-#![expect(
-    non_snake_case,
-    reason = "the fields of the option structs are the property names JavaScript uses"
-)]
-
 use std::rc::Rc;
 
 use channel_interop::Fetcher;
@@ -56,26 +50,29 @@ pub struct ReplControl {
     servers: jsg::RefCell<Vec<jsg::Rc<ReplServer>>>,
 }
 
-#[jsg_struct]
+#[jsg_struct(rename_all = "camelCase")]
 pub struct LoadConfigOptions {
     /// The constant that holds a Cap'n Proto config, as for `workerd serve`.
-    pub constName: Option<String>,
+    pub const_name: Option<String>,
     /// Reload the config whenever a file it was loaded from changes.
     pub watch: Option<bool>,
 }
 
-#[jsg_struct]
+#[jsg_struct(rename_all = "camelCase")]
 pub struct EnvironmentOptions {
     /// Today's if none.
-    pub compatibilityDate: Option<String>,
-    pub compatibilityFlags: Option<Vec<String>>,
+    pub compatibility_date: Option<String>,
+    pub compatibility_flags: Option<Vec<String>>,
 }
 
 /// The options of `evict()`, as `cloudflare:unsafe`'s `evict()` takes them.
-#[jsg_struct(ts_override = r#"{ webSockets?: "hibernate" | "close"; }"#)]
+#[jsg_struct(
+    rename_all = "camelCase",
+    ts_override = r#"{ webSockets?: "hibernate" | "close"; }"#
+)]
 pub struct EvictOptions {
     /// What happens to the object's WebSockets: `"hibernate"`, the default, or `"close"`.
-    pub webSockets: Option<String>,
+    pub web_sockets: Option<String>,
 }
 
 #[jsg_resource]
@@ -94,7 +91,7 @@ impl ReplControl {
         let context = IoContextRef::current(lock)?;
         let state = this.get(lock).state(lock)?;
         let (const_name, watch) = match options {
-            Some(options) => (options.constName, options.watch.unwrap_or(false)),
+            Some(options) => (options.const_name, options.watch.unwrap_or(false)),
             None => (None, false),
         };
         let watch = if watch {
@@ -124,8 +121,8 @@ impl ReplControl {
         let context = IoContextRef::current(lock)?;
         let (compat_date, compat_flags) = match options {
             Some(options) => (
-                options.compatibilityDate,
-                options.compatibilityFlags.unwrap_or_default(),
+                options.compatibility_date,
+                options.compatibility_flags.unwrap_or_default(),
             ),
             None => (None, Vec::new()),
         };
@@ -478,7 +475,7 @@ fn js_error(error: KjError) -> jsg::Error {
 
 /// The WebSocket mode that `options` ask for.
 fn web_socket_mode(options: Option<EvictOptions>) -> jsg::Result<EvictWebSocketMode> {
-    match options.and_then(|options| options.webSockets).as_deref() {
+    match options.and_then(|options| options.web_sockets).as_deref() {
         None | Some("hibernate") => Ok(EvictWebSocketMode::HIBERNATE),
         Some("close") => Ok(EvictWebSocketMode::CLOSE),
         Some(_) => Err(jsg::Error::new_type_error(

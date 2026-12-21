@@ -15,6 +15,7 @@ wd_rust_crate(
     deps = [
         "//src/rust/cxx/kj-rs-io",
         "//src/rust/cxx/kj-rs-tokio",
+        "//src/rust/tracing",
         "//src/workerd/server:workerd_capnp_rust",
         "@crates_vendor//bytes",
         "@crates_vendor//capnp",
@@ -22,7 +23,6 @@ wd_rust_crate(
         "@crates_vendor//hyper",
         "@crates_vendor//hyper-util",
         "@crates_vendor//tokio",
-        "@crates_vendor//tracing",
         "@crates_vendor//url",
     ],
 )

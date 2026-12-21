@@ -28,13 +28,13 @@ wd_rust_crate(
     deps = [
         "//src/rust/jsg",
         "//src/rust/kj",
+        "//src/rust/tracing",
         "//src/rust/worker",
         "//src/workerd/api/test-api",
         "//src/workerd/io:outcome_capnp_rust",
         "//src/workerd/io/io-context",
         "//src/workerd/io/worker-actor",
         "//src/workerd/util/perfetto",
-        "@crates_vendor//tracing",
     ],
 )
 

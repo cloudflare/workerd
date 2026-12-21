@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::stream;
@@ -36,7 +37,8 @@ use crate::log::File;
 use crate::log::Log;
 use crate::log::plan;
 
-/// Objects compacting at once, and deletes in flight for one compaction.
+/// Objects tiering at once across the process, per-`Leaders` concurrent tier
+/// checks, and deletes in flight per compaction or prune.
 const TIER_CONCURRENCY: usize = 64;
 /// Evictions a node uploads at once.
 const EVICT_CONCURRENCY: usize = 32;
@@ -122,6 +124,42 @@ struct Object {
     prune: bool,
 }
 
+/// Process-wide concurrency limits shared across all threads' [`Leaders`] instances.
+#[derive(Clone)]
+pub struct LeaderLimits {
+    tier: Arc<tokio::sync::Semaphore>,
+    evictions: Arc<tokio::sync::Semaphore>,
+}
+
+impl LeaderLimits {
+    #[cfg(test)]
+    pub(crate) fn with_permits(tier: usize, evictions: usize) -> Self {
+        Self {
+            tier: Arc::new(tokio::sync::Semaphore::new(tier)),
+            evictions: Arc::new(tokio::sync::Semaphore::new(evictions)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tier_semaphore(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.tier
+    }
+
+    #[cfg(test)]
+    pub(crate) fn evictions_semaphore(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.evictions
+    }
+}
+
+impl Default for LeaderLimits {
+    fn default() -> Self {
+        Self {
+            tier: Arc::new(tokio::sync::Semaphore::new(TIER_CONCURRENCY)),
+            evictions: Arc::new(tokio::sync::Semaphore::new(EVICT_CONCURRENCY)),
+        }
+    }
+}
+
 pub struct Leaders {
     bucket: Bucket,
     objects: RefCell<BTreeMap<String, Rc<Slot>>>,
@@ -130,9 +168,10 @@ pub struct Leaders {
     opened: RefCell<HashMap<String, Epoch>>,
     /// Objects workerd closed, until their eviction.
     retiring: RefCell<HashMap<String, Rc<Slot>>>,
-    /// Evictions in flight. Objects written together go idle together, and
-    /// a node's lease renewals must not wait behind all their uploads.
-    evictions: tokio::sync::Semaphore,
+    /// Compactions and evictions in flight across the process. Objects written
+    /// together go idle together, and a node's lease renewals must not wait
+    /// behind all their uploads.
+    limits: LeaderLimits,
     /// Objects evicted with the bucket holding their epoch's session: this
     /// node's database file is that session's state.
     dormant: RefCell<HashMap<String, Object>>,
@@ -158,15 +197,23 @@ fn object_key(ns: &str, actor: &str) -> String {
 
 impl Leaders {
     pub fn new(bucket: Bucket) -> Self {
+        Self::with_limits(bucket, LeaderLimits::default())
+    }
+
+    pub fn with_limits(bucket: Bucket, limits: LeaderLimits) -> Self {
         Self {
             bucket,
             objects: RefCell::new(BTreeMap::new()),
             opened: RefCell::new(HashMap::new()),
             retiring: RefCell::new(HashMap::new()),
-            evictions: tokio::sync::Semaphore::new(EVICT_CONCURRENCY),
+            limits,
             dormant: RefCell::new(HashMap::new()),
             compacting: RefCell::new(HashSet::new()),
         }
+    }
+
+    pub fn limits(&self) -> LeaderLimits {
+        self.limits.clone()
     }
 
     fn client(&self, ns: &str, actor: &str) -> Log {
@@ -409,14 +456,35 @@ impl Leaders {
         let objects: Vec<_> = self.objects.borrow().clone().into_iter().collect();
         stream::iter(objects)
             .for_each_concurrent(TIER_CONCURRENCY, |(key, object)| async move {
-                // Marked before anything waits, and only while the object is
-                // served here: a handoff retires the object first, then waits
-                // for the mark to go before it releases it (`busy`).
+                // Marked before waiting on the object's lock, and only while
+                // the object is served here: a handoff retires the object
+                // first, then waits for the mark to go before it releases it
+                // (`busy`).
+                let Some(compacting) = self.start_compacting(&key, &object) else {
+                    return;
+                };
+                let needed = {
+                    let guard = object.object.lock().await;
+                    self.serves(&key, &object) && (guard.prune || snapshot_due(&guard.files))
+                };
+                drop(compacting);
+                if !needed {
+                    return;
+                }
+                // Acquire the process-wide permit only when pruning or
+                // compaction is due, and without holding the busy mark while
+                // queued on the semaphore.
+                let Ok(_permit) = self.limits.tier.acquire().await else {
+                    return;
+                };
                 let Some(_compacting) = self.start_compacting(&key, &object) else {
                     return;
                 };
                 let (due, prune) = {
                     let mut guard = object.object.lock().await;
+                    if !self.serves(&key, &object) {
+                        return;
+                    }
                     let prune = std::mem::take(&mut guard.prune);
                     (
                         snapshot_due(&guard.files),
@@ -426,7 +494,7 @@ impl Leaders {
                 if let Some(replica) = prune {
                     prune_older(&replica).await;
                 }
-                if due {
+                if due && self.serves(&key, &object) {
                     self.compact(&key, &object).await;
                 }
             })
@@ -569,32 +637,36 @@ impl Leaders {
     /// Keep an object workerd evicted for being idle: upload what the bucket
     /// lacks, and remember that this node's file holds the epoch. The record
     /// still names this node, so other nodes route here, and the next
-    /// request wakes it without a restore.
-    pub async fn evict(&self, ns: &str, actor: &str, epoch: Epoch) {
-        let _permit = self.evictions.acquire().await;
+    /// request wakes it without a restore. Returns the contiguous sequence
+    /// tiered to the bucket if the object was recorded as dormant.
+    pub async fn evict(&self, ns: &str, actor: &str, epoch: Epoch) -> Option<Sequence> {
+        let _permit = self.limits.evictions.acquire().await.ok()?;
         let key = object_key(ns, actor);
-        let Some(slot) = self.retiring.borrow().get(&key).cloned() else {
-            return;
-        };
+        let slot = self.retiring.borrow().get(&key).cloned()?;
         self.tier_one(&slot).await;
         // Still retiring: no takeover here cleared its files meanwhile.
         let current = self.retiring.borrow().get(&key).cloned();
         if !current.is_some_and(|r| Rc::ptr_eq(&r, &slot)) {
-            return;
+            return None;
         }
         self.retiring.borrow_mut().remove(&key);
-        let mut guard = slot.object.lock().await;
-        let last = slot.capture.borrow().last();
-        guard.cursor = slot.capture.borrow().cursor();
-        guard.databases = slot.capture.borrow().databases();
-        if guard.epoch == epoch && last.is_ok_and(|last| guard.tiered >= last) {
-            // Bounded: a forgotten entry costs its object a restore.
-            let mut map = self.dormant.borrow_mut();
-            if map.len() >= DORMANT_MAX {
-                map.clear();
-            }
-            map.insert(key, guard.clone());
+        let dormant = {
+            let mut guard = slot.object.lock().await;
+            let last = slot.capture.borrow().last();
+            guard.cursor = slot.capture.borrow().cursor();
+            guard.databases = slot.capture.borrow().databases();
+            (guard.epoch == epoch && last.is_ok_and(|last| guard.tiered >= last))
+                .then(|| guard.clone())
+        };
+        let object = dormant?;
+        let tiered = object.tiered;
+        // Bounded: a forgotten entry costs its object a restore.
+        let mut map = self.dormant.borrow_mut();
+        if map.len() >= DORMANT_MAX {
+            map.clear();
         }
+        map.insert(key, object);
+        Some(tiered)
     }
 
     /// The epoch this node evicted an object at, with the bucket holding it.

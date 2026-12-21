@@ -41,11 +41,19 @@
 //   /hold            Waits one second before responding, so that the test can
 //                    break the DO while this request is still in flight.
 //   /hold-increment  Waits `ms` (default 1000), then increments.
-//   /holding         Returns how many /hold-increment requests are waiting.
-//   /chain?targets=T Waits `ms` (default 0), sends /chain with the rest of the
-//                    DO names `targets` lists, separated by commas, to the
-//                    first, then increments: a call through other DOs, or
-//                    itself, back to it. A target `name:ms` waits `ms` there.
+//   /holding         Returns the combined count of waiting /hold-increment
+//                    requests and running /chain requests.
+//   /chain?targets=T Waits `ms` (default 0) and, if `wait` and `gate` are set,
+//                    waits on `/gate-wait?tag=<wait>` of the DO named `gate`,
+//                    then sends /chain with the rest of the DO names `targets`
+//                    lists, separated by commas, to the first, then
+//                    increments: a call through other DOs, or itself, back to
+//                    it. A target `name:ms` waits `ms` there, and `name:wait`
+//                    waits on `gate` under `name`.
+//   /gate-wait?tag=T Records `tag` and waits until `/gate-open` runs on this
+//                    DO.
+//   /gate-status     Returns the tags that have reached `/gate-wait`.
+//   /gate-open       Releases all current and future `/gate-wait` calls.
 //   /poke?target=T   Calls /increment on the DO named `target`, `parallel` calls
 //                    at once (default 1), until `ms` (default 1000) have passed.
 //                    Returns each call's `{ status, nodeId, count }`, or
@@ -386,6 +394,10 @@ export class Counter extends DurableObject {
     this.heldStubs = new Map();
     // See /holding.
     this.holding = 0;
+    // See /gate-wait, /gate-status, /gate-open.
+    this.gateArrived = new Set();
+    this.gateWaiters = [];
+    this.gateOpen = false;
 
     state.blockConcurrencyWhile(async () => {
       if (await state.storage.get(BREAK_ON_CONSTRUCT)) {
@@ -561,25 +573,64 @@ export class Counter extends DurableObject {
       return Response.json({ count, nodeId, id: idHex });
     } else if (url.pathname === '/holding') {
       return Response.json({ holding: this.holding, nodeId, id: idHex });
-    } else if (url.pathname === '/chain') {
-      await scheduler.wait(Number(url.searchParams.get('ms') ?? '0'));
-      const [next, ...rest] = (url.searchParams.get('targets') ?? '')
-        .split(',')
-        .filter((t) => t !== '');
-      if (next !== undefined) {
-        const [target, ms = '0'] = next.split(':');
-        const stub = this.env.COUNTER.get(this.env.COUNTER.idFromName(target));
-        const response = await stub.fetch(
-          `http://do/chain?ms=${ms}&targets=${rest.join(',')}`
-        );
-        if (!response.ok) return response;
-        // Until its body is read, the called DO counts as busy, and a drain
-        // waits for it until it cancels the requests in flight.
-        await response.arrayBuffer();
+    } else if (url.pathname === '/gate-wait') {
+      const tag = url.searchParams.get('tag');
+      if (tag) this.gateArrived.add(tag);
+      if (!this.gateOpen) {
+        await new Promise((resolve) => this.gateWaiters.push(resolve));
       }
-      const count = ((await this.state.storage.get('count')) ?? 0) + 1;
-      await this.state.storage.put('count', count);
-      return Response.json({ count, nodeId, id: idHex });
+      return Response.json({ nodeId, id: idHex });
+    } else if (url.pathname === '/gate-status') {
+      return Response.json({
+        arrived: [...this.gateArrived],
+        nodeId,
+        id: idHex,
+      });
+    } else if (url.pathname === '/gate-open') {
+      this.gateOpen = true;
+      for (const resolve of this.gateWaiters.splice(0)) resolve();
+      return Response.json({ nodeId, id: idHex });
+    } else if (url.pathname === '/chain') {
+      this.holding++;
+      try {
+        await scheduler.wait(Number(url.searchParams.get('ms') ?? '0'));
+        const wait = url.searchParams.get('wait');
+        const gate = url.searchParams.get('gate');
+        if (wait && gate) {
+          const stub = this.env.COUNTER.get(this.env.COUNTER.idFromName(gate));
+          const held = await stub.fetch(
+            `http://do/gate-wait?tag=${encodeURIComponent(wait)}`
+          );
+          if (!held.ok) return held;
+          await held.arrayBuffer();
+        }
+        const [next, ...rest] = (url.searchParams.get('targets') ?? '')
+          .split(',')
+          .filter((t) => t !== '');
+        if (next !== undefined) {
+          const [target, ms = '0'] = next.split(':');
+          const stub = this.env.COUNTER.get(
+            this.env.COUNTER.idFromName(target)
+          );
+          const params = new URLSearchParams({ targets: rest.join(',') });
+          if (ms === 'wait') {
+            params.set('wait', target);
+          } else {
+            params.set('ms', ms);
+          }
+          if (gate) params.set('gate', gate);
+          const response = await stub.fetch(`http://do/chain?${params}`);
+          if (!response.ok) return response;
+          // Until its body is read, the called DO counts as busy, and a drain
+          // waits for it until it cancels the requests in flight.
+          await response.arrayBuffer();
+        }
+        const count = ((await this.state.storage.get('count')) ?? 0) + 1;
+        await this.state.storage.put('count', count);
+        return Response.json({ count, nodeId, id: idHex });
+      } finally {
+        this.holding--;
+      }
     } else if (url.pathname === '/poke') {
       const target = url.searchParams.get('target');
       const stub = this.env.COUNTER.get(this.env.COUNTER.idFromName(target));

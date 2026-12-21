@@ -95,29 +95,19 @@ namespace workerd::util {
   /* Enables the V8 startup-snapshot pipeline: a throwaway zygote Worker is built to produce a     \
      startup snapshot, and the real Worker's isolate is then created from it. */                   \
   V(STARTUP_SNAPSHOT)                                                                              \
-  /* URL and URLSearchParams are the TypeScript implementations from the per-isolate bootstrap     \
-     (src/per_isolate/url/) rather than the C++ classes in api/url.h and api/url-standard.h. */    \
-  V(TS_URL)                                                                                        \
-  /* URLPattern is the TypeScript implementation from the per-isolate bootstrap                    \
-     (src/per_isolate/urlpattern/) rather than the C++ classes in api/urlpattern.h and             \
-     api/urlpattern-standard.h. */                                                                 \
-  V(TS_URL_PATTERN)                                                                                \
   /* Enables the TypeScript web streams implementation */                                          \
   V(TS_WEB_STREAMS)                                                                                \
-  /* Visits handles that would otherwise stay unvisited strong roots, so cycles through them can   \
-     be collected; jsg::TracedOwn makes these visits safe when their owner moves. Today this       \
-     covers the resolvers of a stream's pending reads, so a ReadableStream whose read never        \
-     settles can be collected, and the Cursor held by a SQL cursor's iterators. When disabled,     \
-     they stay strong roots and keep such a stream or cursor alive until its isolate is torn       \
-     down, and jsg::TracedOwn behaves like kj::Own. */                                             \
-  V(GC_COMPLETE_TRACING)                                                                           \
-  /* DOMException and QuotaExceededError are V8's, whose instances are native errors, rather       \
-     than the C++ DOMException class in jsg/dom-exception.h and no QuotaExceededError. V8's come   \
-     from patches/v8/2026-11-23-Implement-DOMException-and-QuotaExceededError.patch. */            \
-  V(V8_DOM_EXCEPTION)                                                                              \
-  /* The globals atob() and btoa() are the TypeScript functions from the per-isolate bootstrap     \
-     (src/per_isolate/atob-btoa.ts) rather than the C++ methods in api/global-scope.h. */          \
-  V(TS_ATOB_BTOA)                                                                                  \
+  /* The `navigator` global and its Navigator class are the TypeScript implementation from the     \
+     per-isolate bootstrap (src/per_isolate/navigator.ts) rather than the C++ class in             \
+     api/global-scope.h. */                                                                        \
+  V(TS_NAVIGATOR)                                                                                  \
+  /* The `Cloudflare` global is the TypeScript implementation from the per-isolate bootstrap       \
+     (src/per_isolate/cloudflare-global.ts) rather than the C++ class in api/global-scope.h. */    \
+  V(TS_CLOUDFLARE_GLOBAL)                                                                          \
+  /* The `scheduler` global is the TypeScript implementation from the per-isolate bootstrap        \
+     (src/per_isolate/scheduler.ts), a WebIDL layer over the same native timer and abort           \
+     handling, rather than the C++ Scheduler class in api/basics.h. */                             \
+  V(TS_SCHEDULER)                                                                                  \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default, each Durable Object instance can have at most 32768 non-hibernatable WebSockets   \
      open, whether accepted with accept() or opened with `new WebSocket(url)`; accepting or        \
@@ -128,9 +118,6 @@ namespace workerd::util {
      (src/workerd/api/memory-cache-api) instead of the C++ one (api/memory-cache.c++). workerd     \
      itself doesn't check it: it always creates the Rust MemoryCache. */                           \
   V(RUST_MEMORY_CACHE)                                                                             \
-  /* When enabled, Analytics Engine bindings are the Rust AnalyticsEngine                         \
-     (src/workerd/api/analytics-engine-api) instead of the C++ one (api/analytics-engine.c++). */ \
-  V(RUST_ANALYTICS_ENGINE)                                                                         \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default a new isolate is created in V8's loading mode (v8::Isolate::SetIsLoading()),       \
      which defers full GCs for up to 7 seconds, and V8 is told that loading has ended the first    \
@@ -155,39 +142,59 @@ namespace workerd::util {
      rather than its newest request, which may have returned and be waiting only for background    \
      work. See IoContext::getIncomingRequestForIoChannels(). */                                    \
   V(IO_CHANNELS_FROM_RUNNING_REQUEST)                                                              \
-  /* WorkerInterface::fromException() makes the Rust worker in src/rust/worker/failure.rs          \
-     instead of the C++ ErrorWorkerInterface in io/worker-interface.c++. */                        \
-  V(RUST_FAILURE_WORKER_INTERFACE)                                                                 \
   /* Counts the bytes behind a Request or Response body built from in-memory data, such as a       \
      string or BufferSource, as the isolate's external memory, so that they prompt GCs and the     \
      isolate's memory limit applies to them. See JsReadableStream::Buffer. */                      \
   V(BODY_BUFFER_EXTERNAL_MEMORY)                                                                   \
-  /* Compatibility dates and flags are compiled by the Rust compiler (io/compat-date/) rather      \
-     than the C++ one (io/compatibility-date-legacy.c++). See io/compatibility-date.c++. */        \
-  V(RUST_COMPAT_DATE)                                                                              \
-  /* WorkerEntrypoint::runScheduled() hands the scheduled event to Rust (io/entrypoint), which     \
-     reports it to the tracer, delivers it, starts the handler in a waitUntil task and waits for   \
-     the request to finish, rather than doing all of that in C++. The handler is still started by  \
-     C++ ServiceWorkerGlobalScope::startScheduled(). */                                            \
-  V(RUST_ENTRYPOINT_SCHEDULED)                                                                     \
   /* WorkerEntrypoint::runAlarmImpl() hands the alarm event to Rust (io/entrypoint), which       \
      deduplicates it against the actor's other alarms, reports it to the tracer, delivers it,      \
      runs the handler, waits for the actor's output gate and settles the alarms that wait for it,  \
      rather than doing all of that in C++. The handler is still run by C++                         \
      entrypoint::runAlarmHandler(). */                                                             \
   V(RUST_ENTRYPOINT_ALARM)                                                                         \
-  /* MIME types are parsed and serialized by the Rust crate in util/mimetype/ rather than the      \
-     C++ code in util/mimetype-legacy.c++. See util/mimetype.c++. */                               \
-  V(RUST_MIMETYPE)                                                                                 \
   /* The `ctx` of a stateless entrypoint is the Rust ExecutionContext                              \
      (src/workerd/api/execution-context/) rather than the C++ class in api/global-scope.h. The     \
      C++ implementation is retained for rollback. The gate is read when a ctx is created, so       \
      toggling it at runtime can leave a non-class handler's reused ctx of one class while new      \
      ones are of the other. */                                                                     \
   V(RUST_EXECUTION_CONTEXT)                                                                        \
-  /* Expose the TypeScript TextEncoder (src/per_isolate/text-encoder.ts), which encodes in Rust    \
-     (src/rust/encoding/text_encoder.rs), instead of the C++ one (api/encoding.h). */              \
-  V(TS_TEXT_ENCODER)
+  /* Uses capnp-serde-json's decoded R2 responses for the binding result. Both decoders run        \
+     and compare their results in either gate state. api/r2-json.h lists what to remove once       \
+     the gate is on everywhere. */                                                                 \
+  V(R2_SERDE_JSON)                                                                                 \
+  /* Expose the TypeScript TextDecoder (src/per_isolate/text-decoder.ts), which decodes in Rust    \
+     (src/rust/encoding/text_decoder.rs), replacing the C++ TextDecoder class (api/encoding.h).    \
+     Legacy CJK decoding (when text_decoder_cjk_decoder is off) calls ICU directly from Rust.      \
+     TextDecoderStream (TypeScript streams), EventSource, and urlencoded parsing also use it;      \
+     only the legacy C++ TextDecoderStream keeps the C++ decoder. */                               \
+  V(TS_TEXT_DECODER)                                                                               \
+  /* The globals setTimeout(), clearTimeout(), setInterval(), clearInterval() and                  \
+     queueMicrotask(), and under nodejs_compat_v2 setImmediate() and clearImmediate(), are the     \
+     TypeScript functions from the per-isolate bootstrap (src/per_isolate/timers.ts) rather than   \
+     the C++ methods in api/global-scope.h. They schedule through those methods, so timer ids      \
+     stay unique across both, and setImmediate() returns the C++ Immediate, which node:timers'     \
+     clearImmediate() also accepts. */                                                             \
+  V(TS_TIMERS)                                                                                     \
+  /* The continuations that record a Socket's `opened` outcome hold the Socket weakly, so a        \
+     Socket whose request ended before `opened` settled can be collected. When disabled, they      \
+     hold it strongly and keep it, with its streams, alive until its isolate is torn down. See     \
+     Socket::trackOpenedState(). */                                                                \
+  V(SOCKET_OPENED_STATE_WEAK)                                                                      \
+  /* node-internal:zlib, the native half of node:zlib, is the Rust module (src/rust/api/zlib.rs    \
+     and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). The Rust module      \
+     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when an        \
+     isolate's modules are registered, so a toggle applies to isolates created after it. */        \
+  V(NODE_ZLIB_RUST)                                                                                \
+  /* The codec behind the TypeScript CompressionStream and DecompressionStream, which              \
+     nativeOps('compression').newCompressionCodec() returns, is the Rust CompressionCodec          \
+     (src/rust/compression-codec) rather than the C++ one (api/compression.h). The Rust codec      \
+     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when a         \
+     codec is created. The legacy C++ CompressionStream keeps the C++ codec. */                    \
+  V(COMPRESSION_CODEC_RUST)                                                                        \
+  /* WorkerEntrypoint, DurableObject and WorkflowEntrypoint, the base classes that                 \
+     cloudflare:workers exports, are the TypeScript classes from the per-isolate bootstrap         \
+     (src/per_isolate/entrypoints.ts) rather than the C++ classes in api/workers-module.h. */       \
+  V(TS_RPC_ENTRYPOINTS)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

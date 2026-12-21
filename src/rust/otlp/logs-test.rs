@@ -269,6 +269,43 @@ fn an_invocation_is_a_record_of_its_root_span() {
 }
 
 #[test]
+fn an_invocation_gets_the_defaults_its_root_span_lacks() {
+    // A log-only attribute, such as the logs' sample interval, is a default the spans don't get.
+    let mut resource = Attributes::default();
+    resource.push("service.name", "my-worker");
+    let mut defaults = Attributes::default();
+    defaults.push("cloudflare.entrypoint", "MyEntrypoint");
+    defaults.push("cloudflare.sample_interval", 4.0);
+    let mut buffer = LogBuffer::new(
+        Options {
+            trace_id: (1..=16).collect(),
+            trace_flags: 1,
+            omit_timestamps: false,
+        },
+        resource,
+        defaults,
+    );
+    let root = proto::Span {
+        span_id: SPAN.to_be_bytes().to_vec(),
+        attributes: vec![
+            key_value("cloudflare.outcome", "ok"),
+            key_value("cloudflare.entrypoint", "MyEntrypoint"),
+        ],
+        ..Default::default()
+    };
+    buffer.add_invocation(root);
+    let records = decode(&buffer.flush().unwrap());
+    assert_eq!(
+        records[0].attributes,
+        vec![
+            key_value("cloudflare.outcome", "ok"),
+            key_value("cloudflare.entrypoint", "MyEntrypoint"),
+            key_value("cloudflare.sample_interval", 4.0),
+        ]
+    );
+}
+
+#[test]
 fn exceptions_are_exception_events() {
     let mut buffer = buffer();
     buffer.add_exception(

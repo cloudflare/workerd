@@ -1,33 +1,13 @@
+#include "event-loop-threads.h"
 #include "kj-rs-demo/lib.rs.h"
 
 #include <signal.h>
 
 #include <kj/async.h>
-#include <kj/function.h>
 #include <kj/test.h>
-#include <kj/thread.h>
 
 namespace kj_rs_demo {
 namespace {
-
-void onOtherEventLoop(kj::Function<void()> func) {
-  kj::Thread thread([&]() {
-    kj::EventLoop loop;
-    kj::WaitScope waitScope(loop);
-    func();
-  });
-}
-
-void onThreadWithoutEventLoop(kj::Function<void()> func) {
-  kj::Thread thread([&]() { func(); });
-}
-
-// The description of the exception that `func` throws on a thread that `onOtherThread` runs.
-kj::String exceptionOn(void (*onOtherThread)(kj::Function<void()>), kj::Function<void()> func) {
-  kj::Maybe<kj::Exception> exception;
-  onOtherThread([&]() { exception = kj::runCatchingExceptions([&]() { func(); }); });
-  return kj::str(KJ_ASSERT_NONNULL(exception).getDescription());
-}
 
 KJ_TEST("a LoopChecked value is used only on its event loop") {
   kj::EventLoop loop;

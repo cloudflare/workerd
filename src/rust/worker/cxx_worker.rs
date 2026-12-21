@@ -64,7 +64,7 @@ impl Service for CxxWorkerInterface {
         unsafe {
             bridge::worker_request(
                 self.inner.as_mut(),
-                method,
+                method.into(),
                 url,
                 headers.as_ffi(),
                 request_body,

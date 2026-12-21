@@ -26,7 +26,7 @@ void RequestIo::requireCurrent() {
 }
 
 jsg::Promise<jsg::Ref<Response>> RequestIo::fetch(jsg::Lock& js,
-    kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+    kj::Maybe<ServiceStub> fetcher,
     kj::String url,
     jsg::Optional<RequestInitializerDict> init) {
   requireCurrent();

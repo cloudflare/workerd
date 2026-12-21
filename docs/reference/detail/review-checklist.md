@@ -23,6 +23,7 @@ When reviewing workerd C++ code, check for each of these items.
 - **Always** avoid `bool` function parameters. Prefer `enum class` or `WD_STRONG_BOOL` for clarity at call sites. E.g., `void connect(bool secure)` should be `void connect(SecureMode mode)`
 - **Always** use `[[nodiscard]]` with functions returning error codes, `kj::Maybe`, or success booleans that callers must check should be `[[nodiscard]]`
 - **Always** prefer coroutines over kj::Promise chains. Nested `.then()` chains with complex error handling that would be more readable as a coroutine with `co_await`. But **always** avoid suggesting sweeping rewrites
+- **Never** build unbounded or arbitrarily deep chains that unwind recursively on destruction (`kj::Promise` chains growing with queue length, or linked `kj::Own`/`kj::Rc` chains without an iterative destructor); audit existing chains whenever raising queue/concurrency limits (see `async-patterns.md`).
 - **Always** check for missing `constexpr` / `consteval` where they would be appropriate
 - **Always** avoid reinventing utility with custom code duplicating functionality already in `src/workerd/util/` (e.g., custom ring buffer, small set, state machine, weak reference pattern). **Always** check the util directory before suggesting a new abstraction.
 - **Always** check for missing `override` on virtual method overrides.

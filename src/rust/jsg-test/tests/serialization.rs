@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 
 use jsg::FromJS;
 use jsg::v8;
+use jsg_macros::jsg_callable;
 use jsg_macros::jsg_method;
 use jsg_macros::jsg_resource;
 
@@ -17,6 +18,9 @@ use crate::EvalContext;
 use crate::Harness;
 
 mod js_classes;
+mod resources;
+
+pub use resources::register as register_deserializables;
 
 #[jsg_resource]
 struct Unserializable;
@@ -25,6 +29,17 @@ struct Unserializable;
 impl Unserializable {
     #[jsg_method]
     fn noop(&self) {}
+}
+
+/// A resource that JavaScript can call, as it can the `ctx.exports` loopback stubs, which are not
+/// serializable either.
+#[jsg_resource]
+struct UnserializableCallable;
+
+#[jsg_resource]
+impl UnserializableCallable {
+    #[jsg_callable]
+    fn call(&self) {}
 }
 
 fn eval<'s>(
@@ -206,40 +221,35 @@ fn errors_without_their_stacks() {
 }
 
 /// With `preserve_stack_in_errors`, a `DOMException` keeps the received stack. Without it, the
-/// received stack is dropped and the local stack is used. This holds for the C++ class and for
-/// V8's, under the `V8_DOM_EXCEPTION` autogate.
+/// received stack is dropped and the local stack is used.
 #[test]
 fn dom_exceptions_without_their_stacks() {
     let harness = Harness::new();
-    for autogates in [&[][..], &["v8-dom-exception"][..]] {
-        let _autogates = crate::set_autogates(autogates);
-        harness.run_in_context(|lock, ctx| {
-            let exception = serialize_exception(lock, ctx, "() => 1");
-            ctx.set_global(lock, "exception", exception);
-            let value = eval(lock, ctx, "exception.stack = 'original', exception");
-            let data = jsg::ser::serialize(lock, value)?;
+    harness.run_in_context(|lock, ctx| {
+        let exception = serialize_exception(lock, ctx, "() => 1");
+        ctx.set_global(lock, "exception", exception);
+        let value = eval(lock, ctx, "exception.stack = 'original', exception");
+        let data = jsg::ser::serialize(lock, value)?;
 
-            let kept = jsg::ser::deserialize(lock, &data)?;
-            ctx.set_global(lock, "v", kept);
-            assert!(ctx.eval::<bool>(lock, "v.stack === 'original'").unwrap());
+        let kept = jsg::ser::deserialize(lock, &data)?;
+        ctx.set_global(lock, "v", kept);
+        assert!(ctx.eval::<bool>(lock, "v.stack === 'original'").unwrap());
 
-            let options = jsg::ser::DeserializeOptions {
-                preserve_stack_in_errors: false,
-            };
-            let copy = jsg::ser::deserialize_with(lock, &data, options)?;
-            ctx.set_global(lock, "v", copy);
-            assert!(
-                ctx.eval::<bool>(
-                    lock,
-                    "v.name === 'DataCloneError' && v.message === '() => 1 could not be cloned.' && \
-                     typeof v.stack === 'string' && v.stack !== 'original'"
-                )
-                .unwrap(),
-                "{autogates:?}"
-            );
-            Ok(())
-        });
-    }
+        let options = jsg::ser::DeserializeOptions {
+            preserve_stack_in_errors: false,
+        };
+        let copy = jsg::ser::deserialize_with(lock, &data, options)?;
+        ctx.set_global(lock, "v", copy);
+        assert!(
+            ctx.eval::<bool>(
+                lock,
+                "v.name === 'DataCloneError' && v.message === '() => 1 could not be cloned.' && \
+                 typeof v.stack === 'string' && v.stack !== 'original'"
+            )
+            .unwrap()
+        );
+        Ok(())
+    });
 }
 
 /// Where `jsg::Serializer` loses part of an error, the Rust serializer loses the same part, so
@@ -309,10 +319,8 @@ fn workerd_api_objects_round_trip() {
 #[test]
 fn v8_dom_exceptions_round_trip() {
     let harness = Harness::with_flags(|mut flags| flags.set_enhanced_error_serialization(true));
-    let _autogates = crate::set_autogates(&["v8-dom-exception"]);
     harness.run_in_context(|lock, ctx| {
-        // Native errors, which the serializer writes as the C++ class writes a DOMException, and a
-        // QuotaExceededError with its amounts.
+        // A DOMException, and a QuotaExceededError with its amounts.
         eval(
             lock,
             ctx,
@@ -361,7 +369,6 @@ fn v8_dom_exceptions_round_trip() {
 #[test]
 fn v8_dom_exceptions_without_enhanced_error_serialization() {
     let harness = Harness::new();
-    let _autogates = crate::set_autogates(&["v8-dom-exception"]);
     harness.run_in_context(|lock, ctx| {
         assert_round_trip(
             lock,
@@ -373,45 +380,11 @@ fn v8_dom_exceptions_without_enhanced_error_serialization() {
     });
 }
 
-/// Without the `V8_DOM_EXCEPTION` autogate, what V8's `DOMException` is written as reads as the
-/// C++ class, without the other own properties. (The harness's global has no `DOMException`
-/// property.)
-#[test]
-fn v8_dom_exceptions_read_without_the_autogate() {
-    let harness = Harness::with_flags(|mut flags| flags.set_enhanced_error_serialization(true));
-    let mut data = Vec::new();
-    {
-        let _autogates = crate::set_autogates(&["v8-dom-exception"]);
-        harness.run_in_context(|lock, ctx| {
-            let value = eval(
-                lock,
-                ctx,
-                "Object.assign(new DOMException('m', 'AbortError'), { stack: 'S', extra: 1 })",
-            );
-            data = jsg::ser::serialize(lock, value)?;
-            Ok(())
-        });
-    }
-    let _autogates = crate::set_autogates(&[]);
-    harness.run_in_context(|lock, ctx| {
-        assert_read(
-            lock,
-            ctx,
-            &data,
-            "v.constructor.name === 'DOMException' && !Error.isError(v) && \
-             v.name === 'AbortError' && v.message === 'm' && v.stack === 'S' && \
-             v.extra === undefined",
-        );
-        Ok(())
-    });
-}
-
 /// V8 registers a host object only once it has been read, so a `DOMException` can't be read if
 /// its stack or its other own properties refer back to it.
 #[test]
 fn v8_dom_exceptions_that_refer_back_to_themselves_cannot_be_read() {
     let harness = Harness::with_flags(|mut flags| flags.set_enhanced_error_serialization(true));
-    let _autogates = crate::set_autogates(&["v8-dom-exception"]);
     harness.run_in_context(|lock, ctx| {
         for expr in [
             "((e) => (e.stack = { e }, e))(new DOMException('m'))",
@@ -464,6 +437,72 @@ fn unserializable_values_throw_data_clone_error() {
             "Could not serialize object of type \"Unserializable\". This type does not support \
              serialization.",
         );
+        Ok(())
+    });
+}
+
+/// A resource that isn't serializable throws `DataCloneError` also where the serializer has an
+/// `ExternalHandler`, as RPC's does, which takes functions: a callable resource is a function to
+/// V8, but is not sent as one, as a C++ resource is not. Without a handler, V8 refuses a callable
+/// object itself, with its own message, as it does a callable C++ resource.
+#[test]
+fn unserializable_resources_throw_data_clone_error_with_an_external_handler() {
+    Harness::new().run_in_context(|lock, ctx| {
+        // The handler takes a function.
+        let value = eval(lock, ctx, "[() => 1]");
+        assert!(Harness::cpp_try_serialize_with_external_handler(lock, value).is_ok());
+
+        let resource = jsg::Rc::new(lock, Unserializable);
+        ctx.set_global(lock, "plain", resource);
+        let resource = jsg::Rc::new(lock, UnserializableCallable);
+        ctx.set_global(lock, "callable", resource);
+        assert!(
+            ctx.eval::<bool>(lock, "typeof callable === 'function'")
+                .unwrap()
+        );
+
+        let unsupported = |name: &str| {
+            format!(
+                "Could not serialize object of type \"{name}\". This type does not support \
+                 serialization."
+            )
+        };
+        for (expr, with_handler, without_handler) in [
+            (
+                "[plain]",
+                unsupported("Unserializable"),
+                unsupported("Unserializable"),
+            ),
+            (
+                "[callable]",
+                unsupported("UnserializableCallable"),
+                "#<UnserializableCallable> could not be cloned.".to_owned(),
+            ),
+        ] {
+            let value = eval(lock, ctx, expr);
+            let caught = lock
+                .try_catch(|lock| {
+                    let result = Harness::cpp_try_serialize_with_external_handler(lock, value);
+                    assert!(result.as_ref().is_err_and(jsg::Error::is_pending), "{expr}");
+                    result
+                })
+                .unwrap();
+            let exception = caught.expect_err(expr);
+            assert_error(lock, ctx, exception, "DataCloneError", &with_handler);
+
+            let caught = lock
+                .try_catch(|lock| {
+                    let result = Harness::cpp_try_serialize(lock, value);
+                    assert!(result.as_ref().is_err_and(jsg::Error::is_pending), "{expr}");
+                    result
+                })
+                .unwrap();
+            let exception = caught.expect_err(expr);
+            assert_error(lock, ctx, exception, "DataCloneError", &without_handler);
+
+            let exception = serialize_exception(lock, ctx, expr);
+            assert_error(lock, ctx, exception, "DataCloneError", &without_handler);
+        }
         Ok(())
     });
 }

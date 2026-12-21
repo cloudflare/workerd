@@ -1,0 +1,362 @@
+@import './tokens.css';
+@import './typography.css';
+@import './site-nav.css';
+@font-face{font-family:'Geist';src:url('/fonts/Geist-Italic-Variable.woff2') format('woff2');font-weight:100 900;font-style:italic;font-display:swap}
+
+/* Landing page, Figma 2276:15491. One grid from src/tokens.css: 12 columns of 122 between the page rules at
+   1512 (4 below 1024px), --wd-grid-inset for text inside a column, and an 8px baseline. Lengths are N * --wd-u
+   (1px); columns and the diagrams (--du) scale with the window, text does not. Every vertical value is a
+   multiple of 8. Rules are 1px and drawn inside their box (inset box-shadow, a
+   border inside a fixed column, or a pseudo-element at the box edge), so they never move the baseline.
+   Check with ?grid and `npm run check:grid`. */
+
+/* Registered so it resolves to px on .landing-page (from the .landing-wrap container). Nested containers (the
+   hero art) then inherit a length, not unresolved cqw. */
+@property --col{syntax:'<length>';inherits:true;initial-value:0px}
+
+:root{font-family:var(--wd-sans);font-weight:var(--wd-body);color:var(--wd-ink);background:var(--wd-paper);font-synthesis:none;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+*{box-sizing:border-box}
+body{margin:0}
+h1,h2,h3,p,ol,figure,pre{margin:0}
+h1,h2,h3{font-weight:var(--wd-heading)}
+a{color:inherit}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0;text-align:left}
+a,button{-webkit-tap-highlight-color:transparent}
+:is(a,button,pre):focus-visible{outline:2px solid var(--wd-focus);outline-offset:4px}
+/* Inline code never grows its line box off the baseline. */
+code{font-family:var(--wd-mono);font-weight:400;letter-spacing:0;line-height:1}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+.landing-wrap{container-type:inline-size}
+.landing-page{
+  --col:calc((min(100cqw, 1512px) - 2 * var(--wd-grid-margin)) / var(--wd-grid-columns));
+  max-width:1512px;margin-inline:auto;
+  --cell:calc(var(--col) / var(--wd-art-cells)); /* grid-art rule step: 24.4 at 1512 */
+  --rule:var(--wd-rule);
+  position:relative;overflow:hidden;
+}
+/* Tracking is -2% of each element's own size, so it is set on every element, not inherited as px. */
+:where(.landing-page *){letter-spacing:var(--wd-tracking)}
+/* Page rules on the outer column lines. */
+.landing-page::before,.landing-page::after{content:'';position:absolute;top:0;bottom:0;width:var(--rule);background:var(--wd-ink);pointer-events:none;z-index:5}
+.landing-page::before{left:var(--wd-grid-margin)}
+.landing-page::after{right:var(--wd-grid-margin)}
+/* Every band of the page is one row of the column grid. */
+.landing-header,.hero,.durable-object,.use-cases,.services,.scale,.landing-footer{position:relative;margin-inline:var(--wd-grid-margin)}
+.hero,.durable-object,.use-cases,.scale,.landing-footer{display:grid;grid-template-columns:var(--wd-grid-template)}
+/* A full-width rule at a section's bottom (or top), above children that paint a background. */
+.hero::after,.durable-object::after,.use-cases::after{content:'';position:absolute;left:0;right:0;height:var(--rule);background:var(--wd-ink);z-index:3;pointer-events:none}
+.hero::after,.durable-object::after,.use-cases::after{bottom:0}
+/* Figma 2276:15552: the hero rule runs on past the right page rule to the frame edge. Past 1512 the page
+   is centred, so the rule stops at the page rule rather than hang off it. */
+.hero::after{right:calc(-1 * var(--wd-grid-margin))}
+@media(min-width:1513px){.hero::after{right:0}}
+
+/* Dot panels: 1px #d1d1d1 dots every 16, offset 8. */
+/* A dot's centre is at exactly 8 + 16k units from the panel's top left, so a drawing in panel units can put its
+   points on dots (the hero and Scalable diagrams, cluster-art.js). --du is the panel's unit: --wd-u, except where a
+   drawing panel scales on phones. */
+.dot-grid{--du-dot:var(--du,var(--wd-u));background-color:var(--wd-panel);background-image:radial-gradient(circle at calc(8 * var(--du-dot)) calc(8 * var(--du-dot)),var(--wd-dot) max(.5px,calc(.7 * var(--du-dot))),transparent max(.5px,calc(.7 * var(--du-dot))));background-size:calc(16 * var(--du-dot)) calc(16 * var(--du-dot))}
+
+/* Header: 72, rule inside. */
+.landing-header{height:calc(72 * var(--wd-u));padding-inline:var(--wd-grid-inset);display:flex;align-items:center;justify-content:space-between;box-shadow:inset 0 calc(-1 * var(--rule)) var(--wd-ink)}
+.landing-brand,.landing-brand img{display:block;width:calc(144 * var(--wd-u));height:calc(24 * var(--wd-u))}
+.landing-header nav,.landing-footer nav{display:flex;gap:calc(24 * var(--wd-u));font-size:calc(16 * var(--wd-u));line-height:calc(24 * var(--wd-u));white-space:nowrap}
+.nav-link,.landing-brand,.cloudflare-brand{text-decoration:none}
+
+/* Hero: 744. Copy on columns 2–6, art on columns 8–12. */
+.hero{--hero-h:calc(744 * var(--wd-u));height:var(--hero-h)}
+.hero-copy{grid-column:2/span 5;padding-top:calc(88 * var(--wd-u));min-width:0}
+.hero h1{font-size:calc(72 * var(--wd-u));line-height:calc(72 * var(--wd-u))}
+.hero-intro{margin-top:calc(24 * var(--wd-u));font-size:calc(20 * var(--wd-u));line-height:calc(32 * var(--wd-u));color:var(--wd-muted)}
+.hero-intro strong{color:var(--wd-ink);font-weight:var(--wd-heading)}
+.hero-intro sup{font-size:.645em;line-height:0}
+/* Text links: every inline link in main and the footer, one style (from the services table). A text link is an
+   <a> without a class; nav links, buttons, logos and the footnote marker all carry one. Hover and focus turn
+   the dots solid, which doesn't move anything. */
+:is(main,.landing-footer) a:not([class]){text-decoration:underline dotted;text-decoration-thickness:max(1px,calc(1 * var(--wd-u)));text-underline-offset:calc(3 * var(--wd-u))}
+:is(main,.landing-footer) a:not([class]):is(:hover,:focus-visible){text-decoration-style:solid}
+.install{margin-top:calc(24 * var(--wd-u));display:grid;grid-template-columns:minmax(0,1fr);gap:calc(16 * var(--wd-u))}
+.install-command{position:relative;display:flex;align-items:center;justify-content:space-between;gap:var(--wd-space-2);width:100%;height:calc(48 * var(--wd-u));padding-inline:calc(16 * var(--wd-u));background:var(--wd-panel);box-shadow:inset 0 0 0 var(--rule) var(--wd-ink)}
+.install-command:hover{background:var(--wd-panel-hover)}
+.install-command:focus-visible{outline-offset:-3px}
+.install-command code{min-width:0;font-size:calc(12 * var(--wd-u));line-height:calc(16 * var(--wd-u));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.install-command img,.code-copy img{display:block;flex:none;width:calc(14 * var(--wd-u));height:calc(14 * var(--wd-u))}
+.copy-tip{position:absolute;right:calc(40 * var(--wd-u));top:50%;transform:translateY(-50%);font-size:calc(12 * var(--wd-u));color:var(--wd-muted);letter-spacing:0}
+.copy-tip:empty{display:none}
+.button,.cta-action{display:flex;align-items:center;gap:calc(8 * var(--wd-u));height:calc(48 * var(--wd-u));padding-inline:calc(24 * var(--wd-u));font-size:calc(16 * var(--wd-u));line-height:calc(24 * var(--wd-u));text-decoration:none;white-space:nowrap}
+.cta-action{justify-content:space-between}
+.button-dark{background:var(--wd-ink);color:var(--wd-paper)}
+.button-dark:hover,.cta-action:hover{background:var(--wd-ink-hover)}
+.button:focus-visible,.cta-action:focus-visible{outline-offset:2px}
+
+/* Hero art: the cluster (src/cluster-art.js) on a dot panel that fills the art columns. */
+.hero-art{grid-column:8/span 5;position:relative;min-width:0;box-shadow:inset var(--rule) 0 var(--wd-ink)}
+.hero-art{--du:calc(var(--col) / 122)}
+/* The drawing in panel units (cluster-art.js HERO_VIEW = 16 160 576 416), so its points land on the panel's dots.
+   It is centered on the hero's height, rounded to a dot step: 160 at 1512, lower on a narrower panel. */
+.architecture{position:absolute;inset:0;margin:0}
+.architecture svg{position:absolute;display:block;left:calc(16 * var(--du));top:round(calc((var(--hero-h) - 416 * var(--du)) / 2),calc(16 * var(--du)));width:calc(576 * var(--du));height:calc(416 * var(--du));overflow:visible}
+
+/* Hero schematic: flat planes with ink edges, ink links between them, and
+   cubes with ink outlines. A running cube's faces are the three oranges (top light, left medium, right dark); a
+   hibernated cube, and every cube in the bucket, is the outline alone. Labels sit on straight ink lines from a
+   plane corner. */
+.hero-schematic svg{fill:none;stroke:var(--wd-ink);stroke-width:1;stroke-linejoin:round}
+/* Every line in the hero is 1px ink on screen at any size: planes, links and cube outlines. */
+.hero-schematic svg :is(path,line){vector-effect:non-scaling-stroke}
+.schematic-connections,.schematic-storage-links{stroke:var(--wd-ink)}  /* dotted by their own dashes (cluster-art.js dotted) */
+.schematic-backing,.schematic-base{fill:var(--wd-paper);stroke:var(--wd-ink)}
+.schematic-cube path{stroke:none;fill:var(--wd-paper)}
+.schematic-cube .schematic-cube-edge{stroke:var(--wd-ink);fill:none}
+.schematic-cube .schematic-cell-top{fill:var(--wd-orange-light)}
+.schematic-cube .schematic-cell-left{fill:var(--wd-orange-medium)}
+.schematic-cube .schematic-cell-right{fill:var(--wd-orange-dark)}
+/* Idle and bucket cubes are the outline alone, and an empty slot shows nothing: each cube's data-state, the still
+   shown under reduced motion. In motion each instance slot loops on its own period (--p) and phase (--d,
+   cluster-art.js loop): running, asleep, woken, asleep, evicted (only an asleep object leaves memory), then a new
+   object arrives. A bucket cube on the same loop shows while its slot is empty: the evicted object, asleep in the
+   bucket until it wakes back on the instance. Opacity only, so the loops run without repainting. */
+.schematic-cube:is([data-state=ghost],[data-state=empty]) .schematic-faces,[data-cube-zone=storage] .schematic-faces{opacity:0}
+.schematic-cube[data-state=empty]{opacity:0}
+@keyframes hero-cube{0%,84%{opacity:1}85%,93%{opacity:0}94%,100%{opacity:1}}
+@keyframes hero-faces{0%,30%{opacity:1}31%,50%{opacity:0}51%,62%{opacity:1}63%,92.9%{opacity:0}93%,100%{opacity:1}}
+@keyframes hero-stored{0%,84%{opacity:0}85%,93%{opacity:1}94%,100%{opacity:0}}
+@media(prefers-reduced-motion:no-preference){
+  .schematic-cube[style]{animation:hero-cube var(--p) var(--wd-ease-out) var(--d) infinite}
+  .schematic-cube[style] .schematic-faces{animation:hero-faces var(--p) var(--wd-ease-out) var(--d) infinite}
+  [data-cube-zone=storage] .schematic-cube[style]{animation-name:hero-stored}
+  [data-cube-zone=storage] .schematic-cube .schematic-faces{animation:none}
+}
+/* Straight horizontal and vertical lines snap to whole device pixels, so they're as crisp as the 1px edges. */
+.schematic-storage-links,.schematic-leader{shape-rendering:crispEdges}
+.schematic-leader{stroke:var(--wd-ink);fill:none;stroke-linejoin:miter}
+.schematic-label{fill:var(--wd-muted);stroke:none;font-family:var(--wd-mono);font-size:14px;letter-spacing:0;dominant-baseline:central}
+
+/* Scale diagram: every object square has a 1px outline at any size; running ones are ink-outlined and filled
+   in the three oranges, asleep ones --wd-muted on paper.
+   Labels: sentence case, Paper Mono 12, titles ink and notes muted. Every rule is 1px ink at any size. */
+.scale-drawing svg :is(rect,path){vector-effect:non-scaling-stroke}
+.ca-dot,.ca-dot-idle{stroke:var(--wd-ink);stroke-width:1}
+.ca-dot-idle{stroke:var(--wd-muted)}
+.ca-dot-light{fill:var(--wd-orange-light)}
+.ca-dot-medium{fill:var(--wd-orange-medium)}
+.ca-dot-dark{fill:var(--wd-orange-dark)}
+.ca-dot-idle{fill:var(--wd-paper)}
+.ca-box{fill:var(--wd-paper);stroke:var(--wd-ink);stroke-width:1}
+.ca-wire{fill:none;stroke:var(--wd-ink);stroke-width:1}
+.ca-head{fill:var(--wd-ink)}
+.ca-label{font-family:var(--wd-mono);font-size:12px;letter-spacing:0;fill:var(--wd-ink)}
+.ca-note{fill:var(--wd-muted)}
+
+/* Durable Object: grows to its content, 624 at 1512 (Figma 568, taller because code is set at the 12/16 code
+   size). Tabs, code lines and notes are all 16 or 32 tall, so the block stays on the baseline. Code on columns
+   1–5, copy on columns 7–11. */
+.do-code{grid-column:1/span 5;min-width:0;background:var(--wd-panel);box-shadow:var(--rule) 0 0 var(--wd-ink)}
+/* The tab is the fewest art cells that hold the 140px label with room to spare (7 at 1512, Figma 162), so its
+   edge meets a rule of the band below. */
+.code-file{display:grid;grid-template-columns:var(--tab,round(up,152px,var(--cell))) minmax(0,1fr)}
+.code-file+.code-file{box-shadow:inset 0 var(--rule) var(--wd-ink)}
+/* Tab labels start on the code's left edge (the pre's 16 inset). */
+.code-tab{grid-row:1;grid-column:1;height:calc(32 * var(--wd-u));display:flex;align-items:center;padding-left:calc(16 * var(--wd-u));font:400 calc(12 * var(--wd-u))/calc(24 * var(--wd-u)) var(--wd-mono);letter-spacing:0}
+.code-file::after{content:'';grid-row:1;grid-column:2;background:var(--wd-paper);box-shadow:inset var(--rule) 0 var(--wd-ink),inset 0 calc(-1 * var(--rule)) var(--wd-ink)}
+.code-file+.code-file .code-tab{box-shadow:inset 0 var(--rule) var(--wd-ink)}
+.code-file+.code-file::after{box-shadow:inset var(--rule) 0 var(--wd-ink),inset 0 calc(-1 * var(--rule)) var(--wd-ink),inset 0 var(--rule) var(--wd-ink)}
+.code-body{grid-row:2;grid-column:1/-1;position:relative;min-width:0}
+/* Paper Mono on the pre too: with the UA monospace strut, lines grow ~1px at some scaled sizes. The height is
+   fixed to its lines, so a classic horizontal scrollbar sits in the bottom padding instead of growing the block. */
+.code-body pre{height:calc((var(--lines) * 16 + 32) * var(--wd-u));padding:calc(16 * var(--wd-u)) calc(48 * var(--wd-u)) calc(16 * var(--wd-u)) calc(16 * var(--wd-u));overflow:auto hidden;scrollbar-width:thin;font-family:var(--wd-mono);font-size:calc(12 * var(--wd-u));line-height:calc(16 * var(--wd-u));letter-spacing:0}
+.code-body pre code{line-height:inherit}
+/* Syntax colours (src/highlight-code.js) in the --wd-<family>-code shades (tokens.css), the one exception to orange
+   only: keywords and numbers and literals orange, strings green, functions, types and JSON keys blue;
+   punctuation, operators, variables and comments ink. The shades pass 4.5:1 on --wd-panel and paper but not on
+   --wd-panel-hover, so coloured code never sits on a hover ground. */
+.tok-keyword{color:var(--wd-orange-code)}
+.tok-string{color:var(--wd-green-code)}
+.tok-function,.tok-type,.lang-json .tok-property{color:var(--wd-blue-code)}
+.tok-number,.tok-constant{color:var(--wd-orange-code)}
+.code-body pre:focus-visible{outline-offset:-2px}
+.code-copy{position:absolute;top:calc(8 * var(--wd-u));right:calc(8 * var(--wd-u));width:calc(32 * var(--wd-u));height:calc(32 * var(--wd-u));display:flex;align-items:center;justify-content:center;background:var(--wd-panel)}
+.code-copy .copy-tip{right:calc(32 * var(--wd-u))}
+.do-steps{padding:calc(8 * var(--wd-u)) calc(16 * var(--wd-u));list-style:none;counter-reset:step;background:var(--wd-paper);box-shadow:inset 0 var(--rule) var(--wd-ink);font-size:calc(12 * var(--wd-u));line-height:calc(16 * var(--wd-u))}
+/* Commands in mono, the words between them in sans (Figma 2276:15647). Each command stays unbroken, so a
+   phone wraps only between them. The number hangs in its own 16-wide column so it never touches the note. */
+.do-steps code{white-space:nowrap}
+.do-steps li{position:relative;padding-left:calc(16 * var(--wd-u));counter-increment:step}
+.do-steps li::before{content:counter(step) '.';position:absolute;left:0}
+.do-copy{grid-column:7/span 5;padding-top:calc(80 * var(--wd-u));min-width:0}
+.do-heading{font-size:calc(32 * var(--wd-u));line-height:calc(40 * var(--wd-u))}
+/* What it is in ink, then the properties in muted with ink labels. */
+.do-sense,.do-props{margin-top:calc(16 * var(--wd-u));font-size:calc(16 * var(--wd-u));line-height:calc(24 * var(--wd-u))}
+.do-props{padding:0;list-style:none}
+.do-props li+li{margin-top:calc(8 * var(--wd-u))}
+.do-props{color:var(--wd-muted)}
+.do-props strong{color:var(--wd-ink);font-weight:var(--wd-heading)}
+.do-actions{display:flex;flex-wrap:wrap;gap:calc(24 * var(--wd-u));margin-top:calc(32 * var(--wd-u))}
+.button-outline{box-shadow:inset 0 0 0 var(--rule) var(--wd-ink)}
+.button-outline:hover{background:var(--wd-panel)}
+.github-mark{display:block;flex:none;width:calc(20 * var(--wd-u));height:calc(20 * var(--wd-u))}
+
+
+/* Use cases: 472, three cards of 4 columns; each is a 280 panel (Figma 279 + rule) over 192 of copy. */
+.use-cases{height:calc(464 * var(--wd-u))}
+.use-case{grid-column:span 4;position:relative;display:grid;grid-template-rows:calc(272 * var(--wd-u)) auto;min-width:0}
+.use-case+.use-case::before{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--rule);background:var(--wd-ink);z-index:2}
+.use-case-visual{display:block;position:relative;background:var(--wd-panel);box-shadow:inset 0 calc(-1 * var(--rule)) var(--wd-ink)}
+/* The diagrams are 16:9 and the panel the 8px step nearest 16:9 of the card (272 for 488 at 1512); the image is
+   contained, so a sliver of the panel's grey (the SVG's own background) shows instead of cropped linework.
+   The panel's rules (its box-shadow, which changes on phones) are redrawn over the image. */
+.use-case-visual svg{position:absolute;inset:0;display:block;width:100%;height:100%}
+.use-case-visual::after{content:'';position:absolute;inset:0;pointer-events:none;box-shadow:inherit}
+.use-case-copy{padding:calc(24 * var(--wd-u)) var(--wd-grid-inset) 0}
+.use-case h3{font-size:calc(32 * var(--wd-u));line-height:calc(40 * var(--wd-u))}
+/* The heading link covers the card, so the art and the text both open the docs. */
+.use-case h3 a{color:inherit;text-decoration:none}
+.use-case h3 a::after{content:'';position:absolute;inset:0;z-index:1}
+.use-case:hover h3 a,.use-case h3 a:focus-visible{text-decoration:underline;text-underline-offset:calc(4 * var(--wd-u))}
+.use-case h3 a:focus-visible{outline:none}
+.use-case:has(h3 a:focus-visible){outline:2px solid var(--wd-focus);outline-offset:-2px}
+.use-case p{margin-top:calc(16 * var(--wd-u));font-size:calc(16 * var(--wd-u));line-height:calc(24 * var(--wd-u));color:var(--wd-muted)}
+
+/* Supported services: 664, 56 below the cards. Columns 1–3 service, 4–8 what it is, 9 status, 10–12 example. */
+/* No top rule (user): the gap above the section closes the use cases on its own. */
+.services{margin-top:calc(56 * var(--wd-u))}  /* the table's last row rule meets the Scalable band, no gap */
+.services h2{padding:calc(16 * var(--wd-u)) var(--wd-grid-inset) 0;font-size:calc(32 * var(--wd-u));line-height:calc(40 * var(--wd-u))}
+.services table{margin-top:calc(16 * var(--wd-u));width:100%;font-size:calc(16 * var(--wd-u));line-height:calc(24 * var(--wd-u))}
+/* Rows are grids, not table layout: Chrome rounds table rows (40u became 24.75px at 936), which pushed the
+   rest of the page off the baseline. Explicit ARIA roles keep the table semantics across the display change. */
+.services table,.services thead,.services tbody{display:block}
+.services tr{display:grid;grid-template-columns:calc(3 * var(--col)) calc(5 * var(--col)) var(--col) minmax(0,1fr)}
+.services th,.services td{height:calc(40 * var(--wd-u));padding:calc(8 * var(--wd-u)) 0;text-align:left;vertical-align:top;font-weight:var(--wd-body);box-shadow:inset 0 calc(-1 * var(--rule)) var(--wd-ink)}
+.services thead th{color:var(--wd-muted)}
+.services :is(th,td):nth-child(1){padding-left:var(--wd-grid-inset)}
+.services :is(th,td):nth-child(4){padding-right:var(--wd-grid-inset)}
+.services tbody th{font-weight:var(--wd-heading)}
+/* Supported badge: --wd-status-supported (orange light) with the ink outline and ink text it needs, 11.84:1.
+   Experimental is outlined ink. */
+/* Widths on the 8 grid: 12px mono SUPPORTED is 65 wide, EXPERIMENTAL plus its note marker 96, each centred. */
+.status{display:block;width:calc(88 * var(--wd-u));height:calc(24 * var(--wd-u));text-align:center;background:var(--wd-status-supported);color:var(--wd-ink);box-shadow:inset 0 0 0 var(--rule) var(--wd-ink);font:400 calc(12 * var(--wd-u))/calc(24 * var(--wd-u)) var(--wd-mono);letter-spacing:0;text-transform:uppercase;white-space:nowrap}
+/* Figma only draws Supported; Experimental is the hollow version, as on workerd.dev. */
+.status-experimental{width:calc(112 * var(--wd-u));background:none;color:var(--wd-ink);box-shadow:inset 0 0 0 var(--rule) var(--wd-ink)}
+/* What isn't supported, one line under the table in its inset, ruled like a row; the Scalable band follows with no gap. */
+.services-missing{padding:calc(16 * var(--wd-u)) var(--wd-grid-inset);font-size:calc(16 * var(--wd-u));line-height:calc(24 * var(--wd-u));color:var(--wd-muted);box-shadow:inset 0 calc(-1 * var(--rule)) var(--wd-ink)}
+.services-example a{display:flex;justify-content:flex-end;align-items:center;gap:var(--wd-space-1);white-space:nowrap}
+.example-arrow{width:calc(16 * var(--wd-u));height:calc(16 * var(--wd-u));flex:none}
+
+/* Scalable + call to action: 640 = 328 + 312. Drawing on columns 1–6, copy on 8–11, CTA on 7–12. */
+.scale{height:calc(640 * var(--wd-u));grid-template-rows:calc(328 * var(--wd-u)) calc(312 * var(--wd-u))}
+.scale-section{display:contents}
+.scale-copy{grid-row:1;grid-column:8/span 4;padding-top:calc(64 * var(--wd-u))}
+.scale-copy h2,.cta h2{font-size:calc(32 * var(--wd-u));line-height:calc(40 * var(--wd-u))}
+.scale-copy p{margin-top:calc(16 * var(--wd-u));font-size:calc(16 * var(--wd-u));line-height:calc(24 * var(--wd-u));color:var(--wd-muted)}
+.scale-figure{grid-row:1/3;grid-column:1/span 6;position:relative}
+.scale-figure::after{content:'';position:absolute;top:0;right:0;bottom:0;width:var(--rule);background:var(--wd-ink);z-index:2}
+/* The cluster drawing (src/cluster-art.js), centred on the dot panel. */
+.scale-figure{--du:calc(var(--col) / 122)}
+/* The drawing in panel units (cluster-art.js SCALE_VIEW = 32 48 688 544), so its corners land on the panel's dots. */
+.scale-drawing{position:absolute;inset:0}
+.scale-drawing svg{position:absolute;display:block;left:calc(32 * var(--du));top:calc(48 * var(--du));width:calc(688 * var(--du));height:calc(544 * var(--du));overflow:visible}
+.cta{grid-row:2;grid-column:7/span 6;padding:calc(48 * var(--wd-u)) 0 0 var(--col);background:var(--wd-ink);color:var(--wd-paper)}
+.cta-action{width:calc(3 * var(--col));margin-top:calc(40 * var(--wd-u));box-shadow:inset 0 0 0 var(--rule) var(--wd-paper)}
+.cta-action:focus-visible{outline-color:var(--wd-paper)}
+.cta-arrow{width:calc(20 * var(--wd-u));height:calc(20 * var(--wd-u));flex:none}
+
+/* Footer: 72, rule inside. Logo at the inset, links from column 3, Cloudflare at the right inset. */
+/* 64 tall (8 under Figma's 72, with the 16-tall logos): logos centred at 24-40. The nav and link boxes stay on the 8
+   grid at 16-40 and the links' contents (label and hover fills) drop 4, so the caps (measured ink 27.75-39.25) centre on the footer's
+   middle line, 32, within half a pixel, like the logos (24-40). */
+.landing-footer{height:calc(64 * var(--wd-u));align-items:center;box-shadow:inset 0 var(--rule) var(--wd-ink)}
+.landing-footer .landing-brand{grid-column:1/span 2;margin-left:var(--wd-grid-inset)}
+.landing-footer nav{grid-column:3/span 7;align-self:start;margin-top:calc(16 * var(--wd-u))}
+.landing-footer nav .nav-link>*{translate:0 calc(4 * var(--wd-u))}
+.landing-footer nav .nav-link>span:first-child{display:block}  /* translate skips inline boxes */
+.cloudflare-brand{grid-column:11/span 2;justify-self:end;margin-right:var(--wd-grid-inset)}
+.cloudflare-brand,.cloudflare-brand img{display:block;width:calc(116 * var(--wd-u));height:calc(16 * var(--wd-u))}
+/* Footer logos 16 tall (8 under the header's 24), proportions kept: wordmark 144x24 -> 96x16, Cloudflare 174x24 -> 116x16. */
+.landing-footer .landing-brand,.landing-footer .landing-brand img{width:calc(96 * var(--wd-u));height:calc(16 * var(--wd-u))}
+
+/* ?grid: columns (line and line + inset) and the 8px baseline, stronger every 24. Styles from the brand
+   specimen's overlay (brand-guide src/brand.css). */
+.grid-overlay{position:absolute;inset:0;z-index:60;pointer-events:none;display:none}
+.landing-page[data-show-grid] .grid-overlay{display:block}
+.grid-overlay .cols{position:absolute;top:0;bottom:0;left:var(--wd-grid-margin);right:var(--wd-grid-margin);display:grid;grid-template-columns:var(--wd-grid-template)}
+.grid-overlay .cols span{box-shadow:inset -1px 0 0 #f4602199;background:linear-gradient(90deg,transparent var(--wd-grid-inset),#f4602166 var(--wd-grid-inset),#f4602166 calc(var(--wd-grid-inset) + 1px),transparent calc(var(--wd-grid-inset) + 1px))}
+.grid-overlay .cols span:first-child{box-shadow:inset 1px 0 0 #f4602199,inset -1px 0 0 #f4602199}
+.grid-overlay .baseline{position:absolute;inset:0;background:repeating-linear-gradient(to bottom,#1f1f1f1a 0 1px,transparent 1px calc(8 * var(--wd-u))),repeating-linear-gradient(to bottom,#1f1f1f40 0 1px,transparent 1px calc(24 * var(--wd-u)))}
+
+/* Text keeps its size as columns narrow. Below 1392 a column is narrower than the 112px Experimental badge,
+   so Status takes a column from What it is; below 1136 the CTA's first line (453) outgrows its 5 columns. */
+@media(max-width:1391px){.services tr{grid-template-columns:calc(3 * var(--col)) calc(4 * var(--col)) calc(2 * var(--col)) minmax(0,1fr)}}
+@media(max-width:1135px){.cta h2 br{display:none}}
+
+/* 1023 and below: 4 columns, 12px page rules, 16px inset (src/tokens.css). Each section is adapted
+   for the narrow column, on the same grid and baseline. */
+@media(max-width:1023px){
+  .landing-header{height:56px}
+  .landing-header .nav-link{padding:8px;margin:-8px}
+  .landing-header .nav-fill{inset:6px 0;padding:2px 8px}
+  .landing-header .nav-label-desktop,.landing-header .nav-releases{display:none}
+  .landing-header .nav-label-mobile{display:block}
+
+  .hero,.durable-object,.use-cases,.scale{height:auto;grid-template-rows:none}
+  .hero-copy{grid-column:1/-1;padding:48px var(--wd-grid-inset);box-shadow:inset 0 -1px var(--wd-ink)}
+  .hero h1{font-size:40px;line-height:48px}
+  .install{margin-top:32px}
+  .install-command code{font-size:12px}
+  /* The drawing (576 wide) plus a dot step on each side fills the panel's width, and the dots scale with it
+     (--du), so they stay aligned; the panel height is on the baseline. */
+  .hero-art{grid-column:1/-1;--du:calc((100cqw - 2 * var(--wd-grid-margin)) / 608);height:round(up,calc(448 * var(--du)),8px);box-shadow:none}
+  .architecture svg{left:calc(16 * var(--du));top:calc(16 * var(--du))}
+  .hero-intro{font-size:16px;line-height:24px}
+
+  .do-copy{grid-row:1;grid-column:1/-1;padding:48px var(--wd-grid-inset);box-shadow:inset 0 -1px var(--wd-ink)}
+  .do-heading{font-size:28px}
+  .do-code{grid-row:2;grid-column:1/-1;box-shadow:none}
+  .code-file{--tab:calc(8 * var(--cell))}
+
+
+  .use-case{grid-column:1/-1;grid-template-rows:auto auto}
+  .use-case+.use-case::before{display:none}
+  .use-case+.use-case .use-case-visual{box-shadow:inset 0 1px var(--wd-ink),inset 0 -1px var(--wd-ink)}
+  /* Full-width cards: the 8px step nearest 16:9 of the card (208 at 400 wide). */
+  .use-case-visual{height:round(nearest,calc((100cqi - 2 * var(--wd-grid-margin)) * 9 / 16),8px)}
+  .use-case-copy{padding:24px var(--wd-grid-inset) 40px}
+  .use-case h3{font-size:28px}
+
+  .services{margin-top:48px}
+  .services h2{padding-top:24px;font-size:28px}
+  .services thead{display:none}
+  /* Each row is a small grid: service and status, what it is, then the example. */
+  .services tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:16px var(--wd-grid-inset);box-shadow:inset 0 -1px var(--wd-ink)}
+  .services tbody tr:first-child{box-shadow:inset 0 1px var(--wd-ink),inset 0 -1px var(--wd-ink)}
+  .services tbody tr>:is(th,td):nth-child(n){display:block;width:auto;height:auto;padding:0;box-shadow:none}
+  .services tbody td:nth-child(2){grid-column:1/-1;color:var(--wd-muted)}
+  .services tbody td:nth-child(3){grid-column:2;grid-row:1}
+  .services tbody td:nth-child(4){grid-column:1/-1}
+  .services-example a{justify-content:flex-start}
+
+  .scale-copy{grid-row:1;grid-column:1/-1;padding:48px var(--wd-grid-inset)}
+  .scale-copy h2{font-size:28px}
+  .scale-figure{grid-row:2;grid-column:1/-1;box-shadow:inset 0 1px var(--wd-ink)}
+  .scale-figure::after{display:none}
+  .scale-figure{--du:calc((100cqw - 2 * var(--wd-grid-margin)) / 688)}
+  .scale-drawing{position:relative;height:round(up,calc(544 * var(--du)),8px)}
+  .scale-drawing svg{left:0;top:0}
+  .cta{grid-row:3;grid-column:1/-1;padding:48px var(--wd-grid-inset)}
+  .cta h2{font-size:24px;line-height:32px}
+  .cta h2 br{display:none}
+  .cta-action{width:100%;margin-top:32px}
+
+  .landing-footer{height:auto;grid-template-columns:repeat(2,minmax(0,1fr));row-gap:32px;padding:24px 0 32px}
+  .landing-footer nav .nav-link>*{translate:none}
+  .landing-footer nav{grid-column:1/-1;grid-row:1;margin:0 0 0 var(--wd-grid-inset);display:grid;grid-template-columns:1fr 1fr;justify-items:start;gap:16px 24px}
+  .landing-footer .landing-brand{grid-column:1;grid-row:2}
+  .cloudflare-brand{grid-column:2;grid-row:2}
+  .grid-overlay .cols span:nth-child(n+5){display:none}
+}
+/* Headline steps on the baseline. */
+@media(min-width:400px) and (max-width:1023px){.hero h1{font-size:44px}}
+@media(min-width:428px) and (max-width:1023px){.hero h1{font-size:48px;line-height:56px}}
+@media(min-width:540px) and (max-width:1023px){.hero h1{font-size:60px;line-height:72px}}
+@media(min-width:600px) and (max-width:1023px){.cta h2{font-size:32px;line-height:40px}}
+@media(max-width:480px){.install-command code{font-size:11px}}

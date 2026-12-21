@@ -1,0 +1,28 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# stream-cpp-legacy.wd-test's modules against the TypeScript streams
+# implementation (the TS_WEB_STREAMS autogate), with the same flags
+# omitted. The TypeScript implementation consults both of them as C++
+# does: without streams_enable_constructors, the toWeb adapters and the
+# node:stream/web constructors throw C++'s Error, while the fromWeb
+# adapters, pipeline and compose keep working over runtime-provided
+# streams; without transformstream_enable_standard_constructor,
+# `new TransformStream()` is an identity transform that ignores its
+# transformer. The BUILD rule disables the @all-compat-flags variant,
+# which would turn the flags back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "node-stream-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-main.js"),
+          (name = "legacy-constructor-gate", esModule = embed "legacy-constructor-gate.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat"],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

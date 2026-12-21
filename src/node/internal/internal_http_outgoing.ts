@@ -32,6 +32,7 @@ import {
   utcDate,
 } from 'node-internal:internal_http';
 import { IncomingMessage } from 'node-internal:internal_http_incoming';
+import type { Socket } from 'node:net';
 import { EventEmitter } from 'node-internal:events';
 import type {
   OutgoingMessage as _OutgoingMessage,
@@ -41,6 +42,8 @@ import type {
 } from 'node:http';
 
 type WriteCallback = (err?: Error) => void;
+// A stream's write() callback, which is also given null on success.
+type StreamWriteCallback = (err?: Error | null) => void;
 export type OutputData = {
   data: string | Buffer | Uint8Array | null;
   encoding?: BufferEncoding | null | undefined;
@@ -61,6 +64,7 @@ export const kHighWaterMark = Symbol('kHighWaterMark');
 export const kNeedDrain = Symbol('kNeedDrain');
 export const kOutHeaders = Symbol('kOutHeaders');
 export const kErrored = Symbol('kErrored');
+export const kSocket = Symbol('kSocket');
 const kCorked = Symbol('corked');
 const kChunkedBuffer = Symbol('kChunkedBuffer');
 const kChunkedLength = Symbol('kChunkedLength');
@@ -68,6 +72,12 @@ const kBytesWritten = Symbol('kBytesWritten');
 const kRejectNonStandardBodyWrites = Symbol('kRejectNonStandardBodyWrites');
 
 const RE_CONN_CLOSE = /(?:^|\W)close(?:$|\W)/i;
+
+// A socket a ServerResponse was given with assignSocket(): any writable
+// stream, as in Node. `_httpMessage` is the message it belongs to.
+export type HttpSocket = Writable & {
+  _httpMessage?: OutgoingMessage | null;
+};
 
 type HeaderState = {
   connection: boolean;
@@ -197,9 +207,17 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
   [kRejectNonStandardBodyWrites]: boolean;
   [kHighWaterMark]: number;
   [kBytesWritten] = 0;
+  // The socket from assignSocket(), or null once it has been detached. It
+  // stays undefined on the fetch path, where the output goes to #buffer;
+  // once a socket has been assigned, the raw output (header block and
+  // body) goes to the socket instead, as in Node.
+  [kSocket]: HttpSocket | null | undefined = undefined;
 
   // @ts-expect-error TS2416 IncomingMessage is not feature complete yet.
   readonly req?: IncomingMessage | undefined;
+  // Only a ClientRequest, or a message given a socket later, has one. This
+  // is a type declaration only, so res.socket stays undefined until then.
+  declare socket: Socket | null;
   #buffer: MessageBuffer | undefined | null;
 
   // Queue that holds all currently pending data, until the response will be
@@ -283,8 +301,16 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
       return;
     }
 
+    // Corked chunks go out as one chunk of the chunked encoding.
+    const frame = this.#framesChunks;
+    if (frame) {
+      this._send(this[kChunkedLength].toString(16) + '\r\n', 'latin1');
+    }
     for (const { data, encoding, callback } of this[kChunkedBuffer]) {
       this._send(data ?? '', encoding, callback);
+    }
+    if (frame) {
+      this._send('\r\n', 'latin1');
     }
 
     this[kChunkedBuffer].length = 0;
@@ -445,15 +471,20 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
     this.emit('prefinish');
   }
 
-  _flushOutput(buffer: MessageBuffer): boolean | undefined {
+  _flushOutput(buffer: MessageBuffer | HttpSocket): boolean | undefined {
     const outputData = this.outputData;
     if (outputData.length === 0) {
       return undefined;
     }
 
+    let ret = true;
     buffer.cork();
     for (const { data, encoding, callback } of outputData) {
-      buffer.write(data, encoding, callback);
+      ret = buffer.write(
+        data as string | Uint8Array,
+        encoding as BufferEncoding,
+        (callback ?? undefined) as StreamWriteCallback | undefined
+      );
     }
     buffer.uncork();
 
@@ -461,12 +492,43 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
     this._onPendingData(-this.outputSize);
     this.outputSize = 0;
 
-    return true;
+    return ret;
+  }
+
+  // The assigned socket, while it is still this message's.
+  #ownSocket(): HttpSocket | null {
+    const socket = this[kSocket];
+    return socket?._httpMessage === this ? socket : null;
+  }
+
+  // Where the output is written: the assigned socket while it is writable
+  // and still this message's, otherwise nothing (the output waits in
+  // outputData); without a socket, the fetch Response's buffer.
+  #outputTarget(): MessageBuffer | HttpSocket | null {
+    if (this[kSocket] === undefined) {
+      return this.#buffer ?? null;
+    }
+    const socket = this.#ownSocket();
+    return socket?.writable ? socket : null;
+  }
+
+  // What end() and write() cork and uncork: as Node corks its socket, and
+  // without one the "written data buffer".
+  #corkTarget(): MessageBuffer | HttpSocket | null | undefined {
+    return this[kSocket] === undefined ? this.#buffer : this[kSocket];
+  }
+
+  // Difference from Node.js -
+  // The fetch Response frames a chunked body itself; a socket gets the
+  // chunked framing written out, as in Node.
+  get #framesChunks(): boolean {
+    return this[kSocket] !== undefined && this.chunkedEncoding;
   }
 
   _flush(): void {
-    if (this.#buffer != null) {
-      const ret = this._flushOutput(this.#buffer);
+    const target = this.#outputTarget();
+    if (target != null) {
+      const ret = this._flushOutput(target);
 
       if (this.finished) {
         this._finish();
@@ -496,6 +558,24 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
   // @ts-expect-error TS2611 Required for accessor
   get writableNeedDrain(): boolean {
     return !this.destroyed && !this.finished && this[kNeedDrain];
+  }
+
+  // As in Node, this sets the timeout on the message's socket, or on the
+  // socket it is given later through 'socket'. A ServerResponse made from
+  // a fetch request has no socket, so the timeout is never armed there.
+  setTimeout(msecs: number, callback?: VoidFunction): this {
+    if (callback) {
+      this.on('timeout', callback);
+    }
+
+    if (this.socket) {
+      this.socket.setTimeout(msecs);
+    } else {
+      this.once('socket', (assigned: Socket) => {
+        assigned.setTimeout(msecs);
+      });
+    }
+    return this;
   }
 
   setHeader(name: string, value: number | string | string[]): this {
@@ -769,7 +849,9 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
         /^HTTP\/\d+\.\d+ (?<statusCode>\d+) (?<statusMessage>.*)$/;
       const statusLineResult = STATUS_LINE_REGEXP.exec(statusLine);
 
-      if (statusLineResult != null) {
+      // A response written to a socket from assignSocket() has no fetch
+      // Response to make.
+      if (statusLineResult != null && this[kSocket] === undefined) {
         const { statusCode: statusCodeText, statusMessage } =
           statusLineResult.groups ?? {};
         const headers = new Headers();
@@ -830,10 +912,7 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
         return this;
       }
 
-      // Difference from Node.js -
-      // In Node.js, if a socket exists, we would also call socket.cork() at this point.
-      // For our implementation we do the same for the "written data buffer"
-      this.#buffer?.cork();
+      this.#corkTarget()?.cork();
       this.#write(chunk, encoding, null, true);
     } else if (this.finished) {
       if (typeof callback === 'function') {
@@ -845,10 +924,7 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
       }
       return this;
     } else if (!this._header) {
-      // Difference from Node.js -
-      // In Node.js, if a socket exists, we would also call socket.cork() at this point.
-      // For our implementation we do the same for the "written data buffer"
-      this.#buffer?.cork();
+      this.#corkTarget()?.cork();
       this._contentLength = 0;
       this._implicitHeader();
     }
@@ -867,36 +943,32 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
 
     const finish = onFinish.bind(undefined, this);
 
-    if (this._hasBody && this.chunkedEncoding) {
-      // Difference from Node.js -
-      // Chunked transfer encoding doesn't need to use the low-level protocol
-      // (with each chunk preceded by its length)
-      // So here we just send an empty chunk. Trailers are not supported
+    // Flush corked chunks before the last chunk.
+    this[kCorked] = 1;
+    this.uncork();
 
-      // this._send("0\r\n" + this._trailer + "\r\n", "latin1", finish);
-      this._send('', 'latin1', finish);
+    if (this._hasBody && this.chunkedEncoding) {
+      // The last chunk (trailers are not supported), or for the fetch
+      // Response an empty write.
+      this._send(this.#framesChunks ? '0\r\n\r\n' : '', 'latin1', finish);
     } else if (!this._headerSent || this.writableLength || chunk) {
       this._send('', 'latin1', finish);
     } else {
       queueMicrotask(finish);
     }
 
-    // Difference from Node.js -
-    // In Node.js, if a socket exists, we would also call socket.uncork() at this point.
-    // For our implementation we do the same for the "written data buffer"
-    this.#buffer?.uncork();
-    this[kCorked] = 1;
-    this.uncork();
+    this.#corkTarget()?.uncork();
 
     this.finished = true;
     this._writableState.finished = true;
     this._writableState.corked = 1;
 
-    // Difference from Node.js -
-    // In Node.js, if a socket exists, and there is no pending output data,
-    // we would also call this._finish() at this point.
-    // For our implementation we do the same for the "written data buffer"
-    if (this.outputData.length === 0 && this.#buffer != null) {
+    // As in Node, with no output left pending on the socket (or on the
+    // "written data buffer" without one), the message is finished.
+    if (
+      this.outputData.length === 0 &&
+      (this[kSocket] === undefined || this.#ownSocket() != null)
+    ) {
       this._finish();
     }
 
@@ -913,21 +985,38 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
       return false;
     }
 
-    // Difference from Node.js -
-    // In Node.js, we would check for an underlying socket, and if that socket
-    // exists and is already destroyed, simply return false.
+    const socket = this[kSocket];
+    if (socket?.destroyed) {
+      return false;
+    }
 
     if (typeof encoding === 'function') {
       callback = encoding;
       encoding = null;
     }
 
-    // Difference from Node.js -
-    // In Node.js, we would check for an underlying socket, and if that socket
-    // exists and is currently writable, it would flush any pending data to the socket and then
-    // write the current chunk's data directly into the socket. Afterwards, it would return with the
-    // value returned from socket.write().
-    if (this.#buffer != null && (this._header !== null || this._headerSent)) {
+    // As in Node, an assigned socket that is writable gets any pending data
+    // and then the chunk, and its write() says whether to wait for 'drain'.
+    // Otherwise the chunk waits in outputData until the socket is assigned.
+    if (socket !== undefined) {
+      const target = this.#outputTarget();
+      if (target != null) {
+        if (this.outputData.length) {
+          this._flushOutput(target);
+        }
+        return target.write(
+          data,
+          encoding as BufferEncoding,
+          (callback ?? undefined) as StreamWriteCallback | undefined
+        );
+      }
+    } else if (
+      this.#buffer != null &&
+      (this._header !== null || this._headerSent)
+    ) {
+      // Difference from Node.js -
+      // Without a socket, the data goes to the "written data buffer" that
+      // feeds the fetch Response.
       if (this.outputData.length) {
         this._flushOutput(this.#buffer);
       }
@@ -1091,10 +1180,11 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
       }
     }
 
-    if (!fromEnd && this.#buffer != null && !this.#buffer.writableCorked) {
-      this.#buffer.cork();
+    const corkTarget = this.#corkTarget();
+    if (!fromEnd && corkTarget != null && !corkTarget.writableCorked) {
+      corkTarget.cork();
       queueMicrotask(() => {
-        connectionCorkNT(this.#buffer as MessageBuffer);
+        corkTarget.uncork();
       });
     }
 
@@ -1108,6 +1198,10 @@ export class OutgoingMessage extends Writable implements _OutgoingMessage {
         this[kChunkedBuffer].push({ data: chunk, encoding, callback });
         this[kChunkedLength] += len;
         ret = this[kChunkedLength] < this[kHighWaterMark];
+      } else if (this.#framesChunks) {
+        this._send(len.toString(16) + '\r\n', 'latin1', null);
+        this._send(chunk, encoding, null, len);
+        ret = this._send('\r\n', 'latin1', callback);
       } else {
         ret = this._send(chunk, encoding, callback, len);
       }
@@ -1132,10 +1226,6 @@ function emitErrorNt(
 
 function onFinish(outmsg: OutgoingMessage): void {
   outmsg.emit('finish');
-}
-
-function connectionCorkNT(buffer: MessageBuffer): void {
-  buffer.uncork();
 }
 
 // isCookieField performs a case-insensitive comparison of a provided string

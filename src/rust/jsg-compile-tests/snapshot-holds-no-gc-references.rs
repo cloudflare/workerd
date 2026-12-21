@@ -22,7 +22,7 @@ impl Holder {}
 
 impl jsg::SnapshotTransfer for Holder {
     type Snapshot = MaybeHoldsReferences;
-    //~^ ERROR E0277: the trait bound `MaybeHoldsReferences: HoldsNoGcReferences` is not satisfied
+    //~^ ERROR E0277: NoGcReferences` is not satisfied
 
     fn snapshot(&self) -> MaybeHoldsReferences {
         MaybeHoldsReferences

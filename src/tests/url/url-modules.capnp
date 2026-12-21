@@ -1,6 +1,6 @@
 # Single source of truth for the URL suite's module set; every cell
-# references it, so both implementations and every flag combination run
-# exactly the same embedded code. embed paths resolve relative to THIS file.
+# references it, so every backend and flag combination runs exactly the
+# same embedded code. embed paths resolve relative to THIS file.
 
 @0xc1f4a7d2e3b58a96;
 

@@ -81,7 +81,9 @@ wd_rust_compile_test(
     proc_macro_deps = ["//src/rust/jsg-macros"],
     deps = [
         ":io-context",
+        "//src/rust/cxx/kj-rs",
         "//src/rust/jsg",
+        "@crates_vendor//static_assertions",
     ],
 )
 
@@ -134,10 +136,12 @@ wd_cc_library(
 # io-context inside a request of a real worker and in a Durable Object, and the IoContext that
 # Rust builtin modules see when a request resolves them. Large: most of its cases start a worker
 # of their own, which with every autogate on adds up to more than the moderate timeout in a debug
-# build.
+# build. Sharded because under TSan all its cases together take about 30 s on a quiet machine and
+# past the 60 s cap on a loaded CI runner.
 kj_test(
     size = "large",
     src = "io-context-test.c++",
+    shard_count = 4,
     deps = [
         ":ffi",
         ":io-context-test-bridge",
@@ -149,9 +153,11 @@ kj_test(
 )
 
 # The operations behind ctx.waitUntil(), ctx.passThroughOnException() and ctx.abort(), compared
-# with the C++ ExecutionContext in the requests of a real worker.
+# with the C++ ExecutionContext in the requests of a real worker. Shard the worker startups
+# across two runs to stay within the 15 s debug test timeout on loaded CI runners.
 kj_test(
     src = "request-ops-test.c++",
+    shard_count = 2,
     deps = [
         ":ffi",
         ":io-context-test-bridge",

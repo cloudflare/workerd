@@ -52,6 +52,12 @@ KJ_TEST("describeInvocationSpan names and tags a fetch invocation") {
   KJ_EXPECT(stringTag(tags, "cloudflare.handler_type"_kjc) == "fetch"_kj);
   KJ_EXPECT(stringTag(tags, "http.request.method"_kjc) == "POST"_kj);
   KJ_EXPECT(stringTag(tags, "url.full"_kjc) == "https://example.com/path?q=1"_kj);
+  KJ_EXPECT(stringTag(tags, "url.scheme"_kjc) == "https"_kj);
+  KJ_EXPECT(stringTag(tags, "server.address"_kjc) == "example.com"_kj);
+  KJ_EXPECT(tags.find("server.port"_kjc) == kj::none);
+  KJ_EXPECT(stringTag(tags, "url.path"_kjc) == "/path"_kj);
+  KJ_EXPECT(stringTag(tags, "url.query"_kjc) == "q=1"_kj);
+  KJ_EXPECT(stringTag(tags, "network.protocol.name"_kjc) == "http"_kj);
   KJ_EXPECT(stringTag(tags, "http.request.header.accept"_kjc) == "text/html"_kj);
   KJ_EXPECT(intTag(tags, "http.request.body.size"_kjc) == 12);
   KJ_EXPECT(stringTag(tags, "user_agent.original"_kjc) == "test-agent/1.0"_kj);
@@ -213,6 +219,10 @@ faas.trigger = "http"
 cloudflare.handler_type = "fetch"
 http.request.method = "PATCH"
 url.full = "http://example.com/"
+url.scheme = "http"
+server.address = "example.com"
+url.path = "/"
+network.protocol.name = "http"
 http.request.header.accept-language = "pt-PT"
 http.request.header.accept-encoding = "gzip"
 http.request.header.accept = "*/*"
@@ -247,8 +257,9 @@ cloudflare.verified_bot_category = "Search Engine Crawler")"_kj);
 
 // The tags describeInvocationSpan() lifts from a fetch invocation's `cf` JSON.
 kj::String cfTags(kj::StringPtr cfJson) {
-  constexpr kj::StringPtr FETCH_TAGS[] = {
-    "faas.trigger"_kj, "cloudflare.handler_type"_kj, "http.request.method"_kj, "url.full"_kj};
+  constexpr kj::StringPtr FETCH_TAGS[] = {"faas.trigger"_kj, "cloudflare.handler_type"_kj,
+    "http.request.method"_kj, "url.full"_kj, "url.scheme"_kj, "server.address"_kj, "url.path"_kj,
+    "network.protocol.name"_kj};
   setPredictableModeForTest();
   auto observer = kj::rc<RecordingObserver>();
   auto& recorded = *observer;

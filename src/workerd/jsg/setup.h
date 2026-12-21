@@ -6,7 +6,6 @@
 // Public API for setting up JavaScript context. Only high-level code needs to include this file.
 
 #include "async-context.h"
-#include "dom-exception.h"
 #include "jsg.h"
 #include "snapshot.h"
 #include "v8-platform-wrapper.h"
@@ -26,6 +25,10 @@
 
 #include <atomic>
 #include <typeindex>
+
+namespace v8 {
+class ValueDeserializer;
+}
 
 namespace workerd::jsg {
 
@@ -129,6 +132,9 @@ class IsolateBase {
       Lock& js, std::type_index type, jsg::Object& instance, Serializer& serializer) = 0;
   virtual kj::Maybe<v8::Local<v8::Object>> deserialize(
       Lock& js, uint tag, Deserializer& deserializer) = 0;
+  // Whether a type registered with the TypeWrapper reads `tag`. False before the TypeWrapper is
+  // instantiated.
+  virtual bool hasDeserializer(uint tag) = 0;
 
   // Registers the TypeHandler singleton for a type registered with this isolate, keyed by
   // typeid(TypeHandler<T>). Called during isolate construction (see jsg::Isolate's
@@ -390,6 +396,28 @@ class IsolateBase {
     return disposeHook != nullptr;
   }
 
+  // A function that reads, for Deserializer::readApiObject(), the object of a type that the
+  // TypeWrapper doesn't know (a Rust JSG resource) whose tag `deser`'s data has just named.
+  // Returns Just(false) if it knows no type for `tag`, Just(true) once it has set `result`, or
+  // Nothing if reading threw, with the exception pending. Passes `afterRead` each callback that
+  // the type's reader leaves until the whole value is read, as the reader adds it, so that it runs
+  // in order with those of the other objects in the value, as Deserializer::afterRead() (ser.h)
+  // runs them. Each returns false if it throws, leaving the exception pending. Called with
+  // JavaScript execution disallowed, before the TypeWrapper's deserializers, so that a type it
+  // knows takes precedence. The Rust JSG Realm, of which an isolate has at most one, installs one
+  // while it is attached to the isolate, and removes it by passing null.
+  using DeserializeHook = v8::Maybe<bool> (*)(v8::Isolate* isolate,
+      uint32_t tag,
+      v8::ValueDeserializer& deser,
+      kj::FunctionParam<void(kj::Function<bool(v8::Isolate*)>)>& afterRead,
+      v8::Local<v8::Object>& result);
+  void setDeserializeHook(DeserializeHook hook) {
+    deserializeHook = hook;
+  }
+  DeserializeHook getDeserializeHook() const {
+    return deserializeHook;
+  }
+
   // Running totals of code V8 has generated in this isolate, from the JIT code event handler.
   // Only counts additions; code that V8 later flushes or collects is not subtracted. Zero when
   // JIT code event tracking is disabled.
@@ -621,12 +649,14 @@ class IsolateBase {
       WrappablesSerializeMetadata* wrappablesMetadata,
       kj::Vector<SnapshotArtifact::ListenerRecord> listenerRecords = {});
 
-  // A snapshot cannot hold a WebAssembly object. Returns whether this is a zygote, which must
-  // therefore not create one, and records the attempt: the Worker starts without a snapshot.
-  // V8 asks allowWasmCallback() before JavaScript creates one, but not when C++ does through
-  // V8's API, so such code asks here first (Lock::requireWasmObjectAllowed()).
+  // Unless the embedder's V8 can carry them (MutableSnapshot::canHoldWasm), a snapshot cannot
+  // hold a WebAssembly object. Returns whether this is a zygote that therefore must not create
+  // one, and records the attempt: the Worker starts without a snapshot. V8 asks
+  // allowWasmCallback() before JavaScript creates one, but not when C++ does through V8's API, so
+  // such code asks here first (Lock::requireWasmObjectAllowed()).
   bool refuseWasmInZygote() {
     if (!isPreparingSnapshot()) return false;
+    if (KJ_REQUIRE_NONNULL(snapshotConfig).get<MutableSnapshot>().canHoldWasm) return false;
     wasmRefusedInZygote = true;
     return true;
   }
@@ -817,7 +847,7 @@ class IsolateBase {
   kj::HashMap<TypeHandlerKey, const void*> typeHandlerRegistry;
 
   // FunctionTemplate used by Wrappable::attachOpaqueWrapper(). Just a constructor for an empty
-  // object with 2 internal fields.
+  // API wrapper object.
   v8::Global<v8::FunctionTemplate> opaqueTemplate;
 
   // The private symbol that getJsSerializeModeKey() returns.
@@ -864,6 +894,8 @@ class IsolateBase {
 
   DisposeHook disposeHook = nullptr;
   void* disposeHookData = nullptr;
+
+  DeserializeHook deserializeHook = nullptr;
 
   struct CodeBlockInfo {
     size_t size = 0;
@@ -1201,6 +1233,11 @@ class Isolate: public IsolateBase {
       return kj::none;
     }
   }
+  bool hasDeserializer(uint tag) override {
+    // Every wrapper registers the same types.
+    auto* wrapper = wrappers[0].get();
+    return wrapper != nullptr && wrapper->deserializerMap.find(tag) != kj::none;
+  }
 
   // Before you can execute code in your Isolate you must lock it to the current thread by
   // constructing a `Lock` on the stack.
@@ -1410,47 +1447,6 @@ class Isolate: public IsolateBase {
 
    private:
     Isolate& jsgIsolate;
-
-    JsObject newCppDomException(
-        kj::String name, kj::String message, kj::Maybe<kj::String> maybeStack) override {
-      return JsObject(withinHandleScope([&]() -> v8::Local<v8::Object> {
-        v8::Local<v8::FunctionTemplate> tmpl = jsgIsolate.getWrapperByContext(*this)->getTemplate(
-            v8Isolate, static_cast<DOMException*>(nullptr));
-        KJ_DASSERT(!tmpl.IsEmpty());
-        v8::Local<v8::Object> obj = check(tmpl->InstanceTemplate()->NewInstance(v8Context()));
-        v8::Local<v8::String> stackName = str("stack"_kjc);
-
-        KJ_IF_SOME(stack, maybeStack) {
-          v8::PropertyDescriptor prop(str(stack), true);
-          prop.set_enumerable(true);
-          jsg::check(obj->DefineProperty(v8Context(), stackName, prop));
-        } else {
-          v8::Exception::CaptureStackTrace(v8Context(), obj);
-          v8::PropertyDescriptor prop;
-          prop.set_enumerable(true);
-          jsg::check(obj->DefineProperty(v8Context(), stackName, prop));
-        }
-
-        auto de = alloc<DOMException>(kj::mv(message), kj::mv(name));
-        // Wrapping through the TypeWrapper would do this, so that serialize() can read `stack`.
-        de->jsgInitReflection(*jsgIsolate.getWrapperByContext(*this));
-        de.attachWrapper(v8Isolate, obj, TypeWrapper::template wrappableTag<DOMException>());
-
-        return obj;
-      }));
-    }
-
-    kj::Maybe<DomExceptionInfo> tryGetCppDomExceptionInfo(const JsValue& value) override {
-      KJ_IF_SOME(domException,
-          jsgIsolate.getWrapperByContext(*this)->tryUnwrap(
-              *this, v8Context(), value, static_cast<DOMException*>(nullptr), kj::none)) {
-        return DomExceptionInfo{
-          .name = kj::str(domException.getName()),
-          .message = kj::str(domException.getMessage()),
-        };
-      }
-      return kj::none;
-    }
 
     virtual kj::Maybe<Object&> getInstance(
         v8::Local<v8::Object> obj, const std::type_info& type) override {

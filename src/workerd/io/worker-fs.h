@@ -390,6 +390,7 @@ class Directory: public kj::Refcounted {
     // If the path points to a symbolic link, by default the link will be followed
     // such that if the link points to a valid node, that node will be returned.
     // If followLinks is false, however, the symbolic link itself will be returned.
+    // Links in the middle of the path are always followed, like lstat(2) does.
     bool followLinks = true;
   };
 
@@ -658,6 +659,8 @@ class VirtualFileSystem {
   virtual kj::Rc<Directory> getRoot(jsg::Lock& js) const KJ_WARN_UNUSED_RESULT = 0;
 
   struct ResolveOptions {
+    // Whether a symbolic link in the last component of the path is followed.
+    // Links in the middle of the path are always followed.
     bool followLinks = true;
   };
 
@@ -665,6 +668,12 @@ class VirtualFileSystem {
   kj::Maybe<FsNodeWithError> resolve(jsg::Lock& js,
       const jsg::Url& url,
       ResolveOptions options = {true}) const KJ_WARN_UNUSED_RESULT;
+
+  // Returns the canonical path of the given file URL, with every symbolic link in it
+  // followed, like realpath(3). Returns kj::none if a component of the path does not
+  // exist, and FsError::SYMLINK_DEPTH_EXCEEDED after too many links, as for a loop.
+  kj::Maybe<kj::OneOf<FsError, kj::Path>> realpath(
+      jsg::Lock& js, const jsg::Url& url) const KJ_WARN_UNUSED_RESULT;
 
   // Resolves the given file URL into metadata for a file or directory.
   kj::Maybe<kj::OneOf<FsError, Stat>> resolveStat(

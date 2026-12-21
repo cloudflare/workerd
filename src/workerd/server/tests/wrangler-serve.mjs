@@ -3,36 +3,47 @@
 //     https://opensource.org/licenses/Apache-2.0
 //
 // `workerd serve` of a directory's wrangler.jsonc, for the tests of
-// wrangler.json fields.
+// wrangler.json fields, or of another config in it.
 
 import { spawn } from 'node:child_process';
+import { on } from 'node:events';
 import { join } from 'node:path';
 import { env } from 'node:process';
 
 const CONTROL_FD = 3;
 
-// Runs workerd on `dir`'s wrangler.jsonc, with `vars` added to its
-// environment, until it listens or until it exits. Answers {port, stop,
-// stderr, relisten}, whose stderr() is complete once stop() resolves and whose
-// relisten() resolves to the port of the next listen, after a --watch reload;
-// or {code, stderr}.
-export function serve(dir, args, vars = {}) {
+// Runs workerd on `config` in `dir`, with `vars` added to its environment,
+// until it listens or until it exits. Answers {port, stop, stderr, relisten, waitForStderr},
+// whose stderr() is complete once stop() resolves and whose relisten()
+// resolves to the port of the next listen, after a --watch reload; or
+// {code, stderr}.
+export function serve(dir, args, vars = {}, config = 'wrangler.jsonc') {
+  const childEnv = Object.fromEntries(
+    Object.entries({ ...env, ...vars }).filter(([, v]) => v !== undefined)
+  );
   const child = spawn(
     env.WORKERD_BINARY,
     [
       'serve',
-      join(dir, 'wrangler.jsonc'),
+      join(dir, config),
       `--control-fd=${CONTROL_FD}`,
       '--socket-addr=http=127.0.0.1:0',
       ...args,
     ],
-    { stdio: ['ignore', 'inherit', 'pipe', 'pipe'], env: { ...env, ...vars } }
+    { stdio: ['ignore', 'inherit', 'pipe', 'pipe'], env: childEnv }
   );
   let stderr = '';
   child.stderr.on('data', (d) => {
     stderr += d;
     process.stderr.write(d);
   });
+  const waitForStderr = async (text) => {
+    if (stderr.includes(text)) return;
+    for await (const _ of on(child.stderr, 'data', { close: ['end'] })) {
+      if (stderr.includes(text)) return;
+    }
+    throw new Error(`workerd exited before printing ${text}: ${stderr}`);
+  };
   const exited = new Promise((resolve) => child.once('close', resolve));
   const stop = () => (child.kill(), exited);
   let relistened = () => {};
@@ -45,7 +56,13 @@ export function serve(dir, args, vars = {}) {
         const m = JSON.parse(line);
         if (m.event === 'listen') {
           relistened(m.port);
-          resolve({ port: m.port, stop, stderr: () => stderr, relisten });
+          resolve({
+            port: m.port,
+            stop,
+            stderr: () => stderr,
+            relisten,
+            waitForStderr,
+          });
         }
       }
       buffer = buffer.slice(buffer.lastIndexOf('\n') + 1);

@@ -6,7 +6,6 @@
 
 #include <workerd/api/actor-state.h>
 #include <workerd/api/actor.h>
-#include <workerd/api/analytics-engine.h>
 #include <workerd/api/base64.h>
 #include <workerd/api/cache.h>
 #include <workerd/api/crypto/crypto.h>
@@ -36,9 +35,7 @@
 #include <workerd/api/trace.h>
 #include <workerd/api/tracing.h>
 #include <workerd/api/unsafe.h>
-#include <workerd/api/url-standard.h>
-#include <workerd/api/urlpattern-standard.h>
-#include <workerd/api/urlpattern.h>
+#include <workerd/api/url.h>
 #include <workerd/api/worker-loader.h>
 #include <workerd/api/worker-rpc.h>
 #include <workerd/api/workers-module.h>
@@ -49,11 +46,9 @@
 #include <kj/vector.h>
 
 #define EW_TYPE_GROUP_FOR_EACH(F)                                                                  \
-  F("dom-exception", jsg::DOMException)                                                            \
   F("global-scope", EW_GLOBAL_SCOPE_ISOLATE_TYPES)                                                 \
   F("durable-objects", EW_ACTOR_ISOLATE_TYPES)                                                     \
   F("durable-objects-state", EW_ACTOR_STATE_ISOLATE_TYPES)                                         \
-  F("analytics-engine", EW_ANALYTICS_ENGINE_ISOLATE_TYPES)                                         \
   F("basics", EW_BASICS_ISOLATE_TYPES)                                                             \
   F("blob", EW_BLOB_ISOLATE_TYPES)                                                                 \
   F("cache", EW_CACHE_ISOLATE_TYPES)                                                               \
@@ -76,9 +71,6 @@
   F("streams", EW_STREAMS_ISOLATE_TYPES)                                                           \
   F("trace", EW_TRACE_ISOLATE_TYPES)                                                               \
   F("url", EW_URL_ISOLATE_TYPES)                                                                   \
-  F("url-standard", EW_URL_STANDARD_ISOLATE_TYPES)                                                 \
-  F("url-pattern", EW_URLPATTERN_ISOLATE_TYPES)                                                    \
-  F("url-pattern-standard", EW_URLPATTERN_STANDARD_ISOLATE_TYPES)                                  \
   F("websocket", EW_WEBSOCKET_ISOLATE_TYPES)                                                       \
   F("sql", EW_SQL_ISOLATE_TYPES)                                                                   \
   F("sockets", EW_SOCKETS_ISOLATE_TYPES)                                                           \
@@ -159,12 +151,6 @@ struct EncoderModuleRegistryImpl {
     modules.add(kj::mv(info));
   }
 
-  void addBuiltinModule(kj::StringPtr specifier,
-      jsg::ModuleRegistry::ModuleCallback callback,
-      jsg::ModuleRegistry::Type type = jsg::ModuleRegistry::Type::BUILTIN) {
-    // TODO(soon): Implement this function
-  }
-
   template <typename T>
   void addBuiltinModule(kj::StringPtr specifier,
       jsg::ModuleRegistry::Type type = jsg::ModuleRegistry::Type::BUILTIN) {
@@ -180,6 +166,10 @@ struct EncoderModuleRegistryImpl {
   void addRustBuiltinModule(
       ::rust::Str specifier, ::workerd::rust::jsg::ModuleDescribeCallback describe) {
     describe(*rustTypes, specifier);
+  }
+
+  void addRustType(::workerd::rust::jsg::TypeDescribeCallback describe) {
+    describe(*rustTypes);
   }
 
   kj::Vector<ModuleInfo> modules;

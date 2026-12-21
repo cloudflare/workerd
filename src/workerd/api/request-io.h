@@ -4,21 +4,21 @@
 
 #pragma once
 
+#include <workerd/api/service-stub.h>
 #include <workerd/io/io-context.h>
 #include <workerd/jsg/jsg.h>
 
 namespace workerd::api {
 
 class AbortSignal;
-class Fetcher;
 class Response;
 struct RequestInitializerDict;
 
 // The I/O of an API implemented in the per-isolate bootstrap (src/per_isolate/), bound to the
 // request that created it, as a C++ API's I/O is bound to its IoContext. Obtained only from the
-// bootstrap's utils.createRequestIo(); the bootstrap never lets one reach user code. Every method
-// but isCurrent() throws, as IoContext::requireCurrentOrThrowJs() does, unless called within the
-// request it is bound to.
+// bootstrap's nativeOps('io').createRequestIo(); the bootstrap never lets one reach user code.
+// Every method but isCurrent() throws, as IoContext::requireCurrentOrThrowJs() does, unless called
+// within the request it is bound to.
 class RequestIo final: public jsg::Object {
  public:
   explicit RequestIo(IoContext::Id contextId): contextId(contextId) {}
@@ -34,7 +34,7 @@ class RequestIo final: public jsg::Object {
 
   // Fetches `url` with `init` through `fetcher`, or as the global fetch() does when there is none.
   jsg::Promise<jsg::Ref<Response>> fetch(jsg::Lock& js,
-      kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+      kj::Maybe<ServiceStub> fetcher,
       kj::String url,
       jsg::Optional<RequestInitializerDict> init);
 

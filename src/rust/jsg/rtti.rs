@@ -63,9 +63,19 @@ pub enum Type {
         name: &'static str,
         fully_qualified_name: &'static str,
     },
+    /// The bytes of a buffer source, [`jsg::Bytes`](crate::Bytes), described as C++ RTTI describes
+    /// a `kj::Array<kj::byte>`, which TypeScript declares as `ArrayBuffer | ArrayBufferView` for a
+    /// parameter, and as `ArrayBuffer` otherwise.
+    Bytes,
     /// A rest parameter, [`jsg::Arguments`](crate::Arguments), which C++ RTTI describes without
     /// its element type, so TypeScript declares it as `...name: any[]`.
     Varargs,
+    /// A function with a typed signature, [`jsg::Function<S>`](crate::Function), described as
+    /// C++ RTTI describes a `jsg::Function<Ret(Args...)>`.
+    Function {
+        args: Vec<Self>,
+        result: Box<Self>,
+    },
 }
 
 pub struct Parameter {
@@ -393,6 +403,11 @@ impl Type {
             Self::Object => builder.set_object(()),
             Self::Builtin(ty) => builder.init_builtin().set_type(*ty),
             Self::Array(element) => element.write(builder.init_array().init_element()),
+            Self::Bytes => {
+                let mut array = builder.init_array();
+                array.set_name("kj::Array");
+                array.init_element().init_number().set_name("unsigned char");
+            }
             Self::Dict(value) => {
                 let mut dict = builder.init_dict();
                 Self::String.write(dict.reborrow().init_key());
@@ -432,6 +447,14 @@ impl Type {
             Self::Varargs => builder
                 .init_jsg_impl()
                 .set_type(rtti_capnp::jsg_impl_type::Type::JsgVarargs),
+            Self::Function { args, result } => {
+                let mut function = builder.init_function();
+                result.write(function.reborrow().init_return_type());
+                let mut list = function.init_args(length(args.len()));
+                for (i, arg) in args.iter().enumerate() {
+                    arg.write(list.reborrow().get(length(i)));
+                }
+            }
         }
     }
 }
@@ -532,6 +555,7 @@ primitive!((), Type::Void);
 primitive!(bool, Type::Boolean);
 primitive!(String, Type::String);
 primitive!(str, Type::String);
+primitive!(crate::Wtf8String, Type::String);
 primitive!(std::time::SystemTime, Type::Builtin(Builtin::KjDate));
 
 impl<T: TypeInfo + ?Sized> TypeInfo for &T {
@@ -614,7 +638,7 @@ impl<T: TypeInfo> TypeInfo for Vec<T> {
     }
 }
 
-impl<V: TypeInfo> TypeInfo for crate::Dict<V> {
+impl<V: TypeInfo, K: crate::DictKey> TypeInfo for crate::Dict<V, K> {
     fn describe(cx: &mut Context) -> Type {
         Type::Dict(Box::new(V::describe(cx)))
     }

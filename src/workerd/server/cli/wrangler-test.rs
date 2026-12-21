@@ -6,46 +6,26 @@ use workerd_capnp::service;
 use workerd_capnp::service_designator;
 use workerd_capnp::worker;
 
+use super::super::named_config;
+use super::super::tests::MAIN;
+use super::super::tests::bound_entries;
+use super::super::tests::load;
+use super::super::tests::load_with_env;
+use super::super::tests::project;
+use super::super::tests::read;
+use super::super::*;
 use super::*;
 use crate::wasm::tests::module;
 use crate::wasm::tests::source_mapping_url;
 
-/// [`super::load`] without `--env-file` variables.
-fn load(
-    path: &str,
-    process: &Process,
-    options: &RunOptions,
-    data_dir: Option<&Path>,
-    experimental: bool,
-) -> Result<Config, String> {
-    super::load(
-        path,
-        process,
-        options,
-        data_dir,
-        experimental,
-        &Vars::default(),
-    )
-}
-
-/// A fresh directory in the test's temp directory holding `files`.
-fn project(files: &[(&str, &str)]) -> PathBuf {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let tmp = std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let dir = tmp.join(format!(
-        "workerd-wrangler-test-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    for (name, contents) in files {
-        let path = dir.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    }
-    dir
+/// The Durable Object classes of `w`, each as its name, key and whether it is SQLite-backed.
+fn do_classes(w: Wrangler) -> Result<Vec<(String, String, bool)>, String> {
+    let bound = w.durable_objects.map_or_default(|d| d.bindings);
+    let classes = classes(w.exports, &w.migrations, &bound)?;
+    Ok(classes
+        .into_iter()
+        .map(|c| (c.name, c.key, c.sqlite))
+        .collect())
 }
 
 fn load_project(files: &[(&str, &str)]) -> Result<Config, String> {
@@ -59,13 +39,94 @@ fn load_project(files: &[(&str, &str)]) -> Result<Config, String> {
     )
 }
 
-fn read(config: Config) -> capnp::message::Reader<capnp::serialize::OwnedSegments> {
-    let bytes: Vec<u8> = config
+#[test]
+fn a_build_output_translates_as_its_wrangler_config_does() {
+    let dir = project(&[
+        (
+            "wrangler.jsonc",
+            r#"{ "name": "app", "main": "bundle/index.js", "no_bundle": true,
+                 "compatibility_date": "2026-01-01", "compatibility_flags": ["nodejs_compat"],
+                 "vars": { "GREETING": "hi", "N": 3 },
+                 "secrets": { "required": ["SECRET"] },
+                 "kv_namespaces": [{ "binding": "KV", "id": "kv1" }],
+                 "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "b1" }],
+                 "d1_databases": [{ "binding": "DB", "database_id": "db1" }],
+                 "durable_objects": { "bindings": [{ "name": "COUNTER", "class_name": "Counter" }] },
+                 "exports": { "Counter": { "type": "durable-object", "storage": "sqlite" } },
+                 "queues": { "producers": [{ "binding": "JOBS", "queue": "jobs" }],
+                             "consumers": [{ "queue": "jobs", "max_batch_size": 5 }] },
+                 "workflows": [{ "binding": "FLOW", "name": "flow", "class_name": "Flow",
+                                 "limits": { "steps": 5 } }],
+                 "ratelimits": [{ "name": "LIMIT", "namespace_id": "1001",
+                                  "simple": { "limit": 10, "period": 60 } }],
+                 "secrets_store_secrets": [{ "binding": "KEY", "store_id": "s1",
+                                             "secret_name": "key" }],
+                 "triggers": { "crons": ["*/5 * * * *"] },
+                 "assets": { "directory": "assets", "binding": "ASSETS", "html_handling": "none" } }"#,
+        ),
+        (
+            "worker.config.json",
+            r#"{ "name": "app", "compatibilityDate": "2026-01-01",
+                 "compatibilityFlags": ["nodejs_compat"],
+                 "env": {
+                   "GREETING": { "type": "text", "value": "hi" },
+                   "N": { "type": "json", "value": 3 },
+                   "SECRET": { "type": "secret" },
+                   "KV": { "type": "kv", "id": "kv1" },
+                   "BUCKET": { "type": "r2", "name": "b1" },
+                   "DB": { "type": "d1", "id": "db1" },
+                   "COUNTER": { "type": "durable-object", "worker": "app", "exportName": "Counter" },
+                   "JOBS": { "type": "queue", "name": "jobs" },
+                   "FLOW": { "type": "workflow", "name": "flow", "worker": "app",
+                             "exportName": "Flow" },
+                   "LIMIT": { "type": "rate-limit", "namespace": "1001",
+                              "simple": { "limit": 10, "period": 60 } },
+                   "KEY": { "type": "secrets-store-secret", "storeId": "s1", "secretName": "key" },
+                   "ASSETS": { "type": "assets" } },
+                 "exports": {
+                   "Counter": { "type": "durable-object", "storage": "sqlite" },
+                   "Flow": { "type": "workflow", "name": "flow", "limits": { "steps": 5 } },
+                   "default": { "type": "worker" } },
+                 "triggers": [
+                   { "type": "scheduled", "schedule": "*/5 * * * *" },
+                   { "type": "queue", "name": "jobs", "maxBatchSize": 5 },
+                   { "type": "fetch", "pattern": "example.com/*" } ],
+                 "assets": { "htmlHandling": "none" },
+                 "observability": { "enabled": true },
+                 "newField": 1,
+                 "manifest": { "type": "partial", "mainModule": "index.js", "modules": {} } }"#,
+        ),
+        ("bundle/index.js", MAIN),
+        ("bundle/lib/util.js", "export const x = 1"),
+        ("bundle/index.js.map", "{}"),
+        ("assets/index.html", "hi"),
+    ]);
+    let words = |file: &str| {
+        load_with_env(
+            dir.join(file).to_str().unwrap(),
+            true,
+            &Vars::default(),
+            &|n| n == "SECRET",
+        )
+        .unwrap()
         .into_words()
-        .iter()
-        .flat_map(|w| w.to_ne_bytes())
-        .collect();
-    capnp::serialize::read_message(bytes.as_slice(), capnp::message::ReaderOptions::new()).unwrap()
+    };
+    assert_eq!(words("worker.config.json"), words("wrangler.jsonc"));
+}
+
+#[test]
+fn a_build_output_that_workerd_cannot_read_gives_way_to_wrangler_json() {
+    for output in [
+        ".cloudflare/output/v0/workers/default/worker.config.json",
+        ".cloudflare/output/v1/workers/other/worker.config.json",
+    ] {
+        let dir = project(&[(output, "{}"), ("wrangler.json", "{}")]);
+        let wrangler = dir.join("wrangler.json");
+        let path = dir.to_str().unwrap();
+        assert_eq!(named_config(path).unwrap().unwrap(), wrangler);
+        let project = crate::deploy::project(path, false).unwrap();
+        assert_eq!(project, crate::deploy::Project::Worker(wrangler));
+    }
 }
 
 #[test]
@@ -173,7 +234,7 @@ fn a_project_directory_names_its_config() {
     assert_eq!(
         error,
         format!(
-            "{} does not contain wrangler.json or wrangler.jsonc.",
+            "{} does not contain .cloudflare/output, wrangler.json or wrangler.jsonc.",
             dir.display()
         )
     );
@@ -330,7 +391,7 @@ fn a_deployment_holds_only_the_worker() {
         };
         assert_eq!(disk.unwrap(), CLUSTER_STORAGE);
     }
-    assert!(!dir.join(".wrangler/state").exists());
+    assert!(!dir.join(".cloudflare/state").exists());
 
     let unnamed = project(&[
         (
@@ -412,7 +473,7 @@ fn durable_objects_in_a_cluster_are_stored_on_do_storage() {
     // As the translation makes it: absolute, not canonical, so on Windows not `\\?\`.
     let state = std::path::absolute(&dir)
         .unwrap()
-        .join(".wrangler/state/workerd");
+        .join(".cloudflare/state/workerd/v1");
     assert_eq!(
         storage_of(config),
         (
@@ -449,7 +510,7 @@ fn a_data_dir_holds_durable_objects_outside_the_project() {
             (service.to_owned(), disk.to_string_lossy().into_owned())
         );
         assert!(disk.is_dir());
-        assert!(!project.join(".wrangler").exists());
+        assert!(!project.join(".cloudflare").exists());
     }
 }
 
@@ -540,7 +601,7 @@ fn a_project_without_durable_objects_in_a_cluster_defines_do_storage() {
     // which would keep its entries in the state directory.
     let config = load(path, &process, &RunOptions::default(), None, false).unwrap();
     assert_eq!(disks_of(config), []);
-    assert!(!dir.join(".wrangler").exists());
+    assert!(!dir.join(".cloudflare").exists());
     // In one, the disk holds deployments' Durable Objects, in the --data-dir if given.
     let data = data_dir();
     let config = load(path, &process, &joining(), Some(&data), true).unwrap();
@@ -551,12 +612,12 @@ fn a_project_without_durable_objects_in_a_cluster_defines_do_storage() {
             data.join("do").to_string_lossy().into_owned()
         )]
     );
-    assert!(!dir.join(".wrangler").exists());
+    assert!(!dir.join(".cloudflare").exists());
     let config = load(path, &process, &joining(), None, true).unwrap();
     // As the translation makes it: absolute, not canonical, so on Windows not `\\?\`.
     let state = std::path::absolute(&dir)
         .unwrap()
-        .join(".wrangler/state/workerd");
+        .join(".cloudflare/state/workerd/v1");
     assert_eq!(
         disks_of(config),
         [(
@@ -581,7 +642,7 @@ fn a_state_directory_that_cannot_be_created_is_an_error() {
     let process = Process::new(None, None, Vec::new());
     for dir in [plain_project("hello", &[]), counter_project("counter")] {
         // A file where the directory would be.
-        fs::write(dir.join(".wrangler"), "").unwrap();
+        fs::write(dir.join(".cloudflare"), "").unwrap();
         let path = dir.join("wrangler.jsonc");
         let Err(error) = load(path.to_str().unwrap(), &process, &joining(), None, true) else {
             panic!("expected an error")
@@ -640,7 +701,7 @@ fn a_data_dir_holds_the_state_of_every_bundled_service() {
         assert!(Path::new(path).starts_with(&data), "{path}");
         assert!(Path::new(path).is_dir(), "{path}");
     }
-    assert!(!dir.join(".wrangler").exists());
+    assert!(!dir.join(".cloudflare").exists());
 }
 
 #[test]
@@ -696,7 +757,7 @@ fn a_project_in_a_cluster_keeps_kv_blobs_in_the_bucket() {
     };
     assert_eq!(clustered(&joining()), ["app-kv", "app-queues"]);
     assert!(clustered(&RunOptions::default()).is_empty());
-    assert!(!dir.join(".wrangler").exists());
+    assert!(!dir.join(".cloudflare").exists());
 }
 
 #[test]
@@ -733,7 +794,7 @@ fn migrations_rename_and_delete() {
     )
     .unwrap();
     assert_eq!(
-        do_classes(&w).unwrap(),
+        do_classes(w).unwrap(),
         [
             ("A2".to_owned(), "A".to_owned(), false),
             ("S".to_owned(), "S".to_owned(), true),
@@ -750,7 +811,7 @@ fn migrations_follow_wranglers_order_and_checks() {
                   "migrations": {migrations} }}"#
         ))
         .unwrap();
-        do_classes(&w)
+        do_classes(w)
     };
     // Deletes apply before new classes, so a class can be re-created in one migration.
     let recreated = r#"[{ "tag": "v1", "new_classes": ["A"] },
@@ -802,7 +863,7 @@ fn exports() {
                   "exports": {exports} }}"#
         ))
         .unwrap();
-        do_classes(&w)
+        do_classes(w)
     };
     let ok = r#"{ "Counter": { "type": "durable-object", "storage": "sqlite" },
                   "Kv": { "type": "durable-object", "storage": "legacy-kv" },
@@ -843,7 +904,7 @@ fn exports() {
              "exports": { "A": { "type": "durable-object", "storage": "sqlite" } },
              "migrations": [{ "tag": "v1", "new_sqlite_classes": ["A"] }] }"#,
     );
-    let error = do_classes(&both.unwrap()).unwrap_err();
+    let error = do_classes(both.unwrap()).unwrap_err();
     assert!(error.contains("cannot both"), "{error}");
 }
 
@@ -852,7 +913,7 @@ fn sample_parses() {
     let src = include_str!("../../../../samples/wrangler/wrangler.jsonc");
     let w: Wrangler = serde_json::from_str(&strip_jsonc(src)).unwrap();
     assert_eq!(
-        do_classes(&w).unwrap(),
+        do_classes(w).unwrap(),
         [("Counter".to_owned(), "Counter".to_owned(), true)]
     );
 }
@@ -896,7 +957,7 @@ fn kubernetes_sample_translates() {
     // With a data directory, the Cache API keeps its entries in `<name>-cache`.
     assert_eq!(names, ["counter", CLUSTER_STORAGE, "counter-cache"]);
     assert!(data.join("do").is_dir(), "{}", data.display());
-    assert!(!app.join(".wrangler").exists());
+    assert!(!app.join(".cloudflare").exists());
 }
 
 #[test]
@@ -967,12 +1028,12 @@ fn kv_namespaces_require_experimental() {
     )
     .err()
     .unwrap();
-    assert!(error.contains("kv_namespaces"), "{error}");
+    assert!(error.contains("kv bindings"), "{error}");
     assert!(error.contains("--experimental"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
         .err()
         .unwrap();
-    assert!(error.contains("kv_namespaces"), "{error}");
+    assert!(error.contains("kv bindings"), "{error}");
 }
 
 #[test]
@@ -1017,7 +1078,7 @@ fn kv_namespaces_bind_the_kv_worker() {
     };
     let disk = disk.unwrap();
     assert!(disk.get_writable());
-    let blobs = dir.join(".wrangler/state/workerd/kv/blobs");
+    let blobs = dir.join(".cloudflare/state/workerd/v1/kv/blobs");
     assert!(blobs.is_dir());
     assert_eq!(
         fs::canonicalize(disk.get_path().unwrap().to_str().unwrap()).unwrap(),
@@ -1107,7 +1168,7 @@ fn caches_are_served_by_the_cache_service() {
     assert_eq!(outbound.as_deref(), Some("app-cache"));
     assert_eq!(
         fs::canonicalize(path.unwrap()).unwrap(),
-        fs::canonicalize(dir.join(".wrangler/state/workerd/cache")).unwrap()
+        fs::canonicalize(dir.join(".cloudflare/state/workerd/v1/cache")).unwrap()
     );
 }
 
@@ -1134,7 +1195,7 @@ fn r2_buckets_bind_the_r2_worker() {
     )
     .err()
     .unwrap();
-    assert!(error.contains("r2_buckets"), "{error}");
+    assert!(error.contains("r2 bindings"), "{error}");
     assert!(error.contains("--experimental"), "{error}");
     let config = load(
         path.to_str().unwrap(),
@@ -1161,7 +1222,7 @@ fn r2_buckets_bind_the_r2_worker() {
             "app-cache"
         ]
     );
-    assert!(dir.join(".wrangler/state/workerd").is_dir());
+    assert!(dir.join(".cloudflare/state/workerd/v1").is_dir());
     let service::Which::Worker(w) = services.get(0).which().unwrap() else {
         panic!("not a worker");
     };
@@ -1222,11 +1283,11 @@ fn d1_databases_bind_the_d1_worker() {
     )
     .err()
     .unwrap();
-    assert!(error.contains("d1_databases"), "{error}");
+    assert!(error.contains("d1 bindings"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
         .err()
         .unwrap();
-    assert!(error.contains("d1_databases"), "{error}");
+    assert!(error.contains("d1 bindings"), "{error}");
     let message = read(
         load(
             path.to_str().unwrap(),
@@ -1247,7 +1308,7 @@ fn d1_databases_bind_the_d1_worker() {
         .map(|s| s.get_name().unwrap().to_str().unwrap().to_owned())
         .collect();
     assert_eq!(names, ["app", "app-d1", "app-d1-storage", "app-cache"]);
-    assert!(dir.join(".wrangler/state/workerd/d1").is_dir());
+    assert!(dir.join(".cloudflare/state/workerd/v1/d1").is_dir());
     let service::Which::Worker(w) = services.get(0).which().unwrap() else {
         panic!("not a worker");
     };
@@ -1309,11 +1370,11 @@ fn secrets_store_secrets_bind_the_secrets_store_worker() {
     )
     .err()
     .unwrap();
-    assert!(error.contains("secrets_store_secrets"), "{error}");
+    assert!(error.contains("secrets-store-secret bindings"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
         .err()
         .unwrap();
-    assert!(error.contains("secrets_store_secrets"), "{error}");
+    assert!(error.contains("secrets-store-secret bindings"), "{error}");
     let message = read(
         load(
             path.to_str().unwrap(),
@@ -1335,7 +1396,7 @@ fn secrets_store_secrets_bind_the_secrets_store_worker() {
         .collect();
     assert_eq!(names, ["app", "app-secrets-store", "app-cache"]);
     // Nothing is stored but the cache's empty directory.
-    let state = dir.join(".wrangler/state/workerd");
+    let state = dir.join(".cloudflare/state/workerd/v1");
     let stored: Vec<_> = fs::read_dir(&state)
         .unwrap()
         .map(|e| e.unwrap().file_name())
@@ -1379,13 +1440,7 @@ fn secrets_store_secrets_bind_the_secrets_store_worker() {
             r#"C app-secrets-store SecretsStoreSecret {"secret_name":"Db_2","store_id":"s1"}"#,
         ]
     );
-    assert_eq!(
-        bound(1),
-        [
-            "env:Db_2 WORKERD_SECRET_DB_2",
-            "env:api-key WORKERD_SECRET_API_KEY",
-        ]
-    );
+    assert_eq!(bound(1), ["env:Db_2 DB_2", "env:api-key API_KEY"]);
 }
 
 #[test]
@@ -1402,11 +1457,11 @@ fn secrets_store_secrets_cannot_share_a_variable() {
     ])
     .err()
     .unwrap();
-    assert!(error.contains("WORKERD_SECRET_API_KEY"), "{error}");
+    assert!(error.contains("API_KEY"), "{error}");
 }
 
 #[test]
-fn bindings_of_every_kind_keep_their_places() {
+fn bindings_of_every_kind_are_in_name_order() {
     let wrangler = r#"{ "name": "app", "main": "index.js", "compatibility_date": "2026-01-01",
         "no_bundle": true, "vars": { "V": "v" },
         "kv_namespaces": [{ "binding": "KV", "id": "kv" }],
@@ -1455,7 +1510,7 @@ fn bindings_of_every_kind_keep_their_places() {
     let bound: Vec<_> = (w.unwrap().get_bindings().unwrap().iter())
         .map(|b| b.get_name().unwrap().to_str().unwrap().to_owned())
         .collect();
-    assert_eq!(bound, ["V", "KV", "R2", "D1", "S", "L", "ASSETS"]);
+    assert_eq!(bound, ["ASSETS", "D1", "KV", "L", "R2", "S", "V"]);
 }
 
 #[test]
@@ -1476,11 +1531,11 @@ fn ratelimits_bind_the_ratelimit_worker() {
     )
     .err()
     .unwrap();
-    assert!(error.contains("ratelimits"), "{error}");
+    assert!(error.contains("rate-limit bindings"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
         .err()
         .unwrap();
-    assert!(error.contains("ratelimits"), "{error}");
+    assert!(error.contains("rate-limit bindings"), "{error}");
     let message = read(
         load(
             path.to_str().unwrap(),
@@ -1567,12 +1622,12 @@ fn triggers_crons_require_experimental() {
     )
     .err()
     .unwrap();
-    assert!(error.contains("triggers.crons"), "{error}");
+    assert!(error.contains("scheduled triggers"), "{error}");
     assert!(error.contains("--experimental"), "{error}");
     let error = load_deployment(path.to_str().unwrap(), Some("app"), &process)
         .err()
         .unwrap();
-    assert!(error.contains("triggers.crons"), "{error}");
+    assert!(error.contains("scheduled triggers"), "{error}");
 }
 
 #[test]
@@ -1628,7 +1683,7 @@ fn triggers_crons_run_on_the_cron_worker() {
         .map(|s| s.get_name().unwrap().to_str().unwrap().to_owned())
         .collect();
     assert_eq!(names, ["app", "app-cron", "app-cron-storage", "app-cache"]);
-    assert!(dir.join(".wrangler/state/workerd/cron").is_dir());
+    assert!(dir.join(".cloudflare/state/workerd/v1/cron").is_dir());
     let service::Which::Worker(w) = services.get(1).which().unwrap() else {
         panic!("not a worker");
     };
@@ -1662,7 +1717,7 @@ fn queues_run_on_the_queues_worker() {
     let error = load(path.to_str().unwrap(), &process, &options, None, false)
         .err()
         .unwrap();
-    assert!(error.contains("queues"), "{error}");
+    assert!(error.contains("queue bindings"), "{error}");
     let message = read(load(path.to_str().unwrap(), &process, &options, None, true).unwrap());
     let services = message
         .get_root::<config::Reader>()
@@ -1734,7 +1789,7 @@ fn workflows_run_on_the_workflows_worker() {
     let error = load(path.to_str().unwrap(), &process, &options, None, false)
         .err()
         .unwrap();
-    assert!(error.contains("workflows"), "{error}");
+    assert!(error.contains("workflow bindings"), "{error}");
     let message = read(load(path.to_str().unwrap(), &process, &options, None, true).unwrap());
     let services = message
         .get_root::<config::Reader>()
@@ -1844,6 +1899,30 @@ fn workflow_settings_reach_the_engine() {
         );
         let error = load_project(&[("wrangler.jsonc", &wrangler), ("index.js", "")]);
         assert!(error.err().unwrap().contains("Workflow names must be"));
+    }
+    let unnamed = |workflows: &str| {
+        let wrangler = format!(
+            r#"{{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "workflows": [{workflows}] }}"#
+        );
+        load_project(&[("wrangler.jsonc", &wrangler), ("index.js", "")])
+    };
+    // A Worker without a name is served as "main".
+    unnamed(r#"{ "binding": "R", "name": "r", "class_name": "R", "script_name": "main" }"#)
+        .unwrap();
+    for second in [
+        r#""class_name": "B""#,
+        r#""class_name": "A", "limits": { "steps": 5 }"#,
+    ] {
+        let error = unnamed(&format!(
+            r#"{{ "binding": "A", "name": "r", "class_name": "A" }},
+               {{ "binding": "B", "name": "r", {second} }}"#
+        ));
+        let error = error.err().unwrap();
+        assert!(
+            error.contains(r#"workflows: "r" has two different settings"#),
+            "{error}"
+        );
     }
 }
 
@@ -2279,12 +2358,12 @@ fn assets_without_main_serve_only_files() {
         (
             r#"{ "compatibility_date": "2026-01-01", "vars": { "A": 1 },
                  "assets": { "directory": "." } }"#,
-            "vars needs a Worker, but there is no main",
+            "env.A needs a Worker, but there is no main module",
         ),
         (
             r#"{ "compatibility_date": "2026-01-01",
                  "assets": { "directory": ".", "binding": "ASSETS" } }"#,
-            "assets.binding needs a Worker, but there is no main",
+            "env.ASSETS needs a Worker, but there is no main module",
         ),
     ] {
         let error = load_project(&[("wrangler.jsonc", wrangler)]).err().unwrap();
@@ -2306,7 +2385,7 @@ fn env_files_bind_strings_over_vars() {
     ]);
     let path = dir.join("wrangler.jsonc");
     let path = path.to_str().unwrap();
-    let message = read(super::load(path, &process, &options, None, false, &env).unwrap());
+    let message = read(super::super::load(path, &process, &options, None, false, &env).unwrap());
     let services = message
         .get_root::<config::Reader>()
         .unwrap()
@@ -2329,5 +2408,84 @@ fn env_files_bind_strings_over_vars() {
     let wrangler = r#"{ "compatibility_date": "2026-01-01", "assets": { "directory": "." } }"#;
     let dir = project(&[("wrangler.jsonc", wrangler)]);
     let path = dir.join("wrangler.jsonc");
-    super::load(path.to_str().unwrap(), &process, &options, None, true, &env).unwrap();
+    super::super::load(path.to_str().unwrap(), &process, &options, None, true, &env).unwrap();
+}
+
+#[test]
+fn secrets_in_wrangler_config() {
+    let wrangler = r#"{ "name": "app", "main": "index.js", "compatibility_date": "2026-01-01",
+        "no_bundle": true, "vars": { "A": 1, "B": "b" },
+        "secrets": { "required": ["S", "T"] },
+        "kv_namespaces": [{ "binding": "KV", "id": "kv1" }] }"#;
+    let dir = project(&[("wrangler.jsonc", wrangler), ("index.js", "")]);
+    let path = dir.join("wrangler.jsonc");
+    let path = path.to_str().unwrap();
+
+    // With `secrets` defined, `--env-file` overrides existing `vars`, excludes undeclared keys,
+    // and leaves `secret` and non-var bindings alone.
+    let env = Vars(vec![
+        ("A".to_owned(), "env".to_owned()),
+        ("S".to_owned(), "file".to_owned()),
+        ("KV".to_owned(), "k".to_owned()),
+        ("EXTRA".to_owned(), "e".to_owned()),
+        ("WORKERD_CLUSTER_KEY".to_owned(), "w".to_owned()),
+    ]);
+    let config = load_with_env(path, true, &env, &|n| n == "S" || n == "T").unwrap();
+    assert_eq!(
+        bound_entries(config),
+        ["A=text:env", "B=text:b", "KV=kv", "S=env:S", "T=env:T"]
+    );
+
+    // `secrets: {}` enables explicit secrets mode without `--experimental` or required secrets.
+    let wrangler = r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+        "vars": { "A": "a" }, "secrets": {} }"#;
+    let dir = project(&[("wrangler.jsonc", wrangler), ("index.js", "")]);
+    let config = load_with_env(
+        dir.join("wrangler.jsonc").to_str().unwrap(),
+        false,
+        &env,
+        &|_| false,
+    )
+    .unwrap();
+    assert_eq!(bound_entries(config), ["A=text:env"]);
+
+    // Collisions, duplicates, reserved `WORKERD_*` names and unknown fields are errors.
+    for (config, want) in [
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "vars": { "A": "a" }, "secrets": { "required": ["A"] } }"#,
+            r#""A" is bound more than once"#,
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets": { "required": ["A", "A"] } }"#,
+            r#""A" is bound more than once"#,
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets": { "required": ["WORKERD_CLUSTER_KEY"] } }"#,
+            "WORKERD_* variables are reserved",
+        ),
+        #[cfg(windows)]
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets": { "required": ["workerd_cluster_key"] } }"#,
+            "WORKERD_* variables are reserved",
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets_store_secrets": [{ "binding": "K", "store_id": "s", "secret_name": "workerd-cluster-key" }] }"#,
+            "WORKERD_* variables are reserved",
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "secrets": { "optional": ["A"] } }"#,
+            "unknown field `optional`",
+        ),
+    ] {
+        let e = load_project(&[("wrangler.jsonc", config), ("index.js", "")])
+            .err()
+            .unwrap();
+        assert!(e.contains(want), "{e}");
+    }
 }

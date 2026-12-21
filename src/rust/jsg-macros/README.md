@@ -10,7 +10,7 @@ boilerplate when implementing the JSG type system for Rust-backed JavaScript API
 | `lib.rs`      | Public macro entry points — thin dispatchers only                              |
 | `resource.rs` | Code generation for `#[jsg_resource]` on structs and impl blocks               |
 | `trace.rs`    | GC trace code generation — field classification and `trace()` body emission    |
-| `traced.rs`   | Code generation for `#[jsg_traced]`                                            |
+| `traced.rs`   | Code generation for `#[jsg_traced]` and `#[jsg_no_gc_references]`              |
 | `utils.rs`    | Shared helpers: `extract_named_fields`, `snake_to_camel`, `is_lock_ref`, etc.  |
 
 ---
@@ -18,7 +18,7 @@ boilerplate when implementing the JSG type system for Rust-backed JavaScript API
 ## `#[jsg_struct]`
 
 Generates `jsg::Struct`, `jsg::Type`, `jsg::TypeInfo`, `jsg::ToJS`, and `jsg::FromJS` for a plain data
-struct. Only `pub` fields are projected into the JavaScript object. Use
+struct. Each field is a property of the JavaScript object, and must be `pub`. Use
 `#[jsg_struct(name = "MyName")]` to override the JavaScript class name.
 
 Like C++ JSG's `JSG_STRUCT`, converting to JavaScript follows the `fast_jsg_struct` flag: with
@@ -32,7 +32,7 @@ absent), `jsg::LenientOption<T>` (`None` is absent) or `jsg::NullOrUndefined<T>`
 is absent). Prefer `NullOrUndefined<T>` to `Option<jsg::Nullable<T>>` when a field must
 distinguish `null` from `undefined`; its `Null` state always produces a property whose value is
 `null`. An absent input property converts from `undefined`, so it becomes the absent state. If
-all public fields are optional, a `null` or `undefined` input is accepted as an empty
+all fields are optional, a `null` or `undefined` input is accepted as an empty
 dictionary.
 
 A field that holds a JavaScript value, as a C++ `jsg::JsRef<jsg::JsValue>` field does, is a
@@ -44,16 +44,31 @@ construction keeps it in a `jsg::Cell` or `jsg::RefCell`, which make the handle 
 before the struct can leave; a `std::cell::Cell` or `RefCell` of it doesn't compile. See "Cells"
 in `src/rust/jsg/README.md`.
 
+A field's property is named after the field, without the `r#` of a raw identifier (`r#type` is
+`type`), as C++ `JSG_STRUCT` names it. `rename_all = "camelCase"` names each property in
+`camelCase` instead, as `#[jsg_method]` names a method, so a field keeps Rust's `snake_case` and
+needs no `non_snake_case` suppression. The conversion drops each `_` and uppercases the character
+after it: `content_type` is `contentType`, `ipv4_addr` is `ipv4Addr`, and a trailing `_` disappears
+(`type_` is `type`). A field's `#[jsg(name = "...")]` names its property over either, for a name
+that conversion can't make, such as `cacheTTL`. The names are fixed when the macro expands, and
+RTTI and the TypeScript declaration use them too. These don't compile: two fields with one
+property name (`a_1` and `a1` under `rename_all`), a field that starts with `_` under
+`rename_all`, a `rename_all` other than `rename_all = "camelCase"`, a field that isn't `pub`, and
+a `#[jsg(...)]` other than `#[jsg(name = "...")]`, whose name must be an ASCII identifier
+(letters, digits, `_` and `$`, not starting with a digit) other than `__proto__`. The struct's
+conversions are still generated, so the mistake is the only error reported.
+
 `ts_root`, `ts_override` and `ts_define` customize the TypeScript declaration, as on a
 resource struct (see `#[jsg_resource]`), and can be combined with `name`.
-RTTI describes the public fields using their types' `TypeInfo` implementations.
+RTTI describes the fields using their types' `TypeInfo` implementations.
 
-The struct implements `jsg::HoldsNoGcReferences` when every field's type does, which lets it into a
+The struct implements `jsg::NoGcReferences`, and so `jsg::HoldsNoGcReferences`, when every
+field's type does, which lets it into a
 `std::cell::Cell`, `RefCell` or `std::sync::Mutex`, and into an `Arc` if it is also `Sync`. A
 recursive struct, or two that contain each other, can't derive it, since the trait solver reports
 the cycle as an overflow, so `custom_holds_no_gc_references` on one struct in the cycle keeps the
-generated `Traced` impl and leaves the marker to its author, who implements it only if no struct in
-the cycle holds a GC reference.
+generated `Traced` impl and leaves the marker to its author, who implements `jsg::NoGcReferences`
+only if no struct in the cycle holds a GC reference.
 
 ```rust
 #[jsg_struct]
@@ -72,6 +87,14 @@ pub struct ProduceResult {
 #[jsg_struct(name = "CustomName")]
 pub struct MyRecord {
     pub value: String,
+}
+
+// { contentType?: string; cacheTTL?: number }
+#[jsg_struct(rename_all = "camelCase")]
+pub struct SendOptions {
+    pub content_type: Option<String>,
+    #[jsg(name = "cacheTTL")]
+    pub cache_ttl: Option<f64>,
 }
 ```
 
@@ -488,12 +511,12 @@ Registers a method as the wildcard property of a `#[jsg_resource]` type. Equival
 `JSG_WILDCARD_PROPERTY`. Reading a string-named property that neither the object nor its
 prototypes have calls the method with the name; `None` means there is no such property.
 
-The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String` or
-`&str`, and returns `Option<T>` or `Result<Option<T>, E>` with `T: ToJS` and
-`E: Into<jsg::Error>`, or an alias of either. The attribute takes no arguments. A type has at
-most one; with automatic registration a second is a compile error, and a custom `members`
-list that includes two fails at runtime. `name in obj` and assignment call the method as
-well, so it must not have side effects. See
+The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String`, `&str`,
+`jsg::Wtf8String` or `&jsg::Wtf8String`, which ends at its first NUL as in C++. It returns
+`Option<T>` or `Result<Option<T>, E>` with `T: ToJS` and `E: Into<jsg::Error>`, or an alias of
+either. The attribute takes no arguments. A type has at most one; with automatic registration a
+second is a compile error, and a custom `members` list that includes two fails at runtime.
+`name in obj` and assignment call the method as well, so it must not have side effects. See
 [Wildcard properties](../jsg/README.md#wildcard-properties) for how they behave.
 
 ```rust
@@ -684,11 +707,18 @@ use no-op `Traced` impls (`#[jsg_traced]` or `jsg::jsg_traced_unchecked!`); cont
 recurse to inner values. `Traced::trace` has no default, so a hand-written impl must spell out
 its visits.
 
-`#[jsg_traced]` on a struct or enum implements a no-op `Traced` and `jsg::HoldsNoGcReferences`,
-bounding each field's type (in every variant, for an enum) by `HoldsNoGcReferences`, so a field
-that holds a `jsg::Rc` or a `TracedGlobal` fails to compile. `jsg::jsg_traced_unchecked!(Foo)`
-makes the same claim without checking it; it is for a type whose fields can't implement the
-marker, such as a wrapper of a type from outside JSG.
+`#[jsg_traced]` on a struct or enum implements a no-op `Traced` and `jsg::NoGcReferences`, which
+make it `jsg::HoldsNoGcReferences`, bounding each field's type (in every variant, for an enum) by
+`HoldsNoGcReferences`, so a field that holds a `jsg::Rc` or a `TracedGlobal` fails to compile.
+`jsg::jsg_traced_unchecked!(Foo)` makes the same claim without checking it; it is for a type whose
+fields can't implement the marker, such as a wrapper of a type from outside JSG.
+
+`#[jsg_no_gc_references]` implements only `jsg::NoGcReferences`, bounding each field's type by it,
+for a type GC never reaches, such as the value of an `IoContext`'s `IoOwned`. Not being `Traced`,
+such a type can't go directly into a resource or a reaction's data, so it may hold something GC
+must not drop, such as a `kj_rs::LoopChecked`, which aborts if dropped where asynchronous
+destructors are forbidden. Prefer it to `jsg_traced_unchecked!` for such a type: the fields are
+checked, and the type stays out of places GC drops.
 
 ### Supported field shapes
 

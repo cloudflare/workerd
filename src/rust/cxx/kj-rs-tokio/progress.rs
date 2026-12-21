@@ -18,22 +18,25 @@ use crate::port::current_progress;
 /// return, a turn that never ends.
 ///
 /// It must not stand still while the loop is merely busy, and KJ's `EventLoop` has no hook that
-/// runs per turn. Nor does anything else run between two turns of a busy loop: the loop calls
-/// the port's `wait()` or `poll()` only once its run queue is empty, so until then no tokio task
-/// runs, no `kj::Timer` fires (`kj::TimerImpl` fires timers only after the port's `wait()` or
-/// `poll()`), and no event from another thread is taken in (`kj::Executor`'s queue is drained
-/// only after the port wakes). A tokio interval, a KJ timer or a cross-thread ping with a timed
-/// reply would all go unanswered by a loop that turns events without pause. So the count has
-/// two sources, one for each way the loop spends its time:
+/// runs per turn. Nor does anything else reliably run between two turns of a busy loop: outside
+/// `promise.wait()` the loop calls the port's `wait()` or `poll()` only once its run queue is
+/// empty, so until then no tokio task runs, no `kj::Timer` fires (`kj::TimerImpl` fires timers
+/// only after the port's `wait()`, or a `poll()` that finds the queue empty), and no event from
+/// another thread is taken in (`kj::Executor`'s queue is drained only after the port wakes).
+/// Inside `promise.wait()` KJ polls the port after every turn, but the port runs tokio and fires
+/// due timers only every so often from such a poll. A tokio interval, a KJ timer or a
+/// cross-thread ping with a timed reply could all go unanswered by a loop that turns events
+/// without pause. So the count has two sources, one for each way the loop spends its time:
 ///
 /// * While KJ's run queue holds events, the port's progress probe (`TokioEventPort`,
 ///   tokio-event-port.c++) counts. It is a KJ event that, each time it fires, counts and arms
 ///   itself breadth-first again, behind every event armed before it, so that it fires once per
 ///   pass through the queue. Once it finds no depth-first or breadth-first event left but itself,
 ///   it leaves the queue, so that the loop still sleeps and still runs its `evalLast()` events.
-///   The port arms it again whenever its `wait()` returns, and whenever its `poll()` leaves the
-///   loop with events to turn.
-/// * While the loop sleeps in the port, a task on the loop's `LocalSet` counts every `beat`.
+///   The port arms it again whenever its `wait()` returns, and whenever a `poll()` that found
+///   the run queue empty leaves the loop with events to turn.
+/// * While the loop sleeps in the port (or runs tokio at a busy poll), a task on the loop's
+///   `LocalSet` counts every `beat`.
 ///
 /// So the count stands still while one event or one task keeps the thread. A chain of events
 /// that each arm the next depth-first, as continuations of promises that are already resolved do,

@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! What a span's name and attributes imply for its OTLP form: its kind, an error status the
-//! worker did not set itself, the URL attributes, and whether it is reported at all.
+//! worker did not set itself, and its URL once the query is redacted.
 
 use ada_url::Url;
 
@@ -44,40 +44,23 @@ pub fn derived_error_type(attributes: &Attributes, is_root: bool) -> Option<Stri
     }
 }
 
-/// Adds the attributes derived from `url.full` (`url.scheme`, `server.address`, `server.port` when
-/// the URL names one, `url.path`, `url.query` when there is a query, and `network.protocol.name`
-/// for HTTP), keeping any the span already carries. With `redact_query_string` the query and
-/// fragment are cut from `url.full` instead and `url.query` is not set. A span without a
-/// parseable `url.full` is left alone.
-pub fn add_url_attributes(attributes: &mut Attributes, redact_query_string: bool) {
+/// Cuts the query from `url.full`, and with it the fragment and any credentials, and drops
+/// `url.query`. A `url.full` that is absent, is not an absolute URL or has no query stays as it
+/// is.
+pub fn redact_url_query(attributes: &mut Attributes) {
+    attributes.remove("url.query");
     let Some(url) = attributes
         .string("url.full")
         .and_then(|full| Url::parse(full, None).ok())
     else {
         return;
     };
-    let scheme = url.protocol().trim_end_matches(':');
-
-    attributes.set_default("url.scheme", scheme);
-    attributes.set_default("server.address", url.hostname());
-    if let Ok(port) = url.port().parse::<u16>() {
-        attributes.set_default("server.port", i64::from(port));
-    }
-    attributes.set_default("url.path", url.pathname());
-    if matches!(scheme, "http" | "https") {
-        attributes.set_default("network.protocol.name", "http");
-    }
-
-    let query = url.search().trim_start_matches('?');
-    if query.is_empty() {
+    if url.search().trim_start_matches('?').is_empty() {
         return;
     }
-    if redact_query_string {
-        let redacted = format!("{scheme}://{}{}", url.host(), url.pathname());
-        attributes.set("url.full", redacted);
-    } else {
-        attributes.set_default("url.query", query);
-    }
+    let scheme = url.protocol().trim_end_matches(':');
+    let redacted = format!("{scheme}://{}{}", url.host(), url.pathname());
+    attributes.set("url.full", redacted);
 }
 
 #[cfg(test)]

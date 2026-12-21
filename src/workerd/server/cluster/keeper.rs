@@ -19,15 +19,18 @@
 //! registry of its own.
 //!
 //! The lease therefore says that the process runs and reaches the bucket,
-//! not that its event loop takes turns. So once the node serves, the lease
-//! thread also watches the loop (`cluster_logic::watchdog`): it reads a
-//! count the loop advances while it makes progress (`Progress`), once a
-//! round, and a count that stands still for `Timing::stall_ms` fences the
-//! node as a lease that cannot be kept does. Not before: linking, after
-//! `join`, runs in turns that last as long as it does.
+//! not that its event loops take turns. So once the node serves, the lease
+//! thread also watches the server loop (and any additional loops registered
+//! via [`Keeper::add_watch`], such as multithreaded Durable Object shard
+//! threads) using `cluster_logic::watchdog`: it reads each loop's progress
+//! count (`Progress`) once a round, and a count that stands still for
+//! `Timing::stall_ms` fences the node as a lease that cannot be kept does.
+//! Not before: linking, after `join`, runs in turns that last as long as it
+//! does.
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -103,8 +106,8 @@ pub struct Keeper {
     bucket: Bucket,
     lease: RefCell<Lease>,
     held: Held,
-    /// The loop the rounds watch, from `watch` on.
-    watched: RefCell<Option<Progress>>,
+    /// The loops the rounds watch, each with its own watchdog, keyed by watch id.
+    watched: RefCell<HashMap<u64, (Progress, Watchdog)>>,
 }
 
 impl Keeper {
@@ -114,13 +117,19 @@ impl Keeper {
             bucket,
             lease: RefCell::new(Lease::new(timing)),
             held: Held::new(timing),
-            watched: RefCell::new(None),
+            watched: RefCell::new(HashMap::new()),
         }
     }
 
-    /// From here on, the rounds watch the loop that `progress` counts.
-    pub fn watch(&self, progress: Progress) {
-        *self.watched.borrow_mut() = Some(progress);
+    /// Registers a watched event loop under `id`.
+    pub fn add_watch(&self, id: u64, progress: Progress) {
+        let watchdog = Watchdog::new(&self.held.timing);
+        self.watched.borrow_mut().insert(id, (progress, watchdog));
+    }
+
+    /// Stops watching the event loop registered under `id`.
+    pub fn remove_watch(&self, id: u64) {
+        self.watched.borrow_mut().remove(&id);
     }
 
     pub fn held(&self) -> Held {
@@ -160,9 +169,6 @@ impl Keeper {
     pub async fn maintain(&self) -> String {
         let timing = self.held.timing;
         let started = std::time::Instant::now();
-        // Its clock starts at its first observation, once there is a loop
-        // to watch.
-        let mut watchdog = Watchdog::new(&timing);
         loop {
             if self.lease.borrow().left {
                 std::future::pending::<()>().await;
@@ -200,11 +206,11 @@ impl Keeper {
             // After the lease: a round that a stop of the whole process
             // delayed finds the lease lapsed, and says so.
             let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let stalled = {
-                let watched = self.watched.borrow();
-                let progress = watched.as_ref();
-                progress.and_then(|progress| watchdog.observe(now_ms, progress()))
-            };
+            let stalled = self
+                .watched
+                .borrow_mut()
+                .values_mut()
+                .find_map(|(progress, watchdog)| watchdog.observe(now_ms, progress()));
             if let Some(reason) = stalled {
                 return reason;
             }
@@ -266,8 +272,12 @@ enum Command {
     Take(oneshot::Sender<Result<()>>),
     /// Start `Keeper::maintain`, once.
     Maintain,
-    /// `Keeper::watch`.
-    Watch(Progress),
+    /// `Keeper::add_watch`.
+    AddWatch(u64, Progress),
+    /// `Keeper::remove_watch`.
+    RemoveWatch(u64),
+    /// Fence immediately because a watched worker loop exited unexpectedly.
+    Fence(String),
     /// `Keeper::start_draining`.
     Drain,
     /// `Keeper::announce_draining`.
@@ -313,11 +323,63 @@ pub type Progress = Box<dyn Fn() -> u64 + Send>;
 const SHUTDOWN: Duration = Duration::from_millis(500);
 const STOP: Duration = Duration::from_secs(1);
 
+/// Thread-safe handle for registering and unregistering additional event loops (such as worker
+/// threads) with the lease thread's watchdog.
+#[derive(Clone)]
+pub struct WatchHandle {
+    commands: mpsc::UnboundedSender<Command>,
+    next_id: Arc<AtomicU64>,
+}
+
+impl WatchHandle {
+    /// Starts watching `progress` on the lease thread until the returned [`LoopWatch`] is disarmed
+    /// on coordinated shutdown. Dropping an armed [`LoopWatch`] fences the node immediately.
+    #[must_use]
+    pub fn watch(&self, progress: Progress) -> LoopWatch {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self.commands.send(Command::AddWatch(id, progress));
+        LoopWatch {
+            commands: self.commands.clone(),
+            id,
+            disarmed: false,
+        }
+    }
+}
+
+/// Keeps a watched event loop registered with the lease thread's watchdog.
+///
+/// Call [`LoopWatch::disarm`] during coordinated shutdown to unregister cleanly; dropping an armed
+/// `LoopWatch` (for example on a worker thread panic or unexpected error) fences the node.
+pub struct LoopWatch {
+    commands: mpsc::UnboundedSender<Command>,
+    id: u64,
+    disarmed: bool,
+}
+
+impl LoopWatch {
+    /// Unregisters this event loop from the watchdog cleanly (for coordinated shutdown).
+    pub fn disarm(mut self) {
+        self.disarmed = true;
+        let _ = self.commands.send(Command::RemoveWatch(self.id));
+    }
+}
+
+impl Drop for LoopWatch {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let _ = self.commands.send(Command::Fence(
+                "a watched worker event loop exited unexpectedly".to_owned(),
+            ));
+        }
+    }
+}
+
 /// The lease thread, as the loop thread holds it. Dropping it ends the
 /// thread and waits for it, within `STOP`.
 pub struct Thread {
     commands: mpsc::UnboundedSender<Command>,
     held: Held,
+    next_watch_id: Arc<AtomicU64>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -382,12 +444,21 @@ impl Thread {
         Ok(Self {
             commands,
             held,
+            next_watch_id: Arc::new(AtomicU64::new(0)),
             handle: Some(thread),
         })
     }
 
     pub fn held(&self) -> &Held {
         &self.held
+    }
+
+    /// Handle for registering additional event loops with this lease thread's watchdog.
+    pub fn watch_handle(&self) -> WatchHandle {
+        WatchHandle {
+            commands: self.commands.clone(),
+            next_id: Arc::clone(&self.next_watch_id),
+        }
     }
 
     pub async fn take_lease(&self) -> Result<()> {
@@ -405,7 +476,8 @@ impl Thread {
     /// that makes no progress for `Timing::stall_ms` ends the process
     /// (`Fence`).
     pub fn watch(&self, progress: Progress) {
-        self.send(Command::Watch(progress));
+        let id = self.next_watch_id.fetch_add(1, Ordering::Relaxed);
+        self.send(Command::AddWatch(id, progress));
     }
 
     pub fn start_draining(&self) {
@@ -535,7 +607,13 @@ async fn serve(
                     armed.fence(reason, &held);
                 });
             }
-            Command::Watch(progress) => keeper.watch(progress),
+            Command::AddWatch(id, progress) => keeper.add_watch(id, progress),
+            Command::RemoveWatch(id) => keeper.remove_watch(id),
+            Command::Fence(reason) => {
+                if !keeper.left() {
+                    armed.fence(reason, &keeper.held);
+                }
+            }
             Command::Drain => keeper.start_draining(),
             Command::Announce(reply) => {
                 tokio::task::spawn_local(async move {
@@ -560,6 +638,9 @@ async fn serve(
 pub enum Lessee {
     /// On the lease thread: a serving node's.
     Thread(Thread),
+    /// Shared read-only view of the lease thread's `Held` expiry, for a worker shard thread in
+    /// `--multithreaded` mode whose coordinator owns the lease thread.
+    Shared(Held),
     /// On the caller's thread, with the cluster's own bucket and registry:
     /// a test's, which decides the time of each renewal itself and has no
     /// rounds.
@@ -571,14 +652,25 @@ impl Lessee {
     pub fn held(&self) -> &Held {
         match self {
             Self::Thread(thread) => thread.held(),
+            Self::Shared(held) => held,
             #[cfg(test)]
             Self::Here(keeper) => &keeper.held,
+        }
+    }
+
+    pub fn watch_handle(&self) -> Option<WatchHandle> {
+        match self {
+            Self::Thread(thread) => Some(thread.watch_handle()),
+            Self::Shared(_) => None,
+            #[cfg(test)]
+            Self::Here(_) => None,
         }
     }
 
     pub async fn take_lease(&self) -> Result<()> {
         match self {
             Self::Thread(thread) => thread.take_lease().await,
+            Self::Shared(_) => Ok(()),
             #[cfg(test)]
             Self::Here(keeper) => keeper.take_lease().await,
         }
@@ -587,14 +679,16 @@ impl Lessee {
     pub fn watch(&self, progress: Progress) {
         match self {
             Self::Thread(thread) => thread.watch(progress),
+            Self::Shared(_) => {}
             #[cfg(test)]
-            Self::Here(keeper) => keeper.watch(progress),
+            Self::Here(keeper) => keeper.add_watch(0, progress),
         }
     }
 
     pub fn start_draining(&self) {
         match self {
             Self::Thread(thread) => thread.start_draining(),
+            Self::Shared(_) => {}
             #[cfg(test)]
             Self::Here(keeper) => keeper.start_draining(),
         }
@@ -603,6 +697,7 @@ impl Lessee {
     pub async fn announce_draining(&self) {
         match self {
             Self::Thread(thread) => thread.announce_draining().await,
+            Self::Shared(_) => {}
             #[cfg(test)]
             Self::Here(keeper) => keeper.announce_draining().await,
         }
@@ -611,6 +706,7 @@ impl Lessee {
     pub async fn deregister(&self) -> Result<()> {
         match self {
             Self::Thread(thread) => thread.deregister().await,
+            Self::Shared(_) => Ok(()),
             #[cfg(test)]
             Self::Here(keeper) => keeper.deregister().await,
         }

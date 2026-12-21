@@ -20,7 +20,6 @@ cc_ast_dump(
     deps = [
         "//src/cloudflare",
         "//src/node",
-        "//src/workerd/api:analytics-engine",
         "//src/workerd/api:base64",
         "//src/workerd/api:html-rewriter",
         "//src/workerd/api:hyperdrive",
@@ -28,8 +27,6 @@ cc_ast_dump(
         "//src/workerd/api:memory-cache",
         "//src/workerd/api:r2",
         "//src/workerd/api:streams",
-        "//src/workerd/api:urlpattern",
-        "//src/workerd/api:urlpattern-standard",
         "//src/workerd/api:worker-loader",
         "//src/workerd/api:workers-module",
         "//src/workerd/api/node",

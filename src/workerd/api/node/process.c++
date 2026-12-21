@@ -59,7 +59,15 @@ jsg::JsValue ProcessModule::getBuiltinModule(jsg::Lock& js, kj::String specifier
     resolveOption = jsg::ModuleRegistry::ResolveOption::INTERNAL_ONLY;
   }
 
-  auto path = kj::Path::parse(specifier);
+  // A built-in's specifier is always a relative path. One that isn't, such as an absolute path to a
+  // bundle file, can't name a built-in, and Node.js returns undefined for any id that isn't one.
+  kj::Path path = nullptr;
+  KJ_TRY {
+    path = kj::Path::parse(specifier);
+  }
+  KJ_CATCH(_) {
+    return js.undefined();
+  }
 
   KJ_IF_SOME(info,
       registry->resolve(js, path, kj::none, resolveOption,

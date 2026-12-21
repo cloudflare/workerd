@@ -37,6 +37,8 @@ import util, {
   convertProcessSignalToExitCode as namedConvertProcessSignalToExitCode,
   setTraceSigInt as namedSetTraceSigInt,
 } from 'node:util';
+import querystring from 'node:querystring';
+import url from 'node:url';
 
 const remainingMustCallErrors = new Set();
 function commonMustCall(f) {
@@ -251,54 +253,63 @@ export const utilInspect = {
       const dv = new DataView(ab, 1, 2);
       assert.strictEqual(
         util.inspect(ab, showHidden),
-        'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, byteLength: 4 }'
+        'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, [byteLength]: 4 }'
       );
       assert.strictEqual(
         util.inspect(new DataView(ab, 1, 2), showHidden),
         'DataView {\n' +
-          '  byteLength: 2,\n' +
-          '  byteOffset: 1,\n' +
-          '  buffer: ArrayBuffer {' +
-          ' [Uint8Contents]: <01 02 03 04>, byteLength: 4 }\n}'
+          '  [byteLength]: 2,\n' +
+          '  [byteOffset]: 1,\n' +
+          '  [buffer]: ArrayBuffer {' +
+          ' [Uint8Contents]: <01 02 03 04>, [byteLength]: 4 }\n}'
       );
       assert.strictEqual(
         util.inspect(ab, showHidden),
-        'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, byteLength: 4 }'
+        'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, [byteLength]: 4 }'
       );
       assert.strictEqual(
         util.inspect(dv, showHidden),
         'DataView {\n' +
-          '  byteLength: 2,\n' +
-          '  byteOffset: 1,\n' +
-          '  buffer: ArrayBuffer { [Uint8Contents]: ' +
-          '<01 02 03 04>, byteLength: 4 }\n}'
+          '  [byteLength]: 2,\n' +
+          '  [byteOffset]: 1,\n' +
+          '  [buffer]: ArrayBuffer { [Uint8Contents]: ' +
+          '<01 02 03 04>, [byteLength]: 4 }\n}'
       );
       ab.x = 42;
       dv.y = 1337;
       assert.strictEqual(
         util.inspect(ab, showHidden),
         'ArrayBuffer { [Uint8Contents]: <01 02 03 04>, ' +
-          'byteLength: 4, x: 42 }'
+          '[byteLength]: 4, x: 42 }'
       );
       assert.strictEqual(
-        util.inspect(dv, showHidden),
+        util.inspect(dv, { showHidden, breakLength: 82 }),
         'DataView {\n' +
-          '  byteLength: 2,\n' +
-          '  byteOffset: 1,\n' +
-          '  buffer: ArrayBuffer { [Uint8Contents]: <01 02 03 04>,' +
-          ' byteLength: 4, x: 42 },\n' +
+          '  [byteLength]: 2,\n' +
+          '  [byteOffset]: 1,\n' +
+          '  [buffer]: ArrayBuffer { [Uint8Contents]: <01 02 03 04>,' +
+          ' [byteLength]: 4, x: 42 },\n' +
           '  y: 1337\n}'
       );
     }
 
     {
       const ab = new ArrayBuffer(42);
+      const dv = new DataView(ab);
       assert.strictEqual(ab.byteLength, 42);
       structuredClone(ab, { transfer: [ab] });
       assert.strictEqual(ab.byteLength, 0);
       assert.strictEqual(
         util.inspect(ab),
-        'ArrayBuffer { (detached), byteLength: 0 }'
+        'ArrayBuffer { (detached), [byteLength]: 0 }'
+      );
+      assert.strictEqual(
+        util.inspect(dv),
+        'DataView {\n' +
+          '      [byteLength]: 0,\n' +
+          '      [byteOffset]: undefined,\n' +
+          '      [buffer]: ArrayBuffer { (detached), [byteLength]: 0 }\n' +
+          '    }'
       );
     }
 
@@ -306,14 +317,22 @@ export const utilInspect = {
     {
       const ab = new ArrayBuffer(3);
       assert.strictEqual(
-        util.inspect(ab, { showHidden: true, maxArrayLength: 2 }),
+        util.inspect(ab, {
+          showHidden: true,
+          maxArrayLength: 2,
+          breakLength: 82,
+        }),
         'ArrayBuffer { [Uint8Contents]' +
-          ': <00 00 ... 1 more byte>, byteLength: 3 }'
+          ': <00 00 ... 1 more byte>, [byteLength]: 3 }'
       );
       assert.strictEqual(
-        util.inspect(ab, { showHidden: true, maxArrayLength: 1 }),
+        util.inspect(ab, {
+          showHidden: true,
+          maxArrayLength: 1,
+          breakLength: 82,
+        }),
         'ArrayBuffer { [Uint8Contents]' +
-          ': <00 ... 2 more bytes>, byteLength: 3 }'
+          ': <00 ... 2 more bytes>, [byteLength]: 3 }'
       );
     }
 
@@ -343,7 +362,7 @@ export const utilInspect = {
           `  [length]: ${length},\n` +
           `  [byteLength]: ${byteLength},\n` +
           '  [byteOffset]: 0,\n' +
-          `  [buffer]: ArrayBuffer { byteLength: ${byteLength} }\n]`
+          `  [buffer]: ArrayBuffer { [byteLength]: ${byteLength} }\n]`
       );
       assert.strictEqual(
         util.inspect(array, false),
@@ -2002,7 +2021,7 @@ export const utilInspect = {
         '    [byteLength]: 0,',
         '    [byteOffset]: 0,',
         '    [buffer]: ArrayBuffer {',
-        '      byteLength: 0,',
+        '      [byteLength]: 0,',
         '      foo: true',
         '    }',
         '  ],',
@@ -2020,7 +2039,7 @@ export const utilInspect = {
         '      [byteLength]: 0,',
         '      [byteOffset]: 0,',
         '      [buffer]: ArrayBuffer {',
-        '        byteLength: 0,',
+        '        [byteLength]: 0,',
         '        foo: true',
         '      }',
         '    ],',
@@ -2050,7 +2069,7 @@ export const utilInspect = {
         '    [length]: 0,',
         '    [byteLength]: 0,',
         '    [byteOffset]: 0,',
-        '    [buffer]: ArrayBuffer { byteLength: 0, foo: true }',
+        '    [buffer]: ArrayBuffer { [byteLength]: 0, foo: true }',
         '  ],',
         '  [Set Iterator] {',
         '    [ 1, 2, [length]: 2 ],',
@@ -2061,7 +2080,7 @@ export const utilInspect = {
         '      [length]: 0,',
         '      [byteLength]: 0,',
         '      [byteOffset]: 0,',
-        '      [buffer]: ArrayBuffer { byteLength: 0, foo: true }',
+        '      [buffer]: ArrayBuffer { [byteLength]: 0, foo: true }',
         '    ],',
         '    [Circular *1],',
         "    [Symbol(Symbol.toStringTag)]: 'Map Iterator'",
@@ -2092,7 +2111,7 @@ export const utilInspect = {
         '    [byteLength]: 0,',
         '    [byteOffset]: 0,',
         '    [buffer]: ArrayBuffer {',
-        '      byteLength: 0,',
+        '      [byteLength]: 0,',
         '      foo: true } ],',
         '  [Set Iterator] {',
         '    [ 1,',
@@ -2106,7 +2125,7 @@ export const utilInspect = {
         '      [byteLength]: 0,',
         '      [byteOffset]: 0,',
         '      [buffer]: ArrayBuffer {',
-        '        byteLength: 0,',
+        '        [byteLength]: 0,',
         '        foo: true } ],',
         '    [Circular *1],',
         '    [Symbol(Symbol.toStringTag)]:',
@@ -2453,17 +2472,17 @@ export const utilInspect = {
         new ArrayBuffer(16),
         '[ArrayBuffer: null prototype] {\n' +
           '  [Uint8Contents]: <00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00>,\n' +
-          '  byteLength: undefined\n}',
+          '  [byteLength]: undefined\n}',
       ],
       [
         new DataView(new ArrayBuffer(16)),
-        '[DataView: null prototype] {\n  byteLength: undefined,\n  ' +
-          'byteOffset: undefined,\n  buffer: undefined\n}',
+        '[DataView: null prototype] {\n  [byteLength]: undefined,\n  ' +
+          '[byteOffset]: undefined,\n  [buffer]: undefined\n}',
       ],
       [
         new SharedArrayBuffer(2),
         '[SharedArrayBuffer: null prototype] ' +
-          '{\n  [Uint8Contents]: <00 00>,\n  byteLength: undefined\n}',
+          '{\n  [Uint8Contents]: <00 00>,\n  [byteLength]: undefined\n}',
       ],
       [/foobar/, '[RegExp: null prototype] /foobar/'],
       [
@@ -2481,6 +2500,23 @@ export const utilInspect = {
       value[Symbol('foo')] = 'yeah';
       assert.notStrictEqual(util.inspect(value), expected);
     });
+
+    // Like ArrayBuffer and DataView above, the hidden keys of a typed array
+    // without a prototype have no getters to read, so they print undefined.
+    assert.strictEqual(
+      util.inspect(Object.setPrototypeOf(new Uint8Array(2), null), {
+        showHidden: true,
+      }),
+      '[Uint8Array(2): null prototype] [\n' +
+        '  0,\n' +
+        '  0,\n' +
+        '  [BYTES_PER_ELEMENT]: undefined,\n' +
+        '  [length]: undefined,\n' +
+        '  [byteLength]: undefined,\n' +
+        '  [byteOffset]: undefined,\n' +
+        '  [buffer]: undefined\n' +
+        ']'
+    );
 
     // Verify that subclasses with and without prototype produce nice results.
     [
@@ -3600,7 +3636,7 @@ export const utilInspect = {
       assert.strictEqual(
         util.inspect(o),
         '{\n' +
-          '  arrayBuffer: ArrayBuffer { [Uint8Contents]: <>, byteLength: 0 },\n' +
+          '  arrayBuffer: ArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 },\n' +
           '  buffer: <Buffer 48 65 6c 6c 6f>,\n' +
           '  typedArray: TypedArray(5) [Uint8Array] [ 72, 101, 108, 108, 111 ],\n' +
           '  array: [],\n' +
@@ -4466,7 +4502,7 @@ export const utilFormat = {
 
     assert.strictEqual(
       util.format(new SharedArrayBuffer(4)),
-      'SharedArrayBuffer { [Uint8Contents]: <00 00 00 00>, byteLength: 4 }'
+      'SharedArrayBuffer { [Uint8Contents]: <00 00 00 00>, [byteLength]: 4 }'
     );
 
     assert.strictEqual(
@@ -4744,6 +4780,188 @@ export const isDeepStrictEqual = {
       notUtilIsDeepStrict(boxedStringA, boxedStringB);
       boxedStringA[symbol1] = true;
       utilIsDeepStrict(a, b);
+    }
+  },
+};
+
+export const isDeepStrictEqualComparesByReference = {
+  // Node.js compares Promises, WeakMaps and WeakSets by reference: their
+  // contents can't be inspected, so two different instances are never equal.
+  test() {
+    const cases = [
+      [Promise.resolve(1), Promise.resolve(1)],
+      [new WeakMap(), new WeakMap()],
+      [new WeakSet(), new WeakSet()],
+    ];
+    for (const [a, b] of cases) {
+      assert.strictEqual(util.isDeepStrictEqual(a, b), false);
+      assert.strictEqual(util.isDeepStrictEqual(b, a), false);
+      assert.strictEqual(util.isDeepStrictEqual(a, a), true);
+      assert.strictEqual(util.isDeepStrictEqual({ a }, { a: b }), false);
+      assert.throws(() => assert.deepStrictEqual(a, b), {
+        code: 'ERR_ASSERTION',
+      });
+      assert.throws(() => assert.deepEqual(a, b), { code: 'ERR_ASSERTION' });
+      assert.throws(() => assert.partialDeepStrictEqual(a, b), {
+        code: 'ERR_ASSERTION',
+      });
+      assert.throws(() => assert.partialDeepStrictEqual({ a }, { a: b }), {
+        code: 'ERR_ASSERTION',
+      });
+      assert.notDeepStrictEqual(a, b);
+      assert.deepStrictEqual(a, a);
+      assert.partialDeepStrictEqual(a, a);
+      assert.partialDeepStrictEqual({ a, b }, { a });
+
+      // As in Node.js, the first argument decides, so a real instance
+      // never equals an object that only inherits from its prototype.
+      const spoof = Object.create(Object.getPrototypeOf(a));
+      assert.strictEqual(util.isDeepStrictEqual(a, spoof), false);
+      assert.throws(() => assert.partialDeepStrictEqual(a, spoof), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+  },
+};
+
+// Objects without Object.prototype in their chain, such as the result of
+// querystring.parse(), must compare without throwing.
+export const isDeepStrictEqualNullPrototype = {
+  test() {
+    const nullProto = (props) => Object.assign(Object.create(null), props);
+    const check = (a, b, expected) => {
+      assert.strictEqual(util.isDeepStrictEqual(a, b), expected);
+      assert.strictEqual(util.isDeepStrictEqual(b, a), expected);
+    };
+
+    check(nullProto({ a: 1 }), nullProto({ a: 1 }), true);
+    check(nullProto({ a: 1 }), nullProto({ a: 2 }), false);
+    check(nullProto({ a: 1 }), nullProto({ b: 1 }), false);
+    check(nullProto({ a: 1 }), { a: 1 }, false);
+    check(nullProto({ a: { b: 1 } }), nullProto({ a: { b: 1 } }), true);
+
+    const sym = Symbol('s');
+    check(nullProto({ [sym]: 1 }), nullProto({ [sym]: 1 }), true);
+    check(nullProto({ [sym]: 1 }), nullProto({ [sym]: 2 }), false);
+    check(nullProto({ a: 1 }), nullProto({ a: 1, [sym]: 1 }), false);
+
+    check(querystring.parse('a=1&b=2'), nullProto({ a: '1', b: '2' }), true);
+    check(url.parse('/p?x=1', true).query, nullProto({ x: '1' }), true);
+
+    // An own property can shadow the methods the comparison needs.
+    check(
+      { propertyIsEnumerable: 1, a: 1 },
+      { propertyIsEnumerable: 1, a: 1 },
+      true
+    );
+
+    const nullProtoArray = (...items) => Object.setPrototypeOf(items, null);
+    check(nullProtoArray(1, 2), nullProtoArray(1, 2), true);
+    check(nullProtoArray(1, 2), nullProtoArray(1, 3), false);
+    // eslint-disable-next-line no-sparse-arrays
+    const shadowed = () => Object.assign([1, , 3], { hasOwnProperty: 1 });
+    check(shadowed(), shadowed(), true);
+  },
+};
+
+export const isDeepStrictEqualSkipPrototype = {
+  // https://github.com/nodejs/node/blob/v24.x/test/parallel/test-util-isDeepStrictEqual.js
+  test() {
+    {
+      function ClassA(value) {
+        this.value = value;
+      }
+      function ClassB(value) {
+        this.value = value;
+      }
+
+      const objA = new ClassA(42);
+      const objB = new ClassB(42);
+
+      assert.strictEqual(util.isDeepStrictEqual(objA, objB), false);
+      assert.strictEqual(util.isDeepStrictEqual(objA, objB, true), true);
+
+      const objC = new ClassB(99);
+      assert.strictEqual(util.isDeepStrictEqual(objA, objC, true), false);
+
+      const nestedA = { obj: new ClassA('test'), num: 123 };
+      const nestedB = { obj: new ClassB('test'), num: 123 };
+
+      assert.strictEqual(util.isDeepStrictEqual(nestedA, nestedB), false);
+      assert.strictEqual(util.isDeepStrictEqual(nestedA, nestedB, true), true);
+
+      const uint8Array = new Uint8Array([1, 2, 3]);
+      const buffer = Buffer.from([1, 2, 3]);
+
+      assert.strictEqual(util.isDeepStrictEqual(uint8Array, buffer), false);
+      assert.strictEqual(
+        util.isDeepStrictEqual(uint8Array, buffer, true),
+        true
+      );
+    }
+
+    {
+      class Parent {
+        constructor(x) {
+          this.x = x;
+        }
+      }
+      class Child extends Parent {
+        constructor(x, y) {
+          super(x);
+          this.y = y;
+        }
+      }
+      function LegacyParent(x) {
+        this.x = x;
+      }
+      function LegacyChild(x, y) {
+        this.x = x;
+        this.y = y;
+      }
+
+      const modernParent = new Parent(1);
+      const legacyParent = new LegacyParent(1);
+
+      assert.strictEqual(
+        util.isDeepStrictEqual(modernParent, legacyParent),
+        false
+      );
+      assert.strictEqual(
+        util.isDeepStrictEqual(modernParent, legacyParent, true),
+        true
+      );
+
+      const modern = new Child(1, 2);
+      const legacy = new LegacyChild(1, 2);
+
+      assert.strictEqual(util.isDeepStrictEqual(modern, legacy), false);
+      assert.strictEqual(util.isDeepStrictEqual(modern, legacy, true), true);
+
+      const literal = { name: 'test', values: [1, 2, 3] };
+      function Constructor(name, values) {
+        this.name = name;
+        this.values = values;
+      }
+      const constructed = new Constructor('test', [1, 2, 3]);
+
+      assert.strictEqual(util.isDeepStrictEqual(literal, constructed), false);
+      assert.strictEqual(
+        util.isDeepStrictEqual(literal, constructed, true),
+        true
+      );
+      assert.strictEqual(
+        util.isDeepStrictEqual(literal, constructed, false),
+        false
+      );
+      assert.strictEqual(
+        util.isDeepStrictEqual(literal, constructed, null),
+        false
+      );
+      assert.strictEqual(
+        util.isDeepStrictEqual(literal, constructed, undefined),
+        false
+      );
     }
   },
 };
@@ -5819,6 +6037,78 @@ export const testStripVtControlCharacters = {
   },
 };
 
+// Ported from test/parallel/test-util-styletext-hex.js, without the
+// TTY and environment variable cases.
+export const testStyleTextHex = {
+  async test() {
+    const style = (format, text = 'test') =>
+      styleText(format, text, { validateStream: false });
+
+    for (const [hex, rgb] of [
+      ['#ffcc00', '255;204;0'],
+      ['#000000', '0;0;0'],
+      ['#ffffff', '255;255;255'],
+      ['#AABBCC', '170;187;204'],
+      ['#aAbBcC', '170;187;204'],
+      ['#fc0', '255;204;0'],
+      ['#000', '0;0;0'],
+      ['#fff', '255;255;255'],
+      ['#FFF', '255;255;255'],
+      ['#abc', '170;187;204'],
+    ]) {
+      assert.strictEqual(style(hex), `\u001b[38;2;${rgb}mtest\u001b[39m`);
+    }
+
+    assert.strictEqual(
+      style(['bold', '#ff0000']),
+      '\u001b[1m\u001b[38;2;255;0;0mtest\u001b[39m\u001b[22m'
+    );
+    assert.strictEqual(
+      style(['#00ff00', 'underline']),
+      '\u001b[38;2;0;255;0m\u001b[4mtest\u001b[24m\u001b[39m'
+    );
+    assert.strictEqual(
+      style(['none', '#ff0000']),
+      '\u001b[38;2;255;0;0mtest\u001b[39m'
+    );
+    assert.strictEqual(
+      style(['#ff0000', '#00ff00']),
+      '\u001b[38;2;255;0;0m\u001b[38;2;0;255;0mtest\u001b[39m\u001b[39m'
+    );
+
+    // After a nested hex color ends, the outer one is restored.
+    assert.strictEqual(
+      style('#ff0000', `before${style('#0000ff', 'inner')}after`),
+      '\u001b[38;2;255;0;0mbefore\u001b[38;2;0;0;255minner' +
+        '\u001b[38;2;255;0;0mafter\u001b[39m'
+    );
+
+    // Without '#' the string is checked against the named styles.
+    assert.throws(() => style('ffcc00'), { code: 'ERR_INVALID_ARG_VALUE' });
+
+    for (const format of [
+      '#gggggg',
+      '#ffcc',
+      '#ffcc0',
+      '#ffcc000',
+      '#',
+      ['bold', '#xyz'],
+    ]) {
+      assert.throws(() => style(format), {
+        code: 'ERR_INVALID_ARG_VALUE',
+        message: /must be a valid hex color/,
+      });
+    }
+
+    // A malformed hex color throws even when colors are not applied.
+    assert.throws(() => styleText('#ffcc0', 'test'), {
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: /must be a valid hex color/,
+    });
+    assert.strictEqual(styleText('#ffcc00', 'test'), 'test');
+  },
+};
+
 export const testStyleText = {
   async test() {
     const styled = '\u001b[31mtest\u001b[39m';
@@ -6344,5 +6634,29 @@ export const testDiff = {
       [1, 'a'],
       [1, 'b'],
     ]);
+  },
+};
+
+export const toUSVString = {
+  test() {
+    assert.strictEqual(util.toUSVString('a\ud800b'), 'a�b');
+    assert.strictEqual(util.toUSVString('\udc00\ud800'), '��');
+    assert.strictEqual(util.toUSVString(1), '1');
+    assert.strictEqual(util.toUSVString(1n), '1');
+    assert.strictEqual(util.toUSVString(true), 'true');
+    assert.strictEqual(util.toUSVString(null), 'null');
+    assert.strictEqual(util.toUSVString(undefined), 'undefined');
+    assert.strictEqual(
+      util.toUSVString({
+        toString() {
+          return 'x\ud800';
+        },
+      }),
+      'x�'
+    );
+    assert.throws(() => util.toUSVString(Symbol('s')), {
+      name: 'TypeError',
+      message: 'Cannot convert a Symbol value to a string',
+    });
   },
 };

@@ -32,13 +32,22 @@ wd_test(
     data = encoding_suite_srcs,
 )
 
-# Legacy (pre-flag) regression guards, C++ implementation only, one cell per
-# flag window. The @all-compat-flags variant is disabled: at the 2999-12-31
-# date the flags each cell deliberately omits would all turn on.
+# Legacy (pre-flag) regression guards: the C++ cells, one per flag window,
+# and a TypeScript cell for the flag of theirs that the TypeScript
+# implementation consults. The @all-compat-flags variants are disabled: at
+# the 2999-12-31 date the flags each cell deliberately omits would all turn
+# on.
 wd_test(
     size = "large",
     src = "encoding-cpp-legacy.wd-test",
     all_autogates_variant_excludes = ["ts-web-streams"],
+    data = encoding_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "encoding-ts-legacy.wd-test",
     data = encoding_suite_srcs,
     generate_all_compat_flags_variant = False,
 )

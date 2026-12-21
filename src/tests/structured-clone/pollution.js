@@ -62,3 +62,31 @@ export const errorsUseTheRealTypeError = {
     strictEqual(Object.getPrototypeOf(error), RealTypeError.prototype);
   },
 };
+
+// An accessor that user code defines at an index of Array.prototype would
+// catch an element that the conversion stored there by assignment.
+export const arrayPrototypeIndexAccessors = {
+  test() {
+    let setterCalls = 0;
+    defineProperty(Array.prototype, '0', {
+      get() {
+        return undefined;
+      },
+      set() {
+        setterCalls++;
+      },
+      configurable: true,
+    });
+    const buffer = new ArrayBuffer(4);
+    let clone;
+    try {
+      clone = structuredClone(buffer, { transfer: [buffer] });
+    } finally {
+      delete Array.prototype[0];
+    }
+    deepStrictEqual(
+      [buffer.byteLength, clone.byteLength, setterCalls],
+      [0, 4, 0]
+    );
+  },
+};

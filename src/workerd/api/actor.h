@@ -26,7 +26,7 @@ class ColoLocalActorNamespace: public jsg::Object {
  public:
   ColoLocalActorNamespace(uint channel): channel(channel) {}
 
-  jsg::Ref<Fetcher> get(jsg::Lock& js, kj::String actorId);
+  ServiceStub get(jsg::Lock& js, kj::String actorId);
 
   // A binding transfers through a startup snapshot as its channel number.
   kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override;
@@ -98,10 +98,8 @@ class DurableObjectId: public jsg::Object {
 // Stub object used to send messages to a remote durable object.
 class DurableObject final: public Fetcher {
  public:
-  DurableObject(jsg::Ref<DurableObjectId> id,
-      IoOwn<OutgoingFactory> outgoingFactory,
-      RequiresHostAndProtocol requiresHost)
-      : Fetcher(kj::mv(outgoingFactory), requiresHost, true /* isInHouse */),
+  DurableObject(jsg::Ref<DurableObjectId> id, ServiceTarget target)
+      : Fetcher(kj::mv(target)),
         id(kj::mv(id)) {}
 
   jsg::Ref<DurableObjectId> getId() {

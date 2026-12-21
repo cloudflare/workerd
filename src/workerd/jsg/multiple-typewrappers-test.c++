@@ -7,7 +7,7 @@
 #include <kj/test.h>
 
 namespace workerd::jsg::test {
-jsg::V8System v8System;
+static jsg::V8System v8System;
 
 struct TestApi1: public jsg::Object {
   TestApi1() = default;
@@ -137,6 +137,8 @@ void expectEval(
   }
 }
 
+namespace {
+
 KJ_TEST("Create a context with a configuration then create a default context with another") {
   capnp::MallocMessageBuilder flagsArena;
   auto flags = flagsArena.initRoot<::workerd::CompatibilityFlags>();
@@ -181,5 +183,7 @@ KJ_TEST("Create a context with a configuration then create a default context wit
     expectEval(lock, "new TestApi2().test2()", "number", "2");
   });
 }
+
+}  // namespace
 
 }  // namespace workerd::jsg::test

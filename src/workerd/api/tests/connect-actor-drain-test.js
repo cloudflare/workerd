@@ -109,6 +109,18 @@ export class Sink extends WorkerEntrypoint {
   }
 }
 
+// Waits, up to TRACE_WAIT_MS, for Sink to report how much it received.
+async function waitForSinkReceived() {
+  for (
+    let waited = 0;
+    sinkReceived === null && waited < TRACE_WAIT_MS;
+    waited += 50
+  ) {
+    await scheduler.wait(50);
+  }
+  return sinkReceived;
+}
+
 // Each case opens a socket, exchanges data and ends with the socket closed.
 const CASES = {
   // The server keeps its side open, so no EOF arrives before the client reads the greeting and
@@ -153,14 +165,22 @@ const CASES = {
     assert.strictEqual(await readAll(socket), '');
     await socket.closed;
     await written;
-    for (
-      let waited = 0;
-      sinkReceived === null && waited < TRACE_WAIT_MS;
-      waited += 50
-    ) {
-      await scheduler.wait(50);
-    }
-    assert.strictEqual(sinkReceived, PAYLOAD_SIZE);
+    assert.strictEqual(await waitForSinkReceived(), PAYLOAD_SIZE);
+  },
+
+  // The client's write is still queued when the server's EOF arrives, and the client never closes
+  // its writable. The socket closes its write side once the write has flushed, then releases its
+  // connection: the server must still read every byte and the EOF.
+  async 'pending-write-at-eof'(env) {
+    sinkReceived = null;
+    const socket = env.SINK.connect('db.example:5432');
+    const written = socket.writable
+      .getWriter()
+      .write(new Uint8Array(PAYLOAD_SIZE));
+    assert.strictEqual(await readAll(socket), '');
+    await socket.closed;
+    await written;
+    assert.strictEqual(await waitForSinkReceived(), PAYLOAD_SIZE);
   },
 
   // The server's connect handler throws. The socket may open before the handler runs, so read

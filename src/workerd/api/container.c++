@@ -348,6 +348,31 @@ Container::Monitor::Monitor(kj::ForkedPromise<int32_t> promise, uint64_t generat
       stopped(observe(this->promise, running).fork()),
       background(stopped.addBranch().eagerlyEvaluate(nullptr)) {}
 
+Container::Monitor::~Monitor() noexcept(false) {
+  // Release without canceling so GC or Container teardown does not abort an in-flight start RPC.
+  startCanceler.release();
+}
+
+kj::Promise<void> Container::Monitor::trackStart(kj::Promise<void> startRpc) {
+  // Capture startRpc's outcome as a value inside startCanceler.wrap() so an outer rejection can
+  // only come from startCanceler.cancel(). That guarantees real start failures are never swallowed
+  // even if cancelStart() runs between startRpc failing and the continuation executing.
+  return startCanceler
+      .wrap(startRpc.then([]() -> kj::Maybe<kj::Exception> { return kj::none; },
+          [](kj::Exception&& e) -> kj::Maybe<kj::Exception> {
+    return kj::mv(e);
+  })).then([](kj::Maybe<kj::Exception>&& error) -> kj::Promise<void> {
+    KJ_IF_SOME(e, error) {
+      return kj::mv(e);
+    }
+    return kj::READY_NOW;
+  }, [](kj::Exception&&) -> kj::Promise<void> { return kj::READY_NOW; });
+}
+
+void Container::Monitor::cancelStart() {
+  startCanceler.cancel("Container destroyed while start was in flight"_kj);
+}
+
 bool Container::getRunning() {
   KJ_IF_SOME(monitor, currentMonitor) {
     return monitor->running;
@@ -497,15 +522,18 @@ void Container::start(jsg::Lock& js, jsg::Optional<StartupOptions> maybeOptions)
 
   req.setCompatibilityFlags(flags);
 
-  IoContext::current().addTask(req.sendIgnoringResult());
+  KJ_IF_SOME(monitor, currentMonitor) {
+    monitor->cancelStart();
+  }
+  auto startRpc = req.sendIgnoringResult();
 
   // We reset the monitor state as we are re-creating the container here.
   destroyReason = kj::none;
   currentMonitor = kj::none;
-  startMonitor();
+  startMonitor(kj::mv(startRpc));
 }
 
-void Container::startMonitor() {
+void Container::startMonitor(kj::Maybe<kj::Promise<void>> startRpc) {
   KJ_ASSERT(currentMonitor == kj::none);
 
   auto monitor = rpcClient->monitorRequest(capnp::MessageSize{4, 0})
@@ -514,8 +542,12 @@ void Container::startMonitor() {
     return results.getExitCode();
   }).fork();
 
-  currentMonitor =
-      IoContext::current().createObject<Monitor>(kj::mv(monitor), ++nextMonitorGeneration);
+  auto& ioContext = IoContext::current();
+  currentMonitor = ioContext.createObject<Monitor>(kj::mv(monitor), ++nextMonitorGeneration);
+
+  KJ_IF_SOME(start, startRpc) {
+    ioContext.addTask(KJ_ASSERT_NONNULL(currentMonitor)->trackStart(kj::mv(start)));
+  }
 }
 
 jsg::Promise<void> Container::setLabels(jsg::Lock& js, jsg::Dict<kj::String> labels) {
@@ -641,9 +673,9 @@ jsg::Promise<void> Container::setInactivityTimeout(jsg::Lock& js, int64_t durati
 }
 
 jsg::Promise<void> Container::interceptOutboundHttp(
-    jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding) {
+    jsg::Lock& js, kj::String addr, ServiceStub binding) {
   auto& ioctx = IoContext::current();
-  auto channel = binding->getSubrequestChannel(ioctx);
+  auto channel = binding.getServiceTarget().getSubrequestChannel(ioctx);
   return ioctx.awaitIo(js, interceptOutboundHttpImpl(*rpcClient, kj::mv(addr), kj::mv(channel)));
 }
 
@@ -661,9 +693,9 @@ kj::Promise<void> Container::interceptOutboundHttpImpl(rpc::Container::Client rp
   co_await req.sendIgnoringResult();
 }
 
-jsg::Promise<void> Container::interceptAllOutboundHttp(jsg::Lock& js, jsg::Ref<Fetcher> binding) {
+jsg::Promise<void> Container::interceptAllOutboundHttp(jsg::Lock& js, ServiceStub binding) {
   auto& ioctx = IoContext::current();
-  auto channel = binding->getSubrequestChannel(ioctx);
+  auto channel = binding.getServiceTarget().getSubrequestChannel(ioctx);
   return ioctx.awaitIo(js, interceptAllOutboundHttpImpl(*rpcClient, kj::mv(channel)));
 }
 
@@ -686,9 +718,9 @@ kj::Promise<void> Container::interceptAllOutboundHttpImpl(
 }
 
 jsg::Promise<void> Container::interceptOutboundHttps(
-    jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding) {
+    jsg::Lock& js, kj::String addr, ServiceStub binding) {
   auto& ioctx = IoContext::current();
-  auto channel = binding->getSubrequestChannel(ioctx);
+  auto channel = binding.getServiceTarget().getSubrequestChannel(ioctx);
   return ioctx.awaitIo(js, interceptOutboundHttpsImpl(*rpcClient, kj::mv(addr), kj::mv(channel)));
 }
 
@@ -904,9 +936,9 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
 }
 
 jsg::Promise<void> Container::interceptOutboundTcp(
-    jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding) {
+    jsg::Lock& js, kj::String addr, ServiceStub binding) {
   auto& ioctx = IoContext::current();
-  auto channel = binding->getSubrequestChannel(ioctx);
+  auto channel = binding.getServiceTarget().getSubrequestChannel(ioctx);
   return ioctx.awaitIo(js, interceptOutboundTcpImpl(*rpcClient, kj::mv(addr), kj::mv(channel)));
 }
 
@@ -962,6 +994,9 @@ jsg::Promise<void> Container::monitor(jsg::Lock& js) {
 }
 
 jsg::Promise<void> Container::destroy(jsg::Lock& js, jsg::Optional<jsg::Value> error) {
+  KJ_IF_SOME(monitor, currentMonitor) {
+    monitor->cancelStart();
+  }
   if (!getRunning()) return js.resolvedPromise();
   invalidateTcpPortStates();
 
@@ -992,16 +1027,17 @@ void Container::signal(jsg::Lock& js, int signo) {
 // disconnect, plus a sticky exception so that reads and disconnect waiters registered after the
 // disconnect still observe the failure.
 //
-// The `down`-drop callback must be baked into the `down` capability before the connect request is
-// sent, i.e. before the write half exists. The stream is therefore constructed with only its read
-// half and adopts the write half via adoptOutput() once the connect pipeline resolves.
+// `ContainerPortDownStream` must be constructed with a weak reference to this stream before the
+// connect request is sent, i.e. before the write half exists. The stream is therefore constructed
+// with only its read half and adopts the write half via adoptOutput() once the connect pipeline
+// resolves.
 //
-// The stream is kj::Refcounted so that its disconnect callbacks can hold it safely. The `down`-drop
-// callback is owned by the capnp byte-stream machinery and so can fire after the stream itself is
-// gone; the write-failure and write-disconnect continuations can likewise outlive the stream. Each
-// captures a kj::WeakRc and upgrades it before touching the stream, keeping them memory-safe (and
-// satisfying the workerd-unsafe-continuation-capture lint). Construct via kj::rc<>() and hand the
-// single reference back to callers with toOwn().
+// The stream is kj::Refcounted so that its disconnect callbacks can hold it safely.
+// `ContainerPortDownStream` is owned by the capnp byte-stream machinery and can be destroyed after
+// the stream itself is gone; the write-failure and write-disconnect continuations can likewise
+// outlive the stream. Each holds a kj::WeakRc and upgrades it before touching the stream, keeping
+// them memory-safe (and satisfying the workerd-unsafe-continuation-capture lint). Construct via
+// kj::rc<>() and hand the single reference back to callers with toOwn().
 class ContainerPortAsyncIoStream final: public kj::AsyncIoStream, public kj::Refcounted {
  public:
   explicit ContainerPortAsyncIoStream(kj::Own<kj::AsyncInputStream> input): input(kj::mv(input)) {}
@@ -1135,7 +1171,7 @@ class ContainerPortAsyncIoStream final: public kj::AsyncIoStream, public kj::Ref
                       DISCONNECTED, Error, "Container port connection closed unexpectedly.")) {
     // A single teardown can invoke disconnect() more than once -- e.g. a write failure both
     // rejects the pending write (propagateWriteFailure) and resolves whenWriteDisconnected()
-    // (outputWatchTask), and the `down`-drop callback and abortRead() are further triggers. Make
+    // (outputWatchTask), and `notifyDownDropped()` and abortRead() are further triggers. Make
     // it idempotent: only the first call takes effect, so every observer sees the first reported
     // exception. Recording that exception is also what lets reads, writes, and disconnect waiters
     // registered *after* this point observe the failure, since kj::Canceler retains no canceled
@@ -1148,6 +1184,7 @@ class ContainerPortAsyncIoStream final: public kj::AsyncIoStream, public kj::Ref
     }
     disconnectException = exception.clone();
     canceler.cancel(kj::mv(exception));
+    heldDownEnd = kj::none;
   }
 
   // Adopts the background task that watches the `Port.connect()` RPC. connectTyped() hands the
@@ -1157,7 +1194,7 @@ class ContainerPortAsyncIoStream final: public kj::AsyncIoStream, public kj::Ref
     connectTask = task.eagerlyEvaluate(nullptr);
   }
 
-  // Called when an output-side signal (down-drop callback, whenWriteDisconnected(), or a failed
+  // Called when an output-side signal (`notifyDownDropped()`, whenWriteDisconnected(), or a failed
   // pump) reports an unclean disconnect, with the signal's exception if it has one. While the
   // connect RPC is still outstanding we cannot tell an ordinary teardown apart from the container
   // refusing/failing the connection, and the latter carries a more specific exception. So during
@@ -1173,6 +1210,15 @@ class ContainerPortAsyncIoStream final: public kj::AsyncIoStream, public kj::Ref
     } else if (connectState == ConnectState::PENDING) {
       connectState = ConnectState::PENDING_WITH_DISCONNECT;
       pendingDisconnect = kj::mv(exception);
+    }
+  }
+
+  // Keep `downEnd` alive until disconnect() while Port.connect() is pending so dropping `down`
+  // without end() does not emit a clean EOF ahead of the connect error.
+  void notifyDownDropped(kj::Own<kj::AsyncOutputStream> downEnd) {
+    notifyUncleanDisconnect();
+    if (disconnectException == kj::none) {
+      heldDownEnd = kj::mv(downEnd);
     }
   }
 
@@ -1203,6 +1249,7 @@ class ContainerPortAsyncIoStream final: public kj::AsyncIoStream, public kj::Ref
   // (This matches the behavior before container tunnels were pooled, where the up stream was
   // likewise dropped without end() on any abnormal teardown.)
   kj::Maybe<kj::Own<capnp::ExplicitEndOutputStream>> output;
+  kj::Maybe<kj::Own<kj::AsyncOutputStream>> heldDownEnd;
   kj::Canceler canceler;
   kj::Maybe<kj::Exception> disconnectException;
   kj::Promise<void> outputWatchTask = nullptr;
@@ -1253,6 +1300,53 @@ class ContainerPortAsyncIoStream final: public kj::AsyncIoStream, public kj::Ref
   }
 };
 
+class ContainerPortDownStream final: public capnp::ExplicitEndOutputStream {
+ public:
+  ContainerPortDownStream(
+      kj::Own<kj::AsyncOutputStream> inner, kj::WeakRc<ContainerPortAsyncIoStream> stream)
+      : inner(kj::mv(inner)),
+        stream(kj::mv(stream)) {}
+
+  ~ContainerPortDownStream() noexcept(false) {
+    KJ_IF_SOME(end, kj::mv(inner)) {
+      KJ_IF_SOME(s, stream) {
+        s->notifyDownDropped(kj::mv(end));
+      }
+    }
+  }
+
+  kj::Promise<void> end() override {
+    getInner();
+    inner = kj::none;
+    return kj::READY_NOW;
+  }
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte> buffer) override {
+    return getInner().write(buffer);
+  }
+
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override {
+    return getInner().write(pieces);
+  }
+
+  kj::Maybe<kj::Promise<uint64_t>> tryPumpFrom(
+      kj::AsyncInputStream& input, uint64_t amount = kj::maxValue) override {
+    return input.pumpTo(getInner(), amount);
+  }
+
+  kj::Promise<void> whenWriteDisconnected() override {
+    return getInner().whenWriteDisconnected();
+  }
+
+ private:
+  kj::Maybe<kj::Own<kj::AsyncOutputStream>> inner;
+  kj::WeakRc<ContainerPortAsyncIoStream> stream;
+
+  kj::AsyncOutputStream& getInner() {
+    return *KJ_REQUIRE_NONNULL(inner, "already called end()");
+  }
+};
+
 // A kj::NetworkAddress backed by a single container `Port` capability. Each connect() opens a
 // fresh tunnel to that port via `Port.connect()`.
 //
@@ -1292,21 +1386,12 @@ class ContainerPortNetworkAddress final: public kj::NetworkAddress {
     auto req = port.connectRequest(capnp::MessageSize{4, 1});
     auto downPipe = kj::newOneWayPipe();
 
-    // Construct the connection object up-front (with only its read half) so that the down-drop
-    // callback -- which must be baked into the `down` capability before we send -- can reference
-    // it. The write half is adopted below, before we return.
+    // Construct the connection object up-front (with only its read half) so that
+    // `ContainerPortDownStream` -- which must be wrapped into the `down` capability before we
+    // send -- can reference it. The write half is adopted below, before we return.
     auto conn = kj::rc<ContainerPortAsyncIoStream>(kj::mv(downPipe.in));
 
-    // Capture a weak reference: this callback is owned by the capnp byte-stream machinery once
-    // `down` is sent to the container, so it may fire after `conn` has been destroyed. Upgrading
-    // the weak reference makes that safe. Route through notifyUncleanDisconnect() so a drop seen
-    // while the connect is still outstanding defers to the (more specific) connect result.
-    auto down =
-        capnp::ExplicitEndOutputStream::wrap(kj::mv(downPipe.out), [weak = conn.addWeakRef()]() {
-      KJ_IF_SOME(stream, weak) {
-        stream->notifyUncleanDisconnect();
-      }
-    });
+    auto down = kj::heap<ContainerPortDownStream>(kj::mv(downPipe.out), conn.addWeakRef());
     req.setDown(byteStreamFactory.kjToCapnp(kj::mv(down)));
     auto pipeline = req.send();
     { auto drop = kj::mv(req); }
@@ -1586,7 +1671,7 @@ class Container::TcpPortOutgoingFactory final: public Fetcher::OutgoingFactory {
   kj::Rc<TcpPortState> portState;
 };
 
-jsg::Ref<Fetcher> Container::getTcpPort(jsg::Lock& js, int port) {
+ServiceStub Container::getTcpPort(jsg::Lock& js, int port) {
   JSG_REQUIRE(port > 0 && port < 65536, TypeError, "Invalid port number: ", port);
 
   auto& ioctx = IoContext::current();
@@ -1629,8 +1714,9 @@ jsg::Ref<Fetcher> Container::getTcpPort(jsg::Lock& js, int port) {
   kj::Own<Fetcher::OutgoingFactory> factory = kj::heap<TcpPortOutgoingFactory>(
       ioctx.getEntropySource(), ioctx.getHeaderTable(), kj::mv(portState));
 
-  return js.alloc<Fetcher>(
-      ioctx.addObject(kj::mv(factory)), Fetcher::RequiresHostAndProtocol::YES, true);
+  return newServiceStub(js,
+      ServiceTarget(
+          ioctx.addObject(kj::mv(factory)), Fetcher::RequiresHostAndProtocol::YES, InHouse::YES));
 }
 
 }  // namespace workerd::api

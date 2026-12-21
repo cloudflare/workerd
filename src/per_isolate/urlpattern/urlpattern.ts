@@ -1,23 +1,21 @@
 'use strict';
 
-// URLPattern, under the TS_URL_PATTERN autogate. It replaces both C++
-// implementations: api/urlpattern-standard.h (urlpattern_standard) and
-// api/urlpattern.h (urlpattern_original). The pattern parser, and so every
-// pattern and the components an init input processes to, stay those of the
-// parser the urlpattern_standard flag selects, which utils compiles with
-// (api/urlpattern-bootstrap.h). Everything else, matching included, is
-// here, and follows the URLPattern standard and WebIDL for both parsers,
-// honoring set_tostring_tag, whose tag main-post.ts removes without it.
-// Where that departs from the C++ is listed in
-// src/tests/urlpattern/AGENTS.md, whose suite runs against both
-// implementations.
+// URLPattern. The pattern parser, and so every pattern and the components an
+// init input processes to, are those of the parser the urlpattern_standard
+// flag selects, which nativeOps('urlpattern') compiles with
+// (api/urlpattern-bootstrap.h). Everything else, matching included, is here,
+// and follows the URLPattern standard and WebIDL for both parsers, honoring
+// set_tostring_tag, whose tag main-post.ts removes without it.
+// src/tests/urlpattern/AGENTS.md describes the behavior, and its suite runs
+// against both parsers.
 //
 // Instances are marked uncloneable, so serializing one throws
-// DataCloneError, as it does for the C++ classes.
+// DataCloneError.
 
 import type { UrlAttributes, UrlBackend } from '../url/backend';
 import type { RuntimeClassHelpers } from '../runtime-class';
 import type { SerializationHelpers } from '../serialization';
+import type { IsObjectHelpers } from '../is-object';
 
 const {
   ObjectDefineProperty,
@@ -32,24 +30,30 @@ const {
 const { PROTOCOL, USERNAME, PASSWORD, HOSTNAME, PORT, PATHNAME, SEARCH, HASH } =
   require('url/backend') as UrlAttributes;
 // String inputs are parsed as URLs with ada, whichever parser compiled the
-// pattern, as both C++ implementations do.
+// pattern.
 const adaUrl = require('url/ada-backend') as UrlBackend<unknown>;
 const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
+const { isObject } = require('is-object') as IsObjectHelpers;
 
-const kStandard = utils.getCompatFlags()['urlpattern_standard'] === true;
+const kStandard =
+  nativeOps('bootstrap').getCompatFlags()['urlpattern_standard'] === true;
 
-// The parser's members of utils: they compile a pattern, and process an
-// init input into the components matching compares.
-const compilePattern = kStandard
-  ? utils.urlPatternCompile
-  : utils.legacyUrlPatternCompile;
+// The parser's members of nativeOps('urlpattern'): they compile a pattern, and
+// process an init input into the components matching compares.
+const {
+  urlPatternCompile,
+  urlPatternProcessInit,
+  legacyUrlPatternCompile,
+  legacyUrlPatternProcessInit,
+} = nativeOps('urlpattern');
+const compilePattern = kStandard ? urlPatternCompile : legacyUrlPatternCompile;
 // The legacy parser's throws its TypeError where the standard one's
 // returns undefined.
 const processInit = kStandard
-  ? utils.urlPatternProcessInit
-  : utils.legacyUrlPatternProcessInit;
+  ? urlPatternProcessInit
+  : legacyUrlPatternProcessInit;
 
 const kExecInitWithBase = kStandard
   ? 'Failed to exec URLPattern'
@@ -65,8 +69,9 @@ const FULL_WILDCARD = 1;
 const EXACT_MATCH = 2;
 const EMPTY = 3;
 
-// The components, in the order utils lists them, which is also the init
-// list's order (UrlPatternInitList); BASE_URL follows them in an init.
+// The components, in the order nativeOps('urlpattern') lists them, which is
+// also the init list's order (UrlPatternInitList); BASE_URL follows them in an
+// init.
 const kComponentCount = 8;
 const I_PROTOCOL = 0;
 const I_USERNAME = 1;
@@ -137,12 +142,6 @@ interface URLPatternOptions {
 
 // ---------------------------------------------------------------------------
 // WebIDL conversions
-
-function isObject(value: unknown): value is object {
-  return (
-    (typeof value === 'object' && value !== null) || typeof value === 'function'
-  );
-}
 
 // ToString, which throws for a Symbol, then lone surrogates to U+FFFD.
 function toUSVString(value: unknown): string {

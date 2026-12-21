@@ -313,8 +313,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
       $compatEnableFlag("urlsearchparams_delete_has_value_arg")
       $compatDisableFlag("no_urlsearchparams_delete_has_value_arg")
       $compatEnableDate("2023-07-01");
-  # When enabled, the delete() and has() methods of the standard URLSearchParams object
-  # (see url-standard.h) will have the recently added second value argument enabled.
+  # When enabled, the delete() and has() methods of URLSearchParams (src/per_isolate/url/) take
+  # the recently added second value argument.
 
   strictCompression @31 :Bool
       $compatEnableFlag("strict_compression_checks")
@@ -783,8 +783,20 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
 
   abortSignalRpc @88 :Bool
       $compatEnableFlag("enable_abortsignal_rpc")
-      $experimental;
-  # Enables experimental support for passing AbortSignal over RPC.
+      $compatDisableFlag("disable_abortsignal_rpc")
+      $compatEnableDate("2027-01-12");
+  # Lets an AbortSignal be passed over JS RPC, on its own or inside a value or a `Request`. The
+  # receiver gets a signal of its own that aborts, with the sender's reason, when the sender's
+  # signal does, including after the call has returned. Holding the signal doesn't keep either
+  # side's request open. Without the flag, sending a signal throws a `DataCloneError`, and so does
+  # sending a `Request` that has one. The signal of an incoming request is dropped from a `Request`
+  # being sent, with or without the flag, unless `request_signal_passthrough` is on.
+  #
+  # To cancel a call that is in flight, disposing its promise (`rpc_dispose_cancels_call`) is
+  # usually the better tool: it ends the callee's request and cancels its pending I/O with no
+  # code in the callee. A signal is for work the callee has to stop itself, such as a Durable
+  # Object method, whose I/O outlives a canceled call, or work that continues after the call
+  # returns.
 
   allowEvalDuringStartup @89 :Bool
       $compatEnableFlag("allow_eval_during_startup")
@@ -1818,8 +1830,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # A Durable Object's pending I/O belongs to the object, not to the request that started it, so a
   # canceled call doesn't stop it: the method runs to completion, as a Durable Object's fetch
   # handler does when its client disconnects. To have a Durable Object stop early, pass it an
-  # `AbortSignal` (experimental, `enable_abortsignal_rpc`) and abort the signal when disposing the
-  # call. The object still receives the abort after the call is canceled.
+  # `AbortSignal` (`enable_abortsignal_rpc`) and abort the signal when disposing the call. The
+  # object still receives the abort after the call is canceled.
   #
   # The promises returned by a service binding's `scheduled()` and `queue()` methods, available
   # with `service_binding_extra_handlers`, are disposable the same way: disposing one while the
@@ -1884,8 +1896,8 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
       $compatEnableFlag("udp_ingress")
       $compatDisableFlag("no_udp_ingress")
       $compatEnableDate("2026-12-16");
-  # Enables delivery of UDP flows to the Worker's connect() handler and exposes the global
-  # Datagram constructor and Socket.prototype.protocol. The protocol reports "tcp" or "udp".
+  # Enables delivery of UDP flows to the Worker's connect() handler and exposes
+  # Socket.prototype.protocol. The protocol reports "tcp" or "udp".
 
   fetchRedirectError @211 :Bool
       $compatEnableFlag("fetch_redirect_error")
@@ -1929,4 +1941,53 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   #
   # A Worker whose top level leaves a deferred module unevaluated starts without a startup
   # snapshot: the module stays suspended in V8 until it is evaluated.
+
+  blobStringPartsUsvString @215 :Bool
+      $compatEnableFlag("blob_string_parts_usvstring")
+      $compatDisableFlag("blob_string_parts_wtf8")
+      $compatEnableDate("2027-01-26");
+  # The Blob and File constructors convert their string parts as USVString, as the File API spec
+  # requires, so an unpaired surrogate becomes U+FFFD (EF BF BD). Without the flag it is kept as
+  # WTF-8, so `new Blob(['\ud800'])` holds ED A0 80, which is not valid UTF-8. Both take 3 bytes,
+  # so a Blob's size is the same either way; only its bytes differ.
+
+  nodeEventsArgsStandard @216 :Bool
+      $compatEnableFlag("node_events_args_standard")
+      $compatDisableFlag("node_events_args_legacy")
+      $compatEnableDate("2027-01-12");
+  # The `node:events` helpers `listenerCount()` and `getMaxListeners()` throw a TypeError with code
+  # ERR_INVALID_ARG_TYPE when the emitter argument is neither an EventEmitter nor an EventTarget,
+  # as Node.js does. `setMaxListeners()`, static and on an EventEmitter, throws a TypeError for a
+  # limit that is not a number and a RangeError for a negative or NaN limit, with Node.js's error
+  # messages. Without the flag, the helpers return 0 and the default limit for such arguments, and
+  # `setMaxListeners()` throws a RangeError for any invalid limit.
+
+  nodeAssertLooseEquality @217 :Bool
+      $compatEnableFlag("node_assert_loose_equality")
+      $compatDisableFlag("no_node_assert_loose_equality")
+      $compatEnableDate("2027-01-26");
+  # `equal()`, `notEqual()`, `deepEqual()` and `notDeepEqual()` exported from `node:assert` use
+  # loose (`==`) comparison, as in Node.js: `assert.equal(1, '1')` passes, `assert.notEqual(1, '1')`
+  # throws, and `assert.deepEqual()` ignores prototypes and symbol keys. Without the flag they
+  # behave like their strict counterparts. `node:assert/strict` and `assert.strict` are unchanged.
+
+  zlibStringUtf8 @218 :Bool
+      $compatEnableFlag("zlib_string_utf8_standard")
+      $compatDisableFlag("zlib_string_utf8_legacy")
+      $compatEnableDate("2027-01-19");
+  # `node:zlib` encodes string input to its one-shot functions (`deflateSync()`, `gzip()`,
+  # `brotliCompressSync()`, `zstdCompress()` and the rest) and to `crc32()` as UTF-8, the way
+  # `Buffer.from(string)` does, so a lone surrogate becomes U+FFFD (EF BF BD), as in Node.js.
+  # Without the flag, these calls encode a lone surrogate as its own three bytes (for example
+  # ED A0 80 for U+D800), which is not valid UTF-8, and give different compressed output and
+  # checksums. Calls with `info: true` and the stream classes already used `Buffer.from()`, so
+  # they give U+FFFD either way.
+
+  udpEgress @219 :Bool
+      $compatEnableFlag("udp_egress")
+      $experimental;
+  # Enables connect(address, { protocol: "udp" }). UDP sockets use value-mode streams of
+  # Uint8Array reads and BufferSource writes, with one chunk per packet.
+  # Temporary rollout flag for this additive API. At general availability, remove its checks
+  # and rename the field obsolete instead of assigning a compatibility enable date.
 }

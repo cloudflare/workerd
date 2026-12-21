@@ -13,9 +13,11 @@ mod async_context;
 mod buffer;
 mod cell;
 mod dict;
+mod exception;
 mod external_memory;
 pub mod fast_api;
 pub mod feature_flags;
+mod function;
 mod isolate_state;
 pub mod json;
 pub mod lenient;
@@ -43,14 +45,27 @@ mod wrappable;
 pub use arguments::Arguments;
 pub use async_context::AsyncContextFrame;
 pub use async_context::TracedAsyncContextFrame;
+pub use buffer::BufferSource;
+pub use buffer::Bytes;
 pub use buffer::ToJsArrayBuffer;
 pub use buffer::ToJsTypedArray;
 pub use cell::Cell;
 pub use cell::RefCell;
 pub use dict::Dict;
+pub use dict::DictKey;
+pub use exception::add_durable_object_id;
+pub use exception::add_remote_exception_prefix_if_tunneled;
+pub use exception::is_exception_from_input_gate_broken;
+pub use exception::is_tunneled_exception;
+pub use exception::maybe_add_durable_object_id;
+pub use exception::strip_remote_exception_prefix;
 pub use external_memory::ExternalMemoryAdjustment;
 pub use external_memory::ExternalMemoryTarget;
 pub use feature_flags::FeatureFlags;
+pub use function::Function;
+pub use function::FunctionArgument;
+pub use function::FunctionResult;
+pub use function::Signature;
 use isolate_state::IsolateState;
 pub use lenient::LenientOption;
 pub use lock_guarded::LockGuarded;
@@ -99,6 +114,7 @@ pub use scope::RawWildcardGetterCallback;
 pub use scope::RawWildcardQueryCallback;
 pub use scope::UnitType;
 pub use scope::WildcardLookup;
+pub use scope::WildcardName;
 pub use scope::allow_scopes_of_another_isolate;
 pub use scope::function_callback;
 pub use scope::getter_callback;
@@ -111,6 +127,7 @@ pub use snapshot::SnapshotCopy;
 pub use snapshot::SnapshotReferences;
 pub use snapshot::SnapshotTransfer;
 pub use string::JsString;
+pub use string::Wtf8String;
 #[doc(hidden)]
 pub use structs::StructShape;
 pub use tunnel::TunneledException;
@@ -130,6 +147,7 @@ pub use wrappable::DropCheck;
 pub use wrappable::DropCheckFallback;
 pub use wrappable::FromJS;
 pub use wrappable::HoldsNoGcReferences;
+pub use wrappable::NoGcReferences;
 pub use wrappable::ToJS;
 pub use wrappable::Traced;
 
@@ -205,6 +223,9 @@ mod ffi {
         /// Stores `realm` in the isolate's data slot and installs the deferred action hook
         /// that calls `realm_drain_awaiting_lock`.
         pub unsafe fn realm_attach(isolate: *mut Isolate, realm: &mut Realm);
+        /// Whether a C++ type registered with the isolate's TypeWrapper reads `tag`, as
+        /// `IsolateBase::hasDeserializer()` says.
+        unsafe fn isolate_has_cpp_deserializer(isolate: *mut Isolate, tag: u32) -> bool;
         /// Undoes `realm_attach`, and sets the `IsolateBase` dispose hook to one that passes
         /// `state`, a reference to the state from `Arc::into_raw`, to `isolate_disposing` just
         /// before the isolate is disposed, then hands it to `isolate_disposed` once it is.
@@ -593,18 +614,14 @@ impl From<cxx::KjException> for Error {
 }
 
 impl Error {
-    /// Delimiter C++ `KJ_REQUIRE`/`KJ_ASSERT` insert between a failed condition (or
-    /// `annotateBroken()` reason) and the actual message.
-    const ERROR_PREFIX_DELIM: &'static str = "; ";
-    /// Repeated when an error is tunneled over RPC (see `annotateBroken()`).
-    const ERROR_REMOTE_PREFIX: &'static str = "remote.";
     /// Marks a KJ exception that is not worth logging as an internal error (C++
     /// `jsg::isDoNotLogException()`).
     const DO_NOT_LOG_MARKER: &'static str = "worker_do_not_log";
 
     /// Parses a KJ exception description for a JSG tunneling prefix, mirroring the
     /// prefix-peeling of C++ `jsg::tunneledErrorType()`
-    /// (`src/workerd/jsg/exception.c++`). Unrecognized descriptions are treated as
+    /// (`src/workerd/jsg/exception.c++`) with the parser that [`is_tunneled_exception`] also
+    /// uses, `exception::find_tunneled_error()`. Unrecognized descriptions are treated as
     /// internal, matching C++'s `makeDefaultError()`: the returned `Error` has
     /// `is_internal` set, so `Lock::throw_exception()` redacts `message` rather than
     /// exposing it to guest JS.
@@ -623,47 +640,18 @@ impl Error {
     /// wrapped first. In particular, `JSG_REQUIRE`/`JSG_ASSERT` (the common way JSG
     /// code throws tunneled errors) go through `KJ_REQUIRE`/`KJ_ASSERT` respectively,
     /// both of which prepend `expected <cond>; ` ahead of the message. Failing to peel
-    /// that (and the other wrapper prefixes below) off first means the tunneling tag is
+    /// that (and the other wrapper prefixes) off first means the tunneling tag is
     /// never found and every such error gets rethrown as a generic, untyped error
     /// instead of its real JS error type.
     fn from_kj_description(description: &str) -> Self {
-        let mut msg = description;
-
-        // The error may have been tunneled over RPC one or more times.
-        while let Some(rest) = msg.strip_prefix("remote exception: ") {
-            msg = rest;
-        }
-        while let Some(rest) = msg.strip_prefix(Self::ERROR_REMOTE_PREFIX) {
-            msg = rest;
-        }
-
-        if msg.starts_with("expected ") {
-            // A failed KJ_REQUIRE/KJ_ASSERT condition. Peel away "<cond>; " segments
-            // (there can be more than one, e.g. from nested requires) until we find a
-            // tunneled error or run out of delimiters.
-            let mut rest = msg;
-            while let Some(idx) = rest.find(Self::ERROR_PREFIX_DELIM) {
-                rest = &rest[idx + Self::ERROR_PREFIX_DELIM.len()..];
-                if let Some(err) = Self::try_extract_tunneled(rest) {
-                    return err.do_not_log_if_marked(description);
-                }
+        match exception::find_tunneled_error(description, Self::try_extract_tunneled) {
+            Ok(err) => err.do_not_log_if_marked(description),
+            // No tunneling tag found: matches C++ `makeDefaultError()`, which marks the message
+            // `isInternal` and redacts it before it reaches guest JS, and looks for the marker
+            // only in what is left after the prefixes.
+            Err(rest) => {
+                Self::new_internal_error(description.to_owned()).do_not_log_if_marked(rest)
             }
-            // No tunneling tag found: matches C++ `makeDefaultError()`, which marks
-            // the message `isInternal` and redacts it before it reaches guest JS.
-            return Self::new_internal_error(description.to_owned()).do_not_log_if_marked(rest);
-        }
-
-        // Trim any number of "broken.<reason>; " prefixes (from `annotateBroken()`).
-        while msg.starts_with("broken.") {
-            match msg.find(Self::ERROR_PREFIX_DELIM) {
-                Some(idx) => msg = &msg[idx + Self::ERROR_PREFIX_DELIM.len()..],
-                None => break,
-            }
-        }
-
-        match Self::try_extract_tunneled(msg) {
-            Some(err) => err.do_not_log_if_marked(description),
-            None => Self::new_internal_error(description.to_owned()).do_not_log_if_marked(msg),
         }
     }
 
@@ -762,6 +750,10 @@ impl Error {
                 "Incorrect type for map entry '{name}': the provided value is not of type \
                  '{expected}'."
             ),
+            // C++ JSG ends this message without a period.
+            TypeErrorContext::CallbackReturn => {
+                format!("Callback returned incorrect type; expected '{expected}'")
+            }
         };
         Self::new_type_error(message)
     }
@@ -785,6 +777,8 @@ pub enum TypeErrorContext<'a> {
     ArrayElement(usize),
     /// The value of a `Dict` entry, by its key.
     DictField(&'a str),
+    /// What a [`Function`](crate::Function) returned.
+    CallbackReturn,
 }
 
 /// A wrapper type that prevents automatic type coercion when unwrapping from JavaScript.
@@ -866,14 +860,15 @@ impl<T> Deref for NonCoercible<T> {
 
 /// A type that [`NonCoercible<T>`] can wrap: one that JavaScript values are coerced to.
 ///
-/// These are `String`, `bool` and `f64`, as C++ JSG's `CoercibleType` (jsg/jsg.h) is
-/// `kj::String`, `bool` and `double`.
+/// These are `String`, `Wtf8String`, `bool` and `f64`, as C++ JSG's `CoercibleType`
+/// (jsg/jsg.h) is `kj::String`, `bool` and `double`. A `Wtf8String` keeps a lone surrogate as
+/// C++ JSG's `NonCoercible<kj::String>` does, where a `String` has U+FFFD.
 ///
 /// Other types, such as resources and unions, have no coercion of their own to disable. The
 /// trait is sealed.
 #[diagnostic::on_unimplemented(
     message = "`NonCoercible<{Self}>` is not supported",
-    note = "`NonCoercible<T>` takes only `String`, `bool` or `f64`. For a non-coercing JavaScript string handle, use `v8::Local<'_, v8::String>`."
+    note = "`NonCoercible<T>` takes only `String`, `Wtf8String`, `bool` or `f64`. For a non-coercing JavaScript string handle, use `v8::Local<'_, v8::String>`."
 )]
 pub trait Coercible: Type + coercible::Sealed {
     /// Whether `value` is of exactly this type, so that converting it coerces nothing.
@@ -895,7 +890,12 @@ macro_rules! impl_coercible {
     };
 }
 
-impl_coercible!(String: is_string, bool: is_boolean, f64: is_number);
+impl_coercible!(
+    String: is_string,
+    Wtf8String: is_string,
+    bool: is_boolean,
+    f64: is_number,
+);
 
 #[expect(
     unsafe_code,
@@ -1656,8 +1656,7 @@ pub enum Member {
     },
     Method {
         name: String,
-        /// Registered with the type's `v8::Signature`, so a `#[jsg_method]` callback skips the
-        /// marker check of its receiver.
+        /// Registered with the type's `v8::Signature`, which V8 checks before calling it.
         callback: RawFunctionCallback,
         fast: Option<fast_api::FastCallback>,
         length: u32,
@@ -1775,6 +1774,13 @@ pub trait GarbageCollected: Traced {
     fn snapshot_transfer(&self) -> Option<&dyn ErasedSnapshotTransfer> {
         None
     }
+
+    /// The resource as a [`ser::Serializable`], if its type implements it; `None` otherwise,
+    /// which makes serializing it throw a `DataCloneError`. `#[jsg_resource]` implements it.
+    #[doc(hidden)]
+    fn serializable(&self) -> Option<&dyn ser::ErasedSerializable> {
+        None
+    }
 }
 
 /// Rust types that are deep-copied into JavaScript as value types.
@@ -1878,6 +1884,8 @@ unsafe fn realm_create(isolate: *mut v8::ffi::Isolate, feature_flags_data: &[u8]
     // SAFETY: as above; the Realm keeps its address for as long as it is attached, as it
     // lives in the `Box` until `Realm::drop` detaches it.
     unsafe { ffi::realm_attach(isolate, &mut realm) };
+    // SAFETY: as above.
+    ser::check_cpp_readers(|tag| unsafe { ffi::isolate_has_cpp_deserializer(isolate, tag) });
     realm
 }
 

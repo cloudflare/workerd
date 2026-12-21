@@ -4,7 +4,8 @@
 
 import http from 'node:http';
 import https from 'node:https';
-import { strictEqual, ok } from 'node:assert';
+import { EventEmitter } from 'node:events';
+import { strictEqual, ok, throws } from 'node:assert';
 
 export const checkPortsSetCorrectly = {
   test(_ctrl, env) {
@@ -81,9 +82,82 @@ export const testHttpAgentNull = {
 // Test is taken from test/parallel/test-https-agent-constructor.js
 export const testHttpsAgentConstructor = {
   async test() {
-    ok(new https.Agent() instanceof https.Agent);
+    ok(https.Agent() instanceof https.Agent);
     strictEqual(typeof https.request, 'function');
     strictEqual(typeof http.get, 'function');
+  },
+};
+
+// As in Node.js, http.Agent() and https.Agent() can be called without `new`,
+// and stay subclassable with `class extends`.
+export const testHttpAgentCallWithoutNew = {
+  async test() {
+    const agent = http.Agent({ keepAlive: true, maxSockets: 7 });
+    ok(agent instanceof http.Agent);
+    strictEqual(agent.constructor, http.Agent);
+    strictEqual(agent.keepAlive, true);
+    strictEqual(agent.maxSockets, 7);
+    strictEqual(agent.defaultPort, 80);
+    strictEqual(Object.getPrototypeOf(http.Agent), EventEmitter);
+    strictEqual(Object.getPrototypeOf(https.Agent), http.Agent);
+
+    const secure = https.Agent({ maxSockets: 3 });
+    ok(secure instanceof https.Agent);
+    ok(secure instanceof http.Agent);
+    strictEqual(secure.constructor, https.Agent);
+    strictEqual(secure.defaultPort, 443);
+    strictEqual(secure.protocol, 'https:');
+    strictEqual(secure.maxSockets, 3);
+    strictEqual(secure.maxCachedSessions, 100);
+    ok(http.globalAgent instanceof http.Agent);
+    ok(https.globalAgent instanceof https.Agent);
+
+    // A pre-ES6 subclass can't call Agent on its own `this`.
+    throws(() => http.Agent.call(new http.Agent()), {
+      name: 'TypeError',
+      message: "Class constructor Agent cannot be invoked without 'new'",
+    });
+  },
+};
+
+export const testHttpAgentDefaultMaxSockets = {
+  async test() {
+    strictEqual(http.Agent.defaultMaxSockets, Infinity);
+    strictEqual(https.Agent.defaultMaxSockets, Infinity);
+    strictEqual(http.Agent().maxSockets, Infinity);
+    http.Agent.defaultMaxSockets = 5;
+    try {
+      strictEqual(https.Agent.defaultMaxSockets, 5);
+      strictEqual(http.Agent().maxSockets, 5);
+      strictEqual(new https.Agent().maxSockets, 5);
+    } finally {
+      http.Agent.defaultMaxSockets = Infinity;
+    }
+  },
+};
+
+export const testHttpAgentSubclass = {
+  async test() {
+    class MyAgent extends http.Agent {
+      tag = 'mine';
+      getName(options) {
+        return `my:${super.getName(options)}`;
+      }
+    }
+    const agent = new MyAgent({ maxFreeSockets: 9 });
+    ok(agent instanceof MyAgent);
+    ok(agent instanceof http.Agent);
+    strictEqual(agent.constructor, MyAgent);
+    strictEqual(agent.tag, 'mine');
+    strictEqual(agent.maxFreeSockets, 9);
+    strictEqual(agent.getName({ host: 'a', port: 1 }), 'my:a:1:');
+
+    class MySecureAgent extends https.Agent {}
+    const secure = new MySecureAgent();
+    ok(secure instanceof MySecureAgent);
+    ok(secure instanceof https.Agent);
+    strictEqual(secure.constructor, MySecureAgent);
+    strictEqual(secure.defaultPort, 443);
   },
 };
 

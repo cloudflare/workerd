@@ -198,6 +198,7 @@ pub mod bridge {
     unsafe extern "C++" {
         type WorkerInterface;
 
+        /// Fails for an `OTHER` method whose name `kj::HttpMethod::parse()` refuses.
         async unsafe fn worker_request<'a>(
             worker: Pin<&'a mut WorkerInterface>,
             method: HttpMethod,
@@ -315,6 +316,7 @@ impl Wrapper {
         request_body: Pin<&'a mut bridge::AsyncInputStream>,
         response: Pin<&'a mut bridge::HttpServiceResponse>,
     ) -> Result<()> {
+        let method = kj::http::Method::from(method);
         let response = crate::ServiceResponse::from(response);
         self.worker
             .request(method, url, headers.into(), request_body, response)

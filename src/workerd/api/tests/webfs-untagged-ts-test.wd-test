@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs webfs-untagged-test.js against the TypeScript FileSystemWritableFileStream.
+# do_not_set_tostring_tag keeps set_tostring_tag off in every variant.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "webfs-untagged-ts-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "webfs-untagged-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "enable_web_file_system",
+          "experimental",
+          "global_navigator",
+          "do_not_set_tostring_tag",
+        ]
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

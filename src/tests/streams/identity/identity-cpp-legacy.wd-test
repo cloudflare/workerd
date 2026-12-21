@@ -18,10 +18,12 @@ using Workerd = import "/workerd/workerd.capnp";
 #   synchronously.
 # - set_tostring_tag OFF: instances stringify as [object Object].
 #
-# C++ only: the TypeScript implementation hard-codes the modern behaviors
-# regardless of these flags, so there is no TS legacy cell. The BUILD rule
-# disables the @all-compat-flags variant — at the 2999-12-31 date every one
-# of these flags turns on, which would contradict this config's purpose.
+# The TypeScript implementation hard-codes the modern behaviors regardless
+# of these flags, except streams_byob_reader_detaches_buffer, so only the
+# BYOB tests also run against it, in identity-ts-legacy.wd-test. The BUILD
+# rule disables the @all-compat-flags variant — at the 2999-12-31 date
+# every one of these flags turns on, which would contradict this config's
+# purpose.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -33,6 +35,7 @@ const unitTests :Workerd.Config = (
           (name = "legacy-invalid-chunks", esModule = embed "legacy-invalid-chunks.js"),
           (name = "legacy-byob", esModule = embed "legacy-byob.js"),
           (name = "legacy-abort", esModule = embed "legacy-abort.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
         ],
         compatibilityFlags = ["nodejs_compat"],
         bindings = [(name = "USING_TS_IMPL", json = "false")],

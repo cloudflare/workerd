@@ -11,7 +11,8 @@ The layout follows `src/tests/streams/AGENTS.md`:
 - `main.js` re-exports every test by name.
 
 The clone itself is the native serializer's, `jsg::structuredClone` in
-`src/workerd/jsg/ser.c++`, reached through `utils.structuredClone()`: which
+`src/workerd/jsg/ser.c++`, reached through
+`nativeOps('serialization').structuredClone()`: which
 values clone, which objects transfer, and the `DataCloneError` and `TypeError`
 texts (`cloning.js`). The TypeScript is the WebIDL layer in front of it.
 
@@ -41,8 +42,9 @@ texts (`cloning.js`). The TypeScript is the WebIDL layer in front of it.
   'sequence<object>'.`, and a non-object element, an array hole included,
   `... an element of the 'transfer' field ... not of type 'object'.`
   (`transfer-conversion.js`).
-- **Pollution.** Built-ins that user code patches after startup do not reach
-  the conversion, other than the iterator `transfer` is read through
+- **Pollution.** Built-ins that user code patches after startup, and
+  accessors it defines at the indices of `Array.prototype`, do not reach the
+  conversion, other than the iterator `transfer` is read through
   (`pollution.js`).
 
 ## Transfer semantics

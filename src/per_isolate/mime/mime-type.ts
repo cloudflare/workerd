@@ -1,12 +1,12 @@
 'use strict';
 
 // A leaf. A parsed MIME type for the bootstrap's API implementations. Parsing
-// and serializing are native (utils.mimeTypeParse() and mimeTypeSerialize(),
-// over workerd/util/mimetype.h), so a MIME type parses here as it does in the
-// C++ that reads Content-Type values.
+// and serializing are native (nativeOps('mime').mimeTypeParse() and
+// mimeTypeSerialize(), over workerd/util/mimetype.h), so a MIME type parses
+// here as it does in the C++ that reads Content-Type values.
 
 const { ObjectSetPrototypeOf } = primordials;
-const { mimeTypeParse, mimeTypeSerialize } = utils;
+const { mimeTypeParse, mimeTypeSerialize } = nativeOps('mime');
 
 class MimeType {
   readonly type: string;

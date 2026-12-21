@@ -19,25 +19,24 @@ constexpr kj::StringPtr WRAPPED_BINDING_INNER_NAME = "fetcher"_kj;
 // fields and use the normal JSG resource serialization path.
 class WrappedBinding final: public jsg::Object {
  public:
-  explicit WrappedBinding(jsg::LenientOptional<jsg::Ref<Fetcher>> maybeFetcher) {
+  explicit WrappedBinding(jsg::LenientOptional<ServiceStub> maybeFetcher) {
     KJ_IF_SOME(fetcher, maybeFetcher) {
       this->fetcher = kj::mv(fetcher);
     }
   }
 
   static jsg::Ref<WrappedBinding> constructor(
-      jsg::Lock& js, jsg::LenientOptional<jsg::Ref<Fetcher>> fetcher) {
+      jsg::Lock& js, jsg::LenientOptional<ServiceStub> fetcher) {
     return js.alloc<WrappedBinding>(kj::mv(fetcher));
   }
 
   // Transfers through a startup snapshot with a copy of its fetcher, so that a wrapper the zygote
-  // built for `env` comes with it. Not when the fetcher cannot be copied, or copies as a type other
-  // than its own (a subclass that does not override Fetcher::cloneForSnapshot()).
+  // built for `env` comes with it. Not when the fetcher does not transfer as its own kind (see
+  // ServiceStub::cloneForSnapshot()).
   kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
-    kj::Maybe<jsg::Ref<Fetcher>> fetcherCopy;
+    kj::Maybe<ServiceStub> fetcherCopy;
     KJ_IF_SOME(f, fetcher) {
-      KJ_IF_SOME(copy, f->cloneForSnapshot()) {
-        if (copy->jsgGetMemoryName() != f->jsgGetMemoryName()) return kj::none;
+      KJ_IF_SOME(copy, f.cloneForSnapshot()) {
         fetcherCopy = kj::mv(copy);
       } else {
         return kj::none;
@@ -70,12 +69,12 @@ class WrappedBinding final: public jsg::Object {
  public:
   // The copy snapshotClone() makes.
   WrappedBinding(
-      SnapshotCloneTag, kj::Maybe<jsg::Ref<Fetcher>> fetcher, kj::Maybe<kj::String> wrapperModule)
+      SnapshotCloneTag, kj::Maybe<ServiceStub> fetcher, kj::Maybe<kj::String> wrapperModule)
       : fetcher(kj::mv(fetcher)),
         wrapperModule(kj::mv(wrapperModule)) {}
 
  private:
-  kj::Maybe<jsg::Ref<Fetcher>> fetcher;
+  kj::Maybe<ServiceStub> fetcher;
   kj::Maybe<kj::String> wrapperModule;
 
   void visitForGc(jsg::GcVisitor& visitor) {

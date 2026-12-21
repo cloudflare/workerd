@@ -2,21 +2,20 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// A DOMException is serializable. The C++ class writes its name, message
-// and stack as tag 8, the stack converted to a string. V8's writes them as
+// A DOMException is serializable. It writes its name, message and stack as
 // tag 24, the stack as whatever value its own `stack` holds, and, with
 // enhanced error serialization, its other own properties too, as other
-// errors do (dom-exception-bootstrap-test.c++ pins the bytes). Tags 7, 8
-// and 24 read back as instances of the global DOMException.
+// errors do (dom-exception-bootstrap-test.c++ pins the bytes). Tags 7 and 8,
+// which the C++ DOMException class it replaced wrote, and 24 read back as
+// instances of the global DOMException.
 
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
 import { env } from 'cloudflare:workers';
-import { enhancedErrorSerialization, usingV8Impl } from 'which-impl';
+import { enhancedErrorSerialization } from 'flags';
 import { assertDomException, attributesOf } from 'helpers';
 
-// Deserialized stacks are own data properties, enumerable only in the C++
-// (ledger #2).
-const kClonedStackAttributes = usingV8Impl ? 'datawc' : 'datawe';
+// Deserialized stacks are own, non-enumerable data properties.
+const kClonedStackAttributes = 'datawc';
 
 export const structuredCloneRoundTrip = {
   test() {
@@ -72,7 +71,7 @@ export const otherOwnPropertiesAreCloned = {
     error[0] = 4;
     error.stack = 'S';
     const clone = structuredClone(error);
-    if (!usingV8Impl || !enhancedErrorSerialization) {
+    if (!enhancedErrorSerialization) {
       // Only its name, message and stack.
       assertDomException(clone, {
         name: 'AbortError',
@@ -110,16 +109,8 @@ export const stackValuesAreCloned = {
     };
     const withoutStack = new DOMException('m', 'AbortError');
     delete withoutStack.stack;
-    if (!usingV8Impl) {
-      // The C++ class converts its stack to a string, which is empty if the
-      // stack is undefined or it has none.
-      strictEqual(cloneWithStack(null).stack, 'null');
-      strictEqual(cloneWithStack(undefined).stack, '');
-      strictEqual(structuredClone(withoutStack).stack, '');
-      return;
-    }
-    // V8's clones its stack as whatever value it holds, and has none if it
-    // had none.
+    // It clones its stack as whatever value it holds, and has none if it had
+    // none.
     for (const stack of [undefined, null, 5, { frames: ['f'] }, ['f']]) {
       const clone = cloneWithStack(stack);
       deepStrictEqual(clone.stack, stack);
@@ -137,7 +128,6 @@ export const stackValuesAreCloned = {
 // properties that are written, refers back to it.
 export const selfReferencesCannotBeRead = {
   test() {
-    if (!usingV8Impl) return;
     const cannotBeRead = (error) => {
       throws(() => structuredClone(error), {
         name: 'Error',
@@ -332,13 +322,12 @@ export const readsTag24 = {
         [[...v8String('extra'), ...v8Int32(1)]]
       )
     );
-    // The C++ class drops the other own properties.
     assertDomException(
       body,
       { name: 'NotFoundError', message: 'm', code: 8, stack: 'S' },
-      ...(usingV8Impl ? ['extra'] : [])
+      'extra'
     );
-    strictEqual(body.extra, usingV8Impl ? 1 : undefined);
+    strictEqual(body.extra, 1);
 
     const nullStack = await deliver(
       'tag-24-null-stack',
@@ -346,12 +335,12 @@ export const readsTag24 = {
     );
     strictEqual(nullStack.stack, null);
 
-    // Without a stack, V8's has none, and the C++ class's is undefined.
+    // Without a stack, it has none.
     const noStack = await deliver(
       'tag-24-no-stack',
       tag24('NotFoundError', 'm', [0], [])
     );
-    strictEqual(Object.hasOwn(noStack, 'stack'), !usingV8Impl);
+    strictEqual(Object.hasOwn(noStack, 'stack'), false);
     strictEqual(noStack.stack, undefined);
   },
 };

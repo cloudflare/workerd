@@ -288,9 +288,11 @@ class ActorCacheInterface: public ActorCacheOps, public kj::PtrTarget {
   virtual void cancelDeferredAlarmDeletion() = 0;
 
   // Called by AlarmManager when it has given up retrying an alarm after too many counted failures.
-  // Implementations should clear the alarm from their local state so getAlarm() reflects the
-  // deletion. Returns the stored alarm time if it differs from scheduledTime (the user set a new
-  // alarm), or kj::none if the alarm was cleared or no alarm was stored.
+  // Implementations wait for pending flushes before inspecting local alarm state. If the stored
+  // alarm matches `scheduledTime`, implementations clear it (and, for locally persisted alarms,
+  // wait for that clear to commit) and return kj::none. If a different alarm is stored,
+  // implementations push that alarm to the scheduler before returning its time so the scheduler
+  // does not stay stuck at `scheduledTime`. Returns kj::none if no alarm is stored.
   virtual kj::Promise<kj::Maybe<kj::Date>> abandonAlarm(kj::Date scheduledTime) {
     return kj::Maybe<kj::Date>(kj::none);
   }

@@ -73,6 +73,12 @@ kj::String internalDescribeOpensslErrors();
 // Throws if the given algorithm isn't supported.
 std::pair<kj::StringPtr, const EVP_MD*> lookupDigestAlgorithm(kj::StringPtr algorithm);
 
+// Looks up a digest by the name a node:crypto API was given, such as createHash() or
+// pbkdf2Sync(). BoringSSL only knows its own spelling of each name, so on a miss this also
+// accepts the other SHA-1 and SHA-2 names OpenSSL 3 knows, such as "sha-256", "SHA2-512" and
+// the digest's OID, in any case, as Node.js does. Returns nullptr for an unknown name.
+const EVP_MD* getNodeDigestByName(kj::StringPtr name);
+
 // kj::decodeBase64 doesn't know how to parse URL-encoded variants.
 // https://en.wikipedia.org/wiki/Base64#URL_applications
 // Due to this, the input string is modified prior to passing to kj::decodeBase64. The mutation

@@ -52,3 +52,22 @@ class SubError extends DOMException {
   }
 }
 expectType<DOMException>(new SubError());
+
+// QuotaExceededError is a DOMException whose quota and requested amounts are
+// null unless its options give them.
+new QuotaExceededError();
+new QuotaExceededError('message');
+new QuotaExceededError('message', { requested: 2 });
+const quotaError = new QuotaExceededError('message', {
+  quota: 1,
+  requested: 2,
+});
+expectType<DOMException>(quotaError);
+expectType<number | null>(quotaError.quota);
+expectType<number | null>(quotaError.requested);
+expectType<22>(quotaError.QUOTA_EXCEEDED_ERR);
+// @ts-expect-error quota is read-only.
+quotaError.quota = 3;
+// @ts-expect-error the options take amounts, not a name.
+new QuotaExceededError('message', 'QuotaExceededError');
+expectType<typeof QuotaExceededError>(self.QuotaExceededError);

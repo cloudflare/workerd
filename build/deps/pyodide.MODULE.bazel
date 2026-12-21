@@ -14,6 +14,8 @@ use_repo(
     "beautifulsoup4_src_314.0.4",
     "beautifulsoup4_src_314.0.6",
     "beautifulsoup4_src_development",
+    "fastapi-workers-runtime-sdk_src_314.0.6",
+    "fastapi-workers-runtime-sdk_src_development",
     "fastapi_src_0.26.0a2",
     "fastapi_src_0.28.2",
     "numpy_src_0.28.2",

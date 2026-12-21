@@ -95,7 +95,31 @@ export type RmDirOptions = NodeRmDirOptions & {
 
 export type ValidEncoding = BufferEncoding | 'buffer' | null;
 
-import type { Stat as InternalStat } from 'cloudflare-internal:filesystem';
+// Like Node, treats null options as no options and a string as the
+// encoding. Anything else is returned as is for the caller to validate.
+export function toEncodingOptions<
+  T extends { encoding?: string | null | undefined },
+>(options: T | string | null | undefined): Partial<T> {
+  if (options == null) return {};
+  if (typeof options === 'string') return { encoding: options } as Partial<T>;
+  return options;
+}
+
+// Like Node, a null or missing encoding means utf8.
+export function getValidEncoding(encoding: unknown): BufferEncoding | 'buffer' {
+  encoding ??= 'utf8';
+  if (encoding === 'buffer') return encoding;
+  if (typeof encoding === 'string' && Buffer.isEncoding(encoding)) {
+    // Buffer.isEncoding() only narrows to string, but it has checked the name.
+    return encoding as BufferEncoding;
+  }
+  throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
+}
+
+import type {
+  OpenOptions,
+  Stat as InternalStat,
+} from 'cloudflare-internal:filesystem';
 
 // A non-public symbol used to ensure that certain constructors cannot
 // be called from user-code
@@ -281,11 +305,13 @@ export function validateChmodArgs(
 
 export function validateMkDirArgs(
   path: FilePath,
-  options: number | string | MakeDirectoryOptions
+  options: number | string | MakeDirectoryOptions | null | undefined
 ): { path: URL; recursive: boolean } {
   const { recursive = false, mode = 0o777 } = ((): MakeDirectoryOptions => {
     if (typeof options === 'number' || typeof options === 'string') {
       return { mode: options };
+    } else if (options == null) {
+      return {};
     } else {
       validateObject(options, 'options');
       return options;
@@ -354,25 +380,17 @@ export type ReadDirOptions = {
 
 export function validateReaddirArgs(
   path: FilePath,
-  options: ReadDirOptions | ValidEncoding
+  options: ReadDirOptions | ValidEncoding | undefined
 ): {
   path: URL;
   encoding: ValidEncoding;
   withFileTypes: boolean;
   recursive: boolean;
 } {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const {
-    encoding = 'utf8',
-    withFileTypes = false,
-    recursive = false,
-  } = options;
-  if (encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const { withFileTypes = false, recursive = false } = opts;
+  const encoding = getValidEncoding(opts.encoding);
   validateBoolean(withFileTypes, 'options.withFileTypes');
   validateBoolean(recursive, 'options.recursive');
   return {
@@ -385,17 +403,16 @@ export function validateReaddirArgs(
 
 export function validateOpendirArgs(
   path: FilePath,
-  options: OpenDirOptions
+  options: OpenDirOptions | null | undefined
 ): {
   path: URL;
   encoding: ValidEncoding;
   recursive: boolean;
 } {
+  options ??= {};
   validateObject(options, 'options');
-  const { encoding = 'utf8', bufferSize = 32, recursive = false } = options;
-  if (!Buffer.isEncoding(encoding) && encoding !== 'buffer') {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const { bufferSize = 32, recursive = false } = options;
+  const encoding = getValidEncoding(options.encoding);
 
   // We don't implement the bufferSize option in any meaningful way but we
   // do at least validate it.
@@ -414,23 +431,34 @@ export type WriteSyncOptions = {
   position?: Position | undefined;
 };
 
+// Node ignores an options object given with a string to fs.write() or
+// filehandle.write(), but workerd has always applied it as the buffer form's
+// options, so those two keep turning the string into a Buffer for it.
+export function stringWithWriteOptionsToBuffer(
+  buffer: NodeJS.ArrayBufferView | string,
+  offsetOrOptions: WriteSyncOptions | Position | undefined,
+  encoding: number | ValidEncoding | undefined
+): NodeJS.ArrayBufferView | string {
+  return typeof buffer === 'string' &&
+    typeof offsetOrOptions === 'object' &&
+    offsetOrOptions !== null
+    ? Buffer.from(buffer, typeof encoding === 'string' ? encoding : undefined)
+    : buffer;
+}
+
 export function validateWriteArgs(
   fd: number,
   buffer: NodeJS.ArrayBufferView | string,
   offsetOrOptions: WriteSyncOptions | Position | undefined,
   length: number | ValidEncoding | undefined,
   position: Position | undefined
-): { fd: number; buffer: Buffer[]; position: Position } {
+): { fd: number; buffer: Buffer[]; position: unknown } {
   fd = getValidatedFd(fd);
 
   let offset: number | undefined | null = offsetOrOptions as number;
   if (isArrayBufferView(buffer)) {
     if (typeof offsetOrOptions === 'object' && offsetOrOptions != null) {
-      ({
-        offset = 0,
-        length,
-        position = null,
-      } = offsetOrOptions as WriteSyncOptions);
+      ({ offset = 0, length, position } = offsetOrOptions as WriteSyncOptions);
       offset ??= 0;
       validateInteger(offset, 'offset', 0);
     } else {
@@ -439,10 +467,8 @@ export function validateWriteArgs(
         validateInteger(offset, 'offset', 0);
       }
       offset ??= 0;
-      position ??= null;
     }
 
-    validatePosition(position, 'position');
     if (offset > buffer.byteLength) {
       throw new ERR_BUFFER_OUT_OF_BOUNDS('offset');
     }
@@ -467,17 +493,15 @@ export function validateWriteArgs(
     );
   }
 
-  // In this case, offsetOrOptions must either be a number, bigint, or null.
-  validatePosition(offsetOrOptions, 'position');
-  position = offsetOrOptions;
-
   // In this instance, buffer is a string and the length arg specifies
   // the encoding to use.
   validateEncoding(buffer, length as string);
   return {
     fd,
     buffer: [Buffer.from(buffer, length as string /* encoding */)],
-    position,
+    // For a string, offsetOrOptions is the position. writevSync() maps any
+    // value other than a non-negative safe integer to the current position.
+    position: offsetOrOptions,
   };
 }
 
@@ -488,8 +512,7 @@ export function validateWriteFileArgs(
 ): {
   path: number | URL;
   data: NodeJS.ArrayBufferView;
-  append: boolean;
-  exclusive: boolean;
+  openOptions: OpenOptions;
 } {
   if (typeof path === 'number') {
     path = getValidatedFd(path);
@@ -497,40 +520,15 @@ export function validateWriteFileArgs(
     path = normalizePath(path);
   }
 
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options as BufferEncoding | null };
-  }
-
-  validateObject(options, 'options');
-  const {
-    encoding = 'utf8',
-    mode = 0o666,
-    flag = 'w',
-    flush = false,
-  } = options;
-  // @ts-expect-error TS2367 types does not overlap.
-  if (encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const { mode = 0o666, flush = false } = opts;
+  // Like Node, a falsy flag means the default one.
+  const flag = opts.flag || 'w';
+  const encoding = getValidEncoding(opts.encoding);
   validateBoolean(flush, 'options.flush');
   parseFileMode(mode, 'options.mode', 0o666);
-  const newFlag = stringToFlags(flag);
-
-  const append = Boolean(newFlag & O_APPEND);
-  const write = Boolean(newFlag & O_WRONLY || newFlag & O_RDWR) || append;
-  const exclusive = Boolean(newFlag & O_EXCL);
-
-  if (!write) {
-    throw new ERR_INVALID_ARG_VALUE(
-      'flag',
-      flag,
-      'must be indicate write or append'
-    );
-  }
-
-  // We're not currently implementing the exclusive flag. We're validating
-  // it here just to use it so the compiler doesn't complain.
-  validateBoolean(exclusive, 'options.exclusive');
+  const openOptions = flagsToOpenOptions(stringToFlags(flag));
 
   if (typeof data === 'string') {
     data = Buffer.from(data, encoding);
@@ -547,8 +545,7 @@ export function validateWriteFileArgs(
   return {
     path,
     data: data as NodeJS.ArrayBufferView,
-    append,
-    exclusive,
+    openOptions,
   };
 }
 
@@ -773,42 +770,34 @@ export function stringToFlags(
   throw new ERR_INVALID_ARG_VALUE('flags', flags);
 }
 
-export type Position = number | null | bigint;
-
-// A null or negative position reads or writes at the fd's current position
-// and moves it on. Node.js' write(), writev() and readv() take any negative
-// position and pass it to libuv, which treats it that way; read() takes only
-// -1 (validateReadPosition).
-export function validatePosition(
-  position: unknown,
-  name: string
-): asserts position is Position {
-  validatePositionImpl(position, name, true);
+// Turns open(2)-style flags, as returned by stringToFlags, into the options
+// cffs.open() takes.
+export function flagsToOpenOptions(flags: number): OpenOptions {
+  return {
+    read: !(flags & O_WRONLY) || Boolean(flags & O_RDWR),
+    write: Boolean(flags & (O_WRONLY | O_RDWR)),
+    append: Boolean(flags & O_APPEND),
+    create: Boolean(flags & O_CREAT),
+    exclusive: Boolean(flags & O_EXCL),
+    truncate: Boolean(flags & O_TRUNC),
+    followSymlinks: true,
+  };
 }
 
+export type Position = number | null | bigint;
+
+// A null or -1 position reads at the fd's current position and moves it on.
+// Node.js' read() validates its position like this, while write(), writev()
+// and readv() take any position (see toFsPosition()).
 export function validateReadPosition(
   position: unknown,
   name: string
 ): asserts position is Position {
-  validatePositionImpl(position, name, false);
-}
-
-function validatePositionImpl(
-  position: unknown,
-  name: string,
-  anyNegative: boolean
-): asserts position is Position {
   if (typeof position === 'number') {
-    if (
-      position < 0 &&
-      Number.isInteger(position) &&
-      (anyNegative || position === -1)
-    ) {
-      return;
-    }
+    if (position === -1) return;
     validateUint32(position, name);
   } else if (typeof position === 'bigint') {
-    if (position < -1n && !anyNegative) {
+    if (position < -1n) {
       throw new ERR_OUT_OF_RANGE(name, '>= -1', position);
     }
   } else if (position !== null) {
@@ -820,10 +809,18 @@ function validatePositionImpl(
   }
 }
 
-// Turns a negative position into null, which cffs.read() and cffs.write()
-// take as the fd's current position.
-export function toFsPosition(position: Position): Position {
-  return position !== null && position < 0 ? null : position;
+// Turns any position other than a non-negative safe integer or bigint into
+// null, which cffs.read() and cffs.write() take as the fd's current
+// position. Node.js does the same for every number that isn't a safe
+// integer, and for every other type.
+export function toFsPosition(position: unknown): Position {
+  if (typeof position === 'bigint') {
+    return position < 0n ? null : position;
+  }
+  if (Number.isSafeInteger(position) && (position as number) >= 0) {
+    return position as number;
+  }
+  return null;
 }
 
 export function getValidatedFd(fd: number, propName: string = 'fd'): number {

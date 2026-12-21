@@ -69,69 +69,47 @@ fn error_type_is_derived_from_outcome_and_status_code() {
 }
 
 #[test]
-fn url_attributes_are_split_from_url_full() {
-    let mut attributes = with(&[(
-        "url.full",
-        string("https://example.com:8443/a/b?x=1&y#frag"),
-    )]);
-    add_url_attributes(&mut attributes, false);
-    assert_eq!(attributes.string("url.scheme"), Some("https"));
-    assert_eq!(attributes.string("server.address"), Some("example.com"));
-    assert_eq!(attributes.int("server.port"), Some(8443));
-    assert_eq!(attributes.string("url.path"), Some("/a/b"));
-    assert_eq!(attributes.string("url.query"), Some("x=1&y"));
-    assert_eq!(attributes.string("network.protocol.name"), Some("http"));
-    assert_eq!(
-        attributes.string("url.full"),
-        Some("https://example.com:8443/a/b?x=1&y#frag")
-    );
-}
-
-#[test]
-fn url_without_port_path_or_query() {
-    let mut attributes = with(&[("url.full", string("http://[::1]"))]);
-    add_url_attributes(&mut attributes, false);
-    assert_eq!(attributes.string("server.address"), Some("[::1]"));
-    assert_eq!(attributes.get("server.port"), None);
-    assert_eq!(attributes.string("url.path"), Some("/"));
-    assert_eq!(attributes.get("url.query"), None);
-}
-
-#[test]
-fn redaction_cuts_the_query_from_url_full() {
-    let mut attributes = with(&[("url.full", string("https://example.com:8443/p?secret=1#f"))]);
-    add_url_attributes(&mut attributes, true);
-    assert_eq!(
-        attributes.string("url.full"),
-        Some("https://example.com:8443/p")
-    );
-    assert_eq!(attributes.string("url.path"), Some("/p"));
-    assert_eq!(attributes.get("url.query"), None);
-
-    // Nothing to redact: url.full is not rewritten.
-    let mut attributes = with(&[("url.full", string("https://example.com/p#f"))]);
-    add_url_attributes(&mut attributes, true);
-    assert_eq!(
-        attributes.string("url.full"),
-        Some("https://example.com/p#f")
-    );
-}
-
-#[test]
-fn url_attributes_keep_what_the_span_already_carries() {
+fn redaction_cuts_the_query_from_url_full_and_drops_url_query() {
     let mut attributes = with(&[
-        ("server.address", string("origin.internal")),
-        ("url.full", string("https://example.com/p?q=1")),
+        (
+            "url.full",
+            string("https://user:pass@example.com:8443/p?secret=1#f"),
+        ),
+        ("url.path", string("/p")),
+        ("url.query", string("secret=1")),
     ]);
-    add_url_attributes(&mut attributes, false);
-    assert_eq!(attributes.string("server.address"), Some("origin.internal"));
-    assert_eq!(attributes.string("url.query"), Some("q=1"));
+    redact_url_query(&mut attributes);
+    // The credentials and the fragment go with the query. Nothing else changes.
+    assert_eq!(
+        attributes,
+        with(&[
+            ("url.full", string("https://example.com:8443/p")),
+            ("url.path", string("/p")),
+        ])
+    );
+}
 
-    // Neither an absent nor an unparseable url.full adds anything.
-    let mut attributes = with(&[("url.full", string("not a url"))]);
-    add_url_attributes(&mut attributes, false);
-    assert_eq!(attributes, with(&[("url.full", string("not a url"))]));
-    let mut attributes = with(&[("url.full", Value::Int(1))]);
-    add_url_attributes(&mut attributes, false);
-    assert_eq!(attributes.get("url.scheme"), None);
+#[test]
+fn redaction_leaves_a_url_full_without_a_query_alone() {
+    for url in [
+        "https://user:pass@example.com/p#f",
+        "https://example.com/p?",
+        "http://[::1]",
+        // Not an absolute URL, so not parsed.
+        "/relative/path",
+        "not a url",
+    ] {
+        let mut attributes = with(&[("url.full", string(url)), ("url.query", string("q=1"))]);
+        redact_url_query(&mut attributes);
+        // url.query is dropped whatever url.full is.
+        assert_eq!(attributes, with(&[("url.full", string(url))]), "{url}");
+    }
+
+    let mut attributes = with(&[("url.full", Value::Int(1)), ("url.query", string("q=1"))]);
+    redact_url_query(&mut attributes);
+    assert_eq!(attributes, with(&[("url.full", Value::Int(1))]));
+
+    let mut attributes = with(&[("url.query", string("q=1")), ("other", string("kept"))]);
+    redact_url_query(&mut attributes);
+    assert_eq!(attributes, with(&[("other", string("kept"))]));
 }

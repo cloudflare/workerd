@@ -19,9 +19,6 @@
 #include <workerd/api/streams/standard.h>
 #include <workerd/api/sync-kv.h>
 #include <workerd/api/trace.h>
-#include <workerd/api/url-standard.h>
-#include <workerd/api/urlpattern-standard.h>
-#include <workerd/api/urlpattern.h>
 #include <workerd/io/compatibility-date.h>
 #include <workerd/jsg/rtti.h>
 #include <workerd/rust/jsg-cpp/jsg-cpp.h>
@@ -91,9 +88,9 @@ KJ_TEST("RustRef delegates its RTTI to the tag's JavaScript type") {
   KJ_EXPECT(builder.structure("workerd::api::ReadableStream"_kj) != kj::none);
 }
 
-KJ_TEST("ctx.cache retains its CacheContext RTTI with either backend") {
+KJ_TEST("ctx.cache has the RTTI of CacheContext") {
   jsg::rtti::Builder builder((CompatibilityFlags::Reader()));
-  auto type = builder.type<CacheContextRef>();
+  auto type = builder.type<RustCacheContext>();
   KJ_ASSERT(type.isStructure());
   KJ_EXPECT(type.getStructure().getFullyQualifiedName() == "workerd::api::CacheContext"_kj);
   KJ_EXPECT(builder.structure("workerd::api::CacheContext"_kj) != kj::none);

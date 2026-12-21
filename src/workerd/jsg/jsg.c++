@@ -10,7 +10,6 @@
 #include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/modules.h>
 #include <workerd/jsg/util.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/thread-scopes.h>
 
 #include <v8-cppgc.h>
@@ -203,9 +202,6 @@ void Lock::maybeAllocGcStress() {
 #endif  // WORKERD_ASAN
 
 JsObject Lock::domException(kj::String name, kj::String message, kj::Maybe<kj::String> stackValue) {
-  if (!util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION)) {
-    return newCppDomException(kj::mv(name), kj::mv(message), kj::mv(stackValue));
-  }
   return JsObject(withinHandleScope([&]() -> v8::Local<v8::Object> {
     // Given a stack, V8 captures none.
     v8::Local<v8::String> stack;
@@ -218,7 +214,7 @@ JsObject Lock::domException(kj::String name, kj::String message, kj::Maybe<kj::S
 
 kj::Maybe<Lock::DomExceptionInfo> Lock::tryGetDomExceptionInfo(const JsValue& value) {
   v8::Local<v8::Value> handle = value;
-  if (!handle->IsDOMException()) return tryGetCppDomExceptionInfo(value);
+  if (!handle->IsDOMException()) return kj::none;
   auto domException = handle.As<v8::DOMException>();
   return DomExceptionInfo{
     .name = JsString(domException->Name()).toString(*this),
@@ -254,10 +250,6 @@ bool Lock::toBool(v8::Local<v8::Value> value) {
 
 v8::Local<v8::Value> Lock::v8Error(kj::StringPtr message) {
   return v8::Exception::Error(v8Str(v8Isolate, message));
-}
-
-v8::Local<v8::Value> Lock::v8TypeError(kj::StringPtr message) {
-  return v8::Exception::TypeError(v8Str(v8Isolate, message));
 }
 
 void Lock::logWarning(kj::StringPtr message) {
@@ -431,14 +423,6 @@ v8::Local<v8::Value> Lock::v8Get(v8::Local<v8::Object> obj, kj::StringPtr name) 
 
 v8::Local<v8::Value> Lock::v8Get(v8::Local<v8::Array> obj, uint idx) {
   return check(obj->Get(v8Context(), idx));
-}
-
-bool Lock::v8Has(v8::Local<v8::Object> obj, kj::StringPtr name) {
-  return check(obj->Has(v8Context(), v8StrIntern(v8Isolate, name)));
-}
-
-bool Lock::v8HasOwn(v8::Local<v8::Object> obj, kj::StringPtr name) {
-  return check(obj->HasOwnProperty(v8Context(), v8StrIntern(v8Isolate, name)));
 }
 
 void Lock::runMicrotasks() {

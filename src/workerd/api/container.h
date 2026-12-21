@@ -8,6 +8,7 @@
 #include <workerd/api/basics.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
+#include <workerd/api/service-stub.h>
 #include <workerd/io/compatibility-date.capnp.h>
 #include <workerd/io/container.capnp.h>
 #include <workerd/io/io-own.h>
@@ -338,15 +339,12 @@ class Container: public jsg::Object {
   jsg::Promise<void> monitor(jsg::Lock& js);
   jsg::Promise<void> destroy(jsg::Lock& js, jsg::Optional<jsg::Value> error);
   void signal(jsg::Lock& js, int signo);
-  jsg::Ref<Fetcher> getTcpPort(jsg::Lock& js, int port);
+  ServiceStub getTcpPort(jsg::Lock& js, int port);
   jsg::Promise<void> setInactivityTimeout(jsg::Lock& js, int64_t durationMs);
-  jsg::Promise<void> interceptOutboundHttp(
-      jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding);
-  jsg::Promise<void> interceptAllOutboundHttp(jsg::Lock& js, jsg::Ref<Fetcher> binding);
-  jsg::Promise<void> interceptOutboundHttps(
-      jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding);
-  jsg::Promise<void> interceptOutboundTcp(
-      jsg::Lock& js, kj::String addr, jsg::Ref<Fetcher> binding);
+  jsg::Promise<void> interceptOutboundHttp(jsg::Lock& js, kj::String addr, ServiceStub binding);
+  jsg::Promise<void> interceptAllOutboundHttp(jsg::Lock& js, ServiceStub binding);
+  jsg::Promise<void> interceptOutboundHttps(jsg::Lock& js, kj::String addr, ServiceStub binding);
+  jsg::Promise<void> interceptOutboundTcp(jsg::Lock& js, kj::String addr, ServiceStub binding);
   jsg::Promise<DirectorySnapshot> snapshotDirectory(
       jsg::Lock& js, DirectorySnapshotOptions options);
   jsg::Promise<Snapshot> snapshotContainer(jsg::Lock& js, jsg::Optional<SnapshotOptions> options);
@@ -393,6 +391,11 @@ class Container: public jsg::Object {
 
   struct Monitor final {
     Monitor(kj::ForkedPromise<int32_t> promise, uint64_t generation);
+    ~Monitor() noexcept(false);
+    KJ_DISALLOW_COPY_AND_MOVE(Monitor);
+
+    kj::Promise<void> trackStart(kj::Promise<void> startRpc);
+    void cancelStart();
 
     bool running = true;
 
@@ -413,6 +416,8 @@ class Container: public jsg::Object {
     kj::Promise<void> background;
 
    private:
+    kj::Canceler startCanceler;
+
     static kj::Promise<void> observe(kj::ForkedPromise<int32_t>& promise, bool& running);
   };
 
@@ -436,7 +441,7 @@ class Container: public jsg::Object {
   kj::Maybe<IoOwn<kj::HashMap<int, kj::Rc<TcpPortState>>>> tcpPortStates;
 
   void invalidateTcpPortStates();
-  void startMonitor();
+  void startMonitor(kj::Maybe<kj::Promise<void>> startRpc = kj::none);
   bool isCurrentMonitor(uint64_t generation);
 
   // These helpers are static since they will leave the IoContext on the first co_await, so we

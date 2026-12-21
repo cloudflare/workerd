@@ -7,11 +7,12 @@
 //
 // The TypeWrapper knows how to convert a variety of types between C++ and JavaScript.
 
-// NOLINTNEXTLINE(misc-include-cleaner)
-#include <workerd/jsg/dom-exception.h>
+#include <workerd/jsg/jsg.h>
+// jsg.h comes before the headers below: function.h starts by including it, and the end of jsg.h
+// includes headers, such as modules.h, that need what function.h defines. This comment keeps the
+// formatter from sorting it among them.
 #include <workerd/jsg/function.h>
 #include <workerd/jsg/iterator.h>
-#include <workerd/jsg/jsg.h>
 #include <workerd/jsg/jsvalue.h>
 #include <workerd/jsg/resource.h>
 #include <workerd/jsg/struct.h>
@@ -666,6 +667,7 @@ class TypeWrapper: public DynamicResourceTypeMap<Self>,
                    public FunctionWrapper<Self>,
                    public PromiseWrapper<Self>,
                    public NonCoercibleWrapper,
+                   public RequiredWrapper,
                    public MemoizedIdentityWrapper,
                    public IdentifiedWrapper,
                    public SelfRefWrapper,
@@ -789,6 +791,7 @@ class TypeWrapper: public DynamicResourceTypeMap<Self>,
   USING_WRAPPER(FunctionWrapper<Self>);
   USING_WRAPPER(PromiseWrapper<Self>);
   USING_WRAPPER(NonCoercibleWrapper);
+  USING_WRAPPER(RequiredWrapper);
   USING_WRAPPER(MemoizedIdentityWrapper);
   USING_WRAPPER(IdentifiedWrapper);
   USING_WRAPPER(SelfRefWrapper);
@@ -1052,8 +1055,7 @@ class TypeWrapperOps<Self>::TypeHandlerImpl final: public TypeHandler<T> {
 // API types.
 #define JSG_DECLARE_ISOLATE_TYPE(Type, ...)                                                        \
   class Type##_TypeWrapper;                                                                        \
-  using Type##_TypeWrapperBase =                                                                   \
-      ::workerd::jsg::TypeWrapper<Type##_TypeWrapper, jsg::DOMException, ##__VA_ARGS__>;           \
+  using Type##_TypeWrapperBase = ::workerd::jsg::TypeWrapper<Type##_TypeWrapper, ##__VA_ARGS__>;   \
   class Type##_TypeWrapper final: public Type##_TypeWrapperBase {                                  \
    public:                                                                                         \
     [[maybe_unused]] static constexpr bool trackCallCounts = false;                                \
@@ -1083,8 +1085,7 @@ class TypeWrapperOps<Self>::TypeHandlerImpl final: public TypeHandler<T> {
 // translation units" in docs/jsg.md.
 #define JSG_DECLARE_SPLIT_ISOLATE_TYPE(Type, shards, ...)                                          \
   class Type##_TypeWrapper;                                                                        \
-  using Type##_TypeWrapperBase =                                                                   \
-      ::workerd::jsg::TypeWrapper<Type##_TypeWrapper, jsg::DOMException, ##__VA_ARGS__>;           \
+  using Type##_TypeWrapperBase = ::workerd::jsg::TypeWrapper<Type##_TypeWrapper, ##__VA_ARGS__>;   \
   class Type##_TypeWrapper final: public Type##_TypeWrapperBase {                                  \
    public:                                                                                         \
     [[maybe_unused]] static constexpr bool trackCallCounts = false;                                \
@@ -1117,8 +1118,7 @@ class TypeWrapperOps<Self>::TypeHandlerImpl final: public TypeHandler<T> {
 
 #define JSG_DECLARE_DEBUG_ISOLATE_TYPE(Type, ...)                                                  \
   class Type##_TypeWrapper;                                                                        \
-  using Type##_TypeWrapperBase =                                                                   \
-      ::workerd::jsg::TypeWrapper<Type##_TypeWrapper, jsg::DOMException, ##__VA_ARGS__>;           \
+  using Type##_TypeWrapperBase = ::workerd::jsg::TypeWrapper<Type##_TypeWrapper, ##__VA_ARGS__>;   \
   class Type##_TypeWrapper final: public Type##_TypeWrapperBase {                                  \
    public:                                                                                         \
     [[maybe_unused]] static constexpr bool trackCallCounts = true;                                 \

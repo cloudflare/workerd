@@ -34,11 +34,12 @@
 //      services or conflicts with another.
 //  12. A node stopping under load hands its DOs to its peers, two at once
 //      too: requests that arrive meanwhile wait for a DO's handoff and follow
-//      it, JS RPC calls and other DOs' calls included, a peer's request
-//      released late is answered moved rather than sent on, the calls of a
-//      handoff's work are not held, and a DO whose handoff outlasts its
-//      deadline moves once the node left. A rolling restart of the cluster,
-//      paced by the nodes' readiness, fails, loses and replays no request.
+//      it, JS RPC calls and other DOs' calls included, a draining node serves
+//      requests sent to it for its DOs, a peer's request released late is
+//      answered moved rather than sent on, the calls of a handoff's work are
+//      not held, and a DO whose handoff outlasts its deadline moves once the
+//      node left. A rolling restart of the cluster, paced by the nodes'
+//      readiness, fails, loses and replays no request.
 //  13. KV: a namespace is seen from every node, its large values are in the
 //      bucket and cached on each node's disk, and it survives its leader.
 //  13a. R2: a bucket is seen from every node, each object is an object in
@@ -102,7 +103,7 @@ import { env } from 'node:process';
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { FakeS3Server } from './fake-s3.mjs';
+import { FakeS3Thread } from './fake-s3.mjs';
 
 assert(
   env.WORKERD_BINARY !== undefined,
@@ -142,6 +143,7 @@ const COSTS = new Map([
   ],
   ["cluster: a killed leader's alarm runs once on a survivor", 7],
   ['cluster: a node stopping under load hands its DOs to its peers', 7],
+  ['cluster: a draining node serves the requests sent to it for its DOs', 7],
   ['cluster: a node whose event loop makes no progress fences', 7],
   ['cluster: a KV namespace survives its leader', 7],
   [
@@ -241,6 +243,12 @@ async function runShard() {
 
 const CONTROL_FD = 3;
 
+// WORKERD_MULTITHREADED=1 (or `--multithreaded`) runs every cluster node with
+// `workerd serve --multithreaded`.
+const MULTITHREADED =
+  env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
+const MULTITHREADED_ARGS = MULTITHREADED ? ['--multithreaded'] : [];
+
 // Node's SIGTERM is TerminateProcess on Windows, so a node cannot drain there.
 const SIGTERM_DRAINS = {
   skip: process.platform === 'win32' && 'SIGTERM does not drain on Windows',
@@ -262,6 +270,8 @@ const GRACE_MS = 5_000 / TIME_DIVISOR;
 const SHORT_LEASE_MS = 20_000 / 10;
 const SHORT_RENEW_INTERVAL_MS = 3_000 / 10;
 const SHORT_LEASE_STALL_MS = 60_000 / 10;
+// How long a node may take to listen once its process is spawned.
+const START_TIMEOUT_MS = 30_000;
 
 // A minimal harness specialized for the cluster test. Unlike server-harness.mjs
 // it:
@@ -345,15 +355,18 @@ class ClusterNode {
     return this.#stderrBuffer;
   }
 
-  // Resolves once the node's stderr matches `re`, checked as it arrives.
-  waitForStderr(re, ms) {
+  // Resolves once the node's stderr satisfies `match` (a RegExp or predicate),
+  // checked as it arrives.
+  waitForStderr(match, ms, description = String(match)) {
+    const test =
+      typeof match === 'function' ? match : (stderr) => match.test(stderr);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#stderrWaiters.delete(check);
-        reject(new Error(`${this.#nodeId}: no ${re} within ${ms} ms`));
+        reject(new Error(`${this.#nodeId}: no ${description} within ${ms} ms`));
       }, ms).unref();
       const check = () => {
-        if (!re.test(this.#stderrBuffer)) return;
+        if (!test(this.#stderrBuffer)) return;
         clearTimeout(timer);
         this.#stderrWaiters.delete(check);
         resolve();
@@ -386,7 +399,7 @@ class ClusterNode {
           : `--directory-path=${this.#disk}=${this.#localPath}`
       );
     }
-    args.push(...this.#extraArgs);
+    args.push(...MULTITHREADED_ARGS, ...this.#extraArgs);
 
     const child = spawn(this.#binary, args, {
       stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
@@ -462,13 +475,34 @@ class ClusterNode {
 
     this.#closed = new Promise((resolve) => {
       child.once('exit', (code, signal) => resolve({ code, signal }));
+      child.once('error', () => resolve({ code: null, signal: null }));
     });
 
-    await new Promise((resolve, reject) => {
-      child.once('spawn', resolve).once('error', reject);
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        child.once('spawn', resolve).once('error', reject);
+      });
+    } catch (err) {
+      if (this.#child === child) this.#child = null;
+      throw err;
+    }
 
-    this.#httpPort = await portPromise;
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(
+          new Error(
+            `Node ${this.#nodeId} did not listen within ${START_TIMEOUT_MS} ms`
+          )
+        );
+      }, START_TIMEOUT_MS);
+    });
+    try {
+      this.#httpPort = await Promise.race([portPromise, late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // How the node's process ends by itself, within `timeoutMs`. A node still
@@ -497,10 +531,13 @@ class ClusterNode {
   }
 
   async stop({ signal = 'SIGTERM', timeoutMs = 10_000 } = {}) {
-    if (this.#child === null) return null;
     const child = this.#child;
-    this.#child = null;
-    child.kill(signal);
+    if (child === null) return null;
+    try {
+      child.kill(signal);
+    } catch (_) {
+      // process may already be gone.
+    }
 
     const killTimer = setTimeout(() => {
       try {
@@ -510,25 +547,55 @@ class ClusterNode {
       }
     }, timeoutMs);
 
-    const result = await this.#closed;
-    clearTimeout(killTimer);
-    this.#httpPort = null;
-    this.#clusterPort = null;
-    return result;
+    try {
+      return await this.#closed;
+    } finally {
+      clearTimeout(killTimer);
+      if (this.#child === child) {
+        this.#child = null;
+        this.#httpPort = null;
+        this.#clusterPort = null;
+      }
+    }
   }
+}
+
+// Waits until `node` (across all shards in --multithreaded mode) has logged
+// that it began handing off at least `count` Durable Objects.
+function waitForHandoff(node, count, ms = 10_000) {
+  return node.waitForStderr(
+    (stderr) => {
+      let handingOff = 0;
+      for (const m of stderr.matchAll(
+        /cluster: stopping: handing off Durable Objects: (\d+)/g
+      )) {
+        handingOff += Number(m[1]);
+      }
+      return handingOff >= count;
+    },
+    ms,
+    `handoff of ${count} Durable Objects`
+  );
 }
 
 // Fetches `path` from the given node and parses the JSON response. When
 // `timeoutMs` is given, a request that does not complete in time fails with a
 // clear error instead of hanging the test (used where a bug would manifest as
 // a request that never completes).
-async function fetchJson(port, path, { timeoutMs } = {}) {
+async function fetchJson(port, path, { timeoutMs, signal } = {}) {
   const url = `http://127.0.0.1:${port}${path}`;
+  const signals = [];
+  if (timeoutMs !== undefined) signals.push(AbortSignal.timeout(timeoutMs));
+  if (signal !== undefined) signals.push(signal);
   let res;
   try {
     res = await fetch(url, {
       signal:
-        timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs),
+        signals.length === 0
+          ? undefined
+          : signals.length === 1
+            ? signals[0]
+            : AbortSignal.any(signals),
     });
   } catch (err) {
     if (err.name === 'TimeoutError') {
@@ -563,11 +630,10 @@ class FakeS3 {
   static async fresh(dialect = 's3') {
     let server = fakeServers.get(dialect);
     if (server === undefined) {
-      server = new FakeS3Server({ dialect });
-      await server.listen();
+      server = await FakeS3Thread.start(dialect);
       fakeServers.set(dialect, server);
     }
-    server.reset();
+    await server.reset();
     return new FakeS3(server, dialect === 'gcs' ? { 'x-fake-admin': '1' } : {});
   }
 
@@ -684,6 +750,14 @@ class FakeS3 {
     return (await res.json()).map((f) => f.hits);
   }
 
+  // Lets the requests that `held` faults hold go on (fake-s3.mjs).
+  async openFaults() {
+    const res = await fetch(`http://127.0.0.1:${this.port}/_faults/open`, {
+      method: 'POST',
+    });
+    await res.arrayBuffer();
+  }
+
   // How many requests each armed fault has delayed and then let go on.
   async faultsDelayed() {
     const res = await fetch(`http://127.0.0.1:${this.port}/_faults`);
@@ -707,6 +781,22 @@ class FakeS3 {
     return (
       await fetch(`http://127.0.0.1:${this.port}/_served?${query}`)
     ).json();
+  }
+
+  // When the node `nodeKey` left the cluster: the `process.hrtime.bigint()`
+  // at which the bucket stored the expired record it leaves, which peers
+  // delete later. The fake's thread takes the time as it serves the write, so
+  // the test's thread blocking on its log does not delay it.
+  async left(nodeKey) {
+    const query = new URLSearchParams({
+      key: `cluster/v1/nodes/${nodeKey}.json`,
+    });
+    const res = await fetch(`http://127.0.0.1:${this.port}/_written?${query}`);
+    const written = await res.json();
+    assert(written !== null, `${nodeKey} wrote no record`);
+    const record = JSON.parse(written.body);
+    assert.strictEqual(record.expires_ms, 0, `${nodeKey} has not left`);
+    return BigInt(written.hrtime);
   }
 
   // The keys of the nodes with a lease record.
@@ -1134,7 +1224,7 @@ test(
   'cluster: draining cancels a running onHibernate handler',
   SIGTERM_DRAINS,
   async () => {
-    await withCluster(1, async ({ nodes: [node] }) => {
+    await withCluster(1, async ({ nodes: [node], bucket, nodeKeys }) => {
       const url = (path) =>
         `http://127.0.0.1:${node.httpPort}/on-hibernate/${path}`;
       assert.strictEqual(await (await fetch(url('start'))).text(), 'running');
@@ -1143,28 +1233,57 @@ test(
       const eviction = fetch(url('evict'), {
         signal: AbortSignal.timeout(20_000),
       });
-      const deadline = Date.now() + 10_000;
-      while (!(await (await fetch(url('started'))).json())) {
-        assert(Date.now() < deadline, 'the onHibernate handler did not start');
-        await sleep(50);
-      }
+      eviction.catch(() => {});
+      await node.waitForStderr(/onHibernate started/, 10_000);
 
       // Releasing the object's leadership cancels the handler, so the waiting
       // eviction fails at once and the drain doesn't wait out the budget. The
       // drain itself still keeps accepting requests for its grace period.
-      const drainedAt = Date.now();
+      const drainedAt = process.hrtime.bigint();
       const evicted = eviction.then((response) => ({
         status: response.status,
-        ms: Date.now() - drainedAt,
+        ms: Number(process.hrtime.bigint() - drainedAt) / 1e6,
       }));
       const exit = await node.stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-      const drainMs = Date.now() - drainedAt;
       assert.deepStrictEqual(exit, { code: 0, signal: null });
       // Not until the requests in flight are cancelled, 5 s in.
+      const left = await bucket.left(nodeKeys.get(node.nodeId));
+      const drainMs = Number(left - drainedAt) / 1e6;
+      assert(left >= drainedAt, 'it left before it was stopped');
       assert(drainMs < 4_000, `the drain took ${drainMs} ms`);
       const { status, ms } = await evicted;
       assert.strictEqual(status, 500);
       assert(ms < 4_000, `the eviction failed after ${ms} ms`);
+    });
+  }
+);
+
+test(
+  'cluster: a DO asked for in the turn that aborts it keeps what it writes next',
+  SIGTERM_DRAINS,
+  async () => {
+    await withCluster(2, async ({ nodes: [leader, peer] }) => {
+      const count = async (node, path) => {
+        const { status, body } = await fetchJson(
+          node.httpPort,
+          `/on-hibernate/${path}?name=successor`,
+          { timeoutMs: 5_000 }
+        );
+        assert.strictEqual(status, 200, JSON.stringify(body));
+        return body.count;
+      };
+      assert.strictEqual(await count(leader, 'increment'), 1);
+
+      // The successor claims the object while its predecessor is still to be
+      // aborted, whose leadership must not take the successor's with it.
+      assert.strictEqual(await count(leader, 'abort-then-increment'), 2);
+      assert.strictEqual(await count(leader, 'increment'), 3);
+
+      // What the successor wrote reached the bucket, for the peer the object
+      // is handed off to.
+      const exit = await leader.stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
+      assert.deepStrictEqual(exit, { code: 0, signal: null });
+      assert.strictEqual(await count(peer, 'increment'), 4);
     });
   }
 );
@@ -1896,40 +2015,53 @@ test('cluster: WORKERD_OTEL=1 writes spans and logs to the bucket', async () => 
         '/log?name=telemetry'
       );
       assert.strictEqual(status, 200, JSON.stringify(body));
+      // Each POST of an exporter is a file, and the spans of the object's
+      // invocation and those of the request that called it may come in
+      // different files, at different times. Read until the log line and both
+      // spans are in.
       const prefix = 'services/telemetry/';
-      const deadline = Date.now() + 10_000;
-      let keys = [];
-      while (Date.now() < deadline) {
-        keys = await bucket.list(prefix);
-        const signals = new Set(keys.map((k) => k.split('/')[2]));
-        if (signals.has('traces') && signals.has('logs')) break;
-        await sleep(100);
-      }
+      const read = new Set();
       const rows = { traces: [], logs: [] };
-      for (const key of keys) {
-        assert.match(
-          key,
-          /^services\/telemetry\/(traces|logs)\/\d{4}\/\d\d\/\d\d\/\d\d\/\d+-[0-9a-f]{8}\.ndjson\.gz$/
-        );
-        const text = gunzipSync(await bucket.bytes(key)).toString();
-        for (const line of text.trimEnd().split('\n')) {
-          rows[key.split('/')[2]].push(JSON.parse(line));
-        }
-      }
-      const log = rows.logs.find((l) => l.body === `log from ${body.id}`);
-      assert(log, JSON.stringify(rows.logs));
+      let log;
+      let span;
+      let caller;
+      await until(
+        async () => {
+          for (const key of await bucket.list(prefix)) {
+            if (read.has(key)) continue;
+            read.add(key);
+            assert.match(
+              key,
+              /^services\/telemetry\/(traces|logs)\/\d{4}\/\d\d\/\d\d\/\d\d\/\d+-[0-9a-f]{8}\.ndjson\.gz$/
+            );
+            const text = gunzipSync(await bucket.bytes(key)).toString();
+            for (const line of text.trimEnd().split('\n')) {
+              rows[key.split('/')[2]].push(JSON.parse(line));
+            }
+          }
+          log = rows.logs.find((l) => l.body === `log from ${body.id}`);
+          span = rows.traces.find((s) => s.span_id === log?.span_id);
+          caller = rows.traces.find((s) => s.span_id === span?.parent_span_id);
+          return caller !== undefined;
+        },
+        10_000,
+        "no log line whose span and that span's parent are in the bucket"
+      );
       assert.strictEqual(log.severity_text, 'INFO');
       assert.strictEqual(log.durable_object_id, body.id);
+      // The object's invocation continues the trace of the request that
+      // called it.
+      assert.strictEqual(span.trace_id, log.trace_id);
+      assert.strictEqual(span.durable_object_id, body.id);
+      assert(span.ok, JSON.stringify(span));
+      assert.strictEqual(caller.trace_id, log.trace_id);
+      assert.strictEqual(caller.durable_object_id, null);
       // Every row names the node, by its cluster id.
       const node = log.node;
       assert.match(node, /^[0-9a-f]{32}$/);
       for (const row of [...rows.traces, ...rows.logs]) {
         assert.strictEqual(row.node, node);
       }
-      assert(
-        rows.traces.some((s) => s.trace_id === log.trace_id && s.ok),
-        "no span in the log line's trace"
-      );
     },
     { nodeEnv: () => ({ WORKERD_OTEL: '1' }) }
   );
@@ -1954,33 +2086,73 @@ test('cluster: OTEL_EXPORTER_OTLP_ENDPOINT posts spans and logs to the collector
   try {
     const { port } = collector.address();
     await withCluster(
-      1,
+      2,
       async ({ nodes }) => {
-        const { status, body } = await fetchJson(
+        // Claim the object on node 0, then forward both fetch and JS RPC from node 1.
+        const claim = await fetchJson(
           nodes[0].httpPort,
+          '/identity?name=collector'
+        );
+        assert.strictEqual(claim.status, 200, JSON.stringify(claim.body));
+        assert.strictEqual(claim.body.nodeId, nodes[0].nodeId);
+        const { status, body } = await fetchJson(
+          nodes[1].httpPort,
           '/log?name=collector'
         );
         assert.strictEqual(status, 200, JSON.stringify(body));
-        const deadline = Date.now() + 10_000;
-        const seen = (path) => posts.some((p) => p.path === path);
-        while (Date.now() < deadline) {
-          if (seen('/base/v1/traces') && seen('/base/v1/logs')) break;
-          await sleep(100);
-        }
+        const rpc = await fetchJson(
+          nodes[1].httpPort,
+          '/rpc-identity?name=collector'
+        );
+        assert.strictEqual(rpc.status, 200, JSON.stringify(rpc.body));
+        assert.strictEqual(rpc.body.nodeId, nodes[0].nodeId);
+
+        const spans = () =>
+          posts
+            .filter((p) => p.path === '/base/v1/traces')
+            .flatMap((p) => JSON.parse(p.body).resourceSpans)
+            .flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
+        const hasParent = (name, expectedParent) => {
+          const all = spans();
+          return all.some(
+            (child) =>
+              child.name === name &&
+              child.parentSpanId &&
+              all.some(
+                (parent) =>
+                  parent.spanId === child.parentSpanId &&
+                  parent.traceId === child.traceId &&
+                  parent.name === expectedParent
+              )
+          );
+        };
+        const logged = () =>
+          posts
+            .filter((p) => p.path === '/base/v1/logs')
+            .flatMap((p) => JSON.parse(p.body).resourceLogs)
+            .flatMap((r) => r.scopeLogs.flatMap((s) => s.logRecords))
+            .some(
+              (r) =>
+                r.body.arrayValue?.values[0].stringValue ===
+                `log from ${body.id}`
+            );
+        await until(
+          () =>
+            hasParent('GET', 'fetch') &&
+            hasParent('jsrpc', 'jsRpcCall') &&
+            logged(),
+          10_000,
+          'forwarded fetch/jsrpc spans or log line not posted'
+        );
         for (const post of posts) {
           assert.strictEqual(post.type, 'application/json', post.path);
           assert.strictEqual(post.auth, 'Bearer t', post.path);
         }
-        assert(seen('/base/v1/traces'), 'no traces posted');
-        const bodies = posts
-          .filter((p) => p.path === '/base/v1/logs')
-          .flatMap((p) => JSON.parse(p.body).resourceLogs)
-          .flatMap((r) => r.scopeLogs.flatMap((s) => s.logRecords))
-          .map((r) => r.body.arrayValue?.values[0].stringValue);
-        assert(bodies.includes(`log from ${body.id}`), JSON.stringify(bodies));
       },
       {
-        nodeEnv: () => ({
+        nodeEnv: (i) => ({
+          // The owner only samples if it receives the caller's sampling decision.
+          OTEL_TRACES_SAMPLER_ARG: i === 0 ? '0' : '1',
           OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}/base/`,
           OTEL_EXPORTER_OTLP_HEADERS: 'authorization=Bearer%20t',
           OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
@@ -2876,31 +3048,76 @@ test(
 // the next of the nodes `serving()` lists (indices into `nodes`), until
 // `finish()`. It resolves to the counts each DO's responses carried, in order,
 // and to the requests that failed.
+//
+// `finish.sent(i)` is how many requests node `i` was sent so far, and
+// `finish.until(done)` resolves once `done(state)` holds, checked as each
+// response arrives, within 10 s: `state.inFlight(i)` is how many of node `i`'s
+// requests are in flight, and `state.answered(i)` is the highest number, in
+// the order they were sent, of node `i`'s requests answered with status 200;
+// one that failed does not count. A request goes to a node in the same turn as
+// it is picked, so none goes to a node once `serving()` leaves it out.
 function load(nodes, names, serving) {
   let finished = false;
+  const controller = new AbortController();
   const counts = new Map(names.map((name) => [name, []]));
   const failures = [];
+  const sent = nodes.map(() => 0);
+  const inFlight = nodes.map(() => 0);
+  const answered = nodes.map(() => 0);
+  const waiters = new Set();
   const loops = names.map(async (name, i) => {
     for (let n = i; !finished; n++) {
       const up = serving();
-      const node = nodes[up[n % up.length]];
-      const response = await fetchJson(
-        node.httpPort,
-        `/increment?name=${name}`,
-        { timeoutMs: 20_000 }
-      ).catch((e) => ({ status: 0, body: { error: String(e) } }));
+      const index = up[n % up.length];
+      const node = nodes[index];
+      const number = ++sent[index];
+      inFlight[index]++;
+      let response;
+      try {
+        response = await fetchJson(node.httpPort, `/increment?name=${name}`, {
+          timeoutMs: 20_000,
+          signal: controller.signal,
+        });
+      } catch (e) {
+        response = { status: 0, body: { error: String(e) } };
+      }
+      inFlight[index]--;
       if (response.status === 200) {
+        answered[index] = Math.max(answered[index], number);
         counts.get(name).push(response.body.count);
       } else {
         failures.push({ name, node: node.nodeId, ...response });
       }
+      for (const waiter of waiters) waiter();
     }
   });
-  return async () => {
+  const state = {
+    inFlight: (i) => inFlight[i],
+    answered: (i) => answered[i],
+  };
+  const finish = async ({ abort = false } = {}) => {
+    if (abort && !finished) controller.abort();
     finished = true;
     await Promise.all(loops);
     return { counts, failures };
   };
+  finish.sent = (i) => sent[i];
+  finish.until = (done) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waiters.delete(check);
+        reject(new Error(`the load did not get to ${done}`));
+      }, 10_000);
+      const check = () => {
+        if (!done(state)) return;
+        clearTimeout(timer);
+        waiters.delete(check);
+        resolve();
+      };
+      waiters.add(check);
+      check();
+    });
+  return finish;
 }
 
 // What a node's drain promises the requests of `load`: none fails, none is
@@ -2912,7 +3129,9 @@ async function assertLoadServed({ counts, failures }, nodes, first = 0) {
     assert(seen.length > 0, `no request for ${name} completed`);
     const expected = seen.map((_, i) => first + i + 1);
     assert.deepStrictEqual(seen, expected, `the counts of ${name}`);
-    const state = await fetchJson(nodes[0].httpPort, `/get?name=${name}`);
+    const state = await fetchJson(nodes[0].httpPort, `/get?name=${name}`, {
+      timeoutMs: HANG_TIMEOUT_MS,
+    });
     assert.strictEqual(state.body.count, seen.at(-1), `the count of ${name}`);
   }
 }
@@ -2930,45 +3149,80 @@ test(
         for (const name of names) {
           const first = await fetchJson(
             nodes[0].httpPort,
-            `/increment?name=${name}`
+            `/increment?name=${name}`,
+            { timeoutMs: HANG_TIMEOUT_MS }
           );
           assert.strictEqual(first.body.nodeId, nodes[0].nodeId);
         }
-        await fetchJson(nodes[0].httpPort, '/get?name=slow');
-        const finish = load(nodes, names, () => [1, 2]);
-        // A request still running on its DO when the handoff's time for
-        // requests in flight runs out is cancelled, and not sent again.
-        const slow = fetchJson(
-          nodes[1].httpPort,
-          '/hold-increment?name=slow&ms=15000',
-          { timeoutMs: 30_000 }
-        );
-        await sleep(1000);
-
-        const stoppedAt = Date.now();
-        const exit = await nodes[0].stop({
-          signal: 'SIGTERM',
-          timeoutMs: 30_000,
+        await fetchJson(nodes[0].httpPort, '/get?name=slow', {
+          timeoutMs: HANG_TIMEOUT_MS,
         });
-        assert.deepStrictEqual(exit, { code: 0, signal: null });
-        // Within the stop timeout of 4 s, with time for the process to start
-        // and exit.
-        assert(Date.now() - stoppedAt < 5_500, 'the drain took too long');
-        await sleep(1000);
+        const finish = load(nodes, names, () => [1, 2]);
+        let result;
+        let slow;
+        try {
+          // A request still running on its DO when the handoff's time for
+          // requests in flight runs out is cancelled, and not sent again.
+          slow = fetchJson(
+            nodes[1].httpPort,
+            '/hold-increment?name=slow&ms=15000',
+            { timeoutMs: 30_000 }
+          );
+          slow.catch(() => {});
+          await until(
+            async () => {
+              const { body } = await fetchJson(
+                nodes[0].httpPort,
+                '/holding?name=slow',
+                { timeoutMs: HANG_TIMEOUT_MS }
+              );
+              return body.nodeId === nodes[0].nodeId && body.holding === 1;
+            },
+            10_000,
+            'the slow request never ran on node 0'
+          );
+          await finish.until(
+            (state) => state.answered(1) > 0 && state.answered(2) > 0
+          );
 
-        const result = await finish();
+          const stoppedAt = process.hrtime.bigint();
+          const exit = await nodes[0].stop({
+            signal: 'SIGTERM',
+            timeoutMs: 30_000,
+          });
+          assert.deepStrictEqual(exit, { code: 0, signal: null });
+          // It leaves within the stop timeout of 4 s (plus headroom for TSan
+          // and loaded runners). Its exit is not timed: the teardown after
+          // the drain closes its databases, at the disk's pace.
+          const left = await bucket.left(nodeKeys.get(nodes[0].nodeId));
+          const leftMs = Number(left - stoppedAt) / 1e6;
+          assert(left >= stoppedAt, 'it left before it was stopped');
+          assert(leftMs < 5_500, `the drain took ${leftMs} ms`);
+          const after1 = finish.sent(1);
+          const after2 = finish.sent(2);
+          await finish.until(
+            (state) => state.answered(1) > after1 && state.answered(2) > after2
+          );
+
+          result = await finish();
+        } finally {
+          await finish({ abort: true });
+        }
         await assertLoadServed(result, nodes.slice(1), 1);
         const gone = nodeKeys.get(nodes[0].nodeId);
         for (const name of names) {
           const { body } = await fetchJson(
             nodes[1].httpPort,
-            `/get?name=${name}`
+            `/get?name=${name}`,
+            { timeoutMs: HANG_TIMEOUT_MS }
           );
           assert.notStrictEqual(await bucket.leader(body.id), gone);
         }
         const cut = await slow;
         assert.strictEqual(cut.status, 500, JSON.stringify(cut.body));
-        const state = await fetchJson(nodes[1].httpPort, '/get?name=slow');
+        const state = await fetchJson(nodes[1].httpPort, '/get?name=slow', {
+          timeoutMs: HANG_TIMEOUT_MS,
+        });
         assert.strictEqual(state.body.count, 0);
       },
       { configName: 'shortStop' }
@@ -3034,6 +3288,8 @@ test(
           '/hold-increment?name=late&ms=15000',
           { timeoutMs: 30_000 }
         );
+        // Awaited last: a failure before then is the case's, not this one's.
+        held.catch(() => {});
         await until(
           async () => {
             const { body } = await fetchJson(
@@ -3049,7 +3305,7 @@ test(
         const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 30_000 });
         // Logged once node 0 marks its objects as being handed off: from then
         // on a request for one waits for its handoff.
-        await nodes[0].waitForStderr(/cluster: stopping: handing off/, 10_000);
+        await waitForHandoff(nodes[0], 1);
         // Through the peer too: it waits for the handoff, which ends past that.
         // Sent on from there, it would still run when the stopping node's
         // connections deadline cuts it off; answered moved, the peer runs it
@@ -3099,35 +3355,80 @@ test(
         ['cycle-b', 1],
         ['early-a', 0],
         ['early-b', 1],
+        ['gate', 1],
       ]) {
         const first = await fetchJson(
           nodes[i].httpPort,
-          `/increment?name=${name}`
+          `/increment?name=${name}`,
+          { timeoutMs: HANG_TIMEOUT_MS }
         );
         assert.strictEqual(first.body.nodeId, nodes[i].nodeId);
       }
-      // Each call comes back to a DO of node 0 once node 0 drains: one from
-      // the DO itself, one from a DO on node 1 that the first called, and one
-      // from a DO on node 1 that the first called before node 0 drained.
-      const startedAt = Date.now();
-      const calls = [
-        'self&targets=self&ms=1500',
-        'cycle-a&targets=cycle-b,cycle-a&ms=1500',
-        'early-a&targets=early-b:1500,early-a',
-      ].map((query) =>
-        fetchJson(nodes[0].httpPort, `/chain?name=${query}`, {
-          timeoutMs: 20_000,
-        })
-      );
-      await sleep(500);
-      const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-      for (const response of await Promise.all(calls)) {
-        assert.strictEqual(response.status, 200, JSON.stringify(response.body));
-        assert.strictEqual(response.body.nodeId, nodes[0].nodeId);
+      // Each call pauses at the gate DO on node 1 until node 0 has begun
+      // handing off all three of its DOs, then comes back to a DO of node 0:
+      // one from the DO itself, one from a DO on node 1 that the first called,
+      // and one from a DO on node 1 that the first called before node 0
+      // drained.
+      let opened = false;
+      const openGate = async () => {
+        if (opened) return;
+        const res = await fetchJson(nodes[1].httpPort, '/gate-open?name=gate', {
+          timeoutMs: HANG_TIMEOUT_MS,
+        });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        opened = true;
+      };
+      try {
+        const calls = [
+          'self&targets=self&wait=self&gate=gate',
+          'cycle-a&targets=cycle-b,cycle-a&wait=cycle-a&gate=gate',
+          'early-a&targets=early-b:wait,early-a&gate=gate',
+        ].map((query) =>
+          fetchJson(nodes[0].httpPort, `/chain?name=${query}`, {
+            timeoutMs: 20_000,
+          })
+        );
+        for (const call of calls) call.catch(() => {});
+        await until(
+          async () => {
+            const { body } = await fetchJson(
+              nodes[1].httpPort,
+              '/gate-status?name=gate',
+              { timeoutMs: HANG_TIMEOUT_MS }
+            );
+            return (
+              body.nodeId === nodes[1].nodeId &&
+              ['self', 'cycle-a', 'early-b'].every((tag) =>
+                body.arrived.includes(tag)
+              )
+            );
+          },
+          10_000,
+          'not every chain reached the gate'
+        );
+        const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
+        // Wait until node 0 (across all shards in --multithreaded mode) has
+        // marked all three of its DOs as handing off before releasing the
+        // chains.
+        await waitForHandoff(nodes[0], 3);
+        await openGate();
+        // Each is answered from node 0. Were the call that comes back to a DO
+        // of node 0 held for the DO's handoff, it would wait on the handoff as
+        // the handoff waits on the request that made the call, until the
+        // requests in flight are cancelled: that request would then fail, or
+        // be sent again and be answered from node 1.
+        for (const response of await Promise.all(calls)) {
+          assert.strictEqual(
+            response.status,
+            200,
+            JSON.stringify(response.body)
+          );
+          assert.strictEqual(response.body.nodeId, nodes[0].nodeId);
+        }
+        assert.deepStrictEqual(await exit, { code: 0, signal: null });
+      } finally {
+        await openGate().catch(() => {});
       }
-      // Not held until the requests in flight are cancelled, 5 s in.
-      assert(Date.now() - startedAt < 4_500, 'a call waited on the handoff');
-      assert.deepStrictEqual(await exit, { code: 0, signal: null });
       for (const [name, count] of [
         ['self', 3],
         ['cycle-a', 3],
@@ -3137,7 +3438,8 @@ test(
       ]) {
         const { body } = await fetchJson(
           nodes[1].httpPort,
-          `/get?name=${name}`
+          `/get?name=${name}`,
+          { timeoutMs: HANG_TIMEOUT_MS }
         );
         assert.strictEqual(body.count, count, name);
       }
@@ -3273,35 +3575,141 @@ test(
   'cluster: two nodes stopping at once under load hand their DOs to the third',
   SIGTERM_DRAINS,
   async () => {
-    await withCluster(3, async ({ nodes, bucket, nodeKeys }) => {
-      const names = Array.from({ length: 8 }, (_, i) => `paired-${i}`);
-      for (const [i, name] of names.entries()) {
+    await withCluster(
+      3,
+      async ({ nodes, bucket, nodeKeys }) => {
+        const names = Array.from({ length: 8 }, (_, i) => `paired-${i}`);
+        for (const [i, name] of names.entries()) {
+          const first = await fetchJson(
+            nodes[i % 2].httpPort,
+            `/increment?name=${name}`,
+            { timeoutMs: HANG_TIMEOUT_MS }
+          );
+          assert.strictEqual(first.body.nodeId, nodes[i % 2].nodeId);
+        }
+        let serving = [0, 1, 2];
+        const finish = load(nodes, names, () => serving);
+        let result;
+        try {
+          const stopping = [0, 1];
+          // The first SIGTERM starts the shutdown delay, which lasts until the
+          // second: the nodes are not ready, and serve the requests they still
+          // get.
+          for (const i of stopping) {
+            const joined = finish.sent(i);
+            await finish.until((load) => load.answered(i) > joined);
+            nodes[i].signal('SIGTERM');
+          }
+          for (const i of stopping) {
+            assert.strictEqual(await untilNotReady(nodes[i].clusterPort), 503);
+            const notReady = finish.sent(i);
+            await finish.until((load) => load.answered(i) > notReady);
+          }
+          // As a load balancer would, the load moves off them, and once none of
+          // its requests is in flight there, they drain at once.
+          serving = [2];
+          await finish.until((load) =>
+            stopping.every((i) => load.inFlight(i) === 0)
+          );
+          const exits = stopping.map((i) =>
+            nodes[i].stop({ signal: 'SIGTERM', timeoutMs: 20_000 })
+          );
+          for (const exit of exits) {
+            assert.deepStrictEqual(await exit, { code: 0, signal: null });
+          }
+          result = await finish();
+        } finally {
+          await finish({ abort: true });
+        }
+        await assertLoadServed(result, nodes.slice(2), 1);
+        const third = nodeKeys.get(nodes[2].nodeId);
+        for (const name of names) {
+          const { body } = await fetchJson(
+            nodes[2].httpPort,
+            `/get?name=${name}`,
+            { timeoutMs: HANG_TIMEOUT_MS }
+          );
+          assert.strictEqual(await bucket.leader(body.id), third, name);
+        }
+      },
+      { nodeEnv: () => ({ WORKERD_SHUTDOWN_DELAY_MS: '600000' }) }
+    );
+  }
+);
+
+test(
+  'cluster: a draining node serves the requests sent to it for its DOs',
+  SIGTERM_DRAINS,
+  async () => {
+    await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
+      const names = Array.from({ length: 8 }, (_, i) => `direct-${i}`);
+      for (const name of [...names, 'pinned']) {
         const first = await fetchJson(
-          nodes[i % 2].httpPort,
-          `/increment?name=${name}`
+          nodes[0].httpPort,
+          `/increment?name=${name}`,
+          { timeoutMs: HANG_TIMEOUT_MS }
         );
-        assert.strictEqual(first.body.nodeId, nodes[i % 2].nodeId);
+        assert.strictEqual(first.body.nodeId, nodes[0].nodeId);
       }
-      let serving = [0, 1, 2];
-      const finish = load(nodes, names, () => serving);
-      await sleep(500);
-      const exits = [0, 1].map((i) =>
-        nodes[i].stop({ signal: 'SIGTERM', timeoutMs: 20_000 })
+      // While this request, sent through the peer, runs on node 0, node 0's
+      // handoff cannot end, and so node 0 accepts requests, past its grace
+      // period, until the requests in flight are cancelled 5 s into the stop.
+      const pinned = fetchJson(
+        nodes[1].httpPort,
+        '/hold-increment?name=pinned&ms=30000',
+        { timeoutMs: 30_000 }
       );
-      // The stopping nodes keep accepting requests for a while.
-      await sleep(GRACE_MS / 5);
-      serving = [2];
-      for (const exit of exits) {
-        assert.deepStrictEqual(await exit, { code: 0, signal: null });
-      }
-      await assertLoadServed(await finish(), nodes.slice(2), 1);
-      const third = nodeKeys.get(nodes[2].nodeId);
+      pinned.catch(() => {});
+      await until(
+        async () => {
+          const { body } = await fetchJson(
+            nodes[0].httpPort,
+            '/holding?name=pinned',
+            { timeoutMs: HANG_TIMEOUT_MS }
+          );
+          return body.nodeId === nodes[0].nodeId && body.holding === 1;
+        },
+        10_000,
+        'the pinned request never ran on node 0'
+      );
+      const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
+      // Logged once node 0 (across all shards in --multithreaded mode) has
+      // marked all of its DOs as handing off.
+      await waitForHandoff(nodes[0], names.length + 1);
+      // Two requests for each DO, one after the other, sent to node 0 as it
+      // hands the DOs off: each is answered, and applies once.
+      const answered = await Promise.all(
+        names.map(async (name) => {
+          const counts = [];
+          for (let i = 0; i < 2; i++) {
+            const response = await fetchJson(
+              nodes[0].httpPort,
+              `/increment?name=${name}`,
+              { timeoutMs: 20_000 }
+            );
+            assert.strictEqual(
+              response.status,
+              200,
+              JSON.stringify(response.body)
+            );
+            counts.push(response.body.count);
+          }
+          return counts;
+        })
+      );
+      for (const counts of answered) assert.deepStrictEqual(counts, [2, 3]);
+      const cut = await pinned;
+      assert.strictEqual(cut.status, 500, JSON.stringify(cut.body));
+      assert.deepStrictEqual(await exit, { code: 0, signal: null });
+      const peer = nodeKeys.get(nodes[1].nodeId);
       for (const name of names) {
         const { body } = await fetchJson(
-          nodes[2].httpPort,
-          `/get?name=${name}`
+          nodes[1].httpPort,
+          `/get?name=${name}`,
+          { timeoutMs: HANG_TIMEOUT_MS }
         );
-        assert.strictEqual(await bucket.leader(body.id), third, name);
+        assert.strictEqual(body.count, 3, name);
+        assert.strictEqual(await bucket.leader(body.id), peer, name);
       }
     });
   }
@@ -3338,29 +3746,52 @@ test(
   async () => {
     await withCluster(
       2,
-      async ({ nodes, bucket }) => {
+      async ({ nodes, bucket, nodeKeys }) => {
         const first = await fetchJson(
           nodes[0].httpPort,
           '/increment?name=stuck'
         );
         assert.strictEqual(first.body.nodeId, nodes[0].nodeId);
-        // The write that releases the DO stalls past the handoff's 3 s.
+        // Every write that would release the DO, its record naming no node,
+        // is held until the test opens them, or the next test's `reset`
+        // answers them. Node 1's claim is not.
         await bucket.setFaults([
           {
             method: 'PUT',
             prefix: `${objectPrefix(first.body.id)}/leader.json`,
-            delayMs: 10_000,
-            times: 1,
+            body: '"node":""',
+            held: true,
           },
         ]);
-        const stoppedAt = Date.now();
-        const exit = await nodes[0].stop({
+        const stoppedAt = process.hrtime.bigint();
+        const stopping = nodes[0].stop({
           signal: 'SIGTERM',
           timeoutMs: 20_000,
         });
+        let exit;
+        try {
+          await until(
+            async () => (await bucket.faultHits())[0] > 0,
+            5000,
+            'the release was never written'
+          );
+        } finally {
+          // Node 0 is gone before the test goes on, or fails.
+          exit = await stopping;
+        }
+        // It leaves within the stop timeout of 4 s (plus headroom for TSan and
+        // loaded runners), and exits, its release still held. Its exit is not
+        // timed: the teardown after the drain closes its databases, at the
+        // disk's pace.
         assert.deepStrictEqual(exit, { code: 0, signal: null });
-        assert(Date.now() - stoppedAt < 5_500, 'the drain took too long');
-        assert.deepStrictEqual(await bucket.faultHits(), [1]);
+        const left = await bucket.left(nodeKeys.get(nodes[0].nodeId));
+        const leftMs = Number(left - stoppedAt) / 1e6;
+        assert(left >= stoppedAt, 'it left before it was stopped');
+        assert(leftMs < 5_500, `the drain took ${leftMs} ms`);
+        assert.strictEqual(
+          await bucket.leader(first.body.id),
+          nodeKeys.get(nodes[0].nodeId)
+        );
         const after = await fetchJson(
           nodes[1].httpPort,
           '/increment?name=stuck',
@@ -3369,6 +3800,8 @@ test(
         assert.strictEqual(after.status, 200, JSON.stringify(after.body));
         assert.strictEqual(after.body.nodeId, nodes[1].nodeId);
         assert.strictEqual(after.body.count, 2);
+        // Node 1 took the DO over from the record node 0 never released.
+        assert.deepStrictEqual(await bucket.faultsDelayed(), [0]);
       },
       { configName: 'shortStop' }
     );
@@ -3413,40 +3846,57 @@ test(
   'cluster: a rolling restart under load loses and replays no request',
   SIGTERM_DRAINS,
   async () => {
-    const ready = async (port) =>
-      (await fetch(`http://127.0.0.1:${port}/ready`).catch(() => null))?.status;
-    await withCluster(3, async ({ nodes }) => {
-      const names = Array.from({ length: 6 }, (_, i) => `rolled-${i}`);
-      let serving = [0, 1, 2];
-      const finish = load(nodes, names, () => serving);
-      await sleep(500);
-      for (const [i, node] of nodes.entries()) {
-        const port = node.clusterPort;
-        assert.strictEqual(await ready(port), 200);
-        const exit = node.stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-        let status = 200;
-        while (status === 200) {
-          await sleep(20);
-          status = await ready(port);
+    await withCluster(
+      3,
+      async ({ nodes }) => {
+        const names = Array.from({ length: 6 }, (_, i) => `rolled-${i}`);
+        let serving = [0, 1, 2];
+        const finish = load(nodes, names, () => serving);
+        let result;
+        try {
+          for (const [i, node] of nodes.entries()) {
+            // The load reaches it.
+            const joined = finish.sent(i);
+            await finish.until((load) => load.answered(i) > joined);
+            const port = node.clusterPort;
+            assert.strictEqual(await readiness(port), 200);
+            // The first SIGTERM starts the shutdown delay, which lasts until
+            // the second: the node is not ready, and serves the requests it
+            // still gets.
+            node.signal('SIGTERM');
+            assert.strictEqual(await untilNotReady(port), 503);
+            const notReady = finish.sent(i);
+            await finish.until((load) => load.answered(i) > notReady);
+            // As a load balancer would, the load moves off it, and once none
+            // of its requests is in flight there, the node drains.
+            serving = serving.filter((n) => n !== i);
+            await finish.until((load) => load.inFlight(i) === 0);
+            const exit = await node.stop({
+              signal: 'SIGTERM',
+              timeoutMs: 20_000,
+            });
+            assert.deepStrictEqual(exit, { code: 0, signal: null });
+            await node.start();
+            const deadline = Date.now() + 10_000;
+            while ((await readiness(node.clusterPort)) !== 200) {
+              assert(Date.now() < deadline, `${node.nodeId} never got ready`);
+              await sleep(50);
+            }
+            // The load reaches it again before the next node stops, or the
+            // load ends.
+            serving = [...serving, i].sort();
+            const rejoined = finish.sent(i);
+            await finish.until((load) => load.answered(i) > rejoined);
+          }
+          result = await finish();
+        } finally {
+          await finish({ abort: true });
         }
-        // Not ready while it drains, then gone.
-        assert(status === 503 || status === undefined, `status ${status}`);
-        // As a load balancer would, a while after the node is not ready;
-        // meanwhile it serves the requests it still gets.
-        await sleep(GRACE_MS / 5);
-        serving = serving.filter((n) => n !== i);
-        assert.deepStrictEqual(await exit, { code: 0, signal: null });
-        await node.start();
-        const deadline = Date.now() + 10_000;
-        while ((await ready(node.clusterPort)) !== 200) {
-          assert(Date.now() < deadline, `${node.nodeId} never got ready`);
-          await sleep(50);
-        }
-        serving = [...serving, i].sort();
-        await sleep(500);
-      }
-      await assertLoadServed(await finish(), nodes);
-    });
+        await assertLoadServed(result, nodes);
+      },
+      // Until the second SIGTERM.
+      { nodeEnv: () => ({ WORKERD_SHUTDOWN_DELAY_MS: '600000' }) }
+    );
   }
 );
 
@@ -3460,13 +3910,17 @@ async function readiness(port) {
 }
 
 // The first status other than 200 that `GET /ready` on a cluster port
-// answers, within `ms`.
+// answers, within `ms`. A probe that gets no answer within its second is sent
+// again.
 async function untilNotReady(port, ms = 5000) {
   const deadline = Date.now() + ms;
   for (;;) {
     const status = await readiness(port);
-    if (status !== 200) return status;
-    assert(Date.now() < deadline, `port ${port} still ready after ${ms} ms`);
+    if (status !== 200 && status !== undefined) return status;
+    assert(
+      Date.now() < deadline,
+      `port ${port} answered no status but 200 in ${ms} ms`
+    );
     await sleep(20);
   }
 }
@@ -4615,7 +5069,7 @@ test('cluster: --cluster-addr and --data-dir are refused where they cannot apply
     await refused(
       env.WORKERD_BINARY,
       ['serve', env.WD_TEST_CONFIG, 'config', `--data-dir=${data}`],
-      /--data-dir: only a wrangler config keeps its state there/
+      /--data-dir: only a build output or wrangler config keeps its state there/
     );
     // A config without the disk service `do-storage`, here the wrangler
     // config translated for a server that joins no cluster, cannot join one:

@@ -22,7 +22,7 @@ namespace workerd::api {
       name##_heap = kj::heapArray<char>(len + 1);                                                  \
       ptr = name##_heap.begin();                                                                   \
     }                                                                                              \
-    v8str->WriteUtf8(js.v8Isolate, ptr, len);                                                      \
+    v8str->WriteUtf8(js.v8Isolate, ptr, len + 1, v8::String::WriteFlags::kNullTerminate);          \
     name = kj::StringPtr(ptr, len);                                                                \
   }
 
@@ -683,13 +683,7 @@ v8::Local<v8::Value> CapnpCapability::call(jsg::Lock& js,
     //   created by CapnpTypeWrapper::wrap() and immediately have a wrapper added.
     auto responsePromise = parts.promise.catch_(
         [](kj::Exception&& ex) -> kj::Promise<capnp::Response<capnp::DynamicStruct>> {
-      auto errorType = jsg::tunneledErrorType(ex.getDescription());
-      if (!errorType.isJsgError) {
-        // Wrap any non-JS exceptions as JS errors
-        auto newDescription =
-            kj::str("remote." JSG_EXCEPTION(Error) ": capnp RPC exception: "_kj, errorType.message);
-        ex.setDescription(kj::mv(newDescription));
-      }
+      jsg::wrapCapnpRpcException(ex);
       return kj::mv(ex);
     });
     auto result =

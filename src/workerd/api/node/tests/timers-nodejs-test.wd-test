@@ -7,7 +7,9 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker", esModule = embed "timers-nodejs-test.js")
         ],
-        compatibilityFlags = ["nodejs_compat", "nodejs_compat_v2"],
+        # dont_substitute_null_on_type_error (on since 2022-06-01) makes a
+        # kj::Maybe<T> parameter throw on a value of the wrong type.
+        compatibilityFlags = ["nodejs_compat", "nodejs_compat_v2", "enable_nodejs_process_v2", "dont_substitute_null_on_type_error"],
         bindings = [
           ( name = "SUBREQUEST", service = "nodejs-timers-test" ),
         ],

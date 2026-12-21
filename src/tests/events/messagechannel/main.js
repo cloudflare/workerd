@@ -31,7 +31,8 @@ export { membersAreBrandChecked } from 'illegal-invocation';
 export {
   primitiveOptionsAreRejected,
   emptyTransferListsAreAccepted,
-  transferMustBeAnArray,
+  transferMustBeIterable,
+  transferIterableErrorsPropagate,
   nonEmptyTransferListsAreUnsupported,
   conversionReadsBeforeRefusing,
   proxiedArrayOptions,

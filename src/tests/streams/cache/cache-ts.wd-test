@@ -1,9 +1,11 @@
 using Workerd = import "/workerd/workerd.capnp";
 using CacheModules = import "cache-modules.capnp";
 
-# The SAME modules against the TypeScript implementation: put() must
-# drain TS-implemented bodies through the cache serialization path (the
-# bulk-drain conduit's production consumer).
+# The SAME modules against the TypeScript implementation: put() must drain
+# TS-implemented bodies through the cache serialization path (the bulk-drain
+# conduit's production consumer). Of the flags the C++ cell pins, it pins
+# only those the TypeScript implementation consults as C++ does, which
+# ../AGENTS.md lists.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -13,6 +15,8 @@ const unitTests :Workerd.Config = (
         cacheApiOutbound = "cache-backend",
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
           "experimental",
         ],
         bindings = [

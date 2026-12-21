@@ -44,6 +44,7 @@ export default {
       // Used by buildTree to match a child invocation's parentSpanId to this invocation.
       allSpanIds: new Set([topLevelSpanId]),
       events: JSON.stringify(event.event),
+      completed: false,
     };
     allInvocations.push(entry);
 
@@ -56,6 +57,7 @@ export default {
       // must match the span opened by the Onset event.
       if (event.event.type == 'outcome') {
         assert.strictEqual(event.spanContext.spanId, topLevelSpanId);
+        entry.completed = true;
       } else if (event.event.type == 'spanOpen') {
         // Every SpanOpen event must have another span or the Onset as its parent, as described by
         // the SpanContext spanId.
@@ -386,7 +388,7 @@ const E = {
 
   // http-test.js: main test() handler with fetches + scheduled
   httpTest:
-    '{"type":"onset","executionModel":"stateless","spanId":"0000000000000000","scriptTags":[],"info":{"type":"custom"}}{"type":"spanOpen","name":"fetch","spanId":"0000000000000001"}{"type":"attributes","info":[{"name":"network.protocol.name","value":"http"},{"name":"network.protocol.version","value":"HTTP/1.1"},{"name":"http.request.method","value":"POST"},{"name":"url.full","value":"http://placeholder/body-length"},{"name":"http.request.body.size","value":"3"},{"name":"http.response.status_code","value":"200"},{"name":"http.response.body.size","value":"22"}]}{"type":"spanClose","outcome":"ok"}{"type":"spanOpen","name":"fetch","spanId":"0000000000000002"}{"type":"attributes","info":[{"name":"network.protocol.name","value":"http"},{"name":"network.protocol.version","value":"HTTP/1.1"},{"name":"http.request.method","value":"POST"},{"name":"url.full","value":"http://placeholder/body-length"},{"name":"http.response.status_code","value":"200"},{"name":"http.response.body.size","value":"31"}]}{"type":"spanClose","outcome":"ok"}{"type":"spanOpen","name":"fetch","spanId":"0000000000000003"}{"type":"spanOpen","name":"scheduled","spanId":"0000000000000004"}{"type":"attributes","info":[{"name":"network.protocol.name","value":"http"},{"name":"network.protocol.version","value":"HTTP/1.1"},{"name":"http.request.method","value":"GET"},{"name":"url.full","value":"http://placeholder/ray-id"},{"name":"http.response.status_code","value":"200"},{"name":"http.response.body.size","value":"0"},{"name":"cloudflare.ray_id","value":"test-ray-id-123"}]}{"type":"spanClose","outcome":"ok"}{"type":"spanClose","outcome":"ok"}{"type":"spanOpen","name":"scheduled","spanId":"0000000000000005"}{"type":"spanClose","outcome":"ok"}{"type":"spanOpen","name":"scheduled","spanId":"0000000000000006"}{"type":"spanClose","outcome":"ok"}{"type":"outcome","outcome":"ok","cpuTime":0,"wallTime":0}',
+    '{"type":"onset","executionModel":"stateless","spanId":"0000000000000000","scriptTags":[],"info":{"type":"custom"}}{"type":"spanOpen","name":"fetch","spanId":"0000000000000001"}{"type":"attributes","info":[{"name":"network.protocol.name","value":"http"},{"name":"network.protocol.version","value":"HTTP/1.1"},{"name":"http.request.method","value":"POST"},{"name":"url.full","value":"http://placeholder/body-length"},{"name":"url.scheme","value":"http"},{"name":"server.address","value":"placeholder"},{"name":"url.path","value":"/body-length"},{"name":"http.request.body.size","value":"3"},{"name":"http.response.status_code","value":"200"},{"name":"http.response.body.size","value":"22"}]}{"type":"spanClose","outcome":"ok"}{"type":"spanOpen","name":"fetch","spanId":"0000000000000002"}{"type":"attributes","info":[{"name":"network.protocol.name","value":"http"},{"name":"network.protocol.version","value":"HTTP/1.1"},{"name":"http.request.method","value":"POST"},{"name":"url.full","value":"http://placeholder/body-length"},{"name":"url.scheme","value":"http"},{"name":"server.address","value":"placeholder"},{"name":"url.path","value":"/body-length"},{"name":"http.response.status_code","value":"200"},{"name":"http.response.body.size","value":"31"}]}{"type":"spanClose","outcome":"ok"}{"type":"spanOpen","name":"fetch","spanId":"0000000000000003"}{"type":"spanOpen","name":"scheduled","spanId":"0000000000000004"}{"type":"attributes","info":[{"name":"network.protocol.name","value":"http"},{"name":"network.protocol.version","value":"HTTP/1.1"},{"name":"http.request.method","value":"GET"},{"name":"url.full","value":"http://placeholder/ray-id"},{"name":"url.scheme","value":"http"},{"name":"server.address","value":"placeholder"},{"name":"url.path","value":"/ray-id"},{"name":"http.response.status_code","value":"200"},{"name":"http.response.body.size","value":"0"},{"name":"cloudflare.ray_id","value":"test-ray-id-123"}]}{"type":"spanClose","outcome":"ok"}{"type":"spanClose","outcome":"ok"}{"type":"spanOpen","name":"scheduled","spanId":"0000000000000005"}{"type":"spanClose","outcome":"ok"}{"type":"spanOpen","name":"scheduled","spanId":"0000000000000006"}{"type":"spanClose","outcome":"ok"}{"type":"outcome","outcome":"ok","cpuTime":0,"wallTime":0}',
 
   // http-test: statusText validation without pedantic_wpt
   statusTextValidationWithoutPedanticWpt:
@@ -547,9 +549,19 @@ sortTreeChildren(expected);
 
 export const test = {
   async test() {
-    // HACK: The prior tests terminates once the scheduled() invocation has returned a response, but
-    // propagating the outcome of the invocation may take longer. Wait briefly so this can go ahead.
-    await scheduler.wait(50);
+    // Prior tests resolve once their handler returns, while outcome propagation (plus debug
+    // per-request GC passes during drain) can exceed a single 50ms wait. Poll until all
+    // observed invocations have reported their outcome, bounded at ~5s so a missing outcome
+    // still fails the assertions below.
+    for (let i = 0; i < 100; i++) {
+      await scheduler.wait(50);
+      if (
+        allInvocations.length > 0 &&
+        allInvocations.every((inv) => inv.completed)
+      ) {
+        break;
+      }
+    }
 
     verifyTraceIds(allInvocations);
 

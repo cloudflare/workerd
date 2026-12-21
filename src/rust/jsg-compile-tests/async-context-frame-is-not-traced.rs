@@ -5,13 +5,11 @@
 // An `AsyncContextFrame` holds a strong `Global`, so a cycle through it is never collected. It is
 // not `Traced`, so it cannot be a field of a resource that GC traces; a resource holds a
 // `TracedAsyncContextFrame`.
-use std::cell::Cell;
-
 use jsg_macros::jsg_resource;
 
 #[jsg_resource] //~ ERROR E0277
 struct Holder {
-    frame: Cell<Option<jsg::AsyncContextFrame>>,
+    frame: Option<jsg::AsyncContextFrame>,
 }
 
 #[jsg_resource]

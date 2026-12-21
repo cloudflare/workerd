@@ -102,10 +102,10 @@ pub fn store(
     factory: &Rc<Factory>,
 ) -> Result<Clustered> {
     let me = node.cluster.node();
-    let Some(timing) = Timing::divided(node.time_divisor) else {
+    let Some(timing) = Timing::divided(node.time_divisor()) else {
         return Err(kj::failed!(
             "cluster: unsafeTimeDivisor {} rounds a cache time down to 0 ms",
-            node.time_divisor
+            node.time_divisor()
         ));
     };
     let (dir, lock) = claim(root, me).map_err(|e| io_kj_error(&e))?;
@@ -307,7 +307,7 @@ impl Shared {
         let headers = kj_headers(header_table(&self.factory), &headers)?;
         let url = format!("http://cache/{key}");
         let interface = channel.start_request(metadata)?;
-        let mut call = ffi::http_call(interface, method, &url, &headers, length)?;
+        let mut call = ffi::http_call(interface, method.clone().into(), &url, &headers, length)?;
         if let Some((file, _)) = &mut file {
             let mut body = AsyncOutputStream::from(ffi::http_call_body(call.as_mut()));
             copy_file(file, 0, length, &mut body).await?;

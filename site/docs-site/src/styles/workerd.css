@@ -1,0 +1,189 @@
+/* workerd brand on the Nimbus tokens. The landing's own src/tokens.css is
+   imported from the repo root (no copy to drift), so every value here
+   names a --wd-* token; only the dark block, which the brand doesn't have
+   yet, uses literals. Loaded after globals.css, so these win. */
+@import "../../../src/tokens.css";
+
+@font-face { font-family: "Geist"; src: url("/fonts/Geist-Italic-Variable.woff2") format("woff2"); font-weight: 100 900; font-style: italic; font-display: swap; }
+
+:root {
+	--nb-background: var(--wd-paper);
+	--nb-foreground: var(--wd-ink);
+	--nb-card: var(--wd-paper);
+	--nb-muted: var(--wd-panel);
+	--nb-muted-foreground: var(--wd-muted);
+	--nb-accent: var(--wd-panel);
+	--nb-primary: var(--wd-ink);
+	--nb-primary-foreground: var(--wd-paper);
+	--nb-primary-hover: var(--wd-ink-hover);
+	--nb-brand: var(--wd-ink);          /* colour stays in the art, never on text */
+	--nb-brand-wash: var(--wd-panel);
+	--nb-border: var(--wd-ink);         /* 1px ink rules */
+	--nb-border-strong: var(--wd-ink);
+	--nb-selected: var(--wd-panel-hover);
+	--nb-code-tint: var(--wd-panel);
+	--nb-ring: var(--wd-focus);
+	/* Status colours (callouts, highlighted and diff lines, method chips) in the orange family only: the bar
+	   and border take orange dark, the wash orange light, and text stays ink (orange dark is 3.21:1 on paper,
+	   too low for text). Nothing on the docs shows an error, so danger is orange too. */
+	--nb-info: var(--wd-orange-dark);    --nb-info-foreground: var(--nb-foreground);    --nb-info-muted: var(--wd-orange-light);
+	--nb-success: var(--wd-orange-dark); --nb-success-foreground: var(--nb-foreground); --nb-success-muted: var(--wd-orange-light);
+	--nb-warning: var(--wd-orange-dark); --nb-warning-foreground: var(--nb-foreground); --nb-warning-muted: var(--wd-orange-light);
+	--nb-danger: var(--wd-orange-dark);  --nb-danger-foreground: var(--nb-foreground);  --nb-danger-muted: var(--wd-orange-light);
+	--nb-m-put: var(--nb-foreground);
+	--nb-m-get-line: var(--nb-border); --nb-m-post-line: var(--nb-border); --nb-m-put-line: var(--nb-border); --nb-m-delete-line: var(--nb-border);
+
+	--nb-font-sans: var(--wd-sans);
+	--nb-font-mono: var(--wd-mono);
+	/* Brand scale: section title 32/40, term 24 (24/32 so a wrapped h3 doesn't
+	   collide), body 16/24. The docs h1 takes the 48/56 mobile headline step;
+	   72/72 is the landing hero's. */
+	--nb-h1-size: 3rem;    --nb-h1-leading: 3.5rem;  --nb-h1-weight: var(--wd-heading); --nb-h1-tracking: var(--wd-tracking);
+	--nb-h2-size: 2rem;    --nb-h2-leading: 2.5rem;  --nb-h2-weight: var(--wd-heading); --nb-h2-tracking: var(--wd-tracking);
+	--nb-h3-size: 1.5rem;  --nb-h3-leading: 2rem;    --nb-h3-weight: var(--wd-heading); --nb-h3-tracking: var(--wd-tracking);
+	--nb-h4-weight: var(--wd-heading);
+
+	--nb-radius: 0;        /* no radii: cells meet at 1px rules */
+	--nb-radius-sm: 0;
+	--nb-shadow-sm: none;  --nb-shadow: none;  --nb-shadow-lg: none;
+	--nb-header-height: 3.5rem;   /* 56px under 1024px, as the landing */
+}
+@media (min-width: 1024px) {
+	:root { --nb-header-height: 4.5rem; } /* 72px, landing .landing-header */
+}
+
+/* No dark brand theme yet: the neutrals inverted, pending a
+   decision. Palette colours stay as they are. */
+[data-mode="dark"] {
+	--nb-background: #1f1f1f;
+	--nb-foreground: #fff;
+	--nb-card: #1f1f1f;
+	--nb-muted: #2a2a2a;
+	--nb-muted-foreground: #c2c2c2;
+	--nb-accent: #2a2a2a;
+	--nb-primary: #fff;
+	--nb-primary-foreground: #1f1f1f;
+	--nb-primary-hover: #ededed;
+	--nb-brand: #fff;
+	--nb-brand-wash: #2a2a2a;
+	--nb-border: #fff;
+	--nb-border-strong: #fff;
+	--nb-selected: #353535;
+	--nb-code-tint: #2a2a2a;
+	--nb-info-muted: #2a2a2a; --nb-success-muted: #2a2a2a; --nb-warning-muted: #2a2a2a; --nb-danger-muted: #2a2a2a;
+}
+
+html {
+	font-weight: var(--wd-body);           /* Geist at 350 */
+	letter-spacing: var(--wd-tracking);
+	font-feature-settings: normal;
+	font-synthesis: none;
+}
+code, kbd, pre, samp { letter-spacing: 0; } /* mono is never tracked */
+strong, b { font-weight: var(--wd-heading); } /* never bold */
+p { text-wrap: pretty; }
+.docs-content { line-height: 1.5rem; }      /* body 16/24 */
+.docs-content a:not([class]) {
+	text-decoration: underline dotted;        /* landing main a:not([class]) */
+	text-decoration-thickness: 1px;
+	text-underline-offset: 3px;
+	border: 0;
+}
+.docs-content a:not([class]):is(:hover, :focus-visible) { text-decoration-style: solid; }
+:focus-visible { outline: 2px solid var(--wd-focus); outline-offset: 4px; }
+
+/* ---- Header and footer (Header.astro, Footer.astro) ---- */
+.wd-header { box-shadow: inset 0 -1px var(--nb-border); }
+.wd-header-inner {
+	display: flex; align-items: center; justify-content: space-between; gap: var(--wd-space-4);
+	height: var(--nb-header-height);
+	padding-inline: var(--wd-grid-inset);
+}
+.wd-nav { display: flex; align-items: center; gap: var(--wd-space-4); font-size: 1rem; line-height: 1.5rem; white-space: nowrap; }
+.wd-footer {
+	display: flex; flex-wrap: wrap; align-items: center; gap: var(--wd-space-4) var(--wd-space-6);
+	min-height: 4.5rem; padding: var(--wd-space-4) var(--wd-grid-inset);
+	box-shadow: inset 0 1px var(--nb-border);
+}
+.wd-footer .wd-nav { flex: 1; flex-wrap: wrap; }
+.wd-cloudflare img { display: block; height: 24px; width: auto; }
+[data-mode="dark"] .wd-cloudflare img { filter: invert(1) hue-rotate(180deg); }
+
+/* The landing's colour-fill hover (src/site-nav.css): every link wipes orange light, dark, then medium. */
+.nav-link {
+	position: relative; isolation: isolate; display: block; color: var(--nb-foreground); text-decoration: none;
+	--nav-light: var(--wd-orange-light); --nav-dark: var(--wd-orange-dark); --nav-medium: var(--wd-orange-medium);
+}
+.nav-fill {
+	position: absolute; inset: -2px -8px; padding: 2px 8px; pointer-events: none;
+	clip-path: inset(100% 0 0 0); transition: clip-path var(--wd-base) var(--wd-ease-out); color: var(--wd-ink);
+}
+.nav-fill-light { background: var(--nav-light); z-index: 1; }
+.nav-fill-dark { background: var(--nav-dark); z-index: 2; }
+.nav-fill-medium { background: var(--nav-medium); z-index: 3; }
+.nav-link:is(:hover, :focus-visible) .nav-fill { clip-path: inset(0); }
+.nav-link:is(:hover, :focus-visible) .nav-fill-dark { transition-delay: 140ms; }
+.nav-link:is(:hover, :focus-visible) .nav-fill-medium { transition-delay: 280ms; }
+.nav-link[aria-current="page"] > span:first-child { text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 1px; }
+.nav-link:focus-visible { outline-offset: 10px; }
+/* Desktop and phone labels, as landing .nav-label-desktop / -mobile. */
+.wd-phone { display: none; }
+@media (max-width: 1023px) {
+	.wd-desktop { display: none; }
+	.wd-phone { display: inline-block; vertical-align: middle; }
+	.wd-header .nav-link { padding: 8px; margin: -8px; }
+	.wd-header .nav-fill { inset: 6px 0; padding: 2px 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.nav-fill { transition: none !important; }
+	.nav-fill-light, .nav-fill-dark { display: none; }
+}
+
+/* ---- Sidebar and TOC: 1px rules, panel fill for the current page ---- */
+[data-nb-sidebar] li > a[aria-current="page"] { background: var(--nb-muted); box-shadow: inset 2px 0 var(--nb-foreground); }
+
+/* TOC: the starter draws the rail in --nb-border and the active segment in
+   --nb-brand. Both are ink here, so the active section vanished. The rail
+   steps back to the dot-grid grey and the ink segment shows again. */
+[data-nb-toc] { --toc-track: var(--wd-dot); }
+[data-mode="dark"] [data-nb-toc] { --toc-track: #4a4a4a; }
+[data-nb-toc] [data-nb-toc-link] { border-color: var(--toc-track); }
+[data-nb-toc] [data-nb-toc-link]:hover { border-color: var(--nb-muted-foreground); }
+[data-nb-toc] svg.text-border { color: var(--toc-track); }
+
+/* ---- Code: 1px ink border, panel body, a white file-name tab (Figma 2276:15647) ---- */
+.nb-code-figure { background-color: var(--nb-muted); }
+pre.astro-code { background-color: var(--nb-muted); font-size: 0.75rem; line-height: 1rem; }
+.nb-code-title { padding: 0; background: var(--nb-muted); }
+.nb-code-title-name {
+	flex: 0 0 auto; padding: 0.375rem 1rem; background: var(--nb-background);
+	box-shadow: inset -1px 0 var(--nb-border); font-weight: 400;
+}
+.docs-content :not(pre) > code { background: var(--nb-muted); border-radius: 0; }
+/* Glyphs and icons that the starter colours with a status stay ink: orange dark is only 2.94:1 on the panel. */
+.nb-code-copy[data-state="copied"],
+pre.astro-code .line.diff.add::before,
+pre.astro-code .line.diff.remove::before { color: var(--nb-foreground); }
+
+/* ---- Tables: ink rules, mono header labels stay sans ---- */
+.docs-content th { font-weight: var(--wd-heading); }
+.docs-content :is(th, td) { border-color: var(--nb-border); }
+
+/* ---- Diagrams inlined by src/lib/workerd-markdown.ts (from the old src/docs.css).
+   The SVG paints with currentColor and these classes, so one file reads in both themes. ---- */
+.docs-diagram { margin: 1.5rem 0 1.75rem; color: var(--nb-foreground); overflow-x: auto; overscroll-behavior-x: contain; }
+.docs-diagram svg { display: block; width: 100%; min-width: 26rem; max-width: 30rem; margin-inline: auto; height: auto; }
+.docs-diagram .d-ink { color: var(--nb-foreground); }
+.docs-diagram .d-soft { color: var(--nb-muted-foreground); }
+.docs-diagram .d-faint { color: color-mix(in srgb, var(--nb-foreground) 55%, transparent); }
+.docs-diagram .d-acc { color: var(--wd-orange-dark); }   /* arrows and box outlines, never text: 3.21:1 on paper */
+.docs-diagram .d-panel { color: var(--nb-background); }
+.docs-diagram .d-sunk { color: var(--nb-muted); }
+.docs-diagram .d-tint { color: var(--wd-orange-light); }
+[data-mode="dark"] .docs-diagram .d-tint { color: var(--nb-muted); }  /* white labels sit on it */
+.docs-diagram text, .docs-diagram tspan { fill: currentColor; }
+
+/* Never round a box or a button. The starter's components
+   round with Tailwind utilities, not --nb-radius, so square them all here
+   rather than editing 29 class lists. */
+[class*="rounded"] { border-radius: 0 !important; }

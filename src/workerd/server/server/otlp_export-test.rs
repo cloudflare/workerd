@@ -699,9 +699,9 @@ fn post_accepts_any_2xx_and_fails_on_any_other_status() {
 
 #[test]
 fn http_call_reports_a_synchronous_throw_as_an_error() {
-    // `kj::HttpMethod` throws, within `http_call`, on a method it has no name for (`OTHER`, after
-    // the 29 listed). A collector whose request setup throws is logged rather than fatal.
-    let other = Method { repr: 29 };
+    // `kj::HttpMethod::parse()` throws, within `http_call`, on a method name kj refuses. A
+    // collector whose request setup throws is logged rather than fatal.
+    let refused = Method::Other("GE T".to_owned());
     let received = Rc::new(RefCell::new(Received::default()));
     let collector = FakeCollector {
         status: 200,
@@ -712,18 +712,16 @@ fn http_call_reports_a_synchronous_throw_as_an_error() {
     let headers = Headers::new(&table);
     let Err(error) = ffi::http_call(
         collector.into_kj(),
-        other,
+        refused.into(),
         "http://localhost/v1/traces",
         headers.as_ref().as_ffi(),
         0,
     ) else {
-        panic!("http_call accepted an unknown method");
+        panic!("http_call accepted a method name kj refuses");
     };
     let error = crate::Error::from(error);
     assert!(
-        error
-            .description()
-            .contains("HttpMethod must be constructed from a method listed"),
+        error.description().contains("invalid HTTP method"),
         "{}",
         error.description()
     );

@@ -16,6 +16,7 @@
 #include <capnp/message.h>
 #include <kj/async.h>
 #include <kj/memory.h>
+#include <kj/refcount.h>
 
 namespace workerd::rust::capnp_kj {
 
@@ -41,7 +42,7 @@ class CxxMessage {
     return caps.getTable().size();
   }
   // Returns a new reference to capability `index`.
-  kj::Maybe<kj::Own<capnp::ClientHook>> getCap(size_t index);
+  kj::Maybe<kj::Rc<capnp::ClientHook>> getCap(size_t index);
 
  private:
   class Disposer;
@@ -64,48 +65,46 @@ struct CxxCall {
 
 // A pending resolution of a capability, from `ClientHook::whenMoreResolved()`.
 struct CxxResolve {
-  kj::Promise<kj::Own<capnp::ClientHook>> resolved;
+  kj::Promise<kj::Rc<capnp::ClientHook>> resolved;
 };
 
-kj::Own<capnp::ClientHook> client_add_ref(const capnp::ClientHook& hook);
 size_t client_ptr(const capnp::ClientHook& hook);
-kj::Maybe<kj::Own<capnp::ClientHook>> client_get_resolved(const capnp::ClientHook& hook);
+kj::Maybe<kj::Rc<capnp::ClientHook>> client_get_resolved(const capnp::ClientHook& hook);
 kj::Maybe<kj::Own<CxxResolve>> client_when_more_resolved(const capnp::ClientHook& hook);
-kj::Promise<kj::Own<capnp::ClientHook>> resolve_wait(kj::Own<CxxResolve> resolve);
-kj::Promise<void> client_when_resolved(kj::Own<capnp::ClientHook> hook);
-kj::Own<capnp::ClientHook> new_broken_cap(kj::Exception exception);
+kj::Promise<kj::Rc<capnp::ClientHook>> resolve_wait(kj::Own<CxxResolve> resolve);
+kj::Promise<void> client_when_resolved(kj::Rc<capnp::ClientHook> hook);
+kj::Rc<capnp::ClientHook> new_broken_cap(kj::Exception exception);
 
 SentCall client_send(const capnp::ClientHook& hook,
     uint64_t interfaceId,
     uint16_t methodId,
     const RustMessage& params);
-kj::Promise<void> client_send_streaming(kj::Own<capnp::ClientHook> hook,
+kj::Promise<void> client_send_streaming(kj::Rc<capnp::ClientHook> hook,
     uint64_t interfaceId,
     uint16_t methodId,
     ::rust::Box<RustMessage> params);
 
 kj::Promise<kj::Own<CxxMessage>> call_response(kj::Own<CxxCall> call);
 
-kj::Own<capnp::PipelineHook> pipeline_add_ref(const capnp::PipelineHook& pipeline);
-kj::Own<capnp::ClientHook> pipeline_get_cap(
+kj::Rc<capnp::ClientHook> pipeline_get_cap(
     const capnp::PipelineHook& pipeline, ::rust::Slice<const uint16_t> pointerIndices);
 
 ::rust::Slice<const uint8_t> message_segment(const CxxMessage& message);
 size_t message_cap_count(const CxxMessage& message);
-kj::Maybe<kj::Own<capnp::ClientHook>> message_get_cap(CxxMessage& message, size_t index);
+kj::Maybe<kj::Rc<capnp::ClientHook>> message_get_cap(CxxMessage& message, size_t index);
 
-kj::Own<capnp::ClientHook> new_rust_server_client(::rust::Box<RustServer> server);
-void context_set_results(capnp::CallContextHook& context, const RustMessage& results);
+kj::Rc<capnp::ClientHook> new_rust_server_client(::rust::Box<RustServer> server);
+void context_set_results(const capnp::CallContextHook& context, const RustMessage& results);
 
 // Typed conveniences for C++ code that hands capabilities to Rust or takes them back.
 
 template <typename Client>
-kj::Own<capnp::ClientHook> clientToRust(Client client) {
+kj::Rc<capnp::ClientHook> clientToRust(Client client) {
   return capnp::ClientHook::from(kj::mv(client));
 }
 
 template <typename Interface>
-Interface::Client clientFromRust(kj::Own<capnp::ClientHook> hook) {
+Interface::Client clientFromRust(kj::Rc<capnp::ClientHook> hook) {
   return typename Interface::Client(kj::mv(hook));
 }
 

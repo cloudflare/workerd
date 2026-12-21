@@ -25,6 +25,17 @@ For file map and coding invariants, see [AGENTS.md](AGENTS.md).
 Note: the `ReadableStream`/`WritableStream` APIs provide no way to inspect whether a
 stream is byte-oriented or value-oriented at runtime.
 
+Internal value-stream factories (`fromPull` / `fromWrite`) share controller setup with
+the public constructors, but do not depend on the flag exposing those constructors.
+Their legacy setup stays private to the legacy stream classes and the unified abstractions.
+Their TypeScript setup uses private bootstrap factories with branded source and sink records.
+
+Owner teardown uses `JsWritableStream::forceClose()` for value streams. It joins an
+already queued close and waits for pending writes before releasing the underlying
+connection. A closed-or-closing state query alone does not establish that writes
+have drained. Teardown preserves the stored write error in every compatibility mode.
+Public `writer.close()` still rejects repeated close requests.
+
 ## Standard ReadableStream
 
 ### Queue Mechanics
@@ -139,8 +150,16 @@ respects backpressure signals.
 No queue. No pull algorithm. Single pending read only (second `read()` throws).
 Backed by `ReadableStreamSource` wrapping `kj::AsyncInputStream`.
 
-`read()` -> `tryRead()` on source -> `kj::Promise<data>`. Data flows only when a
-reader is active. Each read bounded by max byte count.
+Readers try `tryReadSync()` before `tryRead()`. Each read is bounded by the
+requested byte count. A memory source can supply both data and EOF directly.
+After 256 KiB of synchronous reads it yields before returning more data.
+
+For whole-body reads, both stream implementations can use `tryGetBufferedBody()`
+after taking ownership of the native source. The returned view covers all unread
+bytes, not just a chunk. Copy the result while the source is alive, before
+signaling EOF or resolving a promise. A length hint alone cannot establish EOF.
+Memory sources decline the whole-body shortcut above 256 KiB. Splitting a
+memory source shares the immutable backing with a separate cursor per branch.
 
 ```
     +---------------+
@@ -467,10 +486,9 @@ void onConsumerClose(jsg::Lock& js) override {
   unreached, so a GC before the entries are settled collects them.
 - **Rule**: Move each handle out individually before the entry leaves the container, or
   hold a heap entry in a `jsg::TracedOwn` (as `Pipe` is), which makes the entry's handles
-  strong when it moves. A `TracedOwn` does so only with the `gc-complete-tracing` autogate
-  enabled, and a heap entry held through a plain `kj::Own` cannot be made strong at all, so
-  until the gate is removed such an entry must stay in the container, where it is still
-  traced, while any JS can run.
+  strong when it moves. A heap entry held through a plain `kj::Own` cannot be made strong at
+  all, so such an entry must stay in the container, where it is still traced, while any JS
+  can run.
 
 ```cpp
 while (!queue.empty()) {

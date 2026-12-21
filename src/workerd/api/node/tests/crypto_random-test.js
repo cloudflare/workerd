@@ -3,15 +3,17 @@
 //     https://opensource.org/licenses/Apache-2.0
 import { ok, rejects, strictEqual, throws } from 'node:assert';
 
-import {
+import crypto, {
   generatePrime,
   generatePrimeSync,
   checkPrime,
   checkPrimeSync,
+  randomUUIDv7,
   timingSafeEqual,
 } from 'node:crypto';
 
 import { Buffer } from 'node:buffer';
+import { promisify } from 'node:util';
 
 export const test = {
   async test(ctrl, env, ctx) {
@@ -557,5 +559,105 @@ export const primeSharedArrayBuffer = {
     });
     strictEqual(prime % 12n, 11n);
     ok(checkPrimeSync(prime));
+  },
+};
+
+// Node checks only the range of size and offset, then truncates them.
+export const randomFractionalLengths = {
+  async test() {
+    const { randomBytes, randomFill, randomFillSync } =
+      await import('node:crypto');
+
+    strictEqual(randomBytes(1.5).length, 1);
+    strictEqual(randomBytes(0.5).length, 0);
+    const { promise, resolve, reject } = Promise.withResolvers();
+    randomBytes(1.5, (err, buf) => (err ? reject(err) : resolve(buf)));
+    strictEqual((await promise).length, 1);
+
+    // Returns the indexes that were filled at least once in 64 runs, so a
+    // random zero byte doesn't hide a filled byte.
+    async function filled(fill) {
+      const seen = new Set();
+      for (let i = 0; i < 64; i++) {
+        const buf = new Uint8Array(4);
+        await fill(buf);
+        buf.forEach((b, j) => b !== 0 && seen.add(j));
+      }
+      return [...seen].sort().join();
+    }
+    const fillAsync = promisify(randomFill);
+
+    strictEqual(await filled((b) => randomFillSync(b, 1.5)), '1,2,3');
+    strictEqual(await filled((b) => randomFillSync(b, 1, 1.5)), '1');
+    strictEqual(await filled((b) => randomFillSync(b, 1.5, 2.9)), '1,2');
+    strictEqual(await filled((b) => randomFillSync(b, 0.5, 3.6)), '0,1,2');
+    // Node takes the size from the untruncated offset in this form.
+    strictEqual(await filled((b) => fillAsync(b, 1.5)), '1,2');
+    strictEqual(await filled((b) => fillAsync(b, 0.5)), '0,1,2');
+    strictEqual(await filled((b) => fillAsync(b, 1.5, 2.9)), '1,2');
+    strictEqual(await filled((b) => fillAsync(b, 1, undefined)), '1,2,3');
+
+    // Out-of-range values still throw.
+    for (const size of [NaN, -0.5, Infinity]) {
+      throws(() => randomBytes(size), { code: 'ERR_OUT_OF_RANGE' });
+    }
+    for (const fill of [
+      (b) => randomFillSync(b, 1, 3.5),
+      (b) => randomFillSync(b, 4, 0.5),
+      (b) => randomFill(b, 4.5, () => {}),
+    ]) {
+      throws(() => fill(new Uint8Array(4)), { code: 'ERR_OUT_OF_RANGE' });
+    }
+  },
+};
+
+// Ported from Node's test/parallel/test-crypto-randomuuidv7.js.
+export const randomUUIDv7Test = {
+  test() {
+    const re =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const timestampOf = (uuid) =>
+      parseInt(uuid.replace(/-/g, '').slice(0, 12), 16);
+
+    strictEqual(crypto.randomUUIDv7, randomUUIDv7);
+
+    const uuid = randomUUIDv7();
+    strictEqual(typeof uuid, 'string');
+    strictEqual(uuid.length, 36);
+    ok(re.test(uuid), uuid);
+    strictEqual(Buffer.from(uuid.slice(14, 16), 'hex')[0] & 0xf0, 0x70);
+    strictEqual(Buffer.from(uuid.slice(19, 21), 'hex')[0] & 0xc0, 0x80);
+
+    const seen = new Set();
+    for (let i = 0; i < 1000; i++) {
+      const next = randomUUIDv7();
+      ok(re.test(next), next);
+      ok(!seen.has(next), `Duplicate UUID generated: ${next}`);
+      seen.add(next);
+    }
+
+    const before = Date.now();
+    const timestamp = timestampOf(randomUUIDv7());
+    const after = Date.now();
+    ok(timestamp >= before, `${timestamp} < ${before}`);
+    ok(timestamp <= after, `${timestamp} > ${after}`);
+
+    let prev = timestampOf(randomUUIDv7());
+    for (let i = 0; i < 100; i++) {
+      const curr = timestampOf(randomUUIDv7());
+      ok(curr >= prev, `Timestamp went backwards: ${curr} < ${prev}`);
+      prev = curr;
+    }
+
+    ok(re.test(randomUUIDv7({ disableEntropyCache: true })));
+    ok(re.test(randomUUIDv7({ disableEntropyCache: false })));
+    ok(re.test(randomUUIDv7({})));
+
+    for (const options of [1, 'hello', null]) {
+      throws(() => randomUUIDv7(options), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+    throws(() => randomUUIDv7({ disableEntropyCache: '' }), {
+      code: 'ERR_INVALID_ARG_TYPE',
+    });
   },
 };

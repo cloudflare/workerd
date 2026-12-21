@@ -286,6 +286,76 @@ export const format = {
   },
 };
 
+// Node.js coerces non-string fields of a url object when formatting it.
+export const formatNonStringFields = {
+  test() {
+    const cases = [
+      [
+        { protocol: 'http', hostname: 'a.com', search: 1, hash: 2 },
+        'http://a.com?1#2',
+      ],
+      [
+        { protocol: 'http', hostname: 'a.com', hash: 1e21 },
+        'http://a.com#1e+21',
+      ],
+      [{ protocol: 1e21, hostname: 'a.com' }, '1e+21:a.com'],
+      [{ protocol: 'http', hostname: true }, 'http://true'],
+      [{ protocol: 'http', hostname: 12, port: 8080 }, 'http://12:8080'],
+      [{ protocol: 'http', host: 5, pathname: 7 }, 'http://5/7'],
+      [{ protocol: 'http', auth: 1, hostname: 'a' }, 'http://1@a'],
+      [
+        {
+          protocol: 'http',
+          hostname: 'a',
+          pathname: 42,
+          search: true,
+          hash: false,
+        },
+        'http://a/42?true',
+      ],
+      [{ protocol: 'mailto', pathname: true }, 'mailto:true'],
+      [{ protocol: 'http', hostname: ['a:b'] }, 'http://[a:b]'],
+      [
+        {
+          pathname: {
+            toString() {
+              return 'a#b';
+            },
+          },
+        },
+        '',
+      ],
+      [
+        {
+          protocol: 'http',
+          hostname: 'a',
+          search: {
+            toString() {
+              return '?x#y';
+            },
+          },
+        },
+        'http://a?x%23y',
+      ],
+    ];
+    for (const [input, expected] of cases) {
+      assert.strictEqual(url.format(input), expected);
+    }
+
+    // Node.js formats an array auth without escaping it, which can change
+    // the host. We keep throwing for it instead.
+    assert.throws(
+      () =>
+        url.format({
+          protocol: 'http',
+          auth: ['127.0.0.1/path'],
+          hostname: 'a',
+        }),
+      TypeError
+    );
+  },
+};
+
 // Ref: https://github.com/nodejs/node/blob/e92446536ed4e268c9eef6ae6f911e384c98eecf/test/parallel/test-url-relative.js
 export const relative = {
   async test() {

@@ -222,6 +222,63 @@ std::pair<kj::StringPtr, const EVP_MD*> lookupDigestAlgorithm(kj::StringPtr algo
   return *algIter;
 }
 
+const EVP_MD* getNodeDigestByName(kj::StringPtr name) {
+  if (const EVP_MD* md = ncrypto::getDigestByName(name.cStr()); md != nullptr) {
+    return md;
+  }
+
+  // OpenSSL 3 matches digest names case-insensitively and gives each SHA-1 and SHA-2 digest
+  // several names (see providers/implementations/include/prov/names.h in OpenSSL). The names
+  // BoringSSL already knows are repeated here so that other casings of them work too.
+  static const std::map<kj::StringPtr, const EVP_MD*, CiLess> aliases{
+    {"SHA1", EVP_sha1()},
+    {"SHA-1", EVP_sha1()},
+    {"SSL3-SHA1", EVP_sha1()},
+    {"1.3.14.3.2.26", EVP_sha1()},
+    {"RSA-SHA1", EVP_sha1()},
+    {"RSA-SHA1-2", EVP_sha1()},
+    {"sha1WithRSAEncryption", EVP_sha1()},
+
+    {"SHA224", EVP_sha224()},
+    {"SHA-224", EVP_sha224()},
+    {"SHA2-224", EVP_sha224()},
+    {"2.16.840.1.101.3.4.2.4", EVP_sha224()},
+    {"RSA-SHA224", EVP_sha224()},
+    {"sha224WithRSAEncryption", EVP_sha224()},
+
+    {"SHA256", EVP_sha256()},
+    {"SHA-256", EVP_sha256()},
+    {"SHA2-256", EVP_sha256()},
+    {"2.16.840.1.101.3.4.2.1", EVP_sha256()},
+    {"RSA-SHA256", EVP_sha256()},
+    {"sha256WithRSAEncryption", EVP_sha256()},
+
+    {"SHA384", EVP_sha384()},
+    {"SHA-384", EVP_sha384()},
+    {"SHA2-384", EVP_sha384()},
+    {"2.16.840.1.101.3.4.2.2", EVP_sha384()},
+    {"RSA-SHA384", EVP_sha384()},
+    {"sha384WithRSAEncryption", EVP_sha384()},
+
+    {"SHA512", EVP_sha512()},
+    {"SHA-512", EVP_sha512()},
+    {"SHA2-512", EVP_sha512()},
+    {"2.16.840.1.101.3.4.2.3", EVP_sha512()},
+    {"RSA-SHA512", EVP_sha512()},
+    {"sha512WithRSAEncryption", EVP_sha512()},
+
+    {"SHA512-256", EVP_sha512_256()},
+    {"SHA-512/256", EVP_sha512_256()},
+    {"SHA2-512/256", EVP_sha512_256()},
+    {"2.16.840.1.101.3.4.2.6", EVP_sha512_256()},
+    {"RSA-SHA512/256", EVP_sha512_256()},
+    {"sha512-256WithRSAEncryption", EVP_sha512_256()},
+  };
+
+  auto iter = aliases.find(name);
+  return iter == aliases.end() ? nullptr : iter->second;
+}
+
 kj::EncodingResult<kj::Array<kj::byte>> decodeBase64Url(kj::String text) {
   // TODO(cleanup): Make a non-mutating version of this and put in kj-encoding. Or add a
   //   "bool urlEncoded = false" parameter to kj::decodeBase64()?

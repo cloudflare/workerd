@@ -7,7 +7,6 @@
 // It must be kept up to date with the APIs exposed in src/workerd/api/rtti.c++
 #include <workerd/api/actor-state.h>
 #include <workerd/api/actor.h>
-#include <workerd/api/analytics-engine.h>
 #include <workerd/api/base64.h>
 #include <workerd/api/cache.h>
 #include <workerd/api/crypto/crypto.h>
@@ -33,9 +32,6 @@
 #include <workerd/api/trace.h>
 #include <workerd/api/tracing.h>
 #include <workerd/api/unsafe.h>
-#include <workerd/api/url-standard.h>
-#include <workerd/api/urlpattern-standard.h>
-#include <workerd/api/urlpattern.h>
 #include <workerd/api/worker-loader.h>
 #include <workerd/api/worker-rpc.h>
 #include <workerd/api/workers-module.h>

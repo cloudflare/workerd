@@ -190,8 +190,10 @@ class WorkerInterface: public kj::HttpService {
     // Get event info for tracing.
     virtual tracing::EventInfo getEventInfo() const = 0;
 
-    // If the CustomEvent fails before any of the other methods are called, this may be invoked
-    // to report the failure reason.
+    // Reports why the event failed. It may be invoked before any of the other methods are called,
+    // after `run()` or `sendRpc()` has started or thrown, and more than once, for instance by a
+    // wrapper WorkerInterface and again by customEventReportingFailure(). Overrides must therefore
+    // be idempotent and safe to call at any point in the event's life.
     virtual void failed(const kj::Exception& e) {}
   };
 
@@ -210,6 +212,32 @@ class WorkerInterface: public kj::HttpService {
   // will be canceled before those objects go away.
   [[nodiscard]] virtual kj::Promise<CustomEvent::Result> customEvent(
       kj::Own<CustomEvent> event) = 0;
+
+  // Like `customEvent()`, but keeps a reference to the refcounted `event` until it settles, and if
+  // it fails, reports the failure to the event through `failed()` before letting go of it.
+  // Whoever dropped the event may not have, and an event that hands out a capability or channel
+  // before it runs, such as a JS RPC session, a restore or a tail stream, would then break it with
+  // a generic disconnect instead of the error. Use this rather than `customEvent()` to dispatch
+  // any event that overrides `failed()`.
+  //
+  // A failure that `customEvent()` throws synchronously is reported too, and still thrown
+  // synchronously.
+  template <typename Event>
+  [[nodiscard]] kj::Promise<CustomEvent::Result> customEventReportingFailure(Event& event) {
+    kj::Promise<CustomEvent::Result> promise = nullptr;
+    KJ_TRY {
+      promise = customEvent(kj::addRef(event));
+    }
+    KJ_CATCH(e) {
+      event.failed(e);
+      kj::throwException(kj::mv(e));
+    }
+    return promise.catch_(
+        [event = kj::addRef(event)](kj::Exception&& e) mutable -> CustomEvent::Result {
+      event->failed(e);
+      kj::throwException(kj::mv(e));
+    });
+  }
 
  private:
   kj::Maybe<kj::Own<kj::HttpService>> adapterService;

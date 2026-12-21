@@ -1,17 +1,16 @@
 'use strict';
 
 // TextEncoderStream and TextDecoderStream - WHATWG Encoding Standard
-// stream wrappers, implemented purely in JS/TS over the C++ codecs: the
-// captured TextDecoder, and utils.encodeUtf8, which encodes non-Latin-1
-// text with simdutf as the C++ TextEncoderStream does (TextEncoder.encode()
-// does only under an autogate). These are standard category-3
-// transforms (not elidable, not native-backed): the codec work
-// dominates, and the readable side yields values (strings for TDS,
-// Uint8Array for TES), not bytes - so they deliberately do NOT use
-// the native-backed byte-stream path.
+// stream wrappers, implemented purely in JS/TS over TextDecoder (the TS/Rust
+// implementation when ts-text-decoder is enabled, else the captured C++
+// TextDecoder) and nativeOps('encoding').TextEncoderUtil.encode. These are
+// standard category-3 transforms (not elidable, not native-backed): the codec
+// work dominates, and the readable side yields values (strings for TDS,
+// Uint8Array for TES), not bytes - so they deliberately do NOT use the
+// native-backed byte-stream path.
 //
 // The C++ stream wrappers these replace are legacy artifacts predating
-// the per-isolate bootstrap; the codec primitives stay C++.
+// the per-isolate bootstrap; the codec primitives stay native (C++/Rust).
 
 import type {
   ReadableStream as ReadableStreamType,
@@ -19,6 +18,7 @@ import type {
 } from './types';
 import type { CommonHelpers } from './common';
 import type { SerializationHelpers } from '../serialization';
+import type { TextDecoderHelpers } from '../text-decoder';
 
 const {
   ObjectDefineProperties,
@@ -26,18 +26,38 @@ const {
   StringPrototypeCharCodeAt,
   StringPrototypeSlice,
   SymbolToStringTag,
-  TextDecoderEncodingGet,
-  TextDecoder,
-  TextDecoderFatalGet,
-  TextDecoderIgnoreBOMGet,
-  TextDecoderDecode,
   TypeError,
   getProtoGetter,
   uncurryThis,
 } = primordials;
 
-const { encodeUtf8, isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
-  utils;
+const kCppTextDecoder: TextDecoderHelpers = {
+  TextDecoder: primordials.TextDecoder,
+  TextDecoderDecode: primordials.TextDecoderDecode,
+  TextDecoderEncodingGet: primordials.TextDecoderEncodingGet,
+  TextDecoderFatalGet: primordials.TextDecoderFatalGet,
+  TextDecoderIgnoreBOMGet: primordials.TextDecoderIgnoreBOMGet,
+};
+
+// webstreams/encoding.ts may load in main.ts (during zygote snapshot
+// creation, before nativeOps('bootstrap').getCompatFlags() is available),
+// whereas text-decoder.ts reads compat flags at load time. Resolve
+// text-decoder lazily on first use.
+let tsTextDecoder: TextDecoderHelpers | undefined;
+function getTextDecoderHelpers(): TextDecoderHelpers {
+  if (autogates['ts-text-decoder']) {
+    if (tsTextDecoder === undefined) {
+      const loaded: TextDecoderHelpers = require('text-decoder');
+      tsTextDecoder = loaded;
+    }
+    return tsTextDecoder;
+  }
+  return kCppTextDecoder;
+}
+
+const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
+const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
+  nativeOps('types');
 
 const {
   TransformStream,
@@ -193,6 +213,7 @@ class TextDecoderStream {
 
   constructor(label: string = 'utf-8', options?: TextDecoderStreamOptions) {
     markUncloneable(this);
+    const { TextDecoder, TextDecoderDecode } = getTextDecoderHelpers();
     const decoder = new TextDecoder(label, options);
     this.#decoder = decoder;
 
@@ -239,17 +260,17 @@ class TextDecoderStream {
 
   get encoding(): string {
     assertIsTextDecoderStream(this);
-    return TextDecoderEncodingGet(this.#decoder);
+    return getTextDecoderHelpers().TextDecoderEncodingGet(this.#decoder);
   }
 
   get fatal(): boolean {
     assertIsTextDecoderStream(this);
-    return TextDecoderFatalGet(this.#decoder);
+    return getTextDecoderHelpers().TextDecoderFatalGet(this.#decoder);
   }
 
   get ignoreBOM(): boolean {
     assertIsTextDecoderStream(this);
-    return TextDecoderIgnoreBOMGet(this.#decoder);
+    return getTextDecoderHelpers().TextDecoderIgnoreBOMGet(this.#decoder);
   }
 
   get readable(): ReadableStreamType<string> {

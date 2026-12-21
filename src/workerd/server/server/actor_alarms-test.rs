@@ -12,6 +12,7 @@ use kj_rs::KjDate;
 use sqlite_rs::Vfs;
 
 use super::adopt_alarm;
+use super::ensure_alarm;
 use super::schedule_alarm;
 use crate::Result;
 use crate::alarm_scheduler::ActorKey;
@@ -66,28 +67,31 @@ const LONE_SURROGATE_NAME: &[u8] = b"my-\xED\xA0\x80name";
 #[test]
 fn an_alarm_set_after_the_namespace_is_gone_is_stored_for_the_next_run() {
     let vfs = Vfs::in_memory().unwrap();
-    let alarms = ActorAlarms {
-        namespace: Weak::new(),
-        store: Rc::new(AlarmStore::open(&vfs, "metadata.sqlite").unwrap()),
-    };
+    let alarms = ActorAlarms::local(
+        Weak::new(),
+        Rc::new(AlarmStore::open(&vfs, "metadata.sqlite").unwrap()),
+    );
     let time = SystemTime::UNIX_EPOCH + Duration::from_hours(1);
-    alarms
+    let task = alarms
         .schedule(
             "named",
             Some(LONE_SURROGATE_NAME).into(),
             Some(KjDate::from(time).nanoseconds()).into(),
         )
         .unwrap();
-    alarms
+    assert!(task.is_ready());
+    let task = alarms
         .schedule(
             "deleted",
             None.into(),
             Some(KjDate::from(time).nanoseconds()).into(),
         )
         .unwrap();
-    alarms
+    assert!(task.is_ready());
+    let task = alarms
         .schedule("deleted", None.into(), None.into())
         .unwrap();
+    assert!(task.is_ready());
     drop(alarms);
 
     let store = AlarmStore::open(&vfs, "metadata.sqlite").unwrap();
@@ -204,4 +208,67 @@ fn refuses_to_adopt_an_alarm_past_the_range_of_a_kj_date() {
     }
     assert_eq!(scheduler.get_alarm("past"), None);
     assert_eq!(store.load().unwrap().len(), 1);
+}
+
+#[test]
+fn ensure_alarm_reconciles_missing_and_earlier_alarms() {
+    let (store, scheduler) = open_scheduler();
+    let hour = SystemTime::UNIX_EPOCH + Duration::from_hours(1);
+    let earlier = hour - Duration::from_secs(60);
+    let later = hour + Duration::from_secs(60);
+
+    ensure_alarm(
+        Some(&scheduler),
+        &store,
+        "a",
+        Some(LONE_SURROGATE_NAME),
+        hour,
+    )
+    .unwrap();
+    assert_eq!(scheduler.get_alarm("a"), Some(hour));
+
+    // Equal or later time leaves the scheduled alarm untouched.
+    ensure_alarm(Some(&scheduler), &store, "a", None, hour).unwrap();
+    ensure_alarm(Some(&scheduler), &store, "a", None, later).unwrap();
+    assert_eq!(scheduler.get_alarm("a"), Some(hour));
+
+    // Earlier time moves it earlier and preserves the stored name.
+    ensure_alarm(Some(&scheduler), &store, "a", None, earlier).unwrap();
+    assert_eq!(scheduler.get_alarm("a"), Some(earlier));
+    assert_eq!(
+        store.load().unwrap(),
+        [stored("a", Some(LONE_SURROGATE_NAME), earlier)]
+    );
+
+    // Without a live namespace, `ActorAlarms::ensure` stores synchronously, returns ready, and
+    // matches the scheduler's invariant by keeping any earlier stored alarm.
+    let alarms = ActorAlarms::local(Weak::new(), Rc::clone(&store));
+    let task = alarms
+        .ensure(
+            "detached",
+            Some(LONE_SURROGATE_NAME).into(),
+            KjDate::from(hour).nanoseconds(),
+        )
+        .unwrap();
+    assert!(task.is_ready());
+    alarms
+        .ensure("detached", None.into(), KjDate::from(later).nanoseconds())
+        .unwrap();
+    assert_eq!(
+        sorted(store.load().unwrap()),
+        [
+            stored("a", Some(LONE_SURROGATE_NAME), earlier),
+            stored("detached", Some(LONE_SURROGATE_NAME), hour),
+        ]
+    );
+    alarms
+        .ensure("detached", None.into(), KjDate::from(earlier).nanoseconds())
+        .unwrap();
+    assert_eq!(
+        sorted(store.load().unwrap()),
+        [
+            stored("a", Some(LONE_SURROGATE_NAME), earlier),
+            stored("detached", Some(LONE_SURROGATE_NAME), earlier),
+        ]
+    );
 }

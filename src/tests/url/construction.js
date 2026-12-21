@@ -6,7 +6,7 @@
 // base handling, argument counts, `new`, and subclassing.
 
 import { throws, strictEqual, deepStrictEqual, ok } from 'node:assert';
-import { usingTsImpl, urlStandard } from 'which-impl';
+import { urlStandard } from 'which-impl';
 
 function invalid(message) {
   return { name: 'TypeError', message };
@@ -25,6 +25,25 @@ export const parseFailures = {
       throws(
         () => new URL('http://[', 'http://a/'),
         invalid('Invalid URL string.')
+      );
+      // With nodejs_compat, as every cell has, the standard backend's errors
+      // also carry what Node.js puts on them.
+      throws(() => new URL('nope'), {
+        code: 'ERR_INVALID_URL',
+        input: 'nope',
+      });
+      throws(() => new URL('/x', 'nope'), {
+        code: 'ERR_INVALID_URL',
+        input: '/x',
+        base: 'nope',
+      });
+      // Own enumerable data properties, as on Node.js's errors.
+      throws(
+        () => new URL('nope'),
+        (err) => {
+          deepStrictEqual(Object.keys(err), ['code', 'input']);
+          return true;
+        }
       );
     } else {
       // kj::Url resolves it as a relative reference.
@@ -51,15 +70,7 @@ export const baseHandling = {
 
 export const urlRequiresAnArgument = {
   test() {
-    throws(
-      () => new URL(),
-      usingTsImpl
-        ? { name: 'TypeError' }
-        : invalid(
-            "Failed to construct 'URL': constructor parameter 1 is not of type " +
-              (urlStandard ? "'USVString'." : "'string'.")
-          )
-    );
+    throws(() => new URL(), { name: 'TypeError' });
   },
 };
 
@@ -73,20 +84,9 @@ export const searchParamsArgumentIsOptional = {
 
 export const constructorsRequireNew = {
   test() {
-    // Ledger #3.
-    for (const [ctor, name] of [
-      [URL, 'URL'],
-      [URLSearchParams, 'URLSearchParams'],
-    ]) {
-      throws(
-        () => ctor('http://a/'),
-        usingTsImpl
-          ? { name: 'TypeError' }
-          : invalid(
-              `Failed to construct '${name}': Please use the 'new' operator, ` +
-                'this object constructor cannot be called as a function.'
-            )
-      );
+    // The language's class-constructor TypeError.
+    for (const ctor of [URL, URLSearchParams]) {
+      throws(() => ctor('http://a/'), { name: 'TypeError' });
     }
   },
 };
@@ -122,7 +122,6 @@ export const subclassing = {
 // Frames above the first with stack enough for everything skip the work.
 export const stackOverflowLeavesNoHandoff = {
   test() {
-    const hasParse = typeof URL.parse === 'function';
     const wrong = [];
     function attempt() {
       let completed = true;
@@ -137,18 +136,16 @@ export const stackOverflowLeavesNoHandoff = {
       } catch {
         completed = false;
       }
-      if (hasParse) {
-        try {
-          URL.parse('http://first/');
-        } catch {
-          completed = false;
-        }
-        try {
-          const href = new URL('http://second/').href;
-          if (href !== 'http://second/') wrong[wrong.length] = href;
-        } catch {
-          completed = false;
-        }
+      try {
+        URL.parse('http://first/');
+      } catch {
+        completed = false;
+      }
+      try {
+        const href = new URL('http://second/').href;
+        if (href !== 'http://second/') wrong[wrong.length] = href;
+      } catch {
+        completed = false;
       }
       return completed;
     }
@@ -168,9 +165,9 @@ export const stackOverflowLeavesNoHandoff = {
   },
 };
 
+// Whatever the backend.
 export const statics = {
   test() {
-    if (!urlStandard && !usingTsImpl) return;
     strictEqual(URL.canParse('http://a'), true);
     strictEqual(URL.canParse('x'), false);
     strictEqual(URL.canParse('/x', 'http://a'), true);
@@ -182,33 +179,18 @@ export const statics = {
     strictEqual(URL.parse('x'), null);
     strictEqual(URL.parse('http://a', undefined).href, href);
     ok(URL.parse('http://a') instanceof URL);
-    throws(
-      () => URL.canParse(),
-      usingTsImpl
-        ? { name: 'TypeError' }
-        : invalid(
-            "Failed to execute 'canParse' on 'URL': parameter 1 is not of type 'USVString'."
-          )
-    );
+    throws(() => URL.canParse(), { name: 'TypeError' });
   },
 };
 
 export const objectUrlsAreUnsupported = {
   test() {
-    if (!urlStandard && !usingTsImpl) return;
     throws(() => URL.createObjectURL(new Blob(['x'])), {
       name: 'Error',
       message: 'URL.createObjectURL() is not implemented',
     });
     // The argument is converted first.
-    throws(
-      () => URL.createObjectURL('x'),
-      usingTsImpl
-        ? { name: 'TypeError' }
-        : invalid(
-            "Failed to execute 'createObjectURL' on 'URL': parameter 1 is not of type 'File or Blob'."
-          )
-    );
+    throws(() => URL.createObjectURL('x'), { name: 'TypeError' });
     throws(() => URL.revokeObjectURL('blob:x'), {
       name: 'Error',
       message: 'URL.revokeObjectURL() is not implemented',

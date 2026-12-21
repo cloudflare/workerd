@@ -38,9 +38,6 @@
   JSG_IF_NONEMPTY_3_(JSG_IF_NONEMPTY_2_(arg), (__VA_ARGS__), (__VA_ARGS__), (__VA_ARGS__),         \
       (__VA_ARGS__), (__VA_ARGS__), (__VA_ARGS__), (__VA_ARGS__), (__VA_ARGS__), ())
 
-#define JSG_CAT(a, b) a##b
-// Paste two preprocessor tokens together. Useful in macro hacking.
-
 // If the first argument is empty, expands to nothing.
 //
 // If the first argument is not empty, expands to the remaining arguments.

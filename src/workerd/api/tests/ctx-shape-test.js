@@ -9,7 +9,7 @@ import {
   strictEqual,
 } from 'node:assert';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { checkShape } from 'ctx-shape';
+import { checkShape, wrappedBehavior } from 'ctx-shape';
 
 // The ctx of an earlier request; see reusedCtx.
 let stashed;
@@ -92,5 +92,27 @@ export const restoreErrors = {
   async test(controller, env) {
     await env.FLAGGED.checkRestoreErrors();
     await env.NO_CAPTURE.checkRestoreErrors();
+  },
+};
+
+// Members reached through an object that wraps ctx behave the same with
+// either ExecutionContext: properties can be read, since they are data
+// properties of ctx, but a method's `this` must be ctx itself, which is why
+// instrumentation binds the methods to it.
+export const wrappedCtx = {
+  test(controller, env, ctx) {
+    const illegal = 'TypeError: Illegal invocation';
+    const expected = {
+      props: 'object',
+      tracing: 'object',
+      cache: 'undefined',
+      access: 'undefined',
+      waitUntil: illegal,
+      passThroughOnException: illegal,
+    };
+    deepStrictEqual(wrappedBehavior(ctx), {
+      inherits: expected,
+      proxy: expected,
+    });
   },
 };

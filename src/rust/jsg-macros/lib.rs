@@ -20,6 +20,7 @@
 //! | `#[jsg_struct]`          | struct           | Expose a Rust struct as a plain JavaScript object              |
 //! | `#[jsg_oneof]`           | enum             | Accept one of several JavaScript types (`kj::OneOf`)           |
 //! | `#[jsg_traced]`          | struct           | Implement a no-op `Traced` for a struct of GC-free fields      |
+//! | `#[jsg_no_gc_references]`| struct, enum     | Mark a type GC-free without `Traced`, for an `IoOwned`         |
 //!
 //! See [`jsg/README.md`](../jsg/README.md) for full usage documentation.
 
@@ -28,6 +29,7 @@
 mod memory_info;
 mod oneof;
 mod resource;
+mod struct_names;
 mod trace;
 mod traced;
 mod utils;
@@ -66,8 +68,8 @@ use utils::typescript_options;
 /// Generates `jsg::Struct`, `jsg::Type`, `jsg::ToJS`, `jsg::FromJS` and `jsg::Traced`
 /// implementations for a plain data struct.
 ///
-/// Only `pub` fields are projected into the JavaScript object. Each converts with its `ToJS`
-/// impl, and a field whose conversion fails fails the struct's conversion with that error.
+/// Each field is a property of the JavaScript object, and must be `pub`. Each converts with its
+/// `ToJS` impl, and a field whose conversion fails fails the struct's conversion with that error.
 /// The generated `Traced` impl visits every field, so a field can be a `jsg::Rc<R>`.
 /// Optional fields use `Option<T>`, `jsg::LenientOption<T>` or `jsg::NullOrUndefined<T>`;
 /// prefer `jsg::NullOrUndefined<T>` to `Option<jsg::Nullable<T>>` to distinguish `null` from
@@ -76,58 +78,69 @@ use utils::typescript_options;
 /// `jsg::Cell` or `jsg::RefCell`, which make the handle strong before it leaves.
 /// Use `#[jsg_struct(name = "MyName")]` to override `Type::class_name()`
 /// metadata and the TypeScript declaration name; it does not define a JS class.
+///
+/// A field's property is named after the field, without the `r#` of a raw identifier, as C++
+/// `JSG_STRUCT` names it. `#[jsg_struct(rename_all = "camelCase")]` names each property in
+/// `camelCase` instead, as `#[jsg_method]` names a method, so `content_type` is `contentType`.
+/// A field's `#[jsg(name = "...")]` names its property, over either, for a name that conversion
+/// can't make, such as `cacheTTL`. Properties are named when the macro expands, so the names cost
+/// nothing at run time, and RTTI and the TypeScript declaration use the same names. The
+/// conversion and its errors are those of `RenameRule::CamelCase` in `struct_names.rs`.
 #[proc_macro_attribute]
 pub fn jsg_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(item as DeriveInput);
-    let name = &input.ident;
-    let class_name = extract_name_attribute(attr.clone()).unwrap_or_else(|| name.to_string());
+    let mut input = parse_macro_input!(item as DeriveInput);
+    let class_name =
+        extract_name_attribute(attr.clone()).unwrap_or_else(|| input.ident.to_string());
 
     let named_fields = match extract_named_fields(&input, "jsg_struct") {
         Ok(fields) => fields,
         Err(err) => return err,
     };
-    let custom_marker = has_flag(&attr, "custom_holds_no_gc_references");
-    let rtti = describe_struct(name, &class_name, &typescript_options(attr), &named_fields);
+    // A mistake in naming the properties is reported after the struct's conversions, which are
+    // still generated, with the names the fields would have without it, so that the mistake is
+    // the only error reported rather than one at each use of the struct.
+    let (rule, rule_error) = match struct_names::parse_rename_rule(attr.clone().into()) {
+        Ok(rule) => (rule, None),
+        Err(err) => (struct_names::RenameRule::AsWritten, Some(err)),
+    };
+    let struct_names::PropertyNames {
+        names: fields,
+        error: names_error,
+    } = struct_names::property_names(&named_fields, rule);
+    let naming_errors = rule_error
+        .into_iter()
+        .chain(names_error)
+        .map(|err| err.to_compile_error());
+    // Each field's name, JavaScript name and type, in order.
+    let fields: Vec<_> = fields
+        .into_iter()
+        .filter_map(|(field, js_name)| Some((field.ident.as_ref()?, js_name, &field.ty)))
+        .collect();
+    struct_names::strip_field_attrs(&mut input);
+    let name = &input.ident;
 
-    // Each public field's name, JavaScript name and type, in order.
-    let mut fields = Vec::new();
+    let custom_marker = has_flag(&attr, "custom_holds_no_gc_references");
+    let rtti = describe_struct(name, &class_name, &typescript_options(attr), &fields);
     let traced_impl = struct_traced_impl(name, &named_fields, custom_marker);
 
-    for field in &named_fields {
-        // Only public fields are projected into JavaScript objects.
-        if !matches!(field.vis, syn::Visibility::Public(_)) {
-            continue;
-        }
-        // Named fields always have an ident; guard is purely defensive.
-        let Some(field_name) = field.ident.as_ref() else {
-            continue;
-        };
-        fields.push((field_name, field_name.to_string(), &field.ty));
-    }
-
-    let field_names: Vec<_> = fields
+    let field_inits = struct_field_inits(&fields);
+    let field_extractions = fields
         .iter()
-        .map(|(field_name, _, _)| *field_name)
-        .collect();
-    let field_extractions =
-        fields
-            .iter()
-            .enumerate()
-            .map(|(index, (field_name, js_name, field_type))| {
-                struct_field_extraction(
-                    field_name,
-                    js_name,
-                    field_type,
-                    &class_name,
-                    &quote! { __jsg_shape.get(lock, obj, #index)? },
-                )
-            });
+        .enumerate()
+        .map(|(index, (_, js_name, field_type))| {
+            struct_field_extraction(
+                index,
+                js_name,
+                field_type,
+                &class_name,
+                &quote! { __jsg_shape.get(lock, obj, #index)? },
+                &quote! { Some(obj) },
+            )
+        });
     let empty = empty_struct_body(&fields, &class_name);
 
-    // The JavaScript names of the public fields, in order; field `i` of the struct's
-    // `jsg::StructShape` is the `i`th name. A struct without public fields has no shape. The
-    // local is named so that it can't be a field's name, since `try_from_js` binds each field's
-    // value to a local of the field's name.
+    // The JavaScript names of the fields, in order; field `i` of the struct's
+    // `jsg::StructShape` is the `i`th name. A struct without fields has no shape.
     let js_names = fields.iter().map(|(_, js_name, _)| js_name);
     let get_shape = (!fields.is_empty()).then(|| {
         quote! { let __jsg_shape = jsg::StructShape::of::<Self>(lock, &[#(#js_names),*]); }
@@ -182,7 +195,7 @@ pub fn jsg_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
                 };
                 #get_shape
                 #(#field_extractions)*
-                Ok(Some(Self { #(#field_names),* }))
+                Ok(Some(Self { #(#field_inits),* }))
             }
         }
 
@@ -191,24 +204,55 @@ pub fn jsg_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
         #rtti
 
         #traced_impl
+
+        #(#naming_errors)*
     }
     .into()
 }
 
-/// The statements a `#[jsg_struct]`'s `FromJS::try_from_js` runs to convert the field's value,
-/// `prop`, and bind it to a local of the field's name. Like C++ JSG, an absent property reads as
-/// undefined, and a value that is not of the field's type is reported as that field's, while an
-/// error from converting one passes through.
+/// The local that a `#[jsg_struct]`'s `FromJS::try_from_js` binds field `index`'s value
+/// to. It is named by position, not after the field, so that a field named like a local of the
+/// generated code, such as `prop` or `obj`, shadows none of them, and a field named as JavaScript
+/// names its property, such as `contentType`, makes no local that `non_snake_case` would report
+/// outside the struct, where a lint attribute on the struct can't reach.
+fn struct_field_local(index: usize) -> syn::Ident {
+    quote::format_ident!("__jsg_field_{index}")
+}
+
+/// The fields of the `Self { ... }` that a `#[jsg_struct]`'s `FromJS::try_from_js` returns, each
+/// field initialized from its local (`struct_field_local`).
+fn struct_field_inits(
+    fields: &[(&syn::Ident, String, &syn::Type)],
+) -> Vec<proc_macro2::TokenStream> {
+    fields
+        .iter()
+        .enumerate()
+        .map(|(index, (field_name, _, _))| {
+            let local = struct_field_local(index);
+            quote! { #field_name: #local }
+        })
+        .collect()
+}
+
+/// The statements a `#[jsg_struct]`'s `FromJS::try_from_js` runs to convert the value of
+/// field `index`, `prop`, read from `parent`, and bind it to the field's local
+/// (`struct_field_local`). Like C++ JSG, an absent property reads as undefined, the struct's
+/// object is the value's parent (see `FromJS::try_from_js_in`), and a value that is not of the
+/// field's type is reported as that field's, while an error from converting one passes through.
 fn struct_field_extraction(
-    field_name: &syn::Ident,
+    index: usize,
     js_name: &str,
     field_type: &syn::Type,
     class_name: &str,
     prop: &proc_macro2::TokenStream,
+    parent: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
+    let local = struct_field_local(index);
     quote! {
         let prop = #prop;
-        let Some(#field_name) = <#field_type as jsg::FromJS<'s>>::try_from_js(lock, prop)? else {
+        let Some(#local) =
+            <#field_type as jsg::FromJS<'s>>::try_from_js_in(lock, prop, #parent)?
+        else {
             return Err(jsg::Error::new_incorrect_type(
                 jsg::TypeErrorContext::StructField { field: #js_name, class: #class_name },
                 &<#field_type as jsg::FromJS<'s>>::type_name(),
@@ -227,17 +271,21 @@ fn empty_struct_body(
     if fields.is_empty() {
         return quote! { return Ok(Some(Self {})); };
     }
-    let field_names = fields.iter().map(|(field_name, _, _)| field_name);
+    let field_inits = struct_field_inits(fields);
     let field_types = fields.iter().map(|(_, _, field_type)| field_type);
-    let extractions = fields.iter().map(|(field_name, js_name, field_type)| {
-        struct_field_extraction(
-            field_name,
-            js_name,
-            field_type,
-            class_name,
-            &quote! { __jsg_undefined },
-        )
-    });
+    let extractions = fields
+        .iter()
+        .enumerate()
+        .map(|(index, (_, js_name, field_type))| {
+            struct_field_extraction(
+                index,
+                js_name,
+                field_type,
+                class_name,
+                &quote! { __jsg_undefined },
+                &quote! { None },
+            )
+        });
     quote! {
         if !(#(<#field_types as jsg::FromJS<'s>>::is_optional())&&*) {
             return Err(jsg::Error::new_type_error(format!(
@@ -247,13 +295,13 @@ fn empty_struct_body(
         }
         let __jsg_undefined = lock.undefined();
         #(#extractions)*
-        return Ok(Some(Self { #(#field_names),* }));
+        return Ok(Some(Self { #(#field_inits),* }));
     }
 }
 
 /// Generates the `Traced` impl of a `#[jsg_struct]`, which visits every field, and, unless
-/// `custom_holds_no_gc_references` leaves it to the author, its `HoldsNoGcReferences` impl, which
-/// applies when every field's type implements it.
+/// `custom_holds_no_gc_references` leaves it to the author, its `NoGcReferences` impl, which
+/// applies when every field's type implements it and makes the struct `HoldsNoGcReferences`.
 fn struct_traced_impl(
     name: &syn::Ident,
     fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
@@ -266,9 +314,9 @@ fn struct_traced_impl(
             // Higher-ranked, so that a field that holds a GC reference leaves the struct without the
             // impl instead of failing to compile as a trivially false bound.
             #[automatically_derived]
-            impl jsg::HoldsNoGcReferences for #name
+            impl jsg::NoGcReferences for #name
             where
-                #(for<'__jsgl> #field_types: jsg::HoldsNoGcReferences,)*
+                #(for<'__jsgl> #field_types: jsg::NoGcReferences,)*
             {
             }
         }
@@ -292,7 +340,7 @@ fn struct_traced_impl(
     }
 }
 
-/// The body of a `#[jsg_struct]`'s `ToJS::to_js`, given each public field's name, JavaScript name
+/// The body of a `#[jsg_struct]`'s `ToJS::to_js`, given each field's name, JavaScript name
 /// and type. Unless there are no fields, the body has the struct's `jsg::StructShape` as
 /// `__jsg_shape`. Like C++ JSG's `JSG_STRUCT`, it follows the `fast_jsg_struct` flag.
 fn to_js_fn_body(fields: &[(&syn::Ident, String, &syn::Type)]) -> proc_macro2::TokenStream {
@@ -341,23 +389,18 @@ fn describe_struct(
     name: &syn::Ident,
     class_name: &str,
     typescript: &proc_macro2::TokenStream,
-    fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
+    fields: &[(&syn::Ident, String, &syn::Type)],
 ) -> proc_macro2::TokenStream {
-    let members = fields.iter().filter_map(|field| {
-        if !matches!(field.vis, syn::Visibility::Public(_)) {
-            return None;
-        }
-        let name = field.ident.as_ref()?.to_string();
-        let ty = &field.ty;
-        Some(quote! {
+    let members = fields.iter().map(|(_, js_name, ty)| {
+        quote! {
             jsg::rtti::Member::Property {
-                name: #name,
+                name: #js_name,
                 ty: <#ty as jsg::TypeInfo>::describe(cx),
                 readonly: false,
                 prototype: false,
                 lazy: false,
             }
-        })
+        }
     });
     quote! {
         #[automatically_derived]
@@ -396,12 +439,7 @@ fn describe_struct(
 pub fn jsg_method(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input_fn = parse_macro_input!(item as ItemFn);
     let fast = fast_callback(&input_fn.sig);
-    let mut output = callback(
-        quote! { #input_fn }.into(),
-        Callback::Function,
-        Some(attr),
-        ReceiverCheck::Signature,
-    );
+    let mut output = callback(quote! { #input_fn }.into(), Callback::Function, Some(attr));
     output.extend(TokenStream::from(fast));
     output
 }
@@ -412,29 +450,14 @@ enum Callback {
     Function,
     /// `AccessorNameGetterCallback`, for instance and lazy instance properties.
     Getter,
-    /// `AccessorNameSetterCallbackV2`, for instance properties.
+    /// `AccessorNameSetterCallback`, for instance properties.
     Setter,
-}
-
-/// How a `&self` callback finds its receiver's resource.
-#[derive(Clone, Copy)]
-enum ReceiverCheck {
-    /// The callback is registered with the type's `v8::Signature`, which V8 checks before
-    /// calling it, so it skips the marker check.
-    Signature,
-    /// The callback has no signature, so the receiver can be any value.
-    Marker,
 }
 
 /// `method_attr` is a method's `#[jsg_method]` arguments; argument errors for
 /// methods match C++ JSG's.
-fn callback(
-    item: TokenStream,
-    kind: Callback,
-    method_attr: Option<TokenStream>,
-    receiver_check: ReceiverCheck,
-) -> TokenStream {
-    callback_with_instance(item, kind, None, method_attr, receiver_check)
+fn callback(item: TokenStream, kind: Callback, method_attr: Option<TokenStream>) -> TokenStream {
+    callback_with_instance(item, kind, None, method_attr)
 }
 
 fn callback_with_instance(
@@ -442,7 +465,6 @@ fn callback_with_instance(
     kind: Callback,
     instance_kind: Option<Callback>,
     method_attr: Option<TokenStream>,
-    receiver_check: ReceiverCheck,
 ) -> TokenStream {
     let mut input_fn = parse_macro_input!(item as ItemFn);
     // A disposer's callback has the name this callback has. It is this one for a method that is
@@ -458,7 +480,6 @@ fn callback_with_instance(
         &input_fn,
         callback_names(fn_name, kind, instance_kind),
         method_name.as_deref(),
-        receiver_check,
     ) {
         Ok(callbacks) => callbacks,
         Err(error) => return error.into(),
@@ -493,7 +514,6 @@ fn generate_callbacks(
     input_fn: &ItemFn,
     callback_kinds: impl Iterator<Item = (Callback, syn::Ident)> + Clone,
     method_name: Option<&str>,
-    receiver_check: ReceiverCheck,
 ) -> Result<proc_macro2::TokenStream, proc_macro2::TokenStream> {
     let fn_name = &input_fn.sig.ident;
     let fn_sig = &input_fn.sig;
@@ -571,7 +591,7 @@ fn generate_callbacks(
 
     let result_handling = result_handling(fn_sig, receiver);
 
-    let invocation = invocation(fn_name, receiver, receiver_check, &arg_exprs);
+    let invocation = invocation(fn_name, receiver, &arg_exprs);
 
     // Comments do not survive into the expansion, so the SAFETY comment on the `unsafe` block
     // that borrows the resource cannot satisfy the lint.
@@ -676,17 +696,9 @@ fn result_handling(fn_sig: &syn::Signature, receiver: Receiver) -> proc_macro2::
 fn invocation(
     fn_name: &syn::Ident,
     receiver: Receiver,
-    receiver_check: ReceiverCheck,
     arg_exprs: &[proc_macro2::TokenStream],
 ) -> proc_macro2::TokenStream {
-    let resolve = match receiver_check {
-        ReceiverCheck::Signature => {
-            quote! { jsg::v8::resolve_method_receiver::<Self>(lock, this) }
-        }
-        ReceiverCheck::Marker => {
-            quote! { jsg::v8::resolve_receiver::<Self>(lock, this) }
-        }
-    };
+    let resolve = quote! { jsg::v8::resolve_receiver::<Self>(lock, this) };
     match receiver {
         Receiver::SelfRef => quote! {
             let this = args.this();
@@ -706,19 +718,12 @@ fn invocation(
             let result = self_.#fn_name(#(#arg_exprs),*);
         },
         Receiver::This => quote! {
-            // Converts the JS `this` with `FromJS`, which only succeeds for a wrapper of this
-            // resource type, so the `jsg::Rc` always points into jsg's own allocation. Any
-            // other `this` throws the same `TypeError` as for `&self` methods.
-            let this = match <jsg::Rc<Self> as jsg::FromJS<'_>>::try_from_js(lock, args.this()) {
-                Ok(Some(this)) => this,
-                Ok(None) => {
-                    lock.throw_exception(&jsg::Error::new_illegal_invocation());
-                    return;
-                }
-                Err(err) => {
-                    lock.throw_exception(&err);
-                    return;
-                }
+            // Only succeeds for a wrapper of this resource type, not an object inheriting from
+            // one, so the `jsg::Rc` always points into jsg's own allocation. Any other `this`
+            // throws the same `TypeError` as for `&self` methods.
+            let Some(this) = jsg::Rc::<Self>::try_from_wrapper(lock, args.this()) else {
+                lock.throw_exception(&jsg::Error::new_illegal_invocation());
+                return;
             };
             let result = Self::#fn_name(#(#arg_exprs),*);
         },
@@ -1098,13 +1103,7 @@ pub fn jsg_property(_attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     // Member factories select placement at template construction, so both V8 callback
     // signatures are available regardless of the automatic-registration placement.
-    callback_with_instance(
-        item,
-        Callback::Function,
-        Some(instance_kind),
-        None,
-        ReceiverCheck::Marker,
-    )
+    callback_with_instance(item, Callback::Function, Some(instance_kind), None)
 }
 
 /// Registers a method as `prototype[Symbol.dispose]` of a `#[jsg_resource]` type, which
@@ -1171,7 +1170,6 @@ fn disposer(attr_name: &str, attr: TokenStream, item: TokenStream) -> TokenStrea
         quote! { #input_fn }.into(),
         Callback::Function,
         Some(TokenStream::new()),
-        ReceiverCheck::Signature,
     )
 }
 
@@ -1187,12 +1185,7 @@ fn disposer(attr_name: &str, attr: TokenStream, item: TokenStream) -> TokenStrea
 pub fn jsg_inspect_property(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Reuse jsg_method callback generation, without a signature: registration as
     // Member::Property is handled by #[jsg_resource] on the enclosing impl block.
-    callback(
-        item,
-        Callback::Function,
-        Some(TokenStream::new()),
-        ReceiverCheck::Marker,
-    )
+    callback(item, Callback::Function, Some(TokenStream::new()))
 }
 
 /// Registers a method as the wildcard property of a `#[jsg_resource]` type.
@@ -1242,15 +1235,13 @@ pub fn jsg_callable(attr: TokenStream, item: TokenStream) -> TokenStream {
         "it runs on the instance that is called",
         callable_callback_name,
         |_| CALLED_AS_FUNCTION.to_owned(),
-        ReceiverCheck::Marker,
     )
 }
 
 /// Expands `#[attr_name]`, an attribute without arguments on a method that takes `&self` or
 /// `this: jsg::Rc<Self>` (`why` says why it needs one), into the method and a function callback
-/// named by `callback_name`, which checks its receiver as `receiver_check` says. Argument errors
-/// name the method `method_name`. The method keeps its other attributes, so that a
-/// `#[jsg_method]` after this one expands.
+/// named by `callback_name`. Argument errors name the method `method_name`. The method keeps its
+/// other attributes, so that a `#[jsg_method]` after this one expands.
 fn instance_function_attribute(
     attr: TokenStream,
     item: TokenStream,
@@ -1258,7 +1249,6 @@ fn instance_function_attribute(
     why: &str,
     callback_name: fn(&syn::Ident) -> syn::Ident,
     method_name: fn(&syn::Ident) -> String,
-    receiver_check: ReceiverCheck,
 ) -> TokenStream {
     let input_fn = parse_macro_input!(item as ItemFn);
     let fn_name = &input_fn.sig.ident;
@@ -1284,12 +1274,7 @@ fn instance_function_attribute(
     if let Some(error) = error {
         return reject(&input_fn, callback_names, &error).into();
     }
-    let callbacks = generate_callbacks(
-        &input_fn,
-        callback_names,
-        Some(&method_name(fn_name)),
-        receiver_check,
-    );
+    let callbacks = generate_callbacks(&input_fn, callback_names, Some(&method_name(fn_name)));
     match callbacks {
         Ok(callbacks) => {
             let method = reemit_method(&input_fn);
@@ -1336,7 +1321,6 @@ pub fn jsg_iterable(attr: TokenStream, item: TokenStream) -> TokenStream {
         "it runs on the instance that is iterated",
         iterable_callback_name,
         |fn_name| snake_to_camel(&fn_name.to_string()),
-        ReceiverCheck::Signature,
     )
 }
 
@@ -1381,8 +1365,8 @@ pub fn jsg_oneof(attr: TokenStream, item: TokenStream) -> TokenStream {
 // #[jsg_traced]
 // =============================================================================
 
-/// Implements a no-op `Traced` and `jsg::HoldsNoGcReferences` for a struct or enum of GC-free
-/// fields.
+/// Implements a no-op `Traced` and `jsg::NoGcReferences`, which make it
+/// `jsg::HoldsNoGcReferences`, for a struct or enum of GC-free fields.
 ///
 /// Each field's type, in every variant of an enum, must implement `HoldsNoGcReferences`, so a
 /// field that can hold a GC reference, such as a `jsg::Rc` or a `TracedGlobal`, fails to compile.
@@ -1399,4 +1383,30 @@ pub fn jsg_oneof(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn jsg_traced(_attr: TokenStream, item: TokenStream) -> TokenStream {
     traced::generate_traced_impl(item)
+}
+
+// =============================================================================
+// #[jsg_no_gc_references]
+// =============================================================================
+
+/// Implements `jsg::NoGcReferences`, and not `Traced`, for a struct or enum of fields that hold
+/// no GC references.
+///
+/// Each field's type, in every variant of an enum, must implement `NoGcReferences`, so a field
+/// that can hold a GC reference, such as a `jsg::Rc` or a `TracedGlobal`, fails to compile. It is
+/// for a value GC never reaches, such as one an `IoContext` owns, that holds something GC must not
+/// drop, such as a `kj_rs::LoopChecked`. Not being `Traced`, the type can go into an `IoOwned` but
+/// not directly into a resource or a reaction's data. A type that may go there uses
+/// `#[jsg_traced]`.
+///
+/// ```ignore
+/// #[jsg_no_gc_references]
+/// struct CallState {
+///     id: u64,
+///     waker: kj_rs::LoopChecked<Waker>,
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn jsg_no_gc_references(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    traced::generate_no_gc_references_impl(item)
 }

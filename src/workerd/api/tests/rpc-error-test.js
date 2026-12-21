@@ -94,10 +94,8 @@ export let domExceptionClone = {
     strictEqual(de1.code, de2.code);
     notStrictEqual(de1, de2);
 
-    // V8's DOMException, under the V8_DOM_EXCEPTION autogate, is written with its other own
-    // properties, as other errors are with enhanced error serialization. The C++ class, which is
-    // not a native error, is written without them.
-    const usingV8DomException = Error.isError(de1);
-    strictEqual(de2.foo, usingV8DomException ? 'abc' : undefined);
+    // A DOMException is written with its other own properties, as other errors are with enhanced
+    // error serialization.
+    strictEqual(de2.foo, 'abc');
   },
 };

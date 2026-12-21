@@ -26,11 +26,11 @@ pub mod ffi {
         include!("workerd/rust/kj/ffi.h");
     }
 
-    /// Corresponds to `kj::HttpMethod::Known`, without `OTHER`.
+    /// Corresponds to `kj::HttpMethod::Known`.
     /// Values are automatically assigned by `cxx` because of extern declaration below.
     #[derive(Debug, PartialEq, Eq, Copy, Clone)]
     #[repr(u8)]
-    enum HttpMethod {
+    enum HttpMethodId {
         GET,
         HEAD,
         POST,
@@ -60,9 +60,16 @@ pub mod ffi {
         QUERY,
         BAN,
         CONNECT,
+        OTHER,
     }
     unsafe extern "C++" {
-        type HttpMethod;
+        type HttpMethodId;
+    }
+
+    /// Corresponds to `kj::HttpMethod`: its `id` and, for `OTHER`, its name (empty otherwise).
+    struct HttpMethod {
+        id: HttpMethodId,
+        other: String,
     }
 
     // --- HttpHeaderId
@@ -180,7 +187,8 @@ pub mod ffi {
             expected_body_size: KjMaybe<u64>,
         ) -> Result<KjOwn<AsyncOutputStream>>;
 
-        /// Corresponds to `kj::HttpService::request`.
+        /// Corresponds to `kj::HttpService::request`. Fails for an `OTHER` method whose name
+        /// `kj::HttpMethod::parse()` refuses.
         async fn request(
             this_: Pin<&mut HttpService>,
             method: HttpMethod,
@@ -376,7 +384,57 @@ impl<'a, 'b> From<&'b Headers<'a>> for HeadersRef<'b> {
     }
 }
 
-pub type Method = ffi::HttpMethod;
+/// A request method: one of those Rust code names, or any other, by name.
+///
+/// A method crosses the bridge as an [`ffi::HttpMethod`], its id and, for `OTHER`, its name, and
+/// converts to and from this type with `From`. A method kj lists that has no variant here is an
+/// `Other` too, by the name kj gives it.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum Method {
+    GET,
+    HEAD,
+    POST,
+    PUT,
+    DELETE,
+    PURGE,
+    CONNECT,
+    /// Any other method, by name.
+    Other(String),
+}
+
+impl From<ffi::HttpMethod> for Method {
+    fn from(method: ffi::HttpMethod) -> Self {
+        match method.id {
+            ffi::HttpMethodId::GET => Self::GET,
+            ffi::HttpMethodId::HEAD => Self::HEAD,
+            ffi::HttpMethodId::POST => Self::POST,
+            ffi::HttpMethodId::PUT => Self::PUT,
+            ffi::HttpMethodId::DELETE => Self::DELETE,
+            ffi::HttpMethodId::PURGE => Self::PURGE,
+            ffi::HttpMethodId::CONNECT => Self::CONNECT,
+            ffi::HttpMethodId::OTHER => Self::Other(method.other),
+            // A method kj lists that has no variant here. Its name is the name of its id.
+            id => Self::Other(format!("{id:?}")),
+        }
+    }
+}
+
+impl From<Method> for ffi::HttpMethod {
+    fn from(method: Method) -> Self {
+        let (id, other) = match method {
+            Method::GET => (ffi::HttpMethodId::GET, String::new()),
+            Method::HEAD => (ffi::HttpMethodId::HEAD, String::new()),
+            Method::POST => (ffi::HttpMethodId::POST, String::new()),
+            Method::PUT => (ffi::HttpMethodId::PUT, String::new()),
+            Method::DELETE => (ffi::HttpMethodId::DELETE, String::new()),
+            Method::PURGE => (ffi::HttpMethodId::PURGE, String::new()),
+            Method::CONNECT => (ffi::HttpMethodId::CONNECT, String::new()),
+            Method::Other(name) => (ffi::HttpMethodId::OTHER, name),
+        };
+        Self { id, other }
+    }
+}
+
 pub type ConnectSettings<'a> = ffi::HttpConnectSettings<'a>;
 
 /// Non-owning mutable reference to `kj::HttpService::Response`.
@@ -528,7 +586,7 @@ impl Service for CxxService<'_> {
         let service = self.0.as_mut();
         ffi::request(
             service,
-            method,
+            method.into(),
             url,
             headers.0,
             request_body,
@@ -576,12 +634,13 @@ pub struct DynHttpService(Box<dyn Service>);
 impl DynHttpService {
     async fn request<'a>(
         &'a mut self,
-        method: Method,
+        method: ffi::HttpMethod,
         url: &'a [u8],
         headers: &'a ffi::HttpHeaders,
         request_body: Pin<&'a mut AsyncInputStream>,
         response: Pin<&'a mut ffi::HttpServiceResponse>,
     ) -> ServiceResult {
+        let method = Method::from(method);
         let response = ServiceResponse::from(response);
         self.0
             .request(method, url, HeadersRef(headers), request_body, response)

@@ -29,7 +29,8 @@ const {
   Uint8Array,
 } = primordials;
 
-const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } = utils;
+const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
+  nativeOps('types');
 
 const { nullPrototypeRecord } = require('webstreams/common') as Pick<
   CommonHelpers,

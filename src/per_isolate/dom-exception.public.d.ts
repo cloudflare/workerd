@@ -2,10 +2,13 @@
 // TypeScript's standard library and other runtimes give it: an interface for
 // its instances and a variable for its constructor, with readonly
 // attributes and constants of literal types on both. V8 implements
-// DOMException, or, without the V8_DOM_EXCEPTION autogate, the C++ class in
-// jsg/dom-exception.h, so there is no TypeScript class to emit it, and it is
+// DOMException, so there is no TypeScript class to emit it, and it is
 // written here. Only JSDoc reaches the Workers types, which add the standard
 // comments by name.
+//
+// The same holds for its QuotaExceededError subclass (WebIDL section 4.5),
+// declared in the form TypeScript's generator gives an interface that
+// extends DOMException, and the options its constructor takes.
 
 interface DOMException extends Error {
   readonly name: string;
@@ -68,4 +71,22 @@ declare var DOMException: {
   readonly DATA_CLONE_ERR: 25;
 };
 
-export type { DOMException };
+interface QuotaExceededError extends DOMException {
+  readonly quota: number | null;
+  readonly requested: number | null;
+}
+
+declare var QuotaExceededError: {
+  prototype: QuotaExceededError;
+  new (
+    message?: string,
+    options?: QuotaExceededErrorOptions
+  ): QuotaExceededError;
+};
+
+interface QuotaExceededErrorOptions {
+  quota?: number;
+  requested?: number;
+}
+
+export type { DOMException, QuotaExceededError, QuotaExceededErrorOptions };

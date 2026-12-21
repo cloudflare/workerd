@@ -9,9 +9,9 @@
 
 #include <workerd/io/features.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/rust/encoding/text_decoder.rs.h>
 #include <workerd/rust/encoding/text_encoder.rs.h>
 #include <workerd/rust/jsg/ffi-inl.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/strings.h>
 
 #include <unicode/ucnv.h>
@@ -280,11 +280,7 @@ Encoding getEncodingForLabel(kj::StringPtr label) {
   return Encoding::INVALID;
 }
 
-constexpr int MAX_SIZE_FOR_STACK_ALLOC = 4096;
-
 }  // namespace
-
-const TextDecoder::DecodeOptions TextDecoder::DEFAULT_OPTIONS = TextDecoder::DecodeOptions();
 
 kj::Maybe<IcuDecoder> IcuDecoder::create(Encoding encoding, bool fatal, bool ignoreBom) {
   UErrorCode status = U_ZERO_ERROR;
@@ -357,6 +353,11 @@ kj::Maybe<jsg::JsString> IcuDecoder::decode(
       // is true the converter state will be cleared, and if the last code
       // unit is not a lead surrogate, we won't have to worry about possibly
       // splitting a valid surrogate pair.
+      //
+      // U_IS_SURROGATE_LEAD() only tests bit 0x400, so a non-flush chunk
+      // ending in any unit with that bit clear (all of ASCII, for example)
+      // also skips this path, and ICU replaces its lone surrogates. The Rust
+      // TextDecoder matches this (icu_is_surrogate_lead() in text_decoder.rs).
 
       // The input buffer may be at an odd byte offset (e.g. a Uint8Array view
       // at offset 3 into an ArrayBuffer), which makes reinterpret_cast to
@@ -449,8 +450,8 @@ Decoder& TextDecoder::getImpl() {
 jsg::Ref<TextDecoder> TextDecoder::constructor(jsg::Lock& js,
     jsg::Optional<kj::String> maybeLabel,
     jsg::Optional<ConstructorOptions> maybeOptions) {
-  static constexpr ConstructorOptions DEFAULT_OPTIONS;
-  auto options = maybeOptions.orDefault(DEFAULT_OPTIONS);
+  auto options = kj::mv(maybeOptions).orDefault({});
+  bool fatal = options.fatal.orDefault(false);
   auto encoding = Encoding::Utf8;
 
   const auto errorMessage = [](kj::StringPtr label) {
@@ -481,13 +482,13 @@ jsg::Ref<TextDecoder> TextDecoder::constructor(jsg::Lock& js,
     }
     case Encoding::X_User_Defined:
     case Encoding::Windows_1252:
-      return js.alloc<TextDecoder>(LegacyDecoder(encoding, DecoderFatal(options.fatal)), options);
+      return js.alloc<TextDecoder>(LegacyDecoder(encoding, DecoderFatal(fatal)), options);
     default:
       break;
   }
 
   return js.alloc<TextDecoder>(
-      JSG_REQUIRE_NONNULL(IcuDecoder::create(encoding, options.fatal, options.ignoreBOM),
+      JSG_REQUIRE_NONNULL(IcuDecoder::create(encoding, fatal, options.ignoreBOM.orDefault(false)),
           RangeError, errorMessage(getEncodingId(encoding))),
       options);
 }
@@ -498,7 +499,10 @@ kj::StringPtr TextDecoder::getEncoding() {
 
 jsg::JsString TextDecoder::decode(
     jsg::Lock& js, jsg::Optional<Input> maybeInput, jsg::Optional<DecodeOptions> maybeOptions) {
-  auto options = maybeOptions.orDefault(DEFAULT_OPTIONS);
+  bool stream = false;
+  KJ_IF_SOME(options, maybeOptions) {
+    stream = options.stream.orDefault(false);
+  }
   kj::ArrayPtr<const kj::byte> input;
   KJ_IF_SOME(in, maybeInput) {
     KJ_SWITCH_ONEOF(in) {
@@ -513,9 +517,9 @@ jsg::JsString TextDecoder::decode(
   // A decoder may not take a null pointer, even for empty input.
   static constexpr kj::byte DUMMY = 0;
   if (input.size() == 0) input = kj::arrayPtr(&DUMMY, static_cast<size_t>(0));
-  midStream = options.stream;
+  midStream = stream;
   return JSG_REQUIRE_NONNULL(
-      getImpl().decode(js, input, !options.stream), TypeError, "Failed to decode input.");
+      getImpl().decode(js, input, !stream), TypeError, "Failed to decode input.");
 }
 
 kj::Maybe<jsg::JsString> TextDecoder::decodePtr(
@@ -537,17 +541,26 @@ kj::Maybe<kj::Own<jsg::Wrappable>> TextDecoder::snapshotClone() const {
   KJ_SWITCH_ONEOF(decoder) {
     KJ_CASE_ONEOF(dec, LegacyDecoder) {
       return ownAsWrappable(kj::refcounted<TextDecoder>(
-          LegacyDecoder(dec.getEncoding(), DecoderFatal(ctorOptions.fatal)), ctorOptions));
+          LegacyDecoder(dec.getEncoding(), DecoderFatal(getFatal())), ctorOptions));
     }
     KJ_CASE_ONEOF(dec, IcuDecoder) {
-      KJ_IF_SOME(fresh,
-          IcuDecoder::create(dec.getEncoding(), ctorOptions.fatal, ctorOptions.ignoreBOM)) {
+      KJ_IF_SOME(fresh, IcuDecoder::create(dec.getEncoding(), getFatal(), getIgnoreBom())) {
         return ownAsWrappable(kj::refcounted<TextDecoder>(kj::mv(fresh), ctorOptions));
       }
       return kj::none;
     }
   }
   KJ_UNREACHABLE;
+}
+
+jsg::JsValue getTextDecoderUtil(jsg::Lock& js) {
+  v8::Local<v8::Value> util;
+  if (!::workerd::rust::jsg::maybe_local_from_ffi<v8::Value>(
+          ::workerd::rust::encoding::text_decoder_util(js.v8Isolate))
+           .ToLocal(&util)) {
+    throw jsg::JsExceptionThrown();
+  }
+  return jsg::JsValue(util);
 }
 
 // =======================================================================================
@@ -561,204 +574,6 @@ jsg::JsValue getTextEncoderUtil(jsg::Lock& js) {
     throw jsg::JsExceptionThrown();
   }
   return jsg::JsValue(util);
-}
-
-jsg::Ref<TextEncoder> TextEncoder::constructor(jsg::Lock& js) {
-  return js.alloc<TextEncoder>();
-}
-
-namespace {
-
-jsg::JsUint8Array encodeUtf8WithV8(jsg::Lock& js, jsg::JsString str) {
-  auto view = jsg::JsUint8Array::create(js, str.utf8Length(js));
-  [[maybe_unused]] auto result = str.writeInto(
-      js, view.asArrayPtr().asChars(), jsg::JsString::WriteFlags::REPLACE_INVALID_UTF8);
-  KJ_DASSERT(result.written == view.size());
-  return view;
-}
-
-jsg::JsUint8Array encodeUtf8WithSimdutf(jsg::Lock& js, jsg::JsString str) {
-  size_t utf8_length = 0;
-  auto length = str.length(js);
-
-#ifdef KJ_DEBUG
-  bool wasAlreadyFlat = str.isFlat();
-  KJ_DEFER({ KJ_ASSERT(wasAlreadyFlat || !str.isFlat()); });
-#endif
-
-  // Note: writeInto() doesn't flatten the string - it calls writeTo() which chains through
-  // Write2 -> WriteV2 -> WriteHelperV2 -> String::WriteToFlat.
-  // This means we may read from multiple string segments, but that's fine for our use case.
-  //
-  // The staging buffers below are uninitialized native memory, so only the prefix writeInto()
-  // reports as written is encoded. It can be shorter than `length` when a corrupted string in the
-  // V8 sandbox changes its length between the two reads, and encoding the rest would copy native
-  // memory into the sandbox.
-
-  if (str.isOneByte(js)) {
-    // Use off-heap allocation for intermediate Latin-1 buffer to avoid wasting V8 heap space
-    // and potentially triggering GC. Stack allocation for small strings, heap for large.
-    kj::SmallArray<kj::byte, MAX_SIZE_FOR_STACK_ALLOC> latin1Buffer(length);
-    // Zeroed because V8 may not fill it; see JsString::writeInto().
-    latin1Buffer.asPtr().fill(0);
-    auto latin1 = latin1Buffer.first(str.writeInto(js, latin1Buffer.asPtr()).written).asChars();
-
-    utf8_length = simdutf::utf8_length_from_latin1(latin1.begin(), latin1.size());
-
-    auto view = jsg::JsUint8Array::create(js, utf8_length);
-    if (utf8_length == latin1.size()) {
-      // ASCII fast path: no conversion needed, Latin-1 is same as UTF-8 for ASCII
-      view.asArrayPtr().asChars().copyFrom(latin1);
-    } else {
-      [[maybe_unused]] auto written = simdutf::convert_latin1_to_utf8(
-          latin1.begin(), latin1.size(), view.asArrayPtr().asChars().begin());
-      KJ_DASSERT(utf8_length == written);
-    }
-    return view;
-  }
-
-  // Use off-heap allocation for intermediate UTF-16 buffer to avoid wasting V8 heap space
-  // and potentially triggering GC. Stack allocation for small strings, heap for large.
-  kj::SmallArray<uint16_t, MAX_SIZE_FOR_STACK_ALLOC> utf16Buffer(length);
-  utf16Buffer.asPtr().fill(0);
-  size_t utf16Length = str.writeInto(js, utf16Buffer.asPtr()).written;
-
-  auto data = reinterpret_cast<char16_t*>(utf16Buffer.begin());
-  auto lengthResult = simdutf::utf8_length_from_utf16_with_replacement(data, utf16Length);
-  utf8_length = lengthResult.count;
-
-  if (lengthResult.error == simdutf::SURROGATE) {
-    // If there are surrogates there may be unpaired surrogates. Fix them.
-    simdutf::to_well_formed_utf16(data, utf16Length, data);
-  } else {
-    KJ_DASSERT(lengthResult.error == simdutf::SUCCESS);
-  }
-
-  auto view = jsg::JsUint8Array::create(js, utf8_length);
-  [[maybe_unused]] auto written =
-      simdutf::convert_utf16_to_utf8(data, utf16Length, view.asArrayPtr().asChars().begin());
-  KJ_DASSERT(written == utf8_length, "Conversion yielded wrong number of UTF-8 bytes");
-  return view;
-}
-
-}  // namespace
-
-jsg::JsUint8Array TextEncoder::encode(jsg::Lock& js, jsg::Optional<jsg::JsString> input) {
-  auto str = input.orDefault(js.str());
-  return encodeUtf8WithSimdutf(js, str);
-}
-
-jsg::JsUint8Array encodeUtf8Chunk(jsg::Lock& js, jsg::JsString str) {
-  // V8 writes a one-byte string straight into the result, where encodeUtf8WithSimdutf()
-  // copies it through a temporary buffer first, so V8 is the faster of the two for one-byte
-  // strings and simdutf for two-byte strings.
-  if (str.isOneByte(js)) {
-    return encodeUtf8WithV8(js, str);
-  }
-  return encodeUtf8WithSimdutf(js, str);
-}
-
-namespace {
-
-struct EncodedPrefix {
-  size_t read;
-  size_t written;
-};
-
-EncodedPrefix encodeLatin1Prefix(kj::ArrayPtr<const char> input, kj::ArrayPtr<char> output) {
-  size_t ascii =
-      simdutf::validate_ascii_with_errors(input.begin(), kj::min(input.size(), output.size()))
-          .count;
-  auto rest = input.slice(ascii);
-  output.write(input.first(ascii));
-  if (rest.size() == 0 || output.size() == 0) {
-    return {ascii, ascii};
-  }
-  if (output.size() / 2 >= rest.size()) {
-    return {input.size(),
-      ascii + simdutf::convert_latin1_to_utf8(rest.begin(), rest.size(), output.begin())};
-  }
-  auto result = simdutf::convert_latin1_to_utf8_safe_with_details(
-      rest.begin(), rest.size(), output.begin(), output.size());
-  return {ascii + result.input_count, ascii + result.output_count};
-}
-
-EncodedPrefix encodeUtf16Prefix(kj::ArrayPtr<const char16_t> input, kj::ArrayPtr<char> output) {
-  size_t read;
-  size_t written;
-  if (output.size() / 3 >= input.size()) {
-    auto result =
-        simdutf::convert_utf16_to_utf8_with_errors(input.begin(), input.size(), output.begin());
-    if (result.error == simdutf::SUCCESS) {
-      return {input.size(), result.count};
-    }
-    // The output before the error is complete, which simdutf's bounded conversions also rely on.
-    read = result.count;
-    written = simdutf::utf8_length_from_utf16(input.begin(), read);
-  } else {
-    auto result = simdutf::convert_utf16_to_utf8_safe_with_details(
-        input.begin(), input.size(), output.begin(), output.size());
-    if (result.error == simdutf::OUTPUT_BUFFER_TOO_SMALL) {
-      // simdutf reports a lone lead surrogate with three bytes left as too small rather than as
-      // SURROGATE, which would drop a U+FFFD that fits.
-      auto tail = simdutf::convert_utf16_to_utf8_with_replacement_safe(
-          input.begin() + result.input_count, input.size() - result.input_count,
-          output.begin() + result.output_count, output.size() - result.output_count);
-      return {result.input_count + tail.input_count, result.output_count + tail.output_count};
-    }
-    if (result.error != simdutf::SURROGATE) {
-      return {result.input_count, result.output_count};
-    }
-    read = result.input_count;
-    written = result.output_count;
-  }
-  // A lone surrogate becomes U+FFFD in place, so a well-formed copy reads and writes the same
-  // counts. simdutf's replacing conversions restart at every lone surrogate, which is far slower
-  // when they are dense. Each code unit takes at least one byte, so at most restOut.size() of
-  // them are read, and one more keeps a pair on that boundary whole.
-  auto restIn = input.slice(read);
-  auto restOut = output.slice(written);
-  size_t length = kj::min(restIn.size(), restOut.size() + 1);
-  kj::SmallArray<char16_t, MAX_SIZE_FOR_STACK_ALLOC> wellFormed(length);
-  simdutf::to_well_formed_utf16(restIn.begin(), length, wellFormed.begin());
-  if (restOut.size() / 3 >= length) {
-    return {read + length,
-      written + simdutf::convert_utf16_to_utf8(wellFormed.begin(), length, restOut.begin())};
-  }
-  auto result = simdutf::convert_utf16_to_utf8_safe_with_details(
-      wellFormed.begin(), length, restOut.begin(), restOut.size());
-  return {read + result.input_count, written + result.output_count};
-}
-
-}  // namespace
-
-TextEncoder::EncodeIntoResult TextEncoder::encodeInto(
-    jsg::Lock& js, jsg::JsString input, jsg::JsUint8Array buffer) {
-  auto outputBuf = buffer.asArrayPtr<char>();
-  EncodedPrefix encoded;
-  {
-    // Scope for the view - we can't do anything that might cause a V8 GC!
-    v8::String::ValueView view(js.v8Isolate, input);
-    if (view.is_one_byte()) {
-      encoded = encodeLatin1Prefix(
-          kj::arrayPtr(reinterpret_cast<const char*>(view.data8()), view.length()), outputBuf);
-    } else {
-      encoded = encodeUtf16Prefix(
-          kj::arrayPtr(reinterpret_cast<const char16_t*>(view.data16()), view.length()), outputBuf);
-    }
-  }
-  size_t read = encoded.read;
-  size_t written = encoded.written;
-  KJ_DASSERT(written <= outputBuf.size());
-  // V8's String::kMaxLenth is a lot less than a maximal int so this is fine.
-  using RInt = decltype(TextEncoder::EncodeIntoResult::read);
-  using WInt = decltype(TextEncoder::EncodeIntoResult::written);
-  KJ_DASSERT(0 <= read && read <= std::numeric_limits<RInt>::max());
-  KJ_DASSERT(0 <= written && written <= std::numeric_limits<WInt>::max());
-  return TextEncoder::EncodeIntoResult{
-    .read = static_cast<RInt>(read),
-    .written = static_cast<WInt>(written),
-  };
 }
 
 }  // namespace workerd::api

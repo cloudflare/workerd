@@ -403,7 +403,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "gpPdMmueeHIBt4So1oBacpQLZlNOKHis2rKVCJAzLg4=",
+        "usagesDigest": "fNAuGx/h5Z35DSaPhzemZUmVy776HDpO2ebX+MyTjLo=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -431,10 +431,10 @@
               "remote_module_file_urls": [],
               "remote_patch_strip": 0,
               "remote_patches": {},
-              "sha256": "686a130d125474a826889188fb1b9bd4616479ff9bf3be55d50c889de80e8ed1",
-              "strip_prefix": "capnproto-capnproto-b91d806/c++",
+              "sha256": "db41fba95e9f60e79af14bbac898d4b1056a038477a2decd9aeb7a9e0aae7768",
+              "strip_prefix": "capnproto-capnproto-60def0a/c++",
               "type": "tgz",
-              "url": "https://github.com/capnproto/capnproto/tarball/b91d8061cfc1ba41b28ded108d9868bf8693fc50",
+              "url": "https://github.com/capnproto/capnproto/tarball/60def0ae3588a48659d2231534a61de188b88118",
               "urls": [],
               "workspace_file_content": ""
             }
@@ -1094,7 +1094,7 @@
     },
     "//build/deps:pyodide.bzl%pyodide": {
       "general": {
-        "bzlTransitiveDigest": "QtxkBiICOEi0dJqSZWOjpsDIsVtmhdmXEp8o9ZL2hdA=",
+        "bzlTransitiveDigest": "6g2DVv99LiSEq+O02FRyiabilgYE2rw+vItR/Nifw0Q=",
         "usagesDigest": "D34wPmZYfmECvOxNBPDzjLSxn305F92xp6ZX7mjGPnk=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_lib bazel_lib+",
@@ -1330,6 +1330,14 @@
               "url": "https://pub-25a5b2f2f1b84655b185a505c7a3ad23.r2.dev/python-workers-runtime-sdk-vendored-for-ew-testing.zip"
             }
           },
+          "fastapi-workers-runtime-sdk_src_314.0.6": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file_content": "\nfilegroup(\n    name = \"all_srcs\",\n    srcs = glob([\"**\"]),\n    visibility = [\"//visibility:public\"],\n)\n",
+              "sha256": "47c46b862ccf5300f90d44965e3d7f2f1bcf2480bc7ebb768775e78ed160cb97",
+              "url": "https://pub-25a5b2f2f1b84655b185a505c7a3ad23.r2.dev/fastapi-workers-runtime-sdk-314-vendored-for-ew-testing.zip"
+            }
+          },
           "numpy_src_314.0.6": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
@@ -1391,6 +1399,14 @@
               "build_file_content": "\nfilegroup(\n    name = \"all_srcs\",\n    srcs = glob([\"**\"]),\n    visibility = [\"//visibility:public\"],\n)\n",
               "sha256": "fc4fb50f73973c257277155b3cb113aa2cf68e9da8ef424ecb049b41bc463183",
               "url": "https://pub-25a5b2f2f1b84655b185a505c7a3ad23.r2.dev/python-workers-runtime-sdk-vendored-for-ew-testing.zip"
+            }
+          },
+          "fastapi-workers-runtime-sdk_src_development": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file_content": "\nfilegroup(\n    name = \"all_srcs\",\n    srcs = glob([\"**\"]),\n    visibility = [\"//visibility:public\"],\n)\n",
+              "sha256": "47c46b862ccf5300f90d44965e3d7f2f1bcf2480bc7ebb768775e78ed160cb97",
+              "url": "https://pub-25a5b2f2f1b84655b185a505c7a3ad23.r2.dev/fastapi-workers-runtime-sdk-314-vendored-for-ew-testing.zip"
             }
           },
           "numpy_src_development": {
@@ -1526,6 +1542,7 @@
             "beautifulsoup4_src_314.0.6",
             "pytest-asyncio_src_314.0.6",
             "python-workers-runtime-sdk_src_314.0.6",
+            "fastapi-workers-runtime-sdk_src_314.0.6",
             "numpy_src_314.0.6",
             "shapely_src_314.0.6",
             "Pillow_src_314.0.6",
@@ -1534,6 +1551,7 @@
             "beautifulsoup4_src_development",
             "pytest-asyncio_src_development",
             "python-workers-runtime-sdk_src_development",
+            "fastapi-workers-runtime-sdk_src_development",
             "numpy_src_development",
             "shapely_src_development",
             "Pillow_src_development",

@@ -18,7 +18,10 @@ load("//:build/wd_test.bzl", "wd_test")
 # kv-cpp-legacy has no @all-autogates variant: its point is the flags, which
 # kv-cpp's @all-autogates variant already crosses with the autogates.
 
-kv_suite_srcs = glob(["*.js"]) + ["kv-modules.capnp"]
+kv_suite_srcs = glob(["*.js"]) + [
+    "kv-modules.capnp",
+    "//src/tests/common:spans-recorder.js",
+]
 
 wd_test(
     size = "large",

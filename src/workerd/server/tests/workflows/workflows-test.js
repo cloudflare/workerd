@@ -230,6 +230,48 @@ async function history(instance, types) {
   }
 }
 
+// The runtime's ctx that each ctx an instrumented Workflow was constructed
+// with inherits from.
+const runtimeCtxOf = new WeakMap();
+
+// What instrumentation such as older releases of @sentry/cloudflare's
+// instrumentWorkflowWithSentry() does to a Workflow class: construct it with
+// an object that inherits from the runtime's ctx, whose methods are bound to
+// the runtime's (Sentry's instrumentContext() returns
+// `Object.create(ctx, descriptors)`), and wrap the instance in a Proxy that
+// intercepts `run`.
+function instrumentWorkflow(WorkflowClass) {
+  return new Proxy(WorkflowClass, {
+    construct(target, [ctx, env], newTarget) {
+      const context = Object.create(ctx, {
+        waitUntil: { get: () => ctx.waitUntil.bind(ctx) },
+      });
+      runtimeCtxOf.set(context, ctx);
+      const instance = Reflect.construct(target, [context, env], newTarget);
+      return new Proxy(instance, {
+        get(obj, prop, receiver) {
+          if (prop !== 'run') return Reflect.get(obj, prop, receiver);
+          return (event, step) => {
+            ran.push(`${event.instanceId}/instrumented run`);
+            return obj.run.call(obj, event, step);
+          };
+        },
+      });
+    },
+  });
+}
+
+export const Instrumented = instrumentWorkflow(
+  class extends WorkflowEntrypoint {
+    async run(event, step) {
+      this.ctx.waitUntil(Promise.resolve());
+      const inherits =
+        Object.getPrototypeOf(this.ctx) === runtimeCtxOf.get(this.ctx);
+      return { inherits, step: await step.do('a', async () => 1) };
+    }
+  }
+);
+
 // The n-th event of `type` in the instance's history, once it happens.
 async function until(instance, type, n = 1) {
   const subscription = await instance.subscribe();
@@ -830,5 +872,57 @@ export let retention = {
     await assert.rejects(ended.status(), /instance.not_found/);
     assert.strictEqual((await defaulted.status()).status, 'complete');
     await assert.rejects(advance(env, defaulted, day), /instance.not_found/);
+  },
+};
+
+// A Workflow class accepts as its `ctx` an object that inherits from the
+// runtime's, as instrumentation such as Sentry's instrumentWorkflowWithSentry()
+// passes (`Object.create(ctx, ...)`), and rejects anything else. Like JSG's
+// unwrapping of the C++ ctx, the search stops at a Proxy, even one further up
+// the prototype chain.
+export let derivedCtx = {
+  async test(ctrl, env, ctx) {
+    class Probe extends WorkflowEntrypoint {}
+    const derived = Object.create(ctx);
+    assert.strictEqual(new Probe(ctx, env).ctx, ctx);
+    assert.strictEqual(new Probe(derived, env).ctx, derived);
+    const twice = Object.create(derived);
+    assert.strictEqual(new Probe(twice, env).ctx, twice);
+    const bad = [
+      {},
+      Object.create(null),
+      new Proxy(ctx, {}),
+      Object.create(new Proxy(ctx, {})),
+    ];
+    for (const value of bad) {
+      assert.throws(() => new Probe(value, env), {
+        name: 'TypeError',
+        message:
+          "Failed to construct 'WorkflowEntrypoint': constructor parameter 1 " +
+          "is not of type 'ExecutionContext'.",
+      });
+    }
+  },
+};
+
+// The engine runs a Workflow class that instrumentation wraps, as
+// instrumentWorkflow() does, with either implementation of the runtime's ctx.
+export let instrumented = {
+  async test(ctrl, env) {
+    const instance = await env.INSTRUMENTED.create({ id: 'instrumented' });
+    const subscription = await instance.subscribe({
+      filter: ['workflow_completed', 'workflow_errored'],
+    });
+    const { value } = await subscription.next();
+    assert.deepEqual(
+      [value.type, value.error],
+      ['workflow_completed', undefined]
+    );
+    const { status, output } = await instance.status();
+    assert.deepEqual(
+      [status, output],
+      ['complete', { inherits: true, step: 1 }]
+    );
+    assert.deepEqual(ranBy('instrumented'), ['instrumented/instrumented run']);
   },
 };

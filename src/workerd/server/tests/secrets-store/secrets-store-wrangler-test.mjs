@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 //
 // `workerd serve` of a wrangler.jsonc with secrets_store_secrets: a secret's
-// WORKERD_SECRET_ variable is its value and is never stored, an unset one is
+// environment variable is its value and is never stored, an unset one is
 // a warning, and without --experimental the server refuses to start.
 
 import { mkdtemp, writeFile } from 'node:fs/promises';
@@ -45,14 +45,19 @@ test('secrets_store_secrets in a wrangler.jsonc', async () => {
 
   const refused = await serve(dir, []);
   assert.notStrictEqual(refused.code, 0);
-  assert.match(refused.stderr, /secrets_store_secrets.*--experimental/s);
+  assert.match(
+    refused.stderr,
+    /secrets-store-secret bindings.*--experimental/s
+  );
 
   const call = async (server, path) => {
     const response = await fetch(`http://127.0.0.1:${server.port}${path}`);
     return [response.status, await response.text()];
   };
   let server = await serve(dir, ['--experimental'], {
-    WORKERD_SECRET_API_KEY: 'hunter2',
+    API_KEY: 'hunter2',
+    OTHER: undefined,
+    WORKERD_SECRET_OTHER: undefined,
   });
   assert.deepStrictEqual(await call(server, '/KEY'), [200, 'hunter2']);
   assert.deepStrictEqual(await call(server, '/OTHER'), [
@@ -60,13 +65,18 @@ test('secrets_store_secrets in a wrangler.jsonc', async () => {
     'Secret "other" not found',
   ]);
   await server.stop();
-  assert.match(server.stderr(), /WORKERD_SECRET_OTHER is not set/);
-  assert.doesNotMatch(server.stderr(), /WORKERD_SECRET_API_KEY/);
+  assert.match(server.stderr(), /OTHER is not set/);
+  assert.doesNotMatch(server.stderr(), /API_KEY/);
 
-  server = await serve(dir, ['--experimental']);
+  server = await serve(dir, ['--experimental'], {
+    API_KEY: undefined,
+    OTHER: undefined,
+    WORKERD_SECRET_API_KEY: 'old',
+  });
   assert.deepStrictEqual(await call(server, '/KEY'), [
     404,
     'Secret "api-key" not found',
   ]);
   await server.stop();
+  assert.match(server.stderr(), /WORKERD_SECRET_API_KEY is set/);
 });

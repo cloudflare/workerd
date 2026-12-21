@@ -1,5 +1,6 @@
 load("@rules_rust//rust:defs.bzl", "rust_clippy_aspect", "rust_test", "rustfmt_aspect")
 load("//:build/test_attrs.bzl", "test_attrs")
+load("//:build/wd_test.bzl", "all_autogates_except_env")
 
 def split_rust_test_srcs(srcs):
     """Partitions a crate's sources into (production sources, unit test sources).
@@ -74,6 +75,9 @@ def wd_rust_test(
         size = "medium",
         target_compatible_with = None,
         exec_properties = {},
+        generate_autogate_variants = False,
+        all_autogates_variant_excludes = [],
+        main_thread_setup = False,
         **kwargs):
     """Defines a Rust test.
 
@@ -89,6 +93,16 @@ def wd_rust_test(
         size: the test's size.
         target_compatible_with: platform constraints of the test.
         exec_properties: the test's own exec_properties; see test_attrs.
+        generate_autogate_variants: define the test as `<name>@` and `<name>@all-autogates`, as
+            kj_test does, the latter with every autogate on but those named, without the
+            `workerd-autogate-` prefix, in all_autogates_variant_excludes. Both run the
+            rust_test `<name>@unsharded`, sharded if shard_count is set.
+        all_autogates_variant_excludes: see generate_autogate_variants.
+        main_thread_setup: build the test with its own `main`, from //build/rust/test_main's
+            `main!`, in place of libtest's, for tests that need state set up on the main thread
+            before any of them runs, such as V8 under ASan. Its tests are declared with that
+            crate's `tests!` rather than `#[test]`; filters, --exact, --skip and --list work as
+            with libtest, so sharding does too.
         **kwargs: further rust_test attributes.
     """
     env = {
@@ -99,8 +113,26 @@ def wd_rust_test(
         "RUST_TEST_THREADS": "1",
     } | env
     attrs = test_attrs(tags + ["no-coverage"], size, target_compatible_with, exec_properties)
+    if main_thread_setup:
+        kwargs = kwargs | {
+            "deps": kwargs.get("deps", []) + ["//build/rust/test_main:wd_test_main"],
+            "use_libtest_harness": False,
+        }
     test_name = name
-    if shard_count:
+    if generate_autogate_variants:
+        test_name = name + "@unsharded"
+        all_autogates_env = {"WORKERD_ALL_AUTOGATES": "1"} | all_autogates_except_env(all_autogates_variant_excludes)
+        for suffix, variant_env in [("@", {}), ("@all-autogates", all_autogates_env)]:
+            _sharded_rust_test(
+                name = name + suffix,
+                test = ":" + test_name,
+                env = env | variant_env,
+                shard_count = shard_count,
+                size = size,
+                **attrs
+            )
+        attrs = attrs | {"tags": attrs["tags"] + ["manual"]}
+    elif shard_count:
         test_name = name + "@unsharded"
         _sharded_rust_test(
             name = name,

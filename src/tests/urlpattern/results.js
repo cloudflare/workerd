@@ -6,26 +6,22 @@
 // call makes new objects.
 
 import { strictEqual, deepStrictEqual, ok, notStrictEqual } from 'node:assert';
-import { usingTsImpl, urlPatternStandard, fastJsgStruct } from 'which-impl';
+import { urlPatternStandard } from 'which-impl';
 import { kComponents, kInitMembers } from 'helpers';
 
-// Ledger #3: WebIDL dictionaries' members are in lexicographic order.
-const kResultMembers = usingTsImpl
-  ? [
-      'hash',
-      'hostname',
-      'inputs',
-      'password',
-      'pathname',
-      'port',
-      'protocol',
-      'search',
-      'username',
-    ]
-  : ['inputs', ...kComponents];
-const kComponentResultMembers = usingTsImpl
-  ? ['groups', 'input']
-  : ['input', 'groups'];
+// WebIDL dictionaries' members are in lexicographic order.
+const kResultMembers = [
+  'hash',
+  'hostname',
+  'inputs',
+  'password',
+  'pathname',
+  'port',
+  'protocol',
+  'search',
+  'username',
+];
+const kComponentResultMembers = ['groups', 'input'];
 
 export const resultShape = {
   test() {
@@ -58,14 +54,16 @@ export const groups = {
       pathname: '/:zz/:aa/:mm/:b/:c/:d/:e',
     });
     const { groups } = pattern.exec({ pathname: '/1/2/3/4/5/6/7' }).pathname;
-    const names = ['zz', 'aa', 'mm', 'b', 'c', 'd', 'e'];
-    // Ledger #1: the standard C++ has ada's std::unordered_map order, which
-    // is not pinned.
-    if (urlPatternStandard && !usingTsImpl) {
-      deepStrictEqual(Object.keys(groups).sort(), [...names].sort());
-    } else {
-      deepStrictEqual(Object.keys(groups), names);
-    }
+    // In the pattern's order, whatever the parser.
+    deepStrictEqual(Object.keys(groups), [
+      'zz',
+      'aa',
+      'mm',
+      'b',
+      'c',
+      'd',
+      'e',
+    ]);
     deepStrictEqual(
       { ...groups },
       { zz: '1', aa: '2', mm: '3', b: '4', c: '5', d: '6', e: '7' }
@@ -157,17 +155,8 @@ export const initInputsAreCopied = {
     const [copy] = pattern.exec(init).inputs;
     notStrictEqual(copy, init);
     strictEqual(Object.getPrototypeOf(copy), Object.prototype);
-    // Only the members it has, in WebIDL's order (ledger #3). Ledger #10:
-    // with enable_fast_jsg_struct, the C++ copy has every member, those it
-    // lacks undefined.
-    if (usingTsImpl) {
-      deepStrictEqual(Object.keys(copy), ['hash', 'pathname']);
-    } else if (fastJsgStruct) {
-      deepStrictEqual(Object.keys(copy), [...kComponents, 'baseURL']);
-      strictEqual(copy.protocol, undefined);
-    } else {
-      deepStrictEqual(Object.keys(copy), ['pathname', 'hash']);
-    }
+    // Only the members it has, in WebIDL's order.
+    deepStrictEqual(Object.keys(copy), ['hash', 'pathname']);
     strictEqual(copy.pathname, '/x');
     strictEqual(copy.hash, 'h');
 
@@ -183,19 +172,13 @@ export const initInputsAreCopied = {
       baseURL: 'https://b/',
     };
     const [allCopy] = pattern.exec(all).inputs;
-    deepStrictEqual(
-      Object.keys(allCopy),
-      usingTsImpl ? kInitMembers : [...kComponents, 'baseURL']
-    );
+    deepStrictEqual(Object.keys(allCopy), kInitMembers);
     // As given, not processed.
     strictEqual(
       pattern.exec({ protocol: 'HTTP:' }).inputs[0].protocol,
       'HTTP:'
     );
     const [empty] = pattern.exec().inputs;
-    deepStrictEqual(
-      Object.keys(empty),
-      fastJsgStruct && !usingTsImpl ? [...kComponents, 'baseURL'] : []
-    );
+    deepStrictEqual(Object.keys(empty), []);
   },
 };

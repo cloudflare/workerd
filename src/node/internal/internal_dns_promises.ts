@@ -11,6 +11,7 @@ import type {
   LookupOptions,
 } from 'node:dns';
 import * as errorCodes from 'node-internal:internal_dns_constants';
+import { validateString } from 'node-internal:validators';
 import {
   reverse,
   resolveTxt,
@@ -28,8 +29,9 @@ import {
   setServers,
   getDefaultResultOrder,
   setDefaultResultOrder,
-  lookup as internalLookup,
   lookupService,
+  lookupWithOptions,
+  parseLookupOptions,
   resolve,
   resolveAny,
 } from 'node-internal:internal_dns';
@@ -153,12 +155,17 @@ export class Resolver implements dns.Resolver {
 
 export function lookup(
   hostname: string,
-  options?: LookupOptions | LookupOneOptions | LookupAllOptions
+  options?: number | LookupOptions | LookupOneOptions | LookupAllOptions
 ): Promise<LookupAddress | LookupAddress[]> {
+  if (hostname) {
+    validateString(hostname, 'hostname');
+  }
+  const parsed = parseLookupOptions(options);
+
   const { promise, resolve, reject } = Promise.withResolvers<
     LookupAddress | LookupAddress[]
   >();
-  internalLookup(hostname, options, (error, address, family) => {
+  lookupWithOptions(hostname, parsed, (error, address, family) => {
     if (error) {
       reject(error);
     } else if (Array.isArray(address)) {

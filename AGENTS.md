@@ -190,8 +190,8 @@ side can move to Rust while embedders stay C++. See
 
 ### Configuration System
 
-- Uses **Cap'n Proto** for configuration files (`.capnp` format); a `wrangler.json(c)` is also
-  accepted and translated (`src/workerd/server/cli/wrangler.rs`)
+- Uses **Cap'n Proto** for configuration files (`.capnp` format); a project's build output, or
+  its `wrangler.json(c)`, is also accepted and translated (`src/workerd/server/cli/project.rs`)
 - Main schema: `src/workerd/server/workerd.capnp`
 - Sample configurations in `samples/` directory
 - Configuration uses capability-based security model
@@ -220,7 +220,7 @@ side can move to Rust while embedders stay C++. See
 | Clone benchmarks       | `src/bench/serialization/`                                    | `structuredClone()`: object graphs, arrays, strings, options, cold calls                                     |
 | TypeScript types       | `types/`                                                      | Extracted from C++ RTTI + hand-written `defines/*.d.ts`; see `types/AGENTS.md` for detailed typings guidance |
 | V8 patches             | `patches/v8/`                                                 | See `docs/v8-updates.md`                                                                                     |
-| DOMException           | `src/workerd/jsg/dom-exception.{h,c++}`, `patches/v8/2026-11-23-Implement-DOMException-*`  | C++ class, or under the `V8_DOM_EXCEPTION` autogate V8's (our V8 patch, not upstream V8); create with `js.domException()` |
+| DOMException           | `patches/v8/2026-11-23-Implement-DOMException-*`, `src/workerd/jsg/dom-exception.{h,c++}` | V8's (our V8 patch, not upstream V8); create with `js.domException()`, or `jsg::newDOMException()` without a `jsg::Lock` |
 | Startup snapshot       | `src/workerd/jsg/snapshot.{h,c++}`, `setup.{h,c++}`           | Zygote bakes the top level into a V8 snapshot; `STARTUP_SNAPSHOT` autogate; see `docs/startup-snapshot.md`   |
 
 ## Coding Conventions
@@ -312,7 +312,7 @@ C++ classes are exposed to JavaScript via JSG macros in `src/workerd/jsg/`. See 
 - **NEVER** put `v8::Global<T>` or `v8::Local<T>` in `kj::Promise` (compile-time deleted)
 - **NEVER** pass `jsg::Lock` into KJ promise coroutines
 - **NEVER** hold JS heap refs to KJ I/O objects without `IoOwn`; enforced by `DISALLOW_KJ_IO_DESTRUCTORS_SCOPE`
-- **NEVER** use `JSG_INSTANCE_PROPERTY` without good reason (breaks GC optimization); prefer `JSG_PROTOTYPE_PROPERTY`
+- **NEVER** use `JSG_INSTANCE_PROPERTY` without good reason (costs construction work; reading a lazy one keeps the wrapper from minor GCs); prefer `JSG_PROTOTYPE_PROPERTY`
 - **NEVER** call `recursivelyFreeze()` on user-provided content (unsafe for cyclic values)
 - **NEVER** add new `Fetcher` methods without compat flag (conflicts with JS RPC wildcard)
 - **NEVER** change `Headers::Guard` enum values (serialized)

@@ -229,6 +229,9 @@ fn returns_the_value_or_undefined() {
         // C++ JSG.
         expect_eval(lock, ctx, "String(echo[1])", "undefined");
         expect_eval(lock, ctx, "echo['1.5']", "echo 1.5");
+        // As C++ JSG copies the name out of V8 as a C string, it ends at its first NUL.
+        expect_eval(lock, ctx, "echo['a\\0b']", "echo a");
+        expect_eval(lock, ctx, "String(echo['none\\0b'])", "undefined");
     });
 }
 

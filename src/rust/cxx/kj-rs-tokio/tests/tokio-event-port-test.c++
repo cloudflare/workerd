@@ -119,7 +119,8 @@ KJ_TEST("evalLast fires when the loop would sleep") {
 }
 
 // =======================================================================================
-// Timers: kj::TimerImpl fed by the port; advanceTo() after every wait()/poll().
+// Timers: kj::TimerImpl fed by the port; advanceTo() after every wait(), empty-queue poll(), and
+// busy poll() that runs tokio.
 
 KJ_TEST("timer.afterDelay fires with real elapsed time") {
   auto io = setupTokioAsyncIo();
@@ -701,6 +702,123 @@ KJ_TEST("a task that yields forever keeps poll() bounded and does not starve the
   // The spinning task is cancelled at teardown (LocalSet cancellation, above).
 }
 
+// A chain of events, one per turn, that keeps the KJ queue from emptying, so that the loop never
+// waits, until `done()` holds or 2 s passed since `start`. (A coroutine awaiting evalLater() would
+// resume at once, in a single turn.)
+template <typename Done>
+kj::Promise<void> spinUntil(Done done, kj::TimePoint start) {
+  if (done() || kj::systemPreciseMonotonicClock().now() - start >= 2 * kj::SECONDS) {
+    return kj::READY_NOW;
+  }
+  return kj::evalLater(
+      [done = kj::mv(done), start]() mutable { return spinUntil(kj::mv(done), start); });
+}
+
+KJ_TEST("spawned tasks and tokio timers run while the KJ loop stays busy") {
+  auto io = setupTokioAsyncIo();
+  auto &ws = io.getWaitScope();
+  auto &sysClock = kj::systemPreciseMonotonicClock();
+
+  uint64_t before = completed_task_count();
+  // Sleeps 5 ms in tokio, then counts itself completed.
+  spawn_detached_completing_task();
+  auto start = sysClock.now();
+  spinUntil([before]() { return completed_task_count() != before; }, start).wait(ws);
+  KJ_EXPECT(completed_task_count() == before + 1);
+}
+
+KJ_TEST("a kj::Timer fires while the KJ loop stays busy") {
+  auto io = setupTokioAsyncIo();
+  auto &ws = io.getWaitScope();
+  auto &timer = io.getTimer();
+  auto &sysClock = kj::systemPreciseMonotonicClock();
+
+  // Like a request that awaits an in-process Durable Object in a loop until its setTimeout()
+  // fires, the chain never lets the queue drain, so only a busy poll can fire the timer.
+  bool fired = false;
+  auto firedPromise = timer.afterDelay(10 * kj::MILLISECONDS).then([&fired]() {
+    fired = true;
+  }).eagerlyEvaluate(nullptr);
+  auto start = sysClock.now();
+  spinUntil([&fired]() { return fired; }, start).wait(ws);
+  KJ_EXPECT(fired);
+}
+
+KJ_TEST("a poll() on an empty queue runs tokio, fully unless turns were left queued") {
+  auto io = setupTokioAsyncIo();
+  auto &ws = io.getWaitScope();
+
+  // Nothing queued since the last poll: one poll pumps tokio fully, so a task that takes four
+  // yields completes in it.
+  ws.poll();
+  uint64_t before = completed_task_count();
+  spawn_detached_yielding_task(4);
+  ws.poll();
+  KJ_EXPECT(completed_task_count() == before + 1);
+
+  // A wait() that returns with work queued: the poll that runs that work gives tokio at least
+  // one yield, and the poll after it the full pump.
+  kj::Maybe<kj::Promise<void>> left;
+  kj::evalLater([&left]() { left = kj::evalLater([]() {}).eagerlyEvaluate(nullptr); }).wait(ws);
+  KJ_ASSERT(left != kj::none);
+  before = completed_task_count();
+  uint64_t steps = yielding_task_steps();
+  spawn_detached_yielding_task(4);
+  ws.poll();
+  KJ_EXPECT(yielding_task_steps() > steps);
+  ws.poll();
+  KJ_EXPECT(completed_task_count() == before + 1);
+}
+
+// A busy chain's state: the turns taken, the turn a cross-thread fulfill was sent in, and the turn
+// it was delivered in. The other thread touches only `phase`.
+struct BusyTurns {
+  uint32_t turns = 0;
+  kj::Maybe<uint32_t> sentAt;
+  kj::Maybe<uint32_t> deliveredAt;
+  // 0: spinning; 1: the other thread is to fulfill; 2: it fulfilled.
+  std::atomic<int> phase{0};
+};
+
+// One event per turn, until the fulfill was delivered, or a million turns passed. In turn 100 it
+// has the other thread fulfill, and waits within the turn until it has.
+kj::Promise<void> spinUntilDelivered(BusyTurns &state) {
+  if (state.deliveredAt != kj::none || state.turns >= 1'000'000) {
+    return kj::READY_NOW;
+  }
+  if (++state.turns == 100) {
+    state.phase.store(1);
+    while (state.phase.load() != 2) std::this_thread::yield();
+    state.sentAt = state.turns;
+  }
+  return kj::evalLater([&state]() { return spinUntilDelivered(state); });
+}
+
+KJ_TEST("a cross-thread fulfill reaches a busy loop within a few turns") {
+  auto io = setupTokioAsyncIo();
+  auto &ws = io.getWaitScope();
+
+  // Outlives the promises and the thread, which are declared after it: the thread is joined
+  // before it goes.
+  BusyTurns state;
+  auto paf = kj::newPromiseAndCrossThreadFulfiller<void>();
+  auto delivered =
+      paf.promise.then([&state]() { state.deliveredAt = state.turns; }).eagerlyEvaluate(nullptr);
+  kj::Thread thread([fulfiller = kj::mv(paf.fulfiller), &state]() mutable {
+    while (state.phase.load() != 1) std::this_thread::yield();
+    // Sets the port's wake latch, which only a poll() or wait() that returns true reports.
+    fulfiller->fulfill();
+    state.phase.store(2);
+  });
+  // Turns, not time: tokio runs from a busy poll only every BUSY_POLL_INTERVAL, which a turn this
+  // short leaves thousands of turns apart, but the latch is to be reported by the very next poll.
+  spinUntilDelivered(state).wait(ws);
+  delivered.wait(ws);
+  auto sentAt = KJ_ASSERT_NONNULL(state.sentAt);
+  auto deliveredAt = KJ_ASSERT_NONNULL(state.deliveredAt);
+  KJ_EXPECT(deliveredAt - sentAt <= 5, sentAt, deliveredAt);
+}
+
 KJ_TEST("a spawned task re-entering promise.wait() gets a kj::Exception, not an abort") {
   auto io = setupTokioAsyncIo();
   auto &ws = io.getWaitScope();
@@ -829,8 +947,8 @@ KJ_TEST("the progress count advances through a busy loop that never sleeps") {
   KJ_ASSERT(start_progress(60'000));
   auto before = progress_count();
 
-  // Short turns back to back for 50 ms, so the queue never empties and the port is never
-  // polled: no tokio task, no KJ timer and no cross-thread event runs meanwhile.
+  // Short turns back to back for 50 ms, so the queue never empties: the port's busy polls run
+  // tokio and fire KJ timers only every so often.
   uint32_t turns = 0;
   auto busyUntil = sysClock.now() + 50 * kj::MILLISECONDS;
   [&]() -> kj::Promise<void> {

@@ -552,3 +552,123 @@ export const testInvalidCallback = {
     }
   },
 };
+
+// Settles with 'fired' when `start(resolve)` calls back, or with 'hung' after `ms`.
+function firesWithin(start, ms = 1000) {
+  return new Promise((resolve) => {
+    const guard = timers.setTimeout(() => resolve('hung'), ms);
+    start(() => {
+      timers.clearTimeout(guard);
+      resolve('fired');
+    });
+  });
+}
+
+// Node.js sets a delay above 2 ** 31 - 1, or Infinity, to 1 ms:
+// https://github.com/nodejs/node/blob/v24.12.0/lib/internal/timers.js
+export const testTimeoutOverflow = {
+  async test() {
+    const warnings = [];
+    const onWarning = (w) => warnings.push([w.name, w.message]);
+    process.on('warning', onWarning);
+    try {
+      const delays = [2 ** 31, Infinity, Number.MAX_VALUE];
+      for (const delay of delays) {
+        strictEqual(
+          await firesWithin((done) => timers.setTimeout(done, delay)),
+          'fired'
+        );
+
+        let interval;
+        let calls = 0;
+        strictEqual(
+          await firesWithin((done) => {
+            interval = timers.setInterval(() => {
+              if (++calls === 2) done();
+            }, delay);
+          }),
+          'fired'
+        );
+        timers.clearInterval(interval);
+
+        let timeout;
+        let refreshed = false;
+        strictEqual(
+          await firesWithin((done) => {
+            timeout = timers.setTimeout(() => {
+              if (refreshed) return done();
+              refreshed = true;
+              timeout.refresh();
+            }, delay);
+          }),
+          'fired'
+        );
+
+        strictEqual(
+          await firesWithin((done) =>
+            timersPromises.setTimeout(delay, 'v').then(done)
+          ),
+          'fired'
+        );
+
+        const iterator = timersPromises.setInterval(delay, 'v');
+        strictEqual(
+          await firesWithin((done) => iterator.next().then(done)),
+          'fired'
+        );
+        await iterator.return();
+      }
+
+      // A delay that fits is not changed, so it doesn't warn.
+      timers.clearTimeout(timers.setTimeout(() => {}, 2 ** 31 - 1));
+
+      // Let the warnings queued with queueMicrotask() arrive. One per Timeout created above;
+      // refresh() reuses the clamped delay, and the in-range timer warns nothing.
+      await timersPromises.setImmediate();
+      deepStrictEqual(
+        warnings,
+        delays.flatMap((delay) =>
+          Array(5).fill([
+            'TimeoutOverflowWarning',
+            `${delay} does not fit into a 32-bit signed integer.\n` +
+              'Timeout duration was set to 1.',
+          ])
+        )
+      );
+    } finally {
+      process.off('warning', onWarning);
+    }
+  },
+};
+
+// Adapted from Node.js' test-timers-invalid-clear.js and
+// test-timers-clear-object-does-not-throw-error.js: clearImmediate() ignores a
+// value that isn't an Immediate.
+export const testClearImmediateInvalid = {
+  async test() {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const immediate = timers.setImmediate(reject);
+    const timeout = timers.setTimeout(() => {}, 1);
+    timers.clearTimeout(timeout);
+    const values = [
+      undefined,
+      null,
+      {},
+      [],
+      1,
+      'x',
+      true,
+      Symbol('x'),
+      () => {},
+      timeout,
+    ];
+    for (const clear of [timers.clearImmediate, globalThis.clearImmediate]) {
+      for (const value of values) {
+        clear(value);
+      }
+    }
+    timers.clearImmediate(immediate);
+    timers.setImmediate(resolve);
+    await promise;
+  },
+};

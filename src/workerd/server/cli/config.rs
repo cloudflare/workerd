@@ -16,10 +16,12 @@ use workerd_capnp::config;
 use workerd_capnp::external_server;
 use workerd_capnp::service;
 use workerd_capnp::tracing_options;
+use workerd_capnp::worker::binding;
+use workerd_server::MAX_ISOLATE_MEMORY_MB;
 use workerd_server::telemetry;
 
 use crate::bridge::ffi;
-use crate::wrangler::CLUSTER_STORAGE;
+use crate::project::CLUSTER_STORAGE;
 
 /// A `Config` message, checked: encoded as a Cap'n Proto stream (segment table, then segments),
 /// in 8-byte words.
@@ -129,7 +131,7 @@ impl Config {
                         "--cluster-addr: the config has no writable disk service named \
                          `{CLUSTER_STORAGE}`, which holds the Durable Objects of the cluster's \
                          deployments on each instance, so it cannot join a cluster. Add one, or \
-                         serve the wrangler config itself, which defines it when joined."
+                         serve a build output or wrangler config, which defines it when joined."
                     )));
                 }
                 (Some(address), _) => Some(address),
@@ -196,6 +198,44 @@ impl Config {
         )))
     }
 
+    pub fn with_isolate_memory_environment(self, var: Env<'_>) -> Result<Self, String> {
+        let name = "WORKERD_ISOLATE_MEMORY_MB";
+        let Some(value) = var(name) else {
+            return Ok(self);
+        };
+        let mb = value
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("{name}: expected a nonnegative integer"))?;
+        if mb > MAX_ISOLATE_MEMORY_MB {
+            return Err(format!(
+                "{name}={mb}: cannot exceed {MAX_ISOLATE_MEMORY_MB} MiB."
+            ));
+        }
+        self.with_isolate_memory(mb)
+            .map_err(|error| error.to_string())
+    }
+
+    fn with_isolate_memory(self, mb: u32) -> capnp::Result<Self> {
+        let bytes = self.to_bytes();
+        let source = capnp::serialize::read_message(bytes.as_slice(), reader_options())?;
+        let mut message = capnp::message::Builder::new_default();
+        message.set_root(source.get_root::<config::Reader>()?)?;
+        let mut services = message.get_root::<config::Builder>()?.get_services()?;
+        for index in 0..services.len() {
+            if let service::Which::Worker(worker) = services.reborrow().get(index).which()? {
+                let mut worker = worker?;
+                set_loader_defaults(worker.reborrow().get_bindings()?, mb)?;
+                if !worker.has_limits() {
+                    worker.init_limits().set_memory_mb(mb);
+                }
+            }
+        }
+        Ok(Self(words_from_bytes(
+            &capnp::serialize::write_message_to_words(&message),
+        )))
+    }
+
     /// Takes `shutdownDelayMs` from `SHUTDOWN_DELAY_MS` where that is set, over the config's, then
     /// checks it. See `Config` in workerd.capnp. `var` reads an environment variable. A variable
     /// that is unset, or empty once trailing whitespace is trimmed, leaves the config's delay. One
@@ -245,7 +285,7 @@ impl Config {
     /// (see `TracingOptions` in workerd.capnp). `WORKERD_OTEL=1` adds the telemetry Worker,
     /// `workerd-telemetry` (`/workerd/telemetry.js`), and its store, `workerd-telemetry-store`:
     /// in a cluster, its bucket at `telemetry`; otherwise the writable disk `telemetry` in
-    /// `state`, a wrangler config's state directory, as the bucket of its R2 bindings is `r2`
+    /// `state`, a project's state directory, as the bucket of its R2 bindings is `r2`
     /// there. It requires `experimental`. The endpoint adds the external server
     /// `workerd-telemetry-collector`. `var` reads an environment variable. Invalid values are
     /// errors; a config that sets `tracing` keeps it, with a warning.
@@ -306,8 +346,8 @@ impl Config {
             (false, _) => None,
             (true, None) => {
                 return Err(format!(
-                    "{otel}=1 without a cluster keeps telemetry in a wrangler config's state \
-                     directory. Use a wrangler config, or a cluster."
+                    "{otel}=1 without a cluster keeps telemetry in a project's state directory. \
+                     Use a build output or wrangler config, or a cluster."
                 ));
             }
             (true, Some(state)) => Some(state.join("telemetry")),
@@ -358,6 +398,24 @@ impl Config {
         }
         out.flush()
     }
+}
+
+fn set_loader_defaults(
+    mut bindings: capnp::struct_list::Builder<'_, binding::Owned>,
+    mb: u32,
+) -> capnp::Result<()> {
+    for index in 0..bindings.len() {
+        match bindings.reborrow().get(index).which()? {
+            binding::Which::WorkerLoader(loader) if !loader.has_limits() => {
+                loader.init_limits().set_memory_mb(mb);
+            }
+            binding::Which::Wrapped(wrapped) => {
+                set_loader_defaults(wrapped?.get_inner_bindings()?, mb)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The telemetry Worker that `WORKERD_OTEL=1` adds, and the prefix of its services' names.
@@ -428,7 +486,7 @@ pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 pub struct ClusterFlags<'a> {
     pub address: Option<&'a str>,
     pub advertise: Option<&'a str>,
-    /// False for the config compiled into an executable: `compile` translates a wrangler config
+    /// False for the config compiled into an executable: `compile` translates a project's config
     /// for a server that joins no cluster, so the binary has no way to become a node of one.
     pub can_join: bool,
 }

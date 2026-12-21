@@ -36,6 +36,7 @@ use std::ops::DerefMut;
 use std::pin::Pin;
 
 use crate::Dict;
+use crate::DictKey;
 use crate::LenientOption;
 use crate::NonCoercible;
 use crate::NullOrUndefined;
@@ -454,6 +455,12 @@ impl MemoryInfo for String {
     }
 }
 
+impl MemoryInfo for crate::Wtf8String {
+    fn track_as_field(&self, tracker: &mut MemoryTracker<'_>, edge_name: Option<&'static CStr>) {
+        tracker.track_field_with_size(edge_name, self.capacity(), Some(c"Wtf8String"));
+    }
+}
+
 impl MemoryInfo for Box<str> {
     fn track_as_field(&self, tracker: &mut MemoryTracker<'_>, edge_name: Option<&'static CStr>) {
         tracker.track_field_with_size(edge_name, self.len(), Some(c"Box<str>"));
@@ -738,16 +745,16 @@ impl<T: MemoryInfo> MemoryInfo for std::collections::VecDeque<T> {
     }
 }
 
-impl<V: MemoryInfo> MemoryInfo for Dict<V> {
+impl<V: MemoryInfo, K: DictKey + MemoryInfo> MemoryInfo for Dict<V, K> {
     fn track_as_field(&self, tracker: &mut MemoryTracker<'_>, edge_name: Option<&'static CStr>) {
         let entries = self.entries();
         if entries.is_empty() {
             return;
         }
-        let size = entries.capacity() * size_of::<(String, V)>();
+        let size = entries.capacity() * size_of::<(K, V)>();
         if V::PLAIN_DATA {
             // The keys are the only other memory, so the whole is one node.
-            let keys: usize = entries.iter().map(|(key, _)| key.capacity()).sum();
+            let keys: usize = entries.iter().map(|(key, _)| key.heap_size()).sum();
             tracker.track_field_with_size(edge_name, size + keys, Some(c"Dict"));
             return;
         }

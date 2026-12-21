@@ -120,6 +120,9 @@ void applyFactoryOptions(
   KJ_IF_SOME(frames, from.async_trace_stacks) {
     options.asyncTraceStackDepth = frames;
   }
+  options.loggingOptions.consoleMode = from.console_mode == ConsoleMode::STDOUT
+      ? Worker::ConsoleMode::STDOUT
+      : Worker::ConsoleMode::INSPECTOR_ONLY;
   options.asyncTracePromises = from.async_trace_promises;
   options.experimental = from.experimental;
   auto& python = options.pythonConfig;
@@ -146,6 +149,7 @@ void applyFactoryOptions(
   options.forceNewModuleRegistry = from.force_new_module_registry;
   options.startupSnapshots = from.startup_snapshots;
   options.pythonPreload = from.python_preload;
+  options.multithreaded = from.multithreaded;
 }
 
 }  // namespace
@@ -170,16 +174,16 @@ bool fuzzilli_supported() {
 #endif
 }
 
-int32_t with_process_context(bool verbose, bool structured, ::rust::Box<PendingCommand> command) {
+int32_t with_process_context(const ProcessLogging& logging, ::rust::Box<PendingCommand> command) {
   kj::printStackTraceOnCrash();
 #if defined(WORKERD_FUZZILLI) && defined(__linux__)
   initSignalHandlers();
 #endif
-  if (verbose) {
+  if (logging.verbose) {
     kj::_::Debug::setLogLevel(kj::LogSeverity::INFO);
   }
   kj::Maybe<JsonLogger> jsonLogger;
-  if (structured) {
+  if (logging.structured) {
     jsonLogger.emplace();
   }
   return run_pending_command(kj::mv(command));
@@ -211,6 +215,7 @@ kj::Arc<ProcessState> process_start(const ProcessOptions& options) {
     .predictable = options.predictable,
     .gcStress = options.gc_stress,
     .benchMode = options.bench_mode,
+    .v8BackgroundThreads = options.v8_background_threads,
   });
 }
 
@@ -220,21 +225,24 @@ kj::Rc<LoopIo> loop_io_new(kj_rs_tokio::TokioAsyncIoContext& loop) {
 
 kj::Own<WorkerFactory> factory_new(const ProcessState& process,
     kj::Rc<LoopIo> io,
-    ::rust::Vec<uint64_t> config,
+    kj::Arc<EncodedConfig> config,
     const FactoryOptions& factoryOptions) {
   auto options = kj::heap<WorkerFactory::Options>();
-  options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
   applyFactoryOptions(*options, factoryOptions, io->get().fs);
+  if (factoryOptions.share_process_state) {
+    options->channelTokenKey = process.getChannelTokenKey();
+    options->memoryCacheProvider = process.getMemoryCacheProvider();
+    options->bundledProcessState = process.getBundledProcessState();
+  }
   return newWorkerFactory(process, kj::mv(io), kj::mv(options), kj::mv(config));
 }
 
 kj::Own<WorkerFactory> factory_new_hosted(const ProcessState& process,
     kj::Rc<LoopIo> io,
-    ::rust::Vec<uint64_t> config,
+    kj::Arc<EncodedConfig> config,
     const FactoryOptions& factoryOptions,
     ::rust::Box<HostFactory> host) {
   auto options = kj::heap<WorkerFactory::Options>();
-  options->loggingOptions = Worker::LoggingOptions(Worker::ConsoleMode::STDOUT);
   applyFactoryOptions(*options, factoryOptions, io->get().fs);
   options->hostHeaderTable = host_factory_header_table(*host);
   // The factory refers to the host's header table, so the host is destroyed after it.

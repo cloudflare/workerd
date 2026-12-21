@@ -1,0 +1,27 @@
+using Workerd = import "/workerd/workerd.capnp";
+using TimersModules = import "timers-modules.capnp";
+
+# Runs the timers suite against the C++ implementation
+# (api/global-scope.c++).
+# nodejs_compat_v2 makes setImmediate() and clearImmediate() globals.
+#
+# No compatibilityDate: the wd_test variants supply the date axis and the
+# tests must hold at both extremes. no_nodejs_global_timers keeps workerd's
+# own globals, which nodejs_compat replaces with node:timers' at newer dates.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "timers-cpp",
+      worker = (
+        modules = TimersModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat_v2",
+          "no_nodejs_global_timers",
+        ],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+        ],
+      )
+    ),
+  ],
+);

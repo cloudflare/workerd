@@ -588,15 +588,18 @@ implementation (from `worker-modules.h`) creates a `SuppressIoContextScope`:
 
 ```cpp
 builder.setEvalCallback([](Lock& js, const auto& module, auto v8Module,
-                            const auto& observer, v8::ModuleImportPhase phase) -> Promise<Value> {
-  return js.tryOrReject<Value>([&] {
-    SuppressIoContextScope suppressIoContextScope;
-    KJ_DASSERT(!IoContext::hasCurrent());
-    auto context = js.v8Context();
-    return check(phase == v8::ModuleImportPhase::kDefer
-            ? v8Module->EvaluateForImportDefer(context)
-            : v8Module->Evaluate(context));
-  });
+                            const auto& observer, v8::ModuleImportPhase phase) -> JsPromise {
+  SuppressIoContextScope suppressIoContextScope;
+  KJ_DASSERT(!IoContext::hasCurrent());
+  JSG_TRY(js) {
+    auto ret = check(phase == v8::ModuleImportPhase::kDefer
+            ? v8Module->EvaluateForImportDefer(js.v8Context())
+            : v8Module->Evaluate(js.v8Context()));
+    return JsPromise(ret.As<v8::Promise>());
+  }
+  JSG_CATCH(exception) {
+    return js.rejectedJsPromise(JsValue(exception.getHandle(js)));
+  }
 });
 ```
 

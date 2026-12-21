@@ -7,8 +7,7 @@
 // members.
 
 import { strictEqual, deepStrictEqual, ok } from 'node:assert';
-import { usingTsImpl, urlPatternStandard, fastJsgStruct } from 'which-impl';
-import { kComponents } from 'helpers';
+import { urlPatternStandard } from 'which-impl';
 
 function withSetters(proto, names, f) {
   const log = [];
@@ -47,21 +46,16 @@ export const regExpExecIsNotCalled = {
     } finally {
       RegExp.prototype.exec = exec;
     }
-    // Ledger #4: the C++ calls it for each component its fast paths do not
-    // cover, which for the legacy parser is all eight.
-    let expected;
-    if (usingTsImpl) expected = [0, 0, 0];
-    else if (urlPatternStandard) expected = [1, 2, 3];
-    else expected = [8, 16, 24];
-    deepStrictEqual(counts, expected);
+    // Matching uses the builtin exec, whatever the parser.
+    deepStrictEqual(counts, [0, 0, 0]);
   },
 };
 
 // Compiling a protocol pattern that needs a RegExp, the standard parser asks
 // it whether it matches each special scheme, through the current
-// RegExp.prototype.exec, in both implementations. What that returns
-// decides how the pathname compiles, and what it throws escapes the
-// constructor. The default `*` and an exact protocol need no RegExp.
+// RegExp.prototype.exec. What that returns decides how the pathname
+// compiles, and what it throws escapes the constructor. The default `*` and
+// an exact protocol need no RegExp.
 export const constructionCallsPatchedExecForProtocol = {
   test() {
     const exec = RegExp.prototype.exec;
@@ -114,18 +108,16 @@ export const groupsIgnoreObjectPrototypeSetters = {
   test() {
     // One named group, four (more than the implementation writes as a
     // literal), and a wildcard's numbered group, which every component of
-    // that pattern has. The C++ sets each group, so the last element is
-    // the number of setter calls it makes. A counter, not a log
-    // array: a '0' setter on Object.prototype would take the log's pushes.
-    for (const [pattern, input, names, cppCalls] of [
-      [{ pathname: '/:a' }, { pathname: '/x' }, ['a'], 1],
+    // that pattern has. A counter, not a log array: a '0' setter on
+    // Object.prototype would take the log's pushes.
+    for (const [pattern, input, names] of [
+      [{ pathname: '/:a' }, { pathname: '/x' }, ['a']],
       [
         { pathname: '/:a/:b/:c/:d' },
         { pathname: '/1/2/3/4' },
         ['a', 'b', 'c', 'd'],
-        4,
       ],
-      [{ pathname: '*' }, { pathname: '/x' }, ['0'], 8],
+      [{ pathname: '*' }, { pathname: '/x' }, ['0']],
     ]) {
       let calls = 0;
       for (const name of names) {
@@ -144,11 +136,11 @@ export const groupsIgnoreObjectPrototypeSetters = {
           Reflect.deleteProperty(Object.prototype, name);
         }
       }
-      // Ledger #9.
+      // Groups are defined, not assigned.
       for (const name of names) {
-        strictEqual(Object.hasOwn(groups, name), usingTsImpl, name);
+        ok(Object.hasOwn(groups, name), name);
       }
-      strictEqual(calls, usingTsImpl ? 0 : cppCalls);
+      strictEqual(calls, 0);
     }
   },
 };
@@ -160,21 +152,12 @@ export const resultsIgnoreObjectPrototypeSetters = {
       ['pathname', 'inputs', 'input', 'groups'],
       () => new URLPattern({ pathname: '/:a' }).exec({ pathname: '/x' })
     );
-    // Ledger #9: without enable_fast_jsg_struct, the C++ assigns each
-    // member of a result.
-    if (usingTsImpl || fastJsgStruct) {
-      deepStrictEqual(log, []);
-      ok(Object.hasOwn(result, 'pathname'));
-      ok(Object.hasOwn(result.pathname, 'groups'));
-      ok(Object.hasOwn(result.inputs[0], 'pathname'));
-    } else {
-      // The init's copy's pathname, inputs, each component's input and
-      // groups, then pathname.
-      strictEqual(log.length, 2 + 2 * kComponents.length + 1);
-      ok(!Object.hasOwn(result, 'pathname'));
-      ok(!Object.hasOwn(result, 'inputs'));
-      ok(!Object.hasOwn(result.hash, 'groups'));
-    }
+    // Results, their components and the init's copy are object literals,
+    // which define their members.
+    deepStrictEqual(log, []);
+    ok(Object.hasOwn(result, 'pathname'));
+    ok(Object.hasOwn(result.pathname, 'groups'));
+    ok(Object.hasOwn(result.inputs[0], 'pathname'));
   },
 };
 

@@ -11,22 +11,31 @@
 // complete (`POST ?uploadId`) and abort (`DELETE ?uploadId`). It runs in the
 // test's own process, so that it answers at once however slow the instances
 // under test are: their leases are short in tests, and a bucket that lags
-// their renewals fences them. A conditional write checks and writes with
-// nothing in between, so it is atomic. An object's ETag is the MD5 of its
-// body, as S3's is for an object written in one piece, or of its parts' MD5s
-// with `-<parts>`, as S3's is for a multipart one. An object keeps the content
-// headers and user metadata its PUT or initiate sent, and answers them to a
-// HEAD or GET. Errors answer S3's `<Error><Code>` body, whose `Code` the
-// client reads. Requests are not authenticated.
+// their renewals fences them. It runs on a thread of its own there
+// (`FakeS3Thread`), as the test's thread blocks on each write to its log. A
+// conditional write checks and writes with nothing in between, so it is atomic.
+// An object's ETag is the MD5 of its body, as S3's is for an object written in
+// one piece, or of its parts' MD5s with `-<parts>`, as S3's is for a multipart
+// one. An object keeps the content headers and user metadata its PUT or
+// initiate sent, and answers them to a HEAD or GET. Errors answer S3's
+// `<Error><Code>` body, whose `Code` the client reads. Requests are not
+// authenticated.
 //
 // A test arms faults with `POST /_faults` and a JSON array: each delays the
-// requests whose key starts with `prefix` (and does not end with `except`)
-// and whose method is `method` by `delayMs`, then answers `status` instead if
-// given, for the next `times` of them; with `after`, it serves the request
-// first and answers `status` instead of its answer. `GET /_faults` lists
-// them, with `hits`, and `delayed`: how many of those have waited out their
-// delay.
+// requests whose key starts with `prefix` (and does not end with `except`),
+// whose method is `method` and, with `body`, whose body contains it, by
+// `delayMs`, then answers `status` instead if given, for the next `times` of
+// them (all of them without `times`); with `after`, it serves the request
+// first and answers `status` instead of its answer. With `held`, it holds
+// each instead of a delay, until `POST /_faults/open` or the next `reset`,
+// which answers it 503.
+// `GET /_faults` lists them, with `hits`, and `delayed`: how many of those
+// have waited out their delay or hold.
 // `GET /_rejected?key=` counts the writes to a key whose precondition failed.
+// `GET /_written?key=` answers the last write of a key, deleted since or not:
+// its body, as text, and `hrtime`, the `process.hrtime.bigint()` it was
+// stored at, as a decimal string, or null before any. The clock is monotonic
+// and the same on every thread of the process.
 //
 // With the dialect "gcs", it speaks Cloud Storage's XML API instead: an
 // object's version is its generation, unique to each write and answered in
@@ -50,6 +59,12 @@
 
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 import { createServer } from 'node:http';
+import {
+  Worker,
+  isMainThread,
+  parentPort,
+  workerData,
+} from 'node:worker_threads';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const METADATA_TOKEN =
@@ -119,7 +134,11 @@ export class FakeS3Server {
   #requests = new Map();
   // Body bytes served per object key.
   #served = new Map();
+  // Key to the last write of it, `{ hrtime, body }`.
+  #written = new Map();
   #faults = [];
+  // Resolves the requests that `held` faults hold.
+  #held = new Set();
 
   // `dialect` is "s3" or "gcs".
   constructor({ dialect = 's3' } = {}) {
@@ -158,7 +177,9 @@ export class FakeS3Server {
     this.#rejected.clear();
     this.#requests.clear();
     this.#served.clear();
+    this.#written.clear();
     this.#faults = [];
+    this.#open();
     this.#tokens.clear();
     this.#account = { expiresIn: 3600, email: null, jwk: null };
     this.#issued = { metadata: 0, jwt: 0, refused: 0 };
@@ -175,9 +196,21 @@ export class FakeS3Server {
       const key = url.searchParams.get('key');
       return send(200, JSON.stringify(this.#requests.get(key) ?? 0));
     }
+    if (url.pathname === '/_written') {
+      const written = this.#written.get(url.searchParams.get('key'));
+      const answer = written && {
+        hrtime: String(written.hrtime),
+        body: written.body.toString(),
+      };
+      return send(200, JSON.stringify(answer ?? null));
+    }
     if (url.pathname === '/_served') {
       const key = url.searchParams.get('key');
       return send(200, JSON.stringify(this.#served.get(key) ?? 0));
+    }
+    if (url.pathname === '/_faults/open' && req.method === 'POST') {
+      this.#open();
+      return send(200);
     }
     if (url.pathname === '/_faults') {
       if (req.method === 'POST') {
@@ -198,19 +231,37 @@ export class FakeS3Server {
     const slash = path.indexOf('/');
     const key = slash < 0 ? '' : path.slice(slash + 1);
     const generation = this.#generation;
+    // The body, read before the faults only for those that match on it.
+    let body = null;
+    const read = async () => {
+      if (body === null && ['PUT', 'POST'].includes(req.method)) {
+        body = await readBody(req);
+      }
+      return body;
+    };
+    if (this.#faults.some((f) => f.body !== undefined)) {
+      await read();
+      if (generation !== this.#generation) return send(503);
+    }
 
     const fault = this.#faults.find(
       (f) =>
-        f.hits < f.times &&
+        f.hits < (f.times ?? Infinity) &&
         f.method === req.method &&
         key.startsWith(f.prefix) &&
-        !(f.except !== undefined && key.endsWith(f.except))
+        !(f.except !== undefined && key.endsWith(f.except)) &&
+        (f.body === undefined || body?.includes(f.body))
     );
     if (fault !== undefined) {
       fault.hits++;
-      // Unref'd: a delay that outlasts its test does not hold the process,
-      // which the request's own connection does while a client waits.
-      await sleep(fault.delayMs ?? 0, undefined, { ref: false });
+      // A hold, or a delay (unref'd), that outlasts its test does not hold
+      // the process, which the request's own connection does while a client
+      // waits.
+      if (fault.held) {
+        await new Promise((resolve) => this.#held.add(resolve));
+      } else {
+        await sleep(fault.delayMs ?? 0, undefined, { ref: false });
+      }
       fault.delayed++;
       if (generation !== this.#generation) return send(503);
       if (fault.status !== undefined && !fault.after) return send(fault.status);
@@ -232,10 +283,7 @@ export class FakeS3Server {
 
     const counted = key.slice(key.indexOf('/') + 1);
     this.#requests.set(counted, (this.#requests.get(counted) ?? 0) + 1);
-    const body =
-      req.method === 'PUT' || req.method === 'POST'
-        ? await readBody(req)
-        : null;
+    await read();
     if (generation !== this.#generation) return send(503);
     const query = url.searchParams;
     const id = query.get('uploadId');
@@ -408,7 +456,14 @@ export class FakeS3Server {
       lastModified: new Date(),
     };
     this.#objects.set(key, stored);
+    this.#written.set(key, { hrtime: process.hrtime.bigint(), body });
     return stored;
+  }
+
+  // Lets the requests that `held` faults hold go on.
+  #open() {
+    for (const resolve of this.#held) resolve();
+    this.#held.clear();
   }
 
   // A write's content headers and user metadata, as sent and in order.
@@ -626,4 +681,112 @@ async function readBody(req) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   return Buffer.concat(chunks);
+}
+
+// A `FakeS3Server` on a thread of its own, as the test holds it: the test's
+// thread blocks on each write to its log, a file under Bazel, which a busy
+// disk holds up for seconds. A server there would answer nothing meanwhile,
+// and a lease renewal it held up fences a node with the tests' short leases.
+// The server's thread writes nothing. Each instance's thread is unreferenced
+// but while the test waits for it, so the test process exits once its tests
+// end, with the server still listening.
+export class FakeS3Thread {
+  #worker;
+  #port;
+  #next = 0;
+  #waiting = new Map();
+  #failed = null;
+  #closing = false;
+
+  // A server of `dialect`, "s3" or "gcs", once it listens.
+  static async start(dialect = 's3') {
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { fakeS3: dialect },
+    });
+    const thread = new FakeS3Thread(worker);
+    try {
+      thread.#port = await thread.#ask('port');
+    } catch (err) {
+      thread.close();
+      throw err;
+    }
+    return thread;
+  }
+
+  constructor(worker) {
+    this.#worker = worker;
+    worker.on('message', ({ id, answer, error }) => {
+      const waiter = this.#waiting.get(id);
+      if (waiter === undefined) return;
+      this.#waiting.delete(id);
+      if (this.#waiting.size === 0) worker.unref();
+      if (error !== undefined) waiter.reject(new Error(error));
+      else waiter.resolve(answer);
+    });
+    worker.on('error', (err) => this.#fail(err));
+    worker.on('exit', (code) => {
+      this.#fail(new Error(`FakeS3Thread exited with code ${code}`));
+    });
+  }
+
+  get port() {
+    return this.#port;
+  }
+
+  // `FakeS3Server.reset`, once it is done.
+  async reset() {
+    await this.#ask('reset');
+  }
+
+  close() {
+    this.#closing = true;
+    this.#fail(new Error('FakeS3Thread closed'));
+    void this.#worker.terminate();
+  }
+
+  #fail(err) {
+    if (this.#failed === null) {
+      this.#failed = err;
+      if (!this.#closing) {
+        process.stderr.write(`FakeS3Thread failed: ${err?.stack ?? err}\n`);
+      }
+    }
+    for (const { reject } of this.#waiting.values()) reject(this.#failed);
+    this.#waiting.clear();
+  }
+
+  // Sends `op` to the server's thread, and answers its reply.
+  #ask(op) {
+    if (this.#failed !== null) return Promise.reject(this.#failed);
+    const id = this.#next++;
+    this.#worker.ref();
+    return new Promise((resolve, reject) => {
+      this.#waiting.set(id, { resolve, reject });
+      try {
+        this.#worker.postMessage({ id, op });
+      } catch (err) {
+        this.#waiting.delete(id);
+        if (this.#waiting.size === 0) this.#worker.unref();
+        reject(err);
+      }
+    });
+  }
+}
+
+// The thread of a `FakeS3Thread`.
+if (!isMainThread && workerData?.fakeS3 !== undefined) {
+  const server = new FakeS3Server({ dialect: workerData.fakeS3 });
+  const listening = server.listen();
+  parentPort.on('message', async ({ id, op }) => {
+    try {
+      await listening;
+      if (op === 'reset') server.reset();
+      parentPort.postMessage({
+        id,
+        answer: op === 'port' ? server.port : null,
+      });
+    } catch (err) {
+      parentPort.postMessage({ id, error: String(err) });
+    }
+  });
 }

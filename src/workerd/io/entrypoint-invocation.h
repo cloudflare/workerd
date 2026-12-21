@@ -28,8 +28,8 @@ struct Invocation {
 // `cron`, in a waitUntil task of `context`:
 // ServiceWorkerGlobalScope::startScheduled() runs in IoContext::run(). The task fails with the
 // exception the handler throws, or with the KJ exception that startScheduled() throws when there
-// is no handler. WorkerEntrypoint::runScheduled() calls it, and so does Rust, through
-// `invocation_start_scheduled_in_wait_until()` in `entrypoint/ffi.h`.
+// is no handler. Rust calls it through `invocation_start_scheduled_in_wait_until()` in
+// `entrypoint/ffi.h`.
 void startScheduledInWaitUntil(IoContext& context,
     kj::Date scheduledTime,
     kj::String cron,

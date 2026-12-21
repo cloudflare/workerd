@@ -15,10 +15,10 @@
 
 namespace workerd::api {
 
-using RestoreResult = kj::OneOf<jsg::Ref<Fetcher>, jsg::Ref<JsRpcStub>>;
+using RestoreResult = kj::OneOf<ServiceStub, jsg::Ref<JsRpcStub>>;
 
-// Invoke the entrypoint's `[restore]()` method and coerce the result to either Fetcher or
-// JsRpcStub.
+// Invoke the entrypoint's `[restore]()` method and coerce the result to either a service stub or
+// a JsRpcStub.
 static jsg::Promise<RestoreResult> invokeRestoreAndCoerce(
     jsg::Lock& js, jsg::JsObject target, jsg::JsValue params) {
   auto restoreValue = target.get(js, js.symbolInternal("cloudflare:workers:restore"));
@@ -31,8 +31,8 @@ static jsg::Promise<RestoreResult> invokeRestoreAndCoerce(
     auto object = JSG_REQUIRE_NONNULL(jsValue.tryCast<jsg::JsObject>(), TypeError,
         "The [restore]() method must return a ServiceStub or RpcStub.");
 
-    KJ_IF_SOME(fetcher, object.tryUnwrapAs<Fetcher>(js)) {
-      return fetcher.addRef();
+    KJ_IF_SOME(fetcher, ServiceStub::tryUnwrapInstance(js, object)) {
+      return kj::mv(fetcher);
     }
 
     KJ_IF_SOME(stub, object.tryUnwrapAs<JsRpcStub>(js)) {
@@ -51,14 +51,13 @@ static jsg::Promise<RestoreResult> invokeRestoreAndCoerce(
 
 jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
     jsg::JsObject params,
-    const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
     const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler) {
   auto restoreParams = Frankenvalue::fromJs(js, jsg::JsValue(params));
   auto target = IoContext::current().getEntrypointHandler(js);
 
   return invokeRestoreAndCoerce(js, target, params)
       .then(js,
-          [&fetcherHandler, &rpcStubHandler, restoreParams = kj::mv(restoreParams)](
+          [&rpcStubHandler, restoreParams = kj::mv(restoreParams)](
               jsg::Lock& js, RestoreResult result) mutable -> jsg::Value {
     auto& ioctx = IoContext::current();
     auto selfTokenFactory = JSG_REQUIRE_NONNULL(ioctx.getSelfTokenFactory(), Error,
@@ -74,12 +73,12 @@ jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
     Persistent persistent = Persistent(FeatureFlags::get(js).getAllowIrrevocableStubStorage());
 
     KJ_SWITCH_ONEOF(result) {
-      KJ_CASE_ONEOF(fetcher, jsg::Ref<Fetcher>) {
-        auto baseChannel = fetcher->getSubrequestChannel(ioctx);
+      KJ_CASE_ONEOF(fetcher, ServiceStub) {
+        auto baseChannel = fetcher.getServiceTarget().getSubrequestChannel(ioctx);
         auto channel = factory.makeRestoredSubrequestChannel(
             selfTokenFactory.clone(), kj::mv(restoreParams), kj::mv(baseChannel), persistent);
-        auto restored = js.alloc<Fetcher>(ioctx.addObject(kj::mv(channel)));
-        return jsg::Value(js.v8Isolate, fetcherHandler.wrap(js, kj::mv(restored)));
+        auto restored = newServiceStub(js, ServiceTarget(ioctx.addObject(kj::mv(channel))));
+        return jsg::Value(js.v8Isolate, restored.getHandle(js));
       }
       KJ_CASE_ONEOF(stub, jsg::Ref<JsRpcStub>) {
         auto channel = factory.makeRestoredRpcChannel(
@@ -332,8 +331,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreServiceCustomEvent::run
           invokeRestoreAndCoerce(lock, target, params)
               .then(lock, [weakIoctx = ioctx.getWeakRef()](jsg::Lock& js, RestoreResult result) {
         KJ_SWITCH_ONEOF(result) {
-          KJ_CASE_ONEOF(fetcher, jsg::Ref<Fetcher>) {
-            return fetcher->getSubrequestChannel(KJ_REQUIRE_NONNULL(
+          KJ_CASE_ONEOF(fetcher, ServiceStub) {
+            return fetcher.getServiceTarget().getSubrequestChannel(KJ_REQUIRE_NONNULL(
                 weakIoctx->tryGet(), "IoContext destroyed before [restore]() returned"));
           }
           KJ_CASE_ONEOF(stub, jsg::Ref<JsRpcStub>) {
@@ -390,8 +389,8 @@ kj::Promise<void> RestoreServiceCustomEvent::receiveRpc(RestoreServiceContext co
     capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
     kj::Rc<RestoreParamsHandler> paramsHandler,
     WorkerInterface& worker,
-    kj::Own<void> ownWorker) {
-  auto event = kj::heap<RestoreServiceCustomEvent>(RESTORE_SERVICE_EVENT_TYPE,
+    OwnWorker ownWorker) {
+  auto event = kj::refcounted<RestoreServiceCustomEvent>(RESTORE_SERVICE_EVENT_TYPE,
       paramsHandler->fromCapnp(context.getParams().getParams()),
       paramsHandler->makeRehydrateCallback());
 
@@ -401,7 +400,8 @@ kj::Promise<void> RestoreServiceCustomEvent::receiveRpc(RestoreServiceContext co
   // Dispatch the event to the worker. The event runs `[restore]()` and fulfills `channel`. We
   // keep the event's promise running (and the worker alive) as long as the returned bootstrap is
   // held, by storing it inside the bootstrap.
-  auto eventTask = worker.customEvent(kj::mv(event)).ignoreResult().attach(kj::mv(ownWorker));
+  auto eventTask =
+      worker.customEventReportingFailure(*event).ignoreResult().attach(kj::mv(ownWorker));
 
   context.initResults(capnp::MessageSize{4, 2})
       .setService(kj::heap<RestoredServiceBootstrap>(
@@ -460,7 +460,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::run
           invokeRestoreAndCoerce(lock, target, params)
               .then(lock, [](jsg::Lock& js, RestoreResult result) -> rpc::JsRpcTarget::Client {
         KJ_SWITCH_ONEOF(result) {
-          KJ_CASE_ONEOF(fetcher, jsg::Ref<Fetcher>) {
+          KJ_CASE_ONEOF(fetcher, ServiceStub) {
             JSG_FAIL_REQUIRE(TypeError,
                 "The [restore]() method originally returned an RpcStub, but on replay it "
                 "returned a ServiceStub instead. It must always return the same type.");
@@ -477,8 +477,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::run
 
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
 
-    capFulfiller->fulfill(capnp::membrane(kj::mv(cap),
-        kj::refcounted<CompletionMembrane>(kj::mv(doneFulfiller), redirectPushAbortSignal)));
+    capFulfiller->fulfill(capnp::membrane(
+        kj::mv(cap), kj::rc<CompletionMembrane>(kj::mv(doneFulfiller), redirectPushAbortSignal)));
 
     // `donePromise` resolves once there are no longer any capabilities pointing between the client
     // and server as part of this session.
@@ -518,12 +518,12 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::sen
 
   rpc::JsRpcTarget::Client cap = sent.getTarget();
 
-  cap = capnp::membrane(kj::mv(cap),
-      kj::refcounted<RevokerMembrane>(kj::mv(revokePaf.promise), redirectPushAbortSignal));
+  cap = capnp::membrane(
+      kj::mv(cap), kj::rc<RevokerMembrane>(kj::mv(revokePaf.promise), redirectPushAbortSignal));
 
   auto completionPaf = kj::newPromiseAndFulfiller<void>();
   cap = capnp::membrane(kj::mv(cap),
-      kj::refcounted<CompletionMembrane>(kj::mv(completionPaf.fulfiller), redirectPushAbortSignal));
+      kj::rc<CompletionMembrane>(kj::mv(completionPaf.fulfiller), redirectPushAbortSignal));
 
   capFulfiller->fulfill(kj::mv(cap));
 
@@ -545,8 +545,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::sen
 kj::Promise<void> RestoreRpcStubCustomEvent::receiveRpc(RestoreRpcStubContext context,
     kj::Rc<RestoreParamsHandler> paramsHandler,
     WorkerInterface& worker,
-    kj::Own<void> ownWorker) {
-  auto event = kj::heap<RestoreRpcStubCustomEvent>(RESTORE_RPC_STUB_EVENT_TYPE,
+    OwnWorker ownWorker) {
+  auto event = kj::refcounted<RestoreRpcStubCustomEvent>(RESTORE_RPC_STUB_EVENT_TYPE,
       paramsHandler->fromCapnp(context.getParams().getParams()),
       paramsHandler->makeRehydrateCallback());
 
@@ -554,7 +554,7 @@ kj::Promise<void> RestoreRpcStubCustomEvent::receiveRpc(RestoreRpcStubContext co
   // it, and tie the returned session to the event's completion.
   auto cap = event->getCap();
 
-  auto promise = worker.customEvent(kj::mv(event));
+  auto promise = worker.customEventReportingFailure(*event);
 
   auto results = context.getResults(capnp::MessageSize{4, 2});
   results.setTarget(kj::mv(cap));

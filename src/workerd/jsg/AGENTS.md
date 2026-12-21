@@ -30,7 +30,7 @@ Macro-driven C++/V8 binding layer: declares C++ types as JS-visible resources/st
 | `meta.h`          | Argument unwrapping, `ArgumentContext`, parameter pack metaprogramming                                                                                                                                                                                                    |
 | `unwrap-args.h`   | `UnwrappedArgs` helper: deterministic left-to-right argument unwrapping in V8 callbacks                                                                                                                                                                                   |
 | `fast-api.h`      | V8 Fast API call optimizations                                                                                                                                                                                                                                            |
-| `dom-exception.{h,c++}` | The C++ `DOMException` class, the global without the `V8_DOM_EXCEPTION` autogate. With it, the global is V8's, which is workerd's V8 patch (`patches/v8/2026-11-23-Implement-DOMException-and-QuotaExceededError.patch`), not upstream V8. `Lock::domException()` and `Lock::tryGetDomExceptionInfo()` (`jsg.h`, `jsg.c++`) handle either |
+| `dom-exception.{h,c++}` | `newDOMException()` and `tryGetDOMExceptionNameAndMessage()`, which create and recognize a DOMException without a `jsg::Lock`, for Rust JSG. The global is V8's, from workerd's V8 patch (`patches/v8/2026-11-23-Implement-DOMException-and-QuotaExceededError.patch`), not upstream V8; `Lock::domException()` and `Lock::tryGetDomExceptionInfo()` (`jsg.h`, `jsg.c++`) create and recognize one |
 | `ser.h`           | Structured clone: `Serializer`/`Deserializer`, plus the protocol for classes implemented in JavaScript (`per_isolate/serialization.ts`), found by a `"module:Export"` `deserializeInfo` through `BootstrapModules`                                                        |
 | `web-idl.h`       | Web IDL types: `NonCoercible<T>`, `Sequence`, etc.                                                                                                                                                                                                                        |
 | `observer.h`      | `IsolateObserver`, `CompilationObserver` — hooks for metrics/tracing                                                                                                                                                                                                      |
@@ -98,8 +98,7 @@ The legacy `js.tryCatch(fn)` is deprecated and will be eventually removed.
   they exist only in workerd's V8 build, from
   `patches/v8/2026-11-23-Implement-DOMException-and-QuotaExceededError.patch`, so look for them,
   and change them, there (see `docs/v8-updates.md`). Outside `jsg`, create and recognize
-  DOMExceptions with `js.domException()` and `js.tryGetDomExceptionInfo()`, which also handle
-  the C++ class
+  DOMExceptions with `js.domException()` and `js.tryGetDomExceptionInfo()`
 - Rust JSG bindings: see `src/rust/jsg/` and `src/rust/jsg-macros/`; full macro reference in `src/rust/AGENTS.md`; GC tracing (`Traced` + `GarbageCollected`) documented in `src/rust/jsg-macros/README.md`. The Rust `Realm` sets `IsolateBase::setDeferredActionHook()`, which `applyDeferredActions()` calls whenever an `IsolateBase::Lock` is taken, to release the handles of Rust `Global`s dropped without the lock, and, when it is dropped, `setDisposeHook()`, which `~IsolateBase()` calls after `Dispose()` to free the handle slots of Rust `Global`s dropped after the Realm, which V8 may write into until then
 
 ## INVARIANTS
@@ -123,7 +122,8 @@ These rules MUST be followed when writing or modifying JSG code:
 9. **`Ref<T>` ownership MUST flow owner→owned**; backwards refs use raw `T&` or
    `kj::Maybe<T&>`
 10. **Prefer `JSG_PROTOTYPE_PROPERTY`** over `JSG_INSTANCE_PROPERTY` unless there's a
-    specific reason — instance properties break GC optimization
+    specific reason — instance properties cost work at construction, and a wrapper whose lazy
+    property was read can't be dropped in a minor GC
 11. **Use `// NOLINT(jsg-visit-for-gc)` to document intentional non-visits.** When a
     GC-visitable field intentionally is not visited (e.g., a `kj::Rc`-owned object
     unreachable from JS, or a type visited via a different mechanism), suppress the
@@ -210,12 +210,11 @@ These rules MUST be followed when writing or modifying JSG code:
     `jsg-thread-bound-member` clang-tidy check flags violations; a field known to be safe
     carries `// NOLINT(jsg-thread-bound-member)` with the reason.
 
-20. **MUST NOT store a pointer in a wrapper's internal field.** A wrapper has one internal
-    field, which stays undefined; serializers use the field count to tell API objects from
-    plain ones. Recognize a JSG wrapper by its CppHeap pointer tag
-    (`Wrappable::tryUnwrapWorkerdApiObject()`). Every non-null aligned pointer V8 stores allocates on
-    the CppHeap, which can start a GC, and V8 runs the snapshot deserializer callbacks under
-    `DisallowGarbageCollection`.
+20. **MUST NOT give a wrapper internal fields to store pointers in.** A wrapper has none.
+    Recognize a JSG wrapper by its CppHeap pointer tag (`Wrappable::tryGetWrapperTag()`,
+    `Wrappable::tryUnwrapWorkerdApiObject()`). Every non-null aligned pointer V8 stores in an
+    internal field allocates on the CppHeap, which can start a GC, and V8 runs the snapshot
+    deserializer callbacks under `DisallowGarbageCollection`.
 
 The `jsg-visit-for-gc` clang-tidy check (`//tools/clang-tidy:workerd-lint`)
 automatically detects missing `visitForGc` implementations and unvisited fields

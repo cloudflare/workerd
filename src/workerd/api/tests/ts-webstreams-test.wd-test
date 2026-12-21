@@ -16,6 +16,7 @@ const worker :Workerd.Worker = (
   ],
   compatibilityFlags = [
     "nodejs_compat",
+    "streams_enable_constructors",
     # The iterable-body tests need the Iterable/AsyncIterable BodyInit extension in
     # every variant, including the oldest-compat-date default variant.
     "fetch_iterable_type_support",

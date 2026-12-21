@@ -88,7 +88,7 @@ test('d1_databases in a wrangler.jsonc', async () => {
 
   const refused = await serve(dir, []);
   assert.notStrictEqual(refused.code, 0);
-  assert.match(refused.stderr, /d1_databases.*--experimental/s);
+  assert.match(refused.stderr, /d1 bindings.*--experimental/s);
 
   let server = await serve(dir, ['--experimental']);
   const url = (path) => `http://127.0.0.1:${server.port}${path}`;
@@ -109,6 +109,6 @@ test('d1_databases in a wrangler.jsonc', async () => {
   assert.deepStrictEqual(await rows('/A'), ['one', 'two']);
   assert.deepStrictEqual(await rows('/B'), ['in b']);
   await server.stop();
-  const storage = join(dir, '.wrangler/state/workerd/d1');
+  const storage = join(dir, '.cloudflare/state/workerd/v1/d1');
   assert.ok((await stat(join(storage, 'D1Database'))).isDirectory());
 });

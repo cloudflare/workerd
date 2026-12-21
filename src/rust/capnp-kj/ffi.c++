@@ -62,13 +62,13 @@ kj::Array<kj::ArrayPtr<const capnp::word>> convertMultiSegments(
 }
 
 // New references to the capabilities of `message`.
-kj::Array<kj::Maybe<kj::Own<capnp::ClientHook>>> rustCaps(const RustMessage& message) {
+kj::Array<kj::Maybe<kj::Rc<capnp::ClientHook>>> rustCaps(const RustMessage& message) {
   auto count = message.cap_count();
   // Most messages have no capabilities; an empty table needs no allocation.
   if (count == 0) {
     return nullptr;
   }
-  auto builder = kj::heapArrayBuilder<kj::Maybe<kj::Own<capnp::ClientHook>>>(count);
+  auto builder = kj::heapArrayBuilder<kj::Maybe<kj::Rc<capnp::ClientHook>>>(count);
   for (auto i: kj::zeroTo(count)) {
     builder.add(message.get_cap(i));
   }
@@ -226,40 +226,36 @@ kj::Own<CxxMessage> CxxMessage::copy(capnp::AnyPointer::Reader root) {
   return kj::Own<CxxMessage>(message, disposer);
 }
 
-kj::Maybe<kj::Own<capnp::ClientHook>> CxxMessage::getCap(size_t index) {
+kj::Maybe<kj::Rc<capnp::ClientHook>> CxxMessage::getCap(size_t index) {
   auto table = caps.getTable();
   // The Rust caller checks `index`, so a bad one is a bug in the bridge, which ArrayPtr's own
   // bounds check also catches in every build.
   KJ_DASSERT(index < table.size());
-  return table[index].map([](kj::Own<capnp::ClientHook>& cap) { return cap->addRef(); });
-}
-
-kj::Own<capnp::ClientHook> client_add_ref(const capnp::ClientHook& hook) {
-  return mut(hook).addRef();
+  return table[index].map([](kj::Rc<capnp::ClientHook>& cap) { return cap.addRef(); });
 }
 
 size_t client_ptr(const capnp::ClientHook& hook) {
   return reinterpret_cast<size_t>(&hook);
 }
 
-kj::Maybe<kj::Own<capnp::ClientHook>> client_get_resolved(const capnp::ClientHook& hook) {
+kj::Maybe<kj::Rc<capnp::ClientHook>> client_get_resolved(const capnp::ClientHook& hook) {
   return mut(hook).getResolved().map([](capnp::ClientHook& resolved) { return resolved.addRef(); });
 }
 
 kj::Maybe<kj::Own<CxxResolve>> client_when_more_resolved(const capnp::ClientHook& hook) {
   auto& mutableHook = mut(hook);
-  return mutableHook.whenMoreResolved().map([&](kj::Promise<kj::Own<capnp::ClientHook>> promise) {
+  return mutableHook.whenMoreResolved().map([&](kj::Promise<kj::Rc<capnp::ClientHook>> promise) {
     return kj::heap<CxxResolve>(CxxResolve{
       .resolved = promise.attach(mutableHook.addRef()),
     });
   });
 }
 
-kj::Promise<kj::Own<capnp::ClientHook>> resolve_wait(kj::Own<CxxResolve> resolve) {
+kj::Promise<kj::Rc<capnp::ClientHook>> resolve_wait(kj::Own<CxxResolve> resolve) {
   return kj::mv(resolve->resolved);
 }
 
-kj::Promise<void> client_when_resolved(kj::Own<capnp::ClientHook> hook) {
+kj::Promise<void> client_when_resolved(kj::Rc<capnp::ClientHook> hook) {
   // Rust's async declaration can't take a synchronous throw, which would panic, so evalNow() puts
   // one in the promise.
   return kj::evalNow([&]() {
@@ -268,7 +264,7 @@ kj::Promise<void> client_when_resolved(kj::Own<capnp::ClientHook> hook) {
   });
 }
 
-kj::Own<capnp::ClientHook> new_broken_cap(kj::Exception exception) {
+kj::Rc<capnp::ClientHook> new_broken_cap(kj::Exception exception) {
   return capnp::newBrokenCap(kj::mv(exception));
 }
 
@@ -304,7 +300,7 @@ SentCall client_send(const capnp::ClientHook& hook,
   };
 }
 
-kj::Promise<void> client_send_streaming(kj::Own<capnp::ClientHook> hook,
+kj::Promise<void> client_send_streaming(kj::Rc<capnp::ClientHook> hook,
     uint64_t interfaceId,
     uint16_t methodId,
     ::rust::Box<RustMessage> params) {
@@ -323,11 +319,7 @@ kj::Promise<kj::Own<CxxMessage>> call_response(kj::Own<CxxCall> call) {
   return kj::mv(call->response);
 }
 
-kj::Own<capnp::PipelineHook> pipeline_add_ref(const capnp::PipelineHook& pipeline) {
-  return const_cast<capnp::PipelineHook&>(pipeline).addRef();
-}
-
-kj::Own<capnp::ClientHook> pipeline_get_cap(
+kj::Rc<capnp::ClientHook> pipeline_get_cap(
     const capnp::PipelineHook& pipeline, ::rust::Slice<const uint16_t> pointerIndices) {
   auto ops = kj::heapArray<capnp::PipelineOp>(pointerIndices.size());
   for (auto i: kj::indices(ops)) {
@@ -346,17 +338,18 @@ size_t message_cap_count(const CxxMessage& message) {
   return message.getCapCount();
 }
 
-kj::Maybe<kj::Own<capnp::ClientHook>> message_get_cap(CxxMessage& message, size_t index) {
+kj::Maybe<kj::Rc<capnp::ClientHook>> message_get_cap(CxxMessage& message, size_t index) {
   return message.getCap(index);
 }
 
-kj::Own<capnp::ClientHook> new_rust_server_client(::rust::Box<RustServer> server) {
+kj::Rc<capnp::ClientHook> new_rust_server_client(::rust::Box<RustServer> server) {
   return capnp::ClientHook::from(
       capnp::Capability::Client(kj::heap<RustServerAdapter>(kj::mv(server))));
 }
 
-void context_set_results(capnp::CallContextHook& context, const RustMessage& results) {
-  copyFromRust(results, [&](capnp::MessageSize size) { return context.getResults(size); });
+void context_set_results(const capnp::CallContextHook& context, const RustMessage& results) {
+  auto& mutableContext = const_cast<capnp::CallContextHook&>(context);
+  copyFromRust(results, [&](capnp::MessageSize size) { return mutableContext.getResults(size); });
 }
 
 }  // namespace workerd::rust::capnp_kj

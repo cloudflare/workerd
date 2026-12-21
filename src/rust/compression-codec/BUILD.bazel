@@ -1,0 +1,17 @@
+load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
+
+# The CompressionCodec behind the TypeScript CompressionStream and DecompressionStream. A crate of
+# its own so that //src/workerd/api:compression can depend on it: the api crate depends on io,
+# which depends on that library.
+wd_rust_crate(
+    name = "compression-codec",
+    cxx_bridge_deps = ["//src/rust/jsg"],
+    cxx_bridge_srcs = ["lib.rs"],
+    proc_macro_deps = ["//src/rust/jsg-macros"],
+    test_deps = ["//src/rust/jsg-test"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/rust/compression",
+        "//src/rust/jsg",
+    ],
+)

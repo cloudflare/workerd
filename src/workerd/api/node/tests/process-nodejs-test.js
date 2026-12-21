@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 import assert from 'node:assert';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { Buffer as NodeBuffer } from 'node:buffer';
 import * as processMod from 'node:process';
 
 const processBuiltin = processMod.getBuiltinModule('process');
@@ -26,6 +27,43 @@ assert.strictEqual(globalThis.process, process);
 // -------------------------------------------------------
 
 const pEnv = { ...process.env };
+
+// `Buffer` and `process` are writable, enumerable, configurable data
+// properties of the global, which resolve their modules when first read.
+// Assigning one makes it an ordinary data property.
+export const nodeGlobalDescriptors = {
+  test() {
+    for (const name of ['Buffer', 'process']) {
+      const { value, ...attributes } = Object.getOwnPropertyDescriptor(
+        globalThis,
+        name
+      );
+      assert.deepStrictEqual(
+        attributes,
+        { writable: true, enumerable: true, configurable: true },
+        name
+      );
+      assert.strictEqual(value, globalThis[name], name);
+    }
+    assert.strictEqual(Buffer, NodeBuffer);
+    assert.strictEqual(process, processMod.default);
+
+    const originalProcess = process;
+    try {
+      // Assigned through an object that inherits from the global, it becomes
+      // that object's own property, as for any data property.
+      const derived = Object.create(globalThis);
+      derived.process = 456;
+      assert.strictEqual(Object.hasOwn(derived, 'process'), true);
+      assert.strictEqual(process, originalProcess);
+      delete globalThis.process;
+      assert.strictEqual('process' in globalThis, false);
+    } finally {
+      globalThis.process = originalProcess;
+    }
+    assert.strictEqual(process, originalProcess);
+  },
+};
 
 export const processPlatform = {
   test() {
@@ -593,6 +631,13 @@ export const processGetBuiltinModule = {
     // Should return null/undefined for non-existent modules
     const nonExistent = process.getBuiltinModule('node:nonexistent');
     assert.ok(nonExistent == null);
+
+    // Ids that aren't relative paths can't name a built-in either.
+    assert.strictEqual(
+      process.getBuiltinModule('/bundle/lib/reader.ts'),
+      undefined
+    );
+    assert.strictEqual(process.getBuiltinModule('../reader.ts'), undefined);
 
     // Internal modules must not be accessible via getBuiltinModule.
     // These are BUILTIN_ONLY modules that should only be importable

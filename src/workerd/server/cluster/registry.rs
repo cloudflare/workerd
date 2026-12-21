@@ -5,6 +5,9 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::time::Duration;
 
 use cluster_logic::lease::Timing;
@@ -41,6 +44,47 @@ pub struct NodeRecord {
     pub write: u64,
 }
 
+/// Peer listing and cluster membership state shared between the coordinator thread and worker
+/// shard threads in `--multithreaded` mode. Locks are only held briefly around in-memory reads and
+/// updates, never across `.await`.
+#[derive(Default)]
+struct PeerTable {
+    /// Live peers' records, as of the last listing.
+    listed: BTreeMap<String, NodeRecord>,
+    /// When the latest listing that succeeded started, and the nodes it
+    /// found live, sorted: unlike `listed`, nothing else changes it.
+    listing: Option<(u64, Vec<String>)>,
+    /// Monotonic sequence assigned when each listing starts, and the
+    /// highest started sequence for which the bucket answered (including
+    /// `Error::Codec` on a corrupt record) or failed to answer (any other
+    /// error, such as `Error::Refused` 500/503, `Error::Http`, or a
+    /// timeout). Ordering by start sequence keeps overlapping listings and
+    /// normal in-flight listings from spuriously marking the bucket stalled.
+    list_seq: u64,
+    list_ok_seq: u64,
+    list_err_seq: u64,
+    /// Dead peers whose records remain, as of the last listing.
+    dead: Vec<String>,
+    /// This instance left the cluster: it renews its record no more.
+    left: bool,
+    /// This instance drains, which its record says from its next renewal.
+    draining: bool,
+}
+
+/// Shareable handle to a [`Registry`]'s peer table so multiple threads in one process share the
+/// coordinator's `nodes/` listings, `draining` state, and `left` flag without duplicating bucket
+/// list loops.
+#[derive(Clone, Default)]
+pub struct SharedPeers(Arc<Mutex<PeerTable>>);
+
+impl SharedPeers {
+    fn lock(&self) -> MutexGuard<'_, PeerTable> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// This instance's membership: it publishes its own record and reads its
 /// peers'. A peer whose lease expired is dead; nothing else is.
 pub struct Registry {
@@ -54,26 +98,7 @@ pub struct Registry {
     /// Random per process: a renewal whose answer was lost may still have
     /// landed, and this tells that write from another writer's.
     instance: u64,
-    /// Live peers' records, as of the last listing.
-    listed: RefCell<BTreeMap<String, NodeRecord>>,
-    /// When the latest listing that succeeded started, and the nodes it
-    /// found live, sorted: unlike `listed`, nothing else changes it.
-    listing: RefCell<Option<(u64, Vec<String>)>>,
-    /// Monotonic sequence assigned when each listing starts, and the
-    /// highest started sequence for which the bucket answered (including
-    /// `Error::Codec` on a corrupt record) or failed to answer (any other
-    /// error, such as `Error::Refused` 500/503, `Error::Http`, or a
-    /// timeout). Ordering by start sequence keeps overlapping listings and
-    /// normal in-flight listings from spuriously marking the bucket stalled.
-    list_seq: Cell<u64>,
-    list_ok_seq: Cell<u64>,
-    list_err_seq: Cell<u64>,
-    /// Dead peers whose records remain, as of the last listing.
-    dead: RefCell<Vec<String>>,
-    /// This instance left the cluster: it renews its record no more.
-    left: Cell<bool>,
-    /// This instance drains, which its record says from its next renewal.
-    draining: Cell<bool>,
+    shared: SharedPeers,
     /// The last `NodeRecord::write`.
     writes: Cell<u64>,
     /// How long a renewal waits to write again when its guard failed on a
@@ -85,8 +110,37 @@ fn node_key(node: &str) -> String {
     format!("nodes/{node}.json")
 }
 
+/// Outcome of reading a single node record from the bucket without mutating the shared peer table.
+enum FetchedNode {
+    Absent,
+    Expired(NodeRecord),
+    Live(NodeRecord),
+}
+
+/// Whether `candidate` is at least as recent as `existing` for the same node.
+///
+/// Every write by a process increments `NodeRecord::write` (including `start_draining` and
+/// `deregister`, which resets `expires_ms` to 0), so comparing `write` when both records come from
+/// the same `instance` preserves ordering across renewals, draining transitions, and deregistration.
+fn supersedes(candidate: &NodeRecord, existing: &NodeRecord) -> bool {
+    if candidate.instance == existing.instance && candidate.write > 0 && existing.write > 0 {
+        return candidate.write >= existing.write;
+    }
+    (candidate.expires_ms, candidate.draining) >= (existing.expires_ms, existing.draining)
+}
+
 impl Registry {
     pub fn new(bucket: Bucket, node: &str, address: &str, ttl_ms: u64) -> Self {
+        Self::from_shared(bucket, node, address, ttl_ms, SharedPeers::default())
+    }
+
+    pub(crate) fn from_shared(
+        bucket: Bucket,
+        node: &str,
+        address: &str,
+        ttl_ms: u64,
+        shared: SharedPeers,
+    ) -> Self {
         Self {
             bucket,
             node: node.to_owned(),
@@ -97,17 +151,14 @@ impl Registry {
                 &std::collections::hash_map::RandomState::new(),
                 std::time::SystemTime::now(),
             ),
-            listed: RefCell::new(BTreeMap::new()),
-            listing: RefCell::new(None),
-            list_seq: Cell::new(0),
-            list_ok_seq: Cell::new(0),
-            list_err_seq: Cell::new(0),
-            dead: RefCell::new(Vec::new()),
-            left: Cell::new(false),
-            draining: Cell::new(false),
+            shared,
             writes: Cell::new(0),
             contended_pause: Duration::from_millis(Timing::DEFAULT.contended_pause_ms),
         }
+    }
+
+    pub(crate) fn shared(&self) -> SharedPeers {
+        self.shared.clone()
     }
 
     /// With `Timing::contended_pause_ms` for a lease whose times are not
@@ -141,7 +192,11 @@ impl Registry {
 
     /// Where peer `node` listens, as of the last listing.
     pub fn address(&self, node: &str) -> Option<String> {
-        self.listed.borrow().get(node).map(|r| r.address.clone())
+        self.shared
+            .lock()
+            .listed
+            .get(node)
+            .map(|r| r.address.clone())
     }
 
     /// Publish or renew this instance's record; answers the new expiry. The
@@ -159,7 +214,7 @@ impl Registry {
         loop {
             // A renewal that lands after `deregister` would bring this
             // instance back to life.
-            if self.left.get() {
+            if self.left() {
                 return Err(Error::NotHere(format!("{} left the cluster", self.node)));
             }
             // Built for each attempt, so that a renewal that races
@@ -169,7 +224,7 @@ impl Registry {
                 address: self.address.clone(),
                 expires_ms,
                 instance: self.instance,
-                draining: self.draining.get(),
+                draining: self.is_draining(),
                 write: self.next_write(),
             })?;
             let sent = match &guard {
@@ -255,26 +310,33 @@ impl Registry {
 
     /// Marks this instance's record as draining from its next renewal.
     pub fn start_draining(&self) {
-        self.draining.set(true);
+        self.shared.lock().draining = true;
+    }
+
+    /// Whether `start_draining` has been called on this registry (or any registry sharing its peer
+    /// table).
+    pub fn is_draining(&self) -> bool {
+        self.shared.lock().draining
     }
 
     /// Marks this instance as having left the cluster, without writing its
     /// record: for the registry that reads the peers while another, on the
     /// lease thread, writes the record (`keeper::Thread`).
     pub fn leave(&self) {
-        self.left.set(true);
+        self.shared.lock().left = true;
     }
 
     /// Whether this instance left: `deregister` or `leave` ran.
     pub fn left(&self) -> bool {
-        self.left.get()
+        self.shared.lock().left
     }
 
     /// Whether `node` held a lease past `now_ms` at the last listing. No
     /// I/O: a route checks it on every use.
     pub fn listed_live(&self, node: &str, now_ms: u64) -> bool {
-        self.listed
-            .borrow()
+        self.shared
+            .lock()
+            .listed
             .get(node)
             .is_some_and(|record| record.expires_ms > now_ms)
     }
@@ -283,10 +345,10 @@ impl Registry {
     /// was there: routing asks on every request, and a GET per request was
     /// most of a routed request's time.
     pub async fn live(&self, node: &str, now_ms: u64) -> Result<Option<NodeRecord>> {
-        if let Some(record) = self.listed.borrow().get(node)
+        if let Some(record) = self.shared.lock().listed.get(node).cloned()
             && record.expires_ms > now_ms
         {
-            return Ok(Some(record.clone()));
+            return Ok(Some(record));
         }
         self.fetch(node, now_ms).await
     }
@@ -297,13 +359,11 @@ impl Registry {
         self.fetch(node, now_ms).await
     }
 
-    /// A peer's record while its lease holds. One found dead leaves the
-    /// listing, as its lease running out would, so that routes to it go
-    /// before the next listing.
-    async fn fetch(&self, node: &str, now_ms: u64) -> Result<Option<NodeRecord>> {
+    /// Reads a peer's record from the bucket (and sweeps long-dead records with no alarms) without
+    /// mutating the shared peer table.
+    async fn read_node(&self, node: &str, now_ms: u64) -> Result<FetchedNode> {
         let Some((body, _)) = self.bucket.get(&node_key(node)).await? else {
-            self.listed.borrow_mut().remove(node);
-            return Ok(None);
+            return Ok(FetchedNode::Absent);
         };
         let record: NodeRecord = serde_json::from_slice(&body)?;
         if record.expires_ms + DEAD_RECORD_TTLS * self.ttl_ms < now_ms
@@ -324,27 +384,66 @@ impl Registry {
             self.bucket.delete(&node_key(node)).await?;
         }
         if record.expires_ms <= now_ms {
-            self.listed.borrow_mut().remove(node);
-            return Ok(None);
+            Ok(FetchedNode::Expired(record))
+        } else {
+            Ok(FetchedNode::Live(record))
         }
-        // Until the next listing: one read serves every request that finds
-        // the listing stale, and a stale listing is when the bucket is busy.
-        self.listed
-            .borrow_mut()
-            .insert(node.to_owned(), record.clone());
-        Ok(Some(record))
+    }
+
+    /// A peer's record while its lease holds. Updates the cached peer table only if no newer
+    /// listing or fresher record for the same node is already cached, so a delayed read never
+    /// resurrects a dead peer or overwrites a newer renewal or draining flag.
+    async fn fetch(&self, node: &str, now_ms: u64) -> Result<Option<NodeRecord>> {
+        match self.read_node(node, now_ms).await? {
+            FetchedNode::Absent => {
+                let mut table = self.shared.lock();
+                if table.listing.as_ref().is_none_or(|(at, _)| *at <= now_ms) {
+                    table.listed.remove(node);
+                }
+                drop(table);
+                Ok(None)
+            }
+            FetchedNode::Expired(record) => {
+                let mut table = self.shared.lock();
+                if table
+                    .listed
+                    .get(node)
+                    .is_some_and(|existing| supersedes(&record, existing))
+                {
+                    table.listed.remove(node);
+                }
+                drop(table);
+                Ok(None)
+            }
+            FetchedNode::Live(record) => {
+                // Until the next listing: one read serves every request that finds
+                // the listing stale, and a stale listing is when the bucket is busy.
+                let mut table = self.shared.lock();
+                if table.listing.as_ref().is_none_or(|(at, _)| *at <= now_ms)
+                    && table
+                        .listed
+                        .get(node)
+                        .is_none_or(|existing| supersedes(&record, existing))
+                {
+                    table.listed.insert(node.to_owned(), record.clone());
+                }
+                drop(table);
+                Ok(Some(record))
+            }
+        }
     }
 
     /// Allocates a start sequence number for a listing attempt.
     pub(crate) fn start_list(&self) -> u64 {
-        let seq = self.list_seq.get() + 1;
-        self.list_seq.set(seq);
-        seq
+        let mut table = self.shared.lock();
+        table.list_seq += 1;
+        table.list_seq
     }
 
     /// Records that listing `seq` timed out before reaching the bucket.
     pub(crate) fn list_timed_out(&self, seq: u64) {
-        self.list_err_seq.set(self.list_err_seq.get().max(seq));
+        let mut table = self.shared.lock();
+        table.list_err_seq = table.list_err_seq.max(seq);
     }
 
     /// Every live instance, this one included when its lease holds.
@@ -358,14 +457,16 @@ impl Registry {
     /// sequence.
     pub(crate) async fn peers_seq(&self, now_ms: u64, seq: u64) -> Result<Vec<NodeRecord>> {
         let result = self.peers_inner(now_ms).await;
+        let mut table = self.shared.lock();
         match &result {
             Ok(_) | Err(Error::Codec(_)) => {
-                self.list_ok_seq.set(self.list_ok_seq.get().max(seq));
+                table.list_ok_seq = table.list_ok_seq.max(seq);
             }
             Err(_) => {
-                self.list_err_seq.set(self.list_err_seq.get().max(seq));
+                table.list_err_seq = table.list_err_seq.max(seq);
             }
         }
+        drop(table);
         result
     }
 
@@ -380,25 +481,32 @@ impl Registry {
                 .and_then(|key| key.strip_suffix(".json"))
         });
         let nodes: Vec<_> = nodes.collect();
-        let fetched = futures::future::join_all(nodes.iter().map(|n| self.fetch(n, now_ms))).await;
+        let fetched =
+            futures::future::join_all(nodes.iter().map(|n| self.read_node(n, now_ms))).await;
         let mut peers = Vec::new();
         for record in fetched {
-            peers.extend(record?);
+            if let FetchedNode::Live(record) = record? {
+                peers.push(record);
+            }
         }
-        *self.listed.borrow_mut() = peers.iter().map(|p| (p.node.clone(), p.clone())).collect();
-        *self.dead.borrow_mut() = nodes
+        let listed_map: BTreeMap<_, _> =
+            peers.iter().map(|p| (p.node.clone(), p.clone())).collect();
+        let dead: Vec<_> = nodes
             .into_iter()
-            .filter(|n| !self.listed.borrow().contains_key(*n))
+            .filter(|n| !listed_map.contains_key(*n))
             .map(str::to_owned)
             .collect();
-        // Listings overlap (`Leadership::successor` lists too): the latest
-        // started is kept. `now_ms` is when this one started, or earlier.
         let mut live: Vec<_> = peers.iter().map(|p| p.node.clone()).collect();
         live.sort();
-        let mut listing = self.listing.borrow_mut();
-        if listing.as_ref().is_none_or(|(at, _)| *at <= now_ms) {
-            *listing = Some((now_ms, live));
+        let mut table = self.shared.lock();
+        // Listings overlap (`Leadership::successor` lists too): the latest
+        // started is kept. `now_ms` is when this one started, or earlier.
+        if table.listing.as_ref().is_none_or(|(at, _)| *at <= now_ms) {
+            table.listed = listed_map;
+            table.dead = dead;
+            table.listing = Some((now_ms, live));
         }
+        drop(table);
         Ok(peers)
     }
 
@@ -408,30 +516,37 @@ impl Registry {
     /// since. Normal in-flight listings, cancelled calls, and corrupt
     /// records do not set this.
     pub fn stalled(&self) -> bool {
-        self.list_err_seq.get() > self.list_ok_seq.get()
+        let table = self.shared.lock();
+        table.list_err_seq > table.list_ok_seq
     }
 
     /// When the latest listing that succeeded started, and the live nodes it
     /// found, this one included, sorted.
     pub fn listing(&self) -> Option<(u64, Vec<String>)> {
-        self.listing.borrow().clone()
+        self.shared.lock().listing.clone()
     }
 
     /// The live nodes, this one included, as of the last listing.
     pub fn listed_nodes(&self, now_ms: u64) -> Vec<String> {
-        let listed = self.listed.borrow();
-        let live = listed.values().filter(|r| r.expires_ms > now_ms);
-        live.map(|r| r.node.clone()).collect()
+        let table = self.shared.lock();
+        table
+            .listed
+            .values()
+            .filter(|r| r.expires_ms > now_ms)
+            .map(|r| r.node.clone())
+            .collect()
     }
 
     /// The live nodes that are not draining, as of the last listing: those
     /// that may take objects and alarms on.
     pub fn serving_nodes(&self, now_ms: u64) -> Vec<String> {
-        let listed = self.listed.borrow();
-        let live = listed
+        let table = self.shared.lock();
+        table
+            .listed
             .values()
-            .filter(|r| r.expires_ms > now_ms && !r.draining);
-        live.map(|r| r.node.clone()).collect()
+            .filter(|r| r.expires_ms > now_ms && !r.draining)
+            .map(|r| r.node.clone())
+            .collect()
     }
 
     /// Whether `node` has a record, live or not.
@@ -441,7 +556,7 @@ impl Registry {
 
     /// Dead nodes whose records remain, as of the last listing.
     pub fn dead(&self) -> Vec<String> {
-        self.dead.borrow().clone()
+        self.shared.lock().dead.clone()
     }
 }
 

@@ -12,6 +12,8 @@ use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
 use workerd_server::bench;
+use workerd_server::entry;
+use workerd_server::multithread;
 use workerd_server::process as server;
 
 use crate::help;
@@ -222,6 +224,47 @@ pub struct ServeArgs {
 
     #[arg(long = "env-file", value_name = "path")]
     pub env_files: Vec<String>,
+
+    #[arg(long)]
+    pub multithreaded: bool,
+
+    #[arg(
+        long,
+        hide = true,
+        value_name = "count",
+        requires = "multithreaded",
+        value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_LOOPS))
+    )]
+    pub loops: Option<u32>,
+}
+
+/// Upper bound accepted by `--loops`.
+pub const MAX_LOOPS: u32 = 256;
+
+impl ServeArgs {
+    /// Resolves `--multithreaded` and `--loops` into the server's threading mode.
+    /// When `--loops 1` is given, runs plain single-threaded mode. When `--multithreaded` is given
+    /// without `--loops` and `default_thread_cap()` scales down to `1` on a single-CPU or
+    /// `< 512 MiB` container, returns `ServeMode::SingleThreadedAuto` so the server runs on one
+    /// event loop while keeping lazy isolate eviction enabled.
+    #[must_use]
+    pub fn serve_mode(&self) -> entry::ServeMode {
+        self.serve_mode_for(multithread::default_thread_cap())
+    }
+
+    pub(crate) fn serve_mode_for(&self, default_cap: usize) -> entry::ServeMode {
+        if !self.multithreaded {
+            return entry::ServeMode::SingleThreaded;
+        }
+        match self.loops {
+            Some(1) => entry::ServeMode::SingleThreaded,
+            Some(count) => entry::ServeMode::Multithreaded {
+                loops: count as usize,
+            },
+            None if default_cap <= 1 => entry::ServeMode::SingleThreadedAuto,
+            None => entry::ServeMode::Multithreaded { loops: default_cap },
+        }
+    }
 }
 
 #[derive(Args, Debug)]

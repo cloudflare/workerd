@@ -8,6 +8,14 @@ const flow :Workerd.ServiceDesignator = (
   props = ( json = "{\"workflow\": \"flow\"}" ),
 );
 
+# The Workflow "instrumented", class `Instrumented` of "workflows-test", which
+# instrumentation wraps.
+const instrumented :Workerd.ServiceDesignator = (
+  name = "workflows",
+  entrypoint = "WorkflowBinding",
+  props = ( json = "{\"workflow\": \"instrumented\"}" ),
+);
+
 const unitTests :Workerd.Config = (
   services = [
     ( name = "TEST_TMPDIR", disk = (writable = true) ),
@@ -21,6 +29,11 @@ const unitTests :Workerd.Config = (
               moduleName = "cloudflare-internal:workflows-api",
               innerBindings = [ ( name = "fetcher", service = .flow ) ],
             ) ),
+          ( name = "INSTRUMENTED",
+            wrapped = (
+              moduleName = "cloudflare-internal:workflows-api",
+              innerBindings = [ ( name = "fetcher", service = .instrumented ) ],
+            ) ),
           ( name = "WORKFLOWS", service = "workflows" ),
           ( name = "ENGINE", durableObjectNamespace = "miniflare-workflows-flow" ),
           # The binding's service itself, with the testing API.
@@ -33,7 +46,9 @@ const unitTests :Workerd.Config = (
         workflowsEngine = (
           actorClass = ( name = "workflows", entrypoint = "Engine" ),
           workflows = [
-            ( className = "Flow", name = "flow", bindingService = .flow ) ],
+            ( className = "Flow", name = "flow", bindingService = .flow ),
+            ( className = "Instrumented", name = "instrumented",
+              bindingService = .instrumented ) ],
         ),
       )
     ),
@@ -46,6 +61,11 @@ const unitTests :Workerd.Config = (
           ( name = "workflow:flow",
             durableObjectNamespace = (
               className = "miniflare-workflows-flow",
+              serviceName = "workflows-test",
+            ) ),
+          ( name = "workflow:instrumented",
+            durableObjectNamespace = (
+              className = "miniflare-workflows-instrumented",
               serviceName = "workflows-test",
             ) ),
           ( name = "WORKFLOWS",

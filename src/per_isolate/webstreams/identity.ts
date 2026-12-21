@@ -107,8 +107,6 @@ const {
   RangeError,
   Symbol,
   SymbolToStringTag,
-  TextEncoder,
-  TextEncoderEncode,
   TypeError,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
@@ -118,6 +116,8 @@ const {
   getProtoGetter,
   uncurryThis,
 } = primordials;
+
+const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
 
 const {
   ReadableStream,
@@ -176,23 +176,20 @@ const byobRequestRespond = uncurryThis(
   ReadableStreamBYOBRequest.prototype.respond
 ) as (request: object, bytesWritten: number) => void;
 
-// TextEncoder instance for string -> UTF-8 conversion.
-const textEncoderInstance = new TextEncoder();
-
 // ---------------------------------------------------------------------------
 // Chunk validation and copy
 //
-// Returns a COPIED Uint8Array for byte inputs, a TextEncoder result for
-// strings, or undefined for zero-length inputs (write no-op). An undefined
-// chunk (`write()`, `write(undefined)`) is a no-op too, as in C++, where
-// the internal controller's chunk argument is optional. Throws TypeError
-// for anything else. Never detaches the input buffer.
+// Returns a COPIED Uint8Array for byte inputs, UTF-8 bytes for strings, or
+// undefined for zero-length inputs (write no-op). An undefined chunk
+// (`write()`, `write(undefined)`) is a no-op too, as in C++, where the
+// internal controller's chunk argument is optional. Throws TypeError for
+// anything else. Never detaches the input buffer.
 
 function validateAndCopyChunk(chunk: unknown): Uint8Array | undefined {
   if (chunk === undefined) return undefined;
   if (typeof chunk === 'string') {
     if (chunk.length === 0) return undefined;
-    return TextEncoderEncode(textEncoderInstance, chunk);
+    return encodeUtf8(chunk);
   }
   // A detached or out-of-bounds input is empty (see view-extent.ts).
   const extent = bufferSourceExtent(chunk);
@@ -207,6 +204,16 @@ function validateAndCopyChunk(chunk: unknown): Uint8Array | undefined {
 }
 
 let assertIsIdentityTransformStream: (self: IdentityTransformStream) => void;
+// An IdentityTransformStream's two sides, read without the prototype's
+// getters, which user code can patch: the TransformStream constructor of
+// a worker without transformstream_enable_standard_constructor takes them
+// over (transform.ts).
+let identityReadableOf: (
+  stream: IdentityTransformStream
+) => ReadableStreamType<Uint8Array>;
+let identityWritableOf: (
+  stream: IdentityTransformStream
+) => WritableStreamType<unknown>;
 
 // ---------------------------------------------------------------------------
 
@@ -296,6 +303,8 @@ class IdentityTransformStream {
       if (!isActualObject(self) || !(#readable in self))
         throw new TypeError('Illegal invocation');
     };
+    identityReadableOf = (stream) => stream.#readable;
+    identityWritableOf = (stream) => stream.#writable;
   }
 
   // Bytes every consumer has read: those delivered, less the slowest
@@ -792,6 +801,11 @@ class IdentityTransformStream {
         this.#onConsumption();
       }
     );
+    // C++ implements this readable as an internal stream, whose BYOB reads
+    // a worker without streams_byob_reader_detaches_buffer makes in place.
+    readableInternals.setReadsInPlaceIfLegacy(
+      this.#readableController as object
+    );
 
     // The Node.js interop hook errors one half without running sinkAbort
     // or sourceCancel; error the other half too, and wake a parked write.
@@ -802,6 +816,9 @@ class IdentityTransformStream {
     };
     writableInternals.setInteropErrorHook(this.#writable, errorPair);
     readableInternals.setInteropErrorHook(this.#readable, errorPair);
+    // What is written comes out of the readable, which a pipe's cycle check
+    // follows.
+    writableInternals.setPairedReadable(this.#writable, this.#readable);
   }
 
   get readable(): ReadableStreamType<Uint8Array> {
@@ -874,4 +891,6 @@ ObjectDefineProperties(FixedLengthStream.prototype, {
 module.exports = {
   IdentityTransformStream,
   FixedLengthStream,
+  identityReadableOf,
+  identityWritableOf,
 };

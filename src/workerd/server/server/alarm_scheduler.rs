@@ -13,6 +13,7 @@
 //! while one has started or finished is queued behind it, and runs once the handler is done,
 //! instead of any retry.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
@@ -156,14 +157,64 @@ impl AlarmScheduler {
                     None
                 }
                 Some(alarm) if alarm.status != Status::Waiting => {
+                    if alarm.actor.name.is_none() && actor.name.is_some() {
+                        alarm.actor.name.clone_from(&actor.name);
+                    }
                     alarm.queued_alarm = Some(scheduled_time);
                     None
                 }
-                Some(alarm) => Some(self.0.reschedule(now, alarm, scheduled_time)),
+                Some(alarm) => {
+                    if alarm.actor.name.is_none() && actor.name.is_some() {
+                        alarm.actor.name.clone_from(&actor.name);
+                    }
+                    Some(self.0.reschedule(now, alarm, scheduled_time))
+                }
             }
         };
         drop(replaced);
         Ok(changed)
+    }
+
+    /// Ensures `actor` has an alarm scheduled at `scheduled_time` or earlier, without replacing a
+    /// waiting alarm or queueing behind a running or retrying alarm that already covers
+    /// `scheduled_time`. When the covered alarm lacks a persisted name and `actor` supplies one,
+    /// fills in the name in storage and in memory without changing the alarm time or resetting
+    /// retries. Used when opening an existing database that carries an alarm. Returns whether the
+    /// storage changed.
+    pub fn ensure_alarm(&self, actor: &ActorKey, scheduled_time: SystemTime) -> Result<bool> {
+        let covered_for_name_fill = {
+            let alarms = self.0.alarms.borrow();
+            match alarms.get(&actor.id) {
+                None => None,
+                Some(alarm) => {
+                    // When a replacement is already queued behind a running or retrying alarm,
+                    // `alarm_ran()` will promote `queued_alarm` unconditionally when the current
+                    // run finishes, so compare against `queued_alarm` rather than the in-flight
+                    // `scheduled_time`.
+                    let covered = alarm.queued_alarm.unwrap_or(alarm.scheduled_time);
+                    if covered > scheduled_time {
+                        None
+                    } else if alarm.actor.name.is_none() && actor.name.is_some() {
+                        Some(Some(covered))
+                    } else {
+                        Some(None)
+                    }
+                }
+            }
+        };
+        match covered_for_name_fill {
+            None => self.set_alarm(actor, scheduled_time),
+            Some(None) => Ok(false),
+            Some(Some(covered)) => {
+                let changed = self.0.storage.set(actor, covered)?;
+                if let Some(alarm) = self.0.alarms.borrow_mut().get_mut(&actor.id)
+                    && alarm.actor.name.is_none()
+                {
+                    alarm.actor.name.clone_from(&actor.name);
+                }
+                Ok(changed)
+            }
+        }
     }
 
     /// Deletes the actor's alarm. A running alarm stays, and only an alarm queued behind it is
@@ -175,9 +226,25 @@ impl AlarmScheduler {
     }
 
     /// Cancels every alarm and removes them from the storage.
+    ///
+    /// Waiting and finished alarms are dropped at once. Started alarms are dropped on a later
+    /// turn: `delete_all` may be called from inside a running alarm handler
+    /// (`deleteAllDurableObjects()` from `alarm()`), where dropping the handler's future
+    /// synchronously would cancel the request currently on the stack.
     pub fn delete_all(&self) -> Result<()> {
         let alarms = std::mem::take(&mut *self.0.alarms.borrow_mut());
-        drop(alarms);
+        let mut started = Vec::new();
+        for alarm in alarms.into_values() {
+            if alarm.status == Status::Started {
+                alarm.task.0.cancelled.set(true);
+                started.push(alarm);
+            }
+        }
+        if !started.is_empty() {
+            self.0.env.spawn(Box::pin(async move {
+                drop(started);
+            }));
+        }
         self.0.storage.clear()
     }
 }
@@ -330,7 +397,7 @@ impl Inner {
                 if alarm.counted_retry >= RETRY_MAX_TRIES {
                     // The actor clears its own alarm state, so that `getAlarm()` reflects the
                     // deletion. If telling it fails, the alarm stays here, not silently lost.
-                    let task = self.abandon_task(actor.clone(), scheduled_time);
+                    let task = self.abandon_task(alarm.actor.clone(), scheduled_time);
                     garbage.tasks.push(std::mem::replace(&mut alarm.task, task));
                     return Ok(());
                 }
@@ -351,13 +418,13 @@ impl Inner {
                 let delay = delay + Duration::from_millis(jitter);
                 alarm.backoff += 1;
 
-                let task = self.alarm_task(delay, actor.clone(), scheduled_time);
+                let task = self.alarm_task(delay, alarm.actor.clone(), scheduled_time);
                 garbage.tasks.push(std::mem::replace(&mut alarm.task, task));
                 return Ok(());
             }
 
             if outcome.outcome == EventOutcome::Aborted {
-                let task = self.abandon_task(actor.clone(), scheduled_time);
+                let task = self.abandon_task(alarm.actor.clone(), scheduled_time);
                 garbage.tasks.push(std::mem::replace(&mut alarm.task, task));
                 return Ok(());
             }
@@ -401,7 +468,7 @@ async fn run_alarm(
     scheduled_time: SystemTime,
 ) {
     check_timestamp(&*env, deadline, scheduled_time).await;
-    let retry_count = {
+    let (actor, retry_count) = {
         let Some(inner) = this.upgrade() else {
             return;
         };
@@ -411,7 +478,9 @@ async fn run_alarm(
             return;
         };
         alarm.status = Status::Started;
-        alarm.counted_retry
+        // Read the current `ActorKey` from `alarms` so a name filled in by `ensure_alarm`
+        // while this task was waiting reaches the handler and any retry/abandonment.
+        (alarm.actor.clone(), alarm.counted_retry)
     };
 
     let outcome = run_handler(&*env, &actor, scheduled_time, retry_count).await;
@@ -514,14 +583,19 @@ async fn abandon_alarm(
 /// end.
 ///
 /// This is not a `crate::tasks::TaskHandle`, which cancels its task only at the task's next
-/// poll: dropping a scheduler's alarm must cancel its handler in the same call, as destroying
-/// the C++ scheduler's promise did, and `delete_all` relies on that.
+/// poll: dropping a scheduler or replacing a waiting/finished alarm cancels its future in the
+/// same call, as destroying the C++ scheduler's promise did. `delete_all` defers dropping
+/// `Status::Started` alarms to a later turn so a handler that calls `deleteAllDurableObjects()`
+/// does not destroy its own request on the stack.
 struct Task(Rc<TaskCell>);
 
 struct TaskCell {
     future: RefCell<Option<LocalBoxFuture<'static, ()>>>,
     /// The waker of the spawned task's last poll, so that a cancelled task ends.
     waker: RefCell<Option<Waker>>,
+    /// Set by `AlarmScheduler::delete_all` for a started alarm so its future is dropped instead
+    /// of polled again if woken before the deferred drop runs.
+    cancelled: Cell<bool>,
 }
 
 impl Task {
@@ -529,6 +603,7 @@ impl Task {
         let cell = Rc::new(TaskCell {
             future: RefCell::new(Some(Box::pin(future))),
             waker: RefCell::new(None),
+            cancelled: Cell::new(false),
         });
         env.spawn(Box::pin(Spawned(Rc::clone(&cell))));
         Self(cell)
@@ -563,6 +638,13 @@ impl Drop for Spawned {
 impl TaskCell {
     fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
         let mut future = self.future.borrow_mut();
+        if self.cancelled.get() {
+            let cancelled = future.take();
+            drop(future);
+            drop(cancelled);
+            self.forget_waker();
+            return Poll::Ready(());
+        }
         let Some(running) = future.as_mut() else {
             drop(future);
             self.forget_waker();

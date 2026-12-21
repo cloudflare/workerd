@@ -29,14 +29,6 @@ wpt_test(
     wpt_directory = "@wpt//:url@module",
 )
 
-# The TypeScript URL and URLSearchParams, against the same expectations.
-wpt_test(
-    name = "url-ts",
-    autogates = ["workerd-autogate-ts-url"],
-    config = "url-test.ts",
-    wpt_directory = "@wpt//:url@module",
-)
-
 wpt_test(
     name = "urlpattern",
     # We use a fixed compat date because new URLPattern implementation
@@ -48,23 +40,6 @@ wpt_test(
 
 wpt_test(
     name = "urlpattern-standard",
-    config = "urlpattern-standard-test.ts",
-    wpt_directory = "@wpt//:urlpattern@module",
-)
-
-# The TypeScript URLPattern, with each parser, against the same
-# expectations.
-wpt_test(
-    name = "urlpattern-ts",
-    autogates = ["workerd-autogate-ts-url-pattern"],
-    compat_date = "2025-04-09",
-    config = "urlpattern-test.ts",
-    wpt_directory = "@wpt//:urlpattern@module",
-)
-
-wpt_test(
-    name = "urlpattern-standard-ts",
-    autogates = ["workerd-autogate-ts-url-pattern"],
     config = "urlpattern-standard-test.ts",
     wpt_directory = "@wpt//:urlpattern@module",
 )
@@ -216,6 +191,7 @@ wpt_test(
 
 wpt_test(
     name = "compression",
+    size = "large",
     # Leaves out ts-web-streams, which would swap in the TypeScript streams that the -ts
     # target runs against its own expectations.
     all_autogates_variant_excludes = ["ts-web-streams"],
@@ -366,20 +342,10 @@ wpt_test(
     wpt_directory = "@wpt//:webidl@module",
 )
 
-# V8's DOMException, against the same expectations.
-wpt_test(
-    name = "webidl-v8",
-    autogates = ["workerd-autogate-v8-dom-exception"],
-    config = "webidl-test.ts",
-    wpt_directory = "@wpt//:webidl@module",
-)
-
 wpt_test(
     name = "wasm/jsapi",
     size = "large",
     config = "wasm/jsapi-test.ts",
-    # The ESM integration tests call import(), which fails in scripts the harness evaluates
-    exclude_test_dirs = ["esm-integration"],
     extra_wpt_directories = [
         "@wpt//:wasm/jsapi@module",
         "@wpt//:wasm/resources@module",
@@ -406,6 +372,7 @@ wpt_test(
 
 wpt_test(
     name = "FileAPI",
+    compat_flags = ["blob_string_parts_usvstring"],
     config = "FileAPI-test.ts",
     wpt_directory = "@wpt//:FileAPI@module",
 )
@@ -446,6 +413,12 @@ wpt_test(
         "processing-model-2",
     ],
     wpt_directory = "@wpt//:html/webappapis/scripting@module",
+)
+
+wpt_test(
+    name = "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism",
+    config = "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism-test.ts",
+    wpt_directory = "@wpt//:html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism@module",
 )
 
 wpt_test(

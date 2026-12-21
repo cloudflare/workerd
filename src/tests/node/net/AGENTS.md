@@ -181,8 +181,10 @@ network service allowing `private`.
 | `internal_stream_byob_return_view` (2024-05-13) | a BYOB read at EOF returns a zero-length view (the loop checks `done` first; unobservable here) | — |
 | `streams_enable_constructors`, `transformstream_enable_standard_constructor` | the interop tests' web streams (gate pinned in `src/tests/node/stream`) | — |
 
-`net-ts.wd-test` omits the streams-semantic flags; its variants prove the
-TypeScript implementation is indifferent to them.
+`net-ts.wd-test` omits the streams-semantic flags but
+`streams_byob_reader_detaches_buffer` and the two constructor flags, which
+the TypeScript implementation consults; its variants prove it indifferent
+to the others.
 
 ## Divergence ledger (C++ vs TypeScript)
 
@@ -209,7 +211,9 @@ TypeScript implementation is indifferent to them.
 
 ## Legacy (unflagged) behaviors
 
-Guarded by `net-cpp-legacy.wd-test` (C++ only):
+Guarded by `net-cpp-legacy.wd-test`, and by `net-ts-legacy.wd-test` under
+the TypeScript implementation, which consults
+`streams_byob_reader_detaches_buffer` as C++ does (parity):
 
 | Behavior | Asserted by |
 | --- | --- |

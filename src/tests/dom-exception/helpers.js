@@ -5,7 +5,6 @@
 // Shared by more than one behavior module.
 
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { usingV8Impl } from 'which-impl';
 
 // A property descriptor's attributes as a short string: its kind ('data'
 // or 'accessor'), then w, e and c for writable, enumerable and
@@ -53,12 +52,10 @@ export const kLegacyCodes = [
   ['DATA_CLONE_ERR', 25, 'DataCloneError'],
 ];
 
-// The own keys of an instance: the C++ gives it name, message and code as
-// own properties (ledger #1); both give it a stack (ledger #2). `extra`
-// are keys something else added, such as `retryable`.
+// The own keys of an instance: its stack. `extra` are keys something else
+// added, such as `retryable`.
 export function instanceKeys(...extra) {
-  const base = usingV8Impl ? ['stack'] : ['code', 'name', 'message', 'stack'];
-  return [...base, ...extra];
+  return ['stack', ...extra];
 }
 
 // Asserts `error` is a DOMException as `new DOMException(message, name)`
@@ -75,7 +72,7 @@ export function assertDomException(
   strictEqual(error.name, name);
   strictEqual(error.message, message);
   strictEqual(error.code, code);
-  strictEqual(Error.isError(error), usingV8Impl);
+  strictEqual(Error.isError(error), true);
   deepStrictEqual(Reflect.ownKeys(error).map(String), instanceKeys(...extra));
   if (stack === undefined) {
     strictEqual(typeof error.stack, 'string');

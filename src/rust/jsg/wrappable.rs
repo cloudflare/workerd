@@ -84,6 +84,7 @@
 
 use crate::Coercible;
 use crate::Dict;
+use crate::DictKey;
 use crate::Error;
 use crate::LenientOption;
 use crate::Lock;
@@ -158,11 +159,11 @@ pub trait Traced: Send {
     /// Whether a value of the type may hold a GC reference: false only if no value does, as for
     /// a [`HoldsNoGcReferences`] type, which generic code can't ask for as a bound.
     ///
-    /// The macros that implement [`HoldsNoGcReferences`] answer it, and the containers forward
-    /// it. A hand-written [`HoldsNoGcReferences`] impl should override it to return false too,
-    /// or an opaque wrapper of the type takes a strong reference it doesn't need; the default,
-    /// true, is always correct. (A method, since an associated const would keep `dyn GarbageCollected` from being
-    /// a type.)
+    /// The macros that implement [`NoGcReferences`] for a `Traced` type answer it, and the
+    /// containers forward it. A hand-written `Traced` type that implements [`NoGcReferences`]
+    /// should override it to return false too, or an opaque wrapper of the type takes a strong
+    /// reference it doesn't need; the default, true, is always correct. (A method, since an
+    /// associated const would keep `dyn GarbageCollected` from being a type.)
     #[doc(hidden)]
     fn holds_gc_references() -> bool
     where
@@ -184,15 +185,46 @@ pub trait Traced: Send {
 /// strong, unless a hand-written `impl Traced` reaches it through a std cell. A field that holds one and changes
 /// after construction is a [`crate::Cell`] or [`crate::RefCell`], which take any `Traced` type.
 ///
+/// It is implemented, for every type, as exactly `Traced` + [`NoGcReferences`], and can't be
+/// implemented by hand: a type gets it by implementing [`NoGcReferences`], which says the same of
+/// a type whether or not GC traces it.
+///
 /// Every built-in `Traced` type implements it, except those that can hold GC references:
 /// `jsg::Rc`, `TracedGlobal`, `TracedPromise`, `TracedPromiseResolver` and
 /// `TracedAsyncContextFrame`. Wrappers and collections implement it when their contents do.
 /// `jsg_traced_unchecked!` implements it for the types it covers, and `#[jsg_traced]`,
 /// `#[jsg_struct]` and `#[jsg_oneof]` implement it when every field or variant does, so for those
-/// types it is derived rather than claimed, and an impl by hand conflicts with it. Implement it
-/// for a hand-written `Traced` type only if its `trace` visits nothing, and then also override
-/// [`Traced::holds_gc_references`] to return false, as the macros do.
-pub trait HoldsNoGcReferences: Traced {}
+/// types it is derived rather than claimed, and an impl of [`NoGcReferences`] by hand conflicts
+/// with it. Implement [`NoGcReferences`] for a hand-written `Traced` type only if its `trace`
+/// visits nothing, and then also override [`Traced::holds_gc_references`] to return false, as the
+/// macros do.
+pub trait HoldsNoGcReferences: Traced + NoGcReferences {}
+
+impl<T: ?Sized + Traced + NoGcReferences> HoldsNoGcReferences for T {}
+
+/// Marks a type that holds no GC references, `Traced` or not: no `jsg::Rc` and no `TracedGlobal`,
+/// directly or inside another type. [`HoldsNoGcReferences`] is this for a `Traced` type.
+///
+/// A value GC never reaches, such as one an `IoContext` owns, needs this and not `Traced`: a type
+/// can hold no GC references and still be unfit for a place GC drops, as a
+/// [`kj_rs::LoopChecked`] is, which aborts if dropped where asynchronous destructors are
+/// forbidden. Such a type implements this and not `Traced`, so that it can go into an
+/// `IoContext`'s `IoOwned`, which is `Traced`, but not directly into a resource or a reaction's
+/// data.
+///
+/// The containers and wrappers that implement [`HoldsNoGcReferences`] implement this when their
+/// contents do. `#[jsg_no_gc_references]` derives it for a struct or enum from its fields, as
+/// `#[jsg_traced]` derives [`HoldsNoGcReferences`], without implementing `Traced`. Implement it
+/// by hand only for a type that holds no GC references; nothing checks the claim.
+pub trait NoGcReferences {}
+
+// Not `Traced`: GC must not drop a `LoopChecked`. Holds no GC references when its value holds none.
+impl<T: NoGcReferences> NoGcReferences for kj_rs::LoopChecked<T> {}
+
+// Neither is `Traced`: a `WeakOwner` owns its value and a `WeakRef` can reach it, so each holds no
+// GC references when the value holds none.
+impl<T: NoGcReferences> NoGcReferences for kj_rs::WeakOwner<T> {}
+impl<T: NoGcReferences> NoGcReferences for kj_rs::WeakRef<T> {}
 
 /// What `#[jsg_resource]`'s compile-time check that a resource holding GC references has no
 /// `Drop` impl asks about a type `T`. An inherent associated const whose impl's bound holds is
@@ -228,7 +260,7 @@ macro_rules! impl_traced_noop {
             fn holds_gc_references() -> bool { false }
         }
 
-        impl HoldsNoGcReferences for $t {})*
+        impl NoGcReferences for $t {})*
     };
 }
 
@@ -236,6 +268,7 @@ impl_traced_noop!(
     (),
     bool,
     String,
+    crate::Wtf8String,
     crate::Error,
     u8,
     u16,
@@ -270,7 +303,7 @@ impl Traced for str {
     fn trace(&self, _visitor: &mut crate::v8::GcVisitor) {}
 }
 
-impl HoldsNoGcReferences for str {}
+impl NoGcReferences for str {}
 
 impl<T: Traced> Traced for Option<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -284,7 +317,7 @@ impl<T: Traced> Traced for Option<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Option<T> {}
+impl<T: NoGcReferences> NoGcReferences for Option<T> {}
 
 impl<T: Traced> Traced for LenientOption<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -296,7 +329,7 @@ impl<T: Traced> Traced for LenientOption<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for LenientOption<T> {}
+impl<T: NoGcReferences> NoGcReferences for LenientOption<T> {}
 
 impl<T: Traced> Traced for Nullable<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -310,7 +343,7 @@ impl<T: Traced> Traced for Nullable<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Nullable<T> {}
+impl<T: NoGcReferences> NoGcReferences for Nullable<T> {}
 
 impl<T: Traced> Traced for NullOrUndefined<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -324,7 +357,7 @@ impl<T: Traced> Traced for NullOrUndefined<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for NullOrUndefined<T> {}
+impl<T: NoGcReferences> NoGcReferences for NullOrUndefined<T> {}
 
 impl<T: Traced> Traced for NonCoercible<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -336,7 +369,7 @@ impl<T: Traced> Traced for NonCoercible<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for NonCoercible<T> {}
+impl<T: NoGcReferences> NoGcReferences for NonCoercible<T> {}
 
 impl<T: Traced> Traced for Vec<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -350,11 +383,11 @@ impl<T: Traced> Traced for Vec<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for Vec<T> {}
+impl<T: NoGcReferences> NoGcReferences for Vec<T> {}
 
-impl<V: Traced> Traced for Dict<V> {
+impl<V: Traced, K: DictKey> Traced for Dict<V, K> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
-        for (_, value) in self.iter() {
+        for (_, value) in self.entries() {
             value.trace(visitor);
         }
     }
@@ -364,7 +397,7 @@ impl<V: Traced> Traced for Dict<V> {
     }
 }
 
-impl<V: HoldsNoGcReferences> HoldsNoGcReferences for Dict<V> {}
+impl<V: NoGcReferences, K: DictKey> NoGcReferences for Dict<V, K> {}
 
 impl<K: HoldsNoGcReferences, V: Traced, S: std::hash::BuildHasher + Send> Traced
     for std::collections::HashMap<K, V, S>
@@ -380,8 +413,8 @@ impl<K: HoldsNoGcReferences, V: Traced, S: std::hash::BuildHasher + Send> Traced
     }
 }
 
-impl<K: HoldsNoGcReferences, V: HoldsNoGcReferences, S: std::hash::BuildHasher + Send>
-    HoldsNoGcReferences for std::collections::HashMap<K, V, S>
+impl<K: NoGcReferences, V: NoGcReferences, S> NoGcReferences
+    for std::collections::HashMap<K, V, S>
 {
 }
 
@@ -397,10 +430,7 @@ impl<K: HoldsNoGcReferences, V: Traced> Traced for std::collections::BTreeMap<K,
     }
 }
 
-impl<K: HoldsNoGcReferences, V: HoldsNoGcReferences> HoldsNoGcReferences
-    for std::collections::BTreeMap<K, V>
-{
-}
+impl<K: NoGcReferences, V: NoGcReferences> NoGcReferences for std::collections::BTreeMap<K, V> {}
 
 impl<T: Traced, S: std::hash::BuildHasher + Send> Traced for std::collections::HashSet<T, S> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -414,10 +444,7 @@ impl<T: Traced, S: std::hash::BuildHasher + Send> Traced for std::collections::H
     }
 }
 
-impl<T: HoldsNoGcReferences, S: std::hash::BuildHasher + Send> HoldsNoGcReferences
-    for std::collections::HashSet<T, S>
-{
-}
+impl<T: NoGcReferences, S> NoGcReferences for std::collections::HashSet<T, S> {}
 
 impl<T: Traced> Traced for std::collections::BTreeSet<T> {
     fn trace(&self, visitor: &mut crate::v8::GcVisitor) {
@@ -431,7 +458,7 @@ impl<T: Traced> Traced for std::collections::BTreeSet<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::collections::BTreeSet<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::collections::BTreeSet<T> {}
 
 /// Only for `T: HoldsNoGcReferences`: a `jsg::Rc` or `TracedGlobal` taken out of a std `Cell`
 /// would be neither strong nor traced. A cell that holds one is a [`crate::Cell`]. So there is
@@ -444,7 +471,7 @@ impl<T: HoldsNoGcReferences> Traced for std::cell::Cell<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::cell::Cell<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::cell::Cell<T> {}
 
 /// Only for `T: HoldsNoGcReferences`: a `jsg::Rc` or `TracedGlobal` moved out through a std
 /// `RefCell`'s mutable borrow would be neither strong nor traced. A cell that holds one is a
@@ -457,7 +484,7 @@ impl<T: HoldsNoGcReferences> Traced for std::cell::RefCell<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::cell::RefCell<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::cell::RefCell<T> {}
 
 /// Only for `T: HoldsNoGcReferences`: every owner of a shared `Arc` would trace what it holds,
 /// though a GC reference has a single parent. Share a resource through a `jsg::Rc` or
@@ -470,7 +497,7 @@ impl<T: HoldsNoGcReferences + Sync> Traced for std::sync::Arc<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences + Sync> HoldsNoGcReferences for std::sync::Arc<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::sync::Arc<T> {}
 
 /// Only for `T: HoldsNoGcReferences`, as for `std::cell::RefCell`.
 impl<T: HoldsNoGcReferences> Traced for std::sync::Mutex<T> {
@@ -481,7 +508,7 @@ impl<T: HoldsNoGcReferences> Traced for std::sync::Mutex<T> {
     }
 }
 
-impl<T: HoldsNoGcReferences> HoldsNoGcReferences for std::sync::Mutex<T> {}
+impl<T: NoGcReferences> NoGcReferences for std::sync::Mutex<T> {}
 
 /// Only for `T: HoldsNoGcReferences`, so there is nothing behind the reference to visit. `Sync`
 /// makes the reference `Send`.
@@ -493,7 +520,7 @@ impl<T: ?Sized + HoldsNoGcReferences + Sync> Traced for &'static T {
     }
 }
 
-impl<T: ?Sized + HoldsNoGcReferences + Sync> HoldsNoGcReferences for &'static T {}
+impl<T: ?Sized + NoGcReferences> NoGcReferences for &'static T {}
 
 // =============================================================================
 // ToJS trait (Rust → JavaScript)
@@ -602,16 +629,25 @@ pub trait FromJS<'s>: Sized {
         Self::from_js(lock, value).map(Some)
     }
 
+    /// As [`FromJS::try_from_js`], for a value read from `parent`: C++ JSG's `parentObject`,
+    /// which a converted function keeps as its receiver. A `#[jsg_struct]` passes its object
+    /// to each field's conversion; `Option`, `LenientOption`, `Nullable`, `NullOrUndefined` and
+    /// `NonCoercible` pass `parent` on to `T`, as does a `Promise` to a value that isn't a
+    /// promise, and a `Dict` passes its object to each value's, as C++ JSG's wrappers do. Anything else, including `Vec` and `#[jsg_oneof]` unions, as
+    /// in C++, ignores it.
+    #[doc(hidden)]
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
+        let _ = parent;
+        Self::try_from_js(lock, value)
+    }
+
     /// The type's kind in the union conversion algorithm; see [`UnionMember`].
     #[doc(hidden)]
     const UNION_MEMBER: UnionMember = UnionMember::Fallible;
-
-    /// Whether converting an object to this type can run script, such as a getter, a Proxy trap
-    /// or a `valueOf`. Converting a value that isn't an object must never run script. `Vec`
-    /// reads elements ahead of their conversion only while no conversion can run script, so a
-    /// type that reads nothing from an object it converts sets this to false.
-    #[doc(hidden)]
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = true;
 
     /// Converts `value` during `pass` of a union conversion, or returns
     /// `Ok(None)` if this type does not take part in `pass` or does not match.
@@ -657,8 +693,6 @@ impl<'s> FromJS<'s> for bool {
     type ResultType = Self;
 
     const UNION_MEMBER: UnionMember = UnionMember::Boolean;
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: Self = false;
-
     fn type_name() -> String {
         "boolean".to_owned()
     }
@@ -788,8 +822,6 @@ impl<'s, T: FromJS<'s, ResultType = T>> FromJS<'s> for &T {
     type ResultType = T;
 
     const UNION_MEMBER: UnionMember = T::UNION_MEMBER;
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = T::OBJECT_CONVERSION_MAY_RUN_SCRIPT;
-
     fn type_name() -> String {
         T::type_name()
     }
@@ -931,6 +963,37 @@ fn unwrap_string<'s>(
             v8::ffi::unwrap_string(lock.isolate().as_ffi(), value.into_ffi(), &mut result)
         }?;
         Ok(ok.then_some(result))
+    })
+}
+
+/// Converts `value` with JavaScript's `ToString`, as [`unwrap_string`] does, to UTF-8 in which a
+/// lone surrogate is WTF-8, as C++ JSG converts a `kj::String`.
+pub fn unwrap_string_wtf8<'s>(
+    lock: &mut Lock<'s>,
+    value: v8::Local<'s, v8::Value>,
+) -> Result<Vec<u8>, Error> {
+    v8::call_into_js(lock, |lock| {
+        let mut bytes = Vec::new();
+        let mut written = 0;
+        // SAFETY: The isolate is locked and value is a valid V8 local handle.
+        let ok = unsafe {
+            v8::ffi::unwrap_string_wtf8(
+                lock.isolate().as_ffi(),
+                value.into_ffi(),
+                &mut bytes,
+                &mut written,
+            )
+        }?;
+        if !ok {
+            return Ok(None);
+        }
+        assert!(
+            written <= bytes.capacity(),
+            "unwrap_string_wtf8: V8 wrote past the reserved capacity"
+        );
+        // SAFETY: the shim reserved room for `written` bytes, and V8 initialized them.
+        unsafe { bytes.set_len(written) };
+        Ok(Some(bytes))
     })
 }
 
@@ -1279,8 +1342,6 @@ impl<'s, T: ToJS<'s>> ToJS<'s> for LenientOption<T> {
 impl<'s, T: FromJS<'s>> FromJS<'s> for Option<T> {
     type ResultType = Option<T::ResultType>;
 
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = T::OBJECT_CONVERSION_MAY_RUN_SCRIPT;
-
     fn type_name() -> String {
         T::type_name()
     }
@@ -1303,10 +1364,18 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for Option<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self::ResultType>, Error> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if value.is_undefined() {
             return Ok(Some(None));
         }
-        Ok(T::try_from_js(lock, value)?.map(Some))
+        Ok(T::try_from_js_in(lock, value, parent)?.map(Some))
     }
 }
 
@@ -1324,8 +1393,6 @@ impl<'s, T: Coercible + FromJS<'s>> FromJS<'s> for NonCoercible<T> {
     type ResultType = NonCoercible<T::ResultType>;
 
     const UNION_MEMBER: UnionMember = T::UNION_MEMBER;
-    // Converts only a value that `Coercible::is_exact()` accepts, which is never an object.
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = false;
 
     fn type_name() -> String {
         T::type_name()
@@ -1350,10 +1417,18 @@ impl<'s, T: Coercible + FromJS<'s>> FromJS<'s> for NonCoercible<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self::ResultType>, Error> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if !T::is_exact(value) {
             return Ok(None);
         }
-        Ok(T::try_from_js(lock, value)?.map(<Self::ResultType>::new))
+        Ok(T::try_from_js_in(lock, value, parent)?.map(<Self::ResultType>::new))
     }
 }
 
@@ -1372,8 +1447,6 @@ impl<T: Type> Type for Nullable<T> {
 // Nullable arguments remain required; use `NullOrUndefined` to permit omission.
 impl<'s, T: FromJS<'s>> FromJS<'s> for Nullable<T> {
     type ResultType = Nullable<T::ResultType>;
-
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = T::OBJECT_CONVERSION_MAY_RUN_SCRIPT;
 
     fn type_name() -> String {
         T::type_name()
@@ -1394,11 +1467,19 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for Nullable<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self::ResultType>, Error> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if value.is_null_or_undefined() {
             return Ok(Some(Nullable::Null));
         }
         // The flag is read only on a mismatch.
-        match T::try_from_js(lock, value)? {
+        match T::try_from_js_in(lock, value, parent)? {
             Some(value) => Ok(Some(Nullable::Some(value))),
             None if !lock.feature_flags().get_no_substitute_null() => Ok(Some(Nullable::Null)),
             None => Ok(None),
@@ -1410,8 +1491,6 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for Nullable<T> {
 // converts as for `Nullable<T>`.
 impl<'s, T: FromJS<'s>> FromJS<'s> for NullOrUndefined<T> {
     type ResultType = NullOrUndefined<T::ResultType>;
-
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = T::OBJECT_CONVERSION_MAY_RUN_SCRIPT;
 
     fn type_name() -> String {
         T::type_name()
@@ -1435,10 +1514,18 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for NullOrUndefined<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Option<Self::ResultType>, Error> {
+        Self::try_from_js_in(lock, value, None)
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if value.is_undefined() {
             return Ok(Some(NullOrUndefined::Undefined));
         }
-        Ok(Nullable::<T>::try_from_js(lock, value)?.map(NullOrUndefined::from))
+        Ok(Nullable::<T>::try_from_js_in(lock, value, parent)?.map(NullOrUndefined::from))
     }
 }
 
@@ -1446,8 +1533,6 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for NullOrUndefined<T> {
 // `null` goes to `T`.
 impl<'s, T: FromJS<'s>> FromJS<'s> for LenientOption<T> {
     type ResultType = LenientOption<T::ResultType>;
-
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = T::OBJECT_CONVERSION_MAY_RUN_SCRIPT;
 
     fn type_name() -> String {
         T::type_name()
@@ -1461,10 +1546,18 @@ impl<'s, T: FromJS<'s>> FromJS<'s> for LenientOption<T> {
         lock: &mut Lock<'s>,
         value: v8::Local<'s, v8::Value>,
     ) -> Result<Self::ResultType, Error> {
+        Ok(Self::try_from_js_in(lock, value, None)?.unwrap_or(LenientOption(None)))
+    }
+
+    fn try_from_js_in(
+        lock: &mut Lock<'s>,
+        value: v8::Local<'s, v8::Value>,
+        parent: Option<v8::Local<'s, v8::Object>>,
+    ) -> Result<Option<Self::ResultType>, Error> {
         if value.is_undefined() {
-            Ok(LenientOption(None))
+            Ok(Some(LenientOption(None)))
         } else {
-            Ok(LenientOption(T::try_from_js(lock, value)?))
+            Ok(Some(LenientOption(T::try_from_js_in(lock, value, parent)?)))
         }
     }
 }
@@ -1526,64 +1619,29 @@ impl<'s, T: Type + FromJS<'s, ResultType = T>> FromJS<'s> for Vec<T> {
             return Ok(None);
         };
 
-        // Web IDL and C++ JSG convert each element before reading the next. The elements are read
-        // ahead here instead, up to the first object if converting one can run script: only a
-        // conversion that runs script can change what a later read returns. The difference shows
-        // when a conversion throws, such as a Symbol's to a string: a getter on a later element
-        // has already run, and if it threw, its exception is the one that propagates.
-        let until = if T::OBJECT_CONVERSION_MAY_RUN_SCRIPT {
-            v8::ArrayIterateUntil::Object
-        } else {
-            v8::ArrayIterateUntil::End
-        };
-        let v8::ArrayElements { length, elements } = array.iterate(lock, until)?;
-        // Script sets the length, and a sparse array's can be up to 2^32 - 1 with no elements, so
-        // a failure to allocate is an error, not an abort.
-        let too_large = |length: usize| {
-            Error::new_range_error(format!("Array of length {length} is too large to convert"))
-        };
+        // As C++ JSG converts a `kj::Array<T>`: reads the length once, then reads each element
+        // with `Get()`, through the prototype chain for a hole, only after the one before it
+        // converts. So when an element fails to convert, the getters of later elements haven't
+        // run, and an element that a conversion appends past the length isn't converted, while
+        // one it removes converts as `undefined`.
+        let length = array.len();
         let mut result = Self::new();
-        result
-            .try_reserve_exact(length)
-            .map_err(|_| too_large(length))?;
-        // As C++ JSG does, reports an element that is not a `T` as that element, while an error
-        // from converting one passes through.
-        let convert = |lock: &mut Lock<'s>, index: usize, element: v8::Local<'s, v8::Value>| {
-            T::try_from_js(lock, element)?.ok_or_else(|| {
+        // A sparse array's length can be up to 2^32 - 1 with no elements, so a failure to
+        // allocate is an error, not an abort.
+        result.try_reserve_exact(length).map_err(|_| {
+            Error::new_range_error(format!("Array of length {length} is too large to convert"))
+        })?;
+        for index in 0..length {
+            let Ok(raw_index) = u32::try_from(index) else {
+                unreachable!("an array's length is a u32");
+            };
+            let element = array.get(lock, raw_index)?;
+            // As C++ JSG does, reports an element that is not a `T` as that element, while an
+            // error from converting one passes through.
+            let element = T::try_from_js(lock, element)?.ok_or_else(|| {
                 Error::new_incorrect_type(TypeErrorContext::ArrayElement(index), &T::type_name())
-            })
-        };
-        // If reading stopped at an object, it is the last element read.
-        let stopped = until == v8::ArrayIterateUntil::Object
-            && elements
-                .last()
-                .is_some_and(|(_, element)| element.is_object());
-        for (index, element) in elements {
-            while result.len() < index {
-                let undefined = lock.undefined();
-                result.push(convert(lock, result.len(), undefined)?);
-            }
-            result.push(convert(lock, index, element)?);
-        }
-        if stopped {
-            // The conversion can have changed the array, so the rest is read one element at a
-            // time, each after the previous one converts, up to the current length (C++ JSG
-            // reads the length once).
-            while result.len() < array.len() {
-                let Ok(index) = u32::try_from(result.len()) else {
-                    unreachable!("an array's length is a u32");
-                };
-                let element = array.get(lock, index)?;
-                let element = convert(lock, result.len(), element)?;
-                // A conversion can lengthen the array past the space reserved.
-                result.try_reserve(1).map_err(|_| too_large(array.len()))?;
-                result.push(element);
-            }
-        } else {
-            while result.len() < length {
-                let undefined = lock.undefined();
-                result.push(convert(lock, result.len(), undefined)?);
-            }
+            })?;
+            result.push(element);
         }
         Ok(Some(result))
     }
@@ -1594,7 +1652,7 @@ impl<'s, T: Type + FromJS<'s, ResultType = T>> FromJS<'s> for Vec<T> {
 // =============================================================================
 
 // Like C++ JSG's DictWrapper (jsg/value.h): any object other than an array.
-impl<V> Type for Dict<V> {
+impl<V, K: DictKey> Type for Dict<V, K> {
     const UNION_TYPES: UnionTypes = UnionTypes::RECORD;
 
     fn class_name() -> &'static str {
@@ -1602,7 +1660,7 @@ impl<V> Type for Dict<V> {
     }
 }
 
-impl<'s, V: ToJS<'s>> ToJS<'s> for Dict<V> {
+impl<'s, V: ToJS<'s>, K: DictKey> ToJS<'s> for Dict<V, K> {
     fn to_js(self, lock: &mut Lock<'s>) -> Result<v8::Local<'s, v8::Value>, Error> {
         self.to_js_with_creator(lock, None)
     }
@@ -1616,9 +1674,10 @@ impl<'s, V: ToJS<'s>> ToJS<'s> for Dict<V> {
             .into_iter()
             .map(|(key, value)| Ok((key, value.to_js_with_creator(lock, creator)?)))
             .collect::<Result<Vec<_>, Error>>()?;
-        let properties: Vec<(&str, v8::Local<'s, v8::Value>)> = entries
+        // The names are the keys' bytes, which V8 decodes as C++ JSG's are.
+        let properties: Vec<(&[u8], v8::Local<'s, v8::Value>)> = entries
             .iter()
-            .map(|(key, value)| (key.as_str(), *value))
+            .map(|(key, value)| (key.name_bytes(), *value))
             .collect();
         // As Web IDL does for a record, defines each entry as an own data property, unlike C++
         // JSG's DictWrapper, which sets it: no setter on `Object.prototype` runs, and a
@@ -1627,7 +1686,9 @@ impl<'s, V: ToJS<'s>> ToJS<'s> for Dict<V> {
     }
 }
 
-impl<'s, V: FromJS<'s, ResultType = V>> FromJS<'s> for Dict<V> {
+impl<'s, V: FromJS<'s, ResultType = V>, K: DictKey + FromJS<'s, ResultType = K>> FromJS<'s>
+    for Dict<V, K>
+{
     type ResultType = Self;
 
     fn type_name() -> String {
@@ -1669,10 +1730,16 @@ impl<'s, V: FromJS<'s, ResultType = V>> FromJS<'s> for Dict<V> {
         for key in keys {
             let value = object.get_by_name(lock, key.into())?;
             // Like a string argument: the name is a string, so this runs no JavaScript.
-            let name = String::from_js(lock, key.into())?;
-            let Some(value) = V::try_from_js(lock, value)? else {
+            let name = K::from_js(lock, key.into())?;
+            // As C++ JSG's DictWrapper does, passes the dictionary on as the value's parent.
+            let Some(value) = V::try_from_js_in(lock, value, Some(object))? else {
+                // C++ JSG names the entry by the key's WTF-8, as a C string, whatever the key
+                // type: a lone surrogate reads as three U+FFFD, and the name ends at a NUL.
+                let name = crate::Wtf8String::from_js(lock, key.into())?;
+                let name = name.to_string_lossy();
+                let name = name.split('\0').next().unwrap_or_default();
                 return Err(Error::new_incorrect_type(
-                    TypeErrorContext::DictField(&name),
+                    TypeErrorContext::DictField(name),
                     &V::type_name(),
                 ));
             };
@@ -1756,8 +1823,6 @@ where
 impl<'s> FromJS<'s> for v8::Local<'s, v8::Value> {
     type ResultType = Self;
 
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = false;
-
     fn type_name() -> String {
         // C++ JSG names `v8::Local<v8::Value>` after `v8::Value`.
         "Value".to_owned()
@@ -1820,8 +1885,6 @@ macro_rules! impl_handle_from_js {
             type ResultType = Self;
 
             const UNION_MEMBER: UnionMember = $member;
-            const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool = false;
-
             fn type_name() -> String {
                 // C++ JSG names `v8::Local<T>` after `T`.
                 <v8::$marker as Type>::class_name().to_owned()
@@ -1889,8 +1952,6 @@ where
     type ResultType = Self;
 
     const UNION_MEMBER: UnionMember = <v8::Local<'s, M> as FromJS<'s>>::UNION_MEMBER;
-    const OBJECT_CONVERSION_MAY_RUN_SCRIPT: bool =
-        <v8::Local<'s, M> as FromJS<'s>>::OBJECT_CONVERSION_MAY_RUN_SCRIPT;
 
     fn type_name() -> String {
         <v8::Local<'s, M> as FromJS<'s>>::type_name()

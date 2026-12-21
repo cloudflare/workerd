@@ -403,9 +403,52 @@ KJ_TEST("microtasks nest inside the turn that runs them") {
   expectComplete(events);
 }
 
-KJ_TEST("code after awaiting I/O is triggered by the awaitIo bridge") {
+KJ_TEST("consuming small memory-backed bodies stays in the request turn") {
+  auto events = traceFetch(R"(
+    const requestCopy = new Request('https://example.com', {method: 'POST', body: 'ok'});
+    const text = await requestCopy.text();
+    const reader = new Response(text).body.getReader();
+    const chunk = await reader.read();
+    if (chunk.done || new TextDecoder().decode(chunk.value) !== 'ok') throw new Error('wrong chunk');
+    if (!(await reader.read()).done) throw new Error('expected EOF');
+    const response = new Response(text);
+    const clone = response.clone();
+    const bytes = await response.arrayBuffer();
+    new Uint8Array(bytes).fill(0);
+    if (await clone.text() !== text) throw new Error('clone shares mutable output');
+    const data = await new Response('{"n":2}').json();
+    if (!requestCopy.bodyUsed || bytes.byteLength !== data.n) throw new Error('wrong body');
+    return new Response(text);
+  )"_kj);
+  for (auto& event: events) {
+    if (event.startsWith("turn cause="_kj)) {
+      KJ_EXPECT(event == "turn cause=request"_kj, joined(events));
+    }
+  }
+  KJ_EXPECT(count(events, "turn cause=request"_kj) == 1, joined(events));
+  expectComplete(events);
+}
+
+KJ_TEST("scheduler.wait resumes JavaScript in the timer turn without an I/O bridge") {
   auto events = traceFetch(R"(
     await scheduler.wait(1);
+    setTimeout(() => {}, 0);
+    return new Response("ok");
+  )"_kj);
+  expectInOrder(events,
+      {
+        "init scheduler.wait#1 trigger=request exec=request"_kj,
+        "turn cause=request"_kj,
+        "settle scheduler.wait#1"_kj,
+        "init setTimeout#1 trigger=scheduler.wait#1 exec=scheduler.wait#1"_kj,
+        "turn cause=scheduler.wait#1"_kj,
+      });
+  expectComplete(events);
+}
+
+KJ_TEST("code after awaiting abortable I/O is triggered by the awaitIo bridge") {
+  auto events = traceFetch(R"(
+    await scheduler.wait(1, { signal: new AbortController().signal });
     setTimeout(() => {}, 0);
     return new Response("ok");
   )"_kj);

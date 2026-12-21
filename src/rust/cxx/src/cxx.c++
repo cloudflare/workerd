@@ -618,6 +618,12 @@ void cxxbridge1$kjException$setDetail(
   err->setDetail(typeId, kj::mv(data));
 }
 
+// replace the description of kj::Exception, keeping everything else it holds.
+void cxxbridge1$kjException$setDescription(
+    kj::Exception *err, const char *ptr, std::size_t len) noexcept {
+  err->setDescription(kj::str(kj::ArrayPtr(ptr, len)));
+}
+
 // copy a kj::Exception into a new one allocated by new.
 kj::Exception *cxxbridge1$kjException$clone(const kj::Exception *err) noexcept {
   return new kj::Exception(err->clone());

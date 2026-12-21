@@ -55,7 +55,8 @@ class LoopIo: public kj::Refcounted {
   virtual FactoryIo get() = 0;
 
  protected:
-  // Built by `start()` and `borrow()` only.
+  // Built by `start()` and `borrow()`, and by test I/O that is its own `LoopIo`
+  // (server-test-support.h).
   LoopIo() = default;
 };
 

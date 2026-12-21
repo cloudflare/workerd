@@ -1,0 +1,25 @@
+node_modules/
+dist/
+.astro/
+.wrangler/
+.nimbus/
+
+.env
+.env.local
+.env.*.local
+.env.production
+.dev.vars
+.dev.vars.*
+
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Generated from content/docs by scripts/import-docs.mjs
+src/content/docs/

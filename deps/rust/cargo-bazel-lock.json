@@ -2,7 +2,7 @@
   "binary_crates": [
     "capnpc 0.28.1"
   ],
-  "checksum": "6a5804bb5c4f06ccba82e1ee1c038840e017f3042ee4b58beb40af5a55c95d1f",
+  "checksum": "6014ac74c6f29a9467ed5da1f5e4e8ccb9bf44d11600bb1f3c3602a3e37f229c",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2196,7 +2196,7 @@
             "target": "rust_icu_sys"
           },
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
@@ -7452,7 +7452,7 @@
       ],
       "version": "0.4.1"
     },
-    "rustls 0.23.46": {
+    "rustls 0.23.49": {
       "build_script_attrs": {
         "link_deps": [
           {
@@ -7511,8 +7511,8 @@
       "package_url": "https://github.com/rustls/rustls",
       "repository": {
         "Http": {
-          "sha256": "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf",
-          "url": "https://static.crates.io/crates/rustls/0.23.46/download"
+          "sha256": "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f",
+          "url": "https://static.crates.io/crates/rustls/0.23.49/download"
         }
       },
       "targets": [
@@ -7529,7 +7529,7 @@
           }
         }
       ],
-      "version": "0.23.46"
+      "version": "0.23.49"
     },
     "rustls-native-certs 0.8.5": {
       "common_attrs": {
@@ -7639,7 +7639,7 @@
               "target": "log"
             },
             {
-              "id": "rustls 0.23.46",
+              "id": "rustls 0.23.49",
               "target": "rustls"
             }
           ],
@@ -9611,7 +9611,7 @@
         ],
         "deps": [
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
@@ -11201,6 +11201,12 @@
       "package_url": "https://github.com/trifectatechfoundation/zlib-rs",
       "repository": {
         "Http": {
+          "patch_args": [
+            "-p1"
+          ],
+          "patches": [
+            "@@//:patches/rust/crates/zlib-rs/wbits-0-validate-window-size.patch"
+          ],
           "sha256": "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac",
           "url": "https://static.crates.io/crates/zlib-rs/0.6.9/download"
         }
@@ -11347,7 +11353,7 @@
     "regex 1.13.2",
     "ring 0.17.14",
     "rust_icu_sys 5.8.0",
-    "rustls 0.23.46",
+    "rustls 0.23.49",
     "rustls-platform-verifier 0.7.1",
     "rustls-webpki 0.103.17",
     "rustversion 1.0.23",

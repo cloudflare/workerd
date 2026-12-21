@@ -1,0 +1,20 @@
+load("//:build/wd_js_test.bzl", "wd_js_test")
+
+# `workerd serve` of a request that awaits a Durable Object in a loop, which keeps the event loop
+# busy for as long as it runs: its setTimeout() fires, and the server answers meanwhile.
+wd_js_test(
+    name = "busy-loop-test",
+    size = "medium",
+    data = [
+        ":config.capnp",
+        ":worker.js",
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests:server-harness_js_lib",
+    ],
+    entry_point = "busy-loop-test.mjs",
+    env = {
+        "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
+        "WORKERD_CONFIG": "$(rootpath :config.capnp)",
+    },
+    tags = ["js-test"],
+)

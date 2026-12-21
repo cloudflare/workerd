@@ -1,0 +1,257 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# encoding-test.js against the TypeScript TextDecoder (src/per_isolate/text-decoder.ts).
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "encoding-ts-text-decoder-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "encoding-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "text_decoder_cjk_decoder"]
+      )
+    ),
+    # Streaming UTF-16LE lone surrogates, with the TypeScript TextDecoderStream.
+    # The default variant's compatibility date predates
+    # text_decoder_replace_surrogates; @all-compat-flags runs with it on.
+    ( name = "text-decoder-utf16-stream",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "text-decoder-utf16-stream-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "typescript_implemented_streams"]
+      )
+    ),
+    # Exercise legacy compat behavior under TS_TEXT_DECODER: instance properties
+    # (no workers_api_getters_setters_on_prototype), unreplaced UTF-16LE lone
+    # surrogates (no text_decoder_replace_surrogates), and ICU CJK fallback
+    # (no text_decoder_cjk_decoder).
+    ( name = "text-decoder-legacy-compat",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "text-decoder-compat-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_instance",
+          "disable_text_decoder_replace_surrogates",
+          "disable_text_decoder_cjk_decoder",
+          "do_not_set_tostring_tag",
+        ]
+      )
+    ),
+    # Exercise spec_compliant_property_attributes with TS_TEXT_DECODER.
+    ( name = "text-decoder-spec-compliant",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "text-decoder-compat-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_prototype",
+          "text_decoder_replace_surrogates",
+          "text_decoder_cjk_decoder",
+          "spec_compliant_property_attributes",
+        ]
+      )
+    ),
+    # Exercise intentional TS/Rust differences from C++ ICU (such as clean
+    # UTF-16 state reset after a fatal lead-surrogate + BMP streaming error).
+    ( name = "text-decoder-ts-differences",
+      worker = (
+        modules = [
+          (name = "worker", esModule =
+            `import { strictEqual, throws } from 'node:assert';
+            `export const fatalUtf16LeadBmpRecovery = {
+            `  test() {
+            `    const u16be = new TextDecoder('utf-16be', { fatal: true });
+            `    strictEqual(u16be.decode(new Uint8Array([0xd8, 0x00]), { stream: true }), '');
+            `    throws(() => u16be.decode(new Uint8Array([0x00, 0x41]), { stream: true }), TypeError);
+            `    strictEqual(u16be.decode(new Uint8Array([0x00, 0x42])), 'B');
+            `
+            `    const u16le = new TextDecoder('utf-16le', { fatal: true });
+            `    strictEqual(u16le.decode(new Uint8Array([0x00, 0xd8]), { stream: true }), '');
+            `    throws(() => u16le.decode(new Uint8Array([0x41, 0x00]), { stream: true }), TypeError);
+            `    strictEqual(u16le.decode(new Uint8Array([0x42, 0x00])), 'B');
+            `
+            `    // Initial even-length fatal UTF-16LE fast-path error keeps BOM detection pending.
+            `    throws(() => u16le.decode(new Uint8Array([0x00, 0xdc]), { stream: true }), TypeError);
+            `    strictEqual(u16le.decode(new Uint8Array([0xff, 0xfe, 0x41, 0x00])), 'A');
+            `
+            `    // Stale WebAssembly.Memory shared buffer keeps its original JS byteLength with and
+            `    // without options, not reading invalid bytes written into the grown page.
+            `    for (const label of ['utf-8', 'shift_jis']) {
+            `      const mem = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+            `      const oldBuf = mem.buffer;
+            `      mem.grow(1);
+            `      new Uint8Array(mem.buffer)[oldBuf.byteLength] = 0xff;
+            `      const d = new TextDecoder(label, { fatal: true });
+            `      strictEqual(d.decode(oldBuf).length, oldBuf.byteLength);
+            `      strictEqual(d.decode(oldBuf, {}).length, oldBuf.byteLength);
+            `    }
+            `
+            `    // Prototype getters are non-constructible concise methods with no .prototype
+            `    // (matching WebIDL and other per-isolate classes).
+            `    for (const prop of ['encoding', 'fatal', 'ignoreBOM']) {
+            `      const desc = Object.getOwnPropertyDescriptor(TextDecoder.prototype, prop);
+            `      strictEqual(Object.hasOwn(desc.get, 'prototype'), false);
+            `      throws(() => new desc.get(), /is not a constructor/);
+            `    }
+            `  },
+            `};
+          )
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "text_decoder_replace_surrogates",
+          "text_decoder_cjk_decoder",
+          "workers_api_getters_setters_on_prototype",
+        ]
+      )
+    ),
+    ( name = "text-decoder-ts-differences-legacy-cjk",
+      worker = (
+        modules = [
+          (name = "worker", esModule =
+            `import { strictEqual } from 'node:assert';
+            `export const staleWasmSharedBufferLegacyIcu = {
+            `  test() {
+            `    for (const label of ['shift_jis', 'gb18030']) {
+            `      const mem = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+            `      const oldBuf = mem.buffer;
+            `      mem.grow(1);
+            `      new Uint8Array(mem.buffer)[oldBuf.byteLength] = 0x80;
+            `      const d = new TextDecoder(label, { fatal: true });
+            `      strictEqual(d.decode(oldBuf).length, oldBuf.byteLength);
+            `      strictEqual(d.decode(oldBuf, {}).length, oldBuf.byteLength);
+            `    }
+            `  },
+            `};
+          )
+        ],
+        compatibilityFlags = ["nodejs_compat", "disable_text_decoder_cjk_decoder"]
+      )
+    ),
+    # Exercise TS TextDecoderStream (webstreams/encoding.ts) over the TS/Rust
+    # TextDecoder under both prototype-property + encoding_rs CJK and
+    # instance-property + legacy ICU CJK compat modes.
+    ( name = "text-decoder-stream-ts",
+      worker = (
+        modules = [
+          (name = "worker", esModule =
+            `import { strictEqual, rejects } from 'node:assert';
+            `async function readAll(stream, chunks) {
+            `  const writer = stream.writable.getWriter();
+            `  const reader = stream.readable.getReader();
+            `  const reading = (async () => {
+            `    let out = '';
+            `    for (;;) {
+            `      const { done, value } = await reader.read();
+            `      if (done) return out;
+            `      out += value;
+            `    }
+            `  })();
+            `  for (const chunk of chunks) {
+            `    await writer.write(chunk);
+            `  }
+            `  await writer.close();
+            `  return reading;
+            `}
+            `export const tsTextDecoderStream = {
+            `  async test() {
+            `    const s = new TextDecoderStream('utf-8', { fatal: true, ignoreBOM: true });
+            `    strictEqual(s.encoding, 'utf-8');
+            `    strictEqual(s.fatal, true);
+            `    strictEqual(s.ignoreBOM, true);
+            `    const sab = new SharedArrayBuffer(2);
+            `    new Uint8Array(sab).set([0x68, 0x69]);
+            `    strictEqual(
+            `      await readAll(s, [new Uint8Array([0xc3]), new Uint8Array([0xa9]), sab]),
+            `      'éhi'
+            `    );
+            `
+            `    const gb = new TextDecoderStream('gb18030');
+            `    strictEqual(gb.encoding, 'gb18030');
+            `    strictEqual(await readAll(gb, [new Uint8Array([0x80])]), '€');
+            `
+            `    const fatalStream = new TextDecoderStream('utf-8', { fatal: true });
+            `    const w = fatalStream.writable.getWriter();
+            `    const r = fatalStream.readable.getReader();
+            `    const readP = r.read().catch((e) => e);
+            `    await w.write(new Uint8Array([0xc3]));
+            `    await rejects(() => w.close(), TypeError);
+            `    const readErr = await readP;
+            `    strictEqual(readErr instanceof TypeError, true);
+            `  },
+            `};
+          )
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "typescript_implemented_streams",
+          "workers_api_getters_setters_on_prototype",
+          "text_decoder_cjk_decoder",
+        ]
+      )
+    ),
+    ( name = "text-decoder-stream-ts-legacy",
+      worker = (
+        modules = [
+          (name = "worker", esModule =
+            `import { strictEqual, rejects } from 'node:assert';
+            `async function readAll(stream, chunks) {
+            `  const writer = stream.writable.getWriter();
+            `  const reader = stream.readable.getReader();
+            `  const reading = (async () => {
+            `    let out = '';
+            `    for (;;) {
+            `      const { done, value } = await reader.read();
+            `      if (done) return out;
+            `      out += value;
+            `    }
+            `  })();
+            `  for (const chunk of chunks) {
+            `    await writer.write(chunk);
+            `  }
+            `  await writer.close();
+            `  return reading;
+            `}
+            `export const tsTextDecoderStreamLegacy = {
+            `  async test() {
+            `    const gb = new TextDecoderStream('gb18030', { ignoreBOM: true });
+            `    strictEqual(gb.encoding, 'gb18030');
+            `    strictEqual(gb.fatal, false);
+            `    strictEqual(gb.ignoreBOM, true);
+            `    strictEqual(await readAll(gb, [new Uint8Array([0x80])]), '\uFFFD');
+            `
+            `    const sjis = new TextDecoderStream('shift_jis', { fatal: true });
+            `    strictEqual(
+            `      await readAll(sjis, [new Uint8Array([0x82]), new Uint8Array([0xa0])]),
+            `      'あ'
+            `    );
+            `
+            `    const sjisFatal = new TextDecoderStream('shift_jis', { fatal: true });
+            `    const w = sjisFatal.writable.getWriter();
+            `    const r = sjisFatal.readable.getReader();
+            `    const readP = r.read().catch((e) => e);
+            `    await w.write(new Uint8Array([0x82]));
+            `    await rejects(() => w.close(), TypeError);
+            `    const readErr = await readP;
+            `    strictEqual(readErr instanceof TypeError, true);
+            `  },
+            `};
+          )
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "typescript_implemented_streams",
+          "workers_api_getters_setters_on_instance",
+          "disable_text_decoder_cjk_decoder",
+        ]
+      )
+    ),
+  ],
+  autogates = [
+    "workerd-autogate-ts-text-decoder",
+  ],
+);

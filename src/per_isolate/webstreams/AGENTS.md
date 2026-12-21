@@ -14,13 +14,13 @@ private-brand dispatch, no `instanceof`) apply here — see
 | ------------- | -------------------------------------------------------------------------------------------- |
 | `ring-buffer.ts` | O(1) FIFO with indexed access backing every internal queue below; `drain()` settles a whole queue, emptying it before the first settlement can run user code; leaf module |
 | `view-extent.ts` | A caller-supplied view's byte extent through captured getters, and any BufferSource's (`bufferSourceExtent`); detached/out-of-bounds inputs (DataViews included) read as empty; `copyExtent` copies an extent; requires only `common` |
-| `common.ts`   | Helpers shared by the webstreams modules, including WebIDL argument conversion (`requireObject` for a source, sink, transformer or strategy `init`; `toDictionary` for an options dictionary; `convertQueuingStrategy`, then `extractHighWaterMark` and `extractSizeAlgorithm`, for a strategy; `convertUnderlyingSource`, `convertUnderlyingSink` and `convertTransformer` for the constructors' first argument, each reading every member once, in lexicographic order, into a null-prototype record before the constructor checks `type` or the strategy), `normalizeExpectedLength` (every `expectedLength` and `FixedLengthStream` length converts through it, as C++ converts a uint64_t), `promiseResolvedWith` (WebIDL's "a promise resolved with", for the controllers' start() results and the transformer's cancel and flush) and the promise-slot helpers (`newHandledPending`, `newHandledRejected`, `slotPromise`, `slotResolved` and `slotRejected`: a writer's ready and closed promises and a reader's closed promise are made, read and settled through them, and every promise they make is marked handled) and `nullPrototypeRecord`, which makes a class's instances null-prototype records (the `convert*` results are its record classes); leaf module |
+| `common.ts`   | Helpers shared by the webstreams modules, including WebIDL argument conversion (`requireObject` for a source, sink, transformer or strategy `init`; `toDictionary` for an options dictionary; `convertQueuingStrategy`, then `extractHighWaterMark` and `extractSizeAlgorithm`, for a strategy; `convertUnderlyingSource`, `convertUnderlyingSink` and `convertTransformer` for the constructors' first argument, each reading every member once, in lexicographic order, into a null-prototype record before the constructor checks `type` or the strategy), `normalizeExpectedLength` (every `expectedLength` and `FixedLengthStream` length converts through it, as C++ converts a uint64_t), `promiseResolvedWith` (WebIDL's "a promise resolved with", for the controllers' start() results and the transformer's cancel and flush) and the promise-slot helpers (`newHandledPending`, `newHandledRejected`, `slotPromise`, `slotRejectedPromise`, `resolveSlot` and `rejectSlot`: a writer's ready and closed promises and a reader's closed promise are made, read and settled through them, the field taking its settled promise before the old value settles, and every promise they make is marked handled) and `nullPrototypeRecord`, which makes a class's instances null-prototype records (the `convert*` results are its record classes); leaf module |
 | `queue.ts`    | QUEUED backend: single-queue/multi-cursor, JS sources; fence interfaces; invariant list      |
 | `native.ts`   | NATIVE backend: C++-backed pull conduit; **the C++/JS contract** + invariants                |
 | `readable.ts` | Reader layer + queued controllers (their shared state machine in `QueuedControllerCore`) + the BACKEND-DISPATCH points (constructor, tee, chains, byte-capable gate, JS-to-C++ extraction) |
 | `writable.ts` / `transform.ts` / `strategies.ts` | WHATWG writable/transform/strategies                                     |
 | `identity.ts` | IdentityTransformStream and FixedLengthStream (byte-capable identity transforms)             |
-| `compression.ts` | CompressionStream/DecompressionStream over the C++ codec handle (utils.newCompressionCodec) |
+| `compression.ts` | CompressionStream/DecompressionStream over the C++ codec handle (`nativeOps('compression').newCompressionCodec`) |
 | `encoding.ts` | TextEncoderStream and TextDecoderStream (pure JS codec transforms)                           |
 | `streams.ts`  | Module aggregator (user-visible classes + the flag-gated DrainingReader)                     |
 | `types.d.ts`  | TypeScript type definitions for the streams API                                              |
@@ -196,6 +196,51 @@ connection.
   while the bytes are still being read, and a source failure no longer
   errors it. Keep the two paths' outcomes identical when changing
   either.
+- The implementation hard-codes the modern side of every streams
+  compatibility flag but those below, which it consults as C++ does. It
+  reads each at its point of use, since these modules load before the
+  flags are known. `src/tests/streams/AGENTS.md` lists the cells that run
+  their unflagged sides.
+  - `streams_byob_reader_detaches_buffer`: without it, a BYOB `read()` of
+    a stream that C++ implements as an internal stream (a native one, or
+    the readable of an identity or compression stream, which mark their
+    controllers, a tee() branch or detached copy of a closed one, and a
+    husk, such as a native-to-native pipe's source once the pipe releases
+    it) fills a temporary and copies it into the caller's buffer
+    (`byobReadsInPlace` and `deliverInPlace` in `readable.ts`).
+  - `streams_enable_constructors`: without it, user code's
+    `new ReadableStream()`, `ReadableStream.from()` and
+    `new WritableStream()` throw C++'s Error (`requireStreamConstructors`
+    in `common.ts`), after the constructors convert their arguments. The
+    runtime's own streams are exempt, as in C++: those built from the
+    record classes (`isInternalRecord`, a private brand check that runs
+    no trap of a Proxy argument), which the transform, identity,
+    compression, encoding, digest and file-system writable streams use,
+    and those over native sources and sinks. The C++ bridge's `from()`
+    is gated. Internal `fromPull()` and `fromWrite()` use private
+    `cppExports` factories with record-class sources and sinks, matching
+    C++'s internal factories. The five controller and BYOB-request
+    globals are installed whatever the flag says, unlike C++'s (readable
+    ledger #39).
+  - `transformstream_enable_standard_constructor`: without it, user
+    code's `new TransformStream()` takes over a new
+    IdentityTransformStream's pair, ignoring its arguments and warning
+    once when it is given any (`makeIdentityFallback` in `transform.ts`).
+    With it but without `streams_enable_constructors`, the constructor
+    throws the ReadableStream gate Error, as C++'s standard constructor
+    does. TransformStreams made from a `TransformerRecord`, such as the
+    encoding streams' pairs, are always standard, unlike C++'s (encoding
+    ledger #9 and #10).
+  - `strip_bom_in_read_all_text`: the C++ bridge builds a TypeScript-backed
+    body's text() (`consumedText()` in `api/js-readable-stream.c++`) and
+    drops a leading UTF-8 BOM only under it. It looks in all of the body's
+    bytes, where C++ looks in the first chunk only (readable ledger #40).
+  - `set_tostring_tag`: without it, no stream class has a
+    `Symbol.toStringTag`, nor does the async iterator.
+    `removeToStringTagsUnlessFlagged()` in `streams.ts` removes them, called
+    from `main-post.ts` since these modules load before the flags are
+    known; `DigestStream` and `FileSystemWritableFileStream` remove theirs
+    as their modules load, which is after `main-post.ts`.
 - Do not port logic across the fence without checking BOTH invariant
   lists (`queue.ts` and `native.ts` headers).
 - The native source contract (V8-private marker, standard pull/cancel hooks,

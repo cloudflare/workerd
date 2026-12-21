@@ -159,14 +159,15 @@ class BaseTracer: public kj::Refcounted {
 
   // Has the tracer record the invocation's own span, opened by `func` when the event is set, and
   // makes it the root that makeUserRequestSpan() returns. `func` is given the invocation's span
-  // context, whose ids the span takes. The tracer names and tags the span from the invocation's
-  // events (see invocation-span.h), including those the worker reports for its active span, and
-  // ends it with the outcome. The hook can supply a default sampling decision on the context
-  // before user spans and subrequests inherit it. When it also returns a log submitter, the
-  // tracer gives it the invocation's logs and exceptions until the tracer is destroyed, as the
-  // streaming tail gets them.
-  using StartInvocationSpanFunc =
-      kj::Function<StartedInvocationSpan(tracing::InvocationSpanContext&)>;
+  // context, whose ids the span takes, and the event's info, from which the hook may add tags of
+  // its own. The tracer names and tags the span from the invocation's events (see
+  // invocation-span.h), including those the worker reports for its active span, and ends it with
+  // the outcome. The hook can supply a default sampling decision on the context before user spans
+  // and subrequests inherit it. When it also returns a log submitter, the tracer gives it the
+  // invocation's logs and exceptions until the tracer is destroyed, as the streaming tail gets
+  // them.
+  using StartInvocationSpanFunc = kj::Function<StartedInvocationSpan(
+      tracing::InvocationSpanContext&, const tracing::EventInfo&)>;
   void setStartInvocationSpanFunc(StartInvocationSpanFunc func);
 
   virtual void setJsRpcInfo(const tracing::InvocationSpanContext& context,

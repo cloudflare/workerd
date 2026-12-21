@@ -15,9 +15,27 @@ export class AbortTracker extends DurableObject {
 
 let reqSignalReason = null;
 let rpcSignalReason = null;
+let rpcSignalSaved = false;
+let otherServerStarted = false;
+let subrequestCompleted = false;
+const readyHandlers = new Set();
+const abortedHandlers = new Set();
+
+async function waitFor(predicate) {
+  while (!predicate()) {
+    await scheduler.wait(0);
+  }
+}
+
 export class OtherServer extends WorkerEntrypoint {
   async fetch(req) {
-    await scheduler.wait(300);
+    otherServerStarted = true;
+    await waitFor(
+      () => abortedHandlers.has('triggerSubrequest') || req.signal.aborted
+    );
+    if (req.signal.aborted) {
+      throw req.signal.reason;
+    }
     return new Response('completed');
   }
 
@@ -27,22 +45,33 @@ export class OtherServer extends WorkerEntrypoint {
 
   async saveReqReason(req) {
     rpcSignalReason = req.signal.reason?.message;
+    rpcSignalSaved = true;
   }
 }
 
 export class Server extends WorkerEntrypoint {
   async fetch(req) {
     const key = new URL(req.url).pathname.slice(1);
+    if (key === 'passIncomingRequestOverRpc') {
+      return this.passIncomingRequestOverRpc(req);
+    }
+
     let abortTracker = this.env.AbortTracker.get(
       this.env.AbortTracker.idFromName('AbortTracker')
     );
     await abortTracker.setAborted(key, false);
 
     req.signal.onabort = () => {
-      this.ctx.waitUntil(abortTracker.setAborted(key, true));
+      this.ctx.waitUntil(
+        abortTracker.setAborted(key, true).finally(() => {
+          abortedHandlers.add(key);
+        })
+      );
     };
 
-    return this[key](req);
+    const result = this[key](req);
+    readyHandlers.add(key);
+    return result;
   }
 
   async valid() {
@@ -90,11 +119,15 @@ export class Server extends WorkerEntrypoint {
       this.ctx.waitUntil(abortTracker.setAborted(key, true));
     };
 
-    const res = await this.env.OtherServer.fetch(passedThroughReq);
-    const text = await res.text();
+    try {
+      const res = await this.env.OtherServer.fetch(passedThroughReq);
+      const text = await res.text();
 
-    if (text == 'completed') {
-      await abortTracker.setAborted(key, false);
+      if (text == 'completed') {
+        await abortTracker.setAborted(key, false);
+      }
+    } finally {
+      subrequestCompleted = true;
     }
   }
 
@@ -113,6 +146,7 @@ export class Server extends WorkerEntrypoint {
       // reason.
       this.ctx.waitUntil(this.env.OtherServer.saveReqReason(newReq));
     };
+    readyHandlers.add('passIncomingRequestOverRpc');
 
     // Just hang and wait for the client to give up
     await scheduler.wait(86400);
@@ -152,15 +186,23 @@ export const abortIfClientAbandonsRequest = {
       env.AbortTracker.idFromName('AbortTracker')
     );
 
-    // This endpoint never generates a response, so we can timeout after an arbitrary time.
+    readyHandlers.delete('hang');
+    abortedHandlers.delete('hang');
+    // This endpoint never generates a response, so abort once it has registered req.signal.onabort.
+    const ac = new AbortController();
     const req = env.Server.fetch('http://example.com/hang', {
-      signal: AbortSignal.timeout(500),
+      signal: ac.signal,
+    });
+    const rejection = assert.rejects(() => req, {
+      name: 'AbortError',
+      message: 'The operation was aborted',
     });
 
-    await assert.rejects(() => req, {
-      name: 'TimeoutError',
-      message: 'The operation was aborted due to timeout',
-    });
+    await waitFor(() => readyHandlers.has('hang'));
+    ac.abort();
+    await rejection;
+
+    await waitFor(() => abortedHandlers.has('hang'));
     assert.strictEqual(await abortTracker.getAborted('hang'), true);
   },
 };
@@ -171,6 +213,7 @@ export const abortIfClientCancelsReadingResponse = {
       env.AbortTracker.idFromName('AbortTracker')
     );
 
+    abortedHandlers.delete('hangAfterSendingSomeData');
     // This endpoint begins generating a response but then hangs
     const req = env.Server.fetch('http://example.com/hangAfterSendingSomeData');
     const res = await req;
@@ -183,8 +226,8 @@ export const abortIfClientCancelsReadingResponse = {
     // Give up reading
     await reader.cancel();
 
-    // Waste a bit of time so the server cleans up
-    await scheduler.wait(0);
+    // Wait for the server's disconnect waitUntil() to update AbortTracker.
+    await waitFor(() => abortedHandlers.has('hangAfterSendingSomeData'));
 
     assert.strictEqual(
       await abortTracker.getAborted('hangAfterSendingSomeData'),
@@ -199,23 +242,36 @@ export const abortedRequestDoesNotAbortSubrequest = {
       env.AbortTracker.idFromName('AbortTracker')
     );
 
-    // This endpoint calls another endpoint that eventually completes after wasting 300 ms
-    // So, we abort the initial request quickly...
+    readyHandlers.delete('triggerSubrequest');
+    abortedHandlers.delete('triggerSubrequest');
+    otherServerStarted = false;
+    subrequestCompleted = false;
+    // This endpoint starts a subrequest to OtherServer that waits until the
+    // parent abort is observed. Abort once onabort is registered and the
+    // subrequest is in flight.
+    const ac = new AbortController();
     const req = env.Server.fetch('http://example.com/triggerSubrequest', {
-      signal: AbortSignal.timeout(100),
+      signal: ac.signal,
+    });
+    const rejection = assert.rejects(() => req, {
+      name: 'AbortError',
+      message: 'The operation was aborted',
     });
 
-    await assert.rejects(() => req, {
-      name: 'TimeoutError',
-      message: 'The operation was aborted due to timeout',
-    });
+    await waitFor(
+      () => readyHandlers.has('triggerSubrequest') && otherServerStarted
+    );
+    ac.abort();
+    await rejection;
+
+    await waitFor(() => abortedHandlers.has('triggerSubrequest'));
     assert.strictEqual(
       await abortTracker.getAborted('triggerSubrequest'),
       true
     );
 
     // Then make sure that the subrequest wasn't also aborted
-    await scheduler.wait(500);
+    await waitFor(() => subrequestCompleted);
     assert.strictEqual(await abortTracker.getAborted('subrequest'), false);
   },
 };
@@ -224,18 +280,30 @@ export const requestPassedOverRpcDoesNotIncludeSignal = {
   async test(ctrl, env, ctx) {
     // This test covers the case when the `request_signal_passthrough` compat flag is not set.
     // The incoming request's signal is not serialized.
-    // See request-signal-psssthrough.js for the corresponding test when the flag is set.
+    // See request-signal-passthrough.js for the corresponding test when the flag is set.
 
-    await assert.rejects(
-      () =>
-        env.Server.fetch('http://example.com/passIncomingRequestOverRpc', {
-          signal: AbortSignal.timeout(100),
-        }),
-      { message: 'The operation was aborted due to timeout' }
+    readyHandlers.delete('passIncomingRequestOverRpc');
+    rpcSignalSaved = false;
+    const ac = new AbortController();
+    const req = env.Server.fetch(
+      'http://example.com/passIncomingRequestOverRpc',
+      { signal: ac.signal }
     );
+    const rejection = assert.rejects(() => req, {
+      name: 'AbortError',
+      message: 'The operation was aborted',
+    });
 
-    // Yield so the workers can write the abort reasons
-    await scheduler.wait(0);
+    // Wait until Server has installed req.signal.onabort before aborting, so
+    // slow sanitizer runs cannot disconnect before the listener exists.
+    await waitFor(() => readyHandlers.has('passIncomingRequestOverRpc'));
+    ac.abort();
+    await rejection;
+
+    // Wait for OtherServer.saveReqReason() (launched from Server's waitUntil()
+    // on disconnect) to run; a single scheduler.wait(0) can resolve before the
+    // RPC completes if a busy poll advances timers mid-burst.
+    await waitFor(() => rpcSignalSaved);
 
     assert.strictEqual(reqSignalReason, 'The client has disconnected');
     assert.strictEqual(rpcSignalReason, undefined);

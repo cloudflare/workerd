@@ -1,0 +1,31 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs the legacy (unflagged) BYOB and toStringTag tests against the
+# TypeScript implementation (the TS_WEB_STREAMS autogate). Of the semantic
+# flags behind identity-cpp-legacy.wd-test's tests, the TypeScript
+# implementation consults only streams_byob_reader_detaches_buffer, without
+# which a BYOB read() fills the caller's buffer in place, as C++'s does,
+# and set_tostring_tag, without which the stream classes have no
+# Symbol.toStringTag. It hard-codes the modern behaviors the others select,
+# so this cell runs legacy-byob.js, whose EOF test pins that divergence for
+# internal_stream_byob_return_view, and legacyToStringTag.
+# The BUILD rule disables the @all-compat-flags variant, which would turn
+# the flags back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-identity-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-ts-main.js"),
+          (name = "legacy-api-surface", esModule = embed "legacy-api-surface.js"),
+          (name = "legacy-byob", esModule = embed "legacy-byob.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat"],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

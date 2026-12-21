@@ -331,6 +331,9 @@ void WorkerEntrypoint::init(kj::Own<const Worker> worker,
 
   kj::Own<IoContext> context;
   KJ_IF_SOME(a, actor) {
+    // A request that got the actor before it aborted mustn't join its aborted IoContext, or create
+    // a new one after abort() released it, which would run the aborted actor's code again.
+    a.get()->requireNotAborted();
     KJ_IF_SOME(rc, a.get()->getIoContext()) {
       context = kj::addRef(rc);
     } else {
@@ -376,11 +379,7 @@ tracing::FetchEventInfo buildFetchEventInfo(kj::HttpMethod method,
 
 kj::Exception exceptionToPropagate(bool isInternalException, kj::Exception&& exception) {
   if (isInternalException) {
-    // We've already logged it here, the only thing that matters to the client is that we failed
-    // due to an internal error. Note that this does not need to be labeled "remote." since jsg
-    // will sanitize it as an internal error. Note that we use `setDescription()` to preserve
-    // the exception type for `jsg::exceptionToJs(...)` downstream.
-    exception.setDescription(kj::str("worker_do_not_log; Request failed due to internal error"));
+    jsg::redactInternalRequestError(exception);
     return kj::mv(exception);
   } else {
     // We do not care how many remote capnp servers this went through since we are returning
@@ -388,18 +387,10 @@ kj::Exception exceptionToPropagate(bool isInternalException, kj::Exception&& exc
     // TODO(someday) We also do this stripping when making the tunneled exception for
     // `jsg::isTunneledException(...)`. It would be lovely if we could simply store some type
     // instead of `loggedExceptionEarlier`. It would save use some work.
-    kj::Maybe<kj::String> newDescription;
-    {
-      auto description = jsg::stripRemoteExceptionPrefix(exception.getDescription());
-      if (!description.startsWith("remote.")) {
-        // If we already were annotated as remote from some other worker entrypoint, no point
-        // adding an additional prefix.
-        newDescription = kj::str("remote.", description);
-      }
-    }
-    KJ_IF_SOME(description, newDescription) {
-      exception.setDescription(kj::mv(description));
-    }
+    //
+    // Not addRemoteExceptionPrefixIfTunneled(): an exception that isn't internal but isn't
+    // tunneled either, being marked as not worth logging, is marked as remote too.
+    jsg::addRemoteExceptionPrefix(exception);
     return kj::mv(exception);
   }
 }
@@ -954,39 +945,18 @@ kj::Promise<WorkerInterface::ScheduledResult> WorkerEntrypoint::runScheduled(
   // calling context->drain(). We don't ever send scheduled events to actors. If we do, we'll have
   // to think more about this.
 
-  if (util::Autogate::isEnabled(util::AutogateKey::RUST_ENTRYPOINT_SCHEDULED)) {
-    // Not wrapped with the canceler, which is set only for an actor's events. The event is
-    // cancelled by dropping the promise: that drops the Rust future, then the promise of
-    // finishScheduled(), which owns the IncomingRequest.
-    return entrypoint::runScheduled(
-        kj::heap(entrypoint::Invocation{
-          .request = kj::mv(incomingRequest),
-          .waitUntilTasks = waitUntilTasks,
-          .entrypointName = entrypointName.map([](kj::String& name) { return kj::str(name); }),
-          .versionInfo = kj::mv(versionInfo),
-          .props = kj::mv(props),
-        }),
-        scheduledTime, cron);
-  }
-
-  double eventTime = (scheduledTime - kj::UNIX_EPOCH) / kj::MILLISECONDS;
-
-  KJ_IF_SOME(t, incomingRequest->getWorkerTracer()) {
-    t.setEventInfo(*incomingRequest, tracing::ScheduledEventInfo(eventTime, kj::str(cron)));
-  }
-
-  incomingRequest->delivered("scheduled"_kj);
-
-  entrypoint::startScheduledInWaitUntil(context, scheduledTime, kj::str(cron),
-      entrypointName.clone(), kj::mv(versionInfo), kj::mv(props), incomingRequest->getAccess());
-
-  static auto constexpr waitForFinished = [](kj::Own<IoContext::IncomingRequest> request)
-      -> kj::Promise<WorkerInterface::ScheduledResult> {
-    TRACE_EVENT("workerd", "WorkerEntrypoint::runScheduled() waitForFinished()");
-    return request->finishScheduled(kj::mv(request));
-  };
-
-  return wrapWithCanceler(waitForFinished(kj::mv(incomingRequest)));
+  // Not wrapped with the canceler, which is set only for an actor's events. The event is
+  // cancelled by dropping the promise: that drops the Rust future, then the promise of
+  // finishScheduled(), which owns the IncomingRequest.
+  return entrypoint::runScheduled(
+      kj::heap(entrypoint::Invocation{
+        .request = kj::mv(incomingRequest),
+        .waitUntilTasks = waitUntilTasks,
+        .entrypointName = entrypointName.map([](kj::String& name) { return kj::str(name); }),
+        .versionInfo = kj::mv(versionInfo),
+        .props = kj::mv(props),
+      }),
+      scheduledTime, cron);
 }
 
 kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarmImpl(
@@ -1133,17 +1103,27 @@ kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarm(
   co_return result;
 }
 
+kj::Promise<kj::Maybe<kj::Date>> abandonAlarmImpl(
+    kj::Own<Worker::Actor> actor, SpanParent span, kj::Date scheduledTime) {
+  auto& persistent = KJ_ASSERT_NONNULL(actor->getPersistent());
+  auto inputLock = co_await actor->getInputGate().wait(kj::mv(span));
+  co_return co_await persistent.abandonAlarm(scheduledTime);
+}
+
 kj::Promise<kj::Maybe<kj::Date>> WorkerEntrypoint::abandonAlarm(kj::Date scheduledTime) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::abandonAlarm()");
   // This does not require running the user's alarm handler -- it's a pure actor-state cleanup.
-  // Access the actor directly from the IoContext without going through the JS dispatch machinery.
+  // Access the actor directly from the IoContext without going through the JS dispatch machinery,
+  // while still serializing on the actor's InputGate and canceling if the actor is aborted.
   auto& req =
       KJ_REQUIRE_NONNULL(incomingRequest, "abandonAlarm() called without an incoming request");
-  auto& actor = KJ_REQUIRE_NONNULL(
-      req->getContext().getActor(), "abandonAlarm() should only work with actors");
-  auto& persistent = KJ_REQUIRE_NONNULL(
-      actor.getPersistent(), "abandonAlarm() requires actor with persistent storage");
-  return persistent.abandonAlarm(scheduledTime);
+  auto& context = req->getContext();
+  auto& actor =
+      KJ_REQUIRE_NONNULL(context.getActor(), "abandonAlarm() should only work with actors");
+  KJ_REQUIRE(
+      actor.getPersistent() != kj::none, "abandonAlarm() requires actor with persistent storage");
+  return wrapWithCanceler(
+      abandonAlarmImpl(kj::addRef(actor), context.getCurrentTraceSpan(), scheduledTime));
 }
 
 kj::Promise<void> WorkerEntrypoint::bench(

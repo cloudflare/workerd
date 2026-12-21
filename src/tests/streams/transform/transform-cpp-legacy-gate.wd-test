@@ -1,0 +1,28 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Legacy combination cell: transformstream_enable_standard_constructor is
+# pinned while streams_enable_constructors stays off, so the standard
+# TransformStream constructor builds its readable through the gated
+# ReadableStream constructor and throws its Error. See legacy-gate.js.
+# transform-ts-legacy-gate.wd-test runs the same modules against the
+# TypeScript implementation. The BUILD rule disables the @all-compat-flags
+# variant, which would turn the omitted flag back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-transform-cpp-legacy-gate",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-gate-main.js"),
+          (name = "legacy-gate", esModule = embed "legacy-gate.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "transformstream_enable_standard_constructor",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "false")],
+      )
+    ),
+  ],
+);

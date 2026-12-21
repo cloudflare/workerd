@@ -19,6 +19,8 @@ import {
   createDecipher,
   Cipher,
   Decipher,
+  Cipheriv,
+  Decipheriv,
   constants,
 } from 'node:crypto';
 
@@ -845,6 +847,44 @@ export const cipherSharedArrayBuffer = {
         encrypted
       ).toString(),
       'hello'
+    );
+  },
+};
+
+export const cipherivNullOptions = {
+  test() {
+    const key = randomBytes(16);
+    const iv = randomBytes(12);
+    const plaintext = Buffer.from('hello world');
+
+    const cipher = createCipheriv('aes-128-gcm', key, iv, null);
+    const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const tag = cipher.getAuthTag();
+
+    const decipher = createDecipheriv('aes-128-gcm', key, iv, null);
+    decipher.setAuthTag(tag);
+    deepStrictEqual(
+      Buffer.concat([decipher.update(ct), decipher.final()]),
+      plaintext
+    );
+  },
+};
+
+export const cipherivWithoutNew = {
+  test() {
+    const key = randomBytes(16);
+    const iv = randomBytes(16);
+    const plaintext = Buffer.from('hello world');
+
+    const cipher = Cipheriv('aes-128-cbc', key, iv);
+    ok(cipher instanceof Cipheriv);
+    const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+
+    const decipher = Decipheriv('aes-128-cbc', key, iv);
+    ok(decipher instanceof Decipheriv);
+    deepStrictEqual(
+      Buffer.concat([decipher.update(ct), decipher.final()]),
+      plaintext
     );
   },
 };

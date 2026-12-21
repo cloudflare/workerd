@@ -9,7 +9,7 @@ using Workerd = import "/workerd/workerd.capnp";
 
 const modules :List(Workerd.Worker.Module) = [
   (name = "main", esModule = embed "main.js"),
-  (name = "which-impl", esModule = embed "which-impl.js"),
+  (name = "flags", esModule = embed "flags.js"),
   (name = "helpers", esModule = embed "helpers.js"),
   (name = "api-surface", esModule = embed "api-surface.js"),
   (name = "construction", esModule = embed "construction.js"),

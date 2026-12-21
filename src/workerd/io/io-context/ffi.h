@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <workerd/io/external-pusher.h>
 #include <workerd/io/io-context.h>
 #include <workerd/rust/jsg/ffi.h>
 
@@ -72,12 +73,13 @@ class RunPrelude {
 // then waits for the future that the function returned. The task fails with the exception that
 // `prelude` throws, with the exception that the function leaves pending, which run() logs as
 // uncaught, with the KJ exception it fails with, unchanged, or with the exception of its future. If
-// the function panics, the task fails with a KJ exception.
+// the function panics, the task fails with a KJ exception. Like incoming_request_get_context(), it
+// takes the request by const reference, since it only reaches the request's IoContext.
 void incoming_request_run_in_wait_until(
-    IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run);
+    const IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run);
 
-// The promise of a run that incoming_request_run() started, which Rust waits for with
-// run_promise_wait().
+// The promise of a run that incoming_request_run() or io_context_weak_ref_run() started, which
+// Rust waits for with run_promise_wait().
 struct RunPromise {
   kj::Promise<void> promise;
 };
@@ -87,7 +89,7 @@ struct RunPromise {
 // Returns the run's promise, which resolves once the function's future has and fails as that task
 // does. Throws what run() throws when it is called, as when the request is not current.
 kj::Own<RunPromise> incoming_request_run(
-    IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run);
+    const IncomingRequest& request, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run);
 
 // Waits for the run of `promise`.
 kj::Promise<void> run_promise_wait(kj::Own<RunPromise> promise);
@@ -160,6 +162,82 @@ kj::Own<IsolateWeakRef> io_context_isolate_weak_ref(uint64_t id);
 // the isolate.
 bool isolate_weak_ref_has_excessively_exceeded_heap_limit(const IsolateWeakRef& weakRef);
 
+// A weak reference to an IoContext, from IoContext::getWeakRef(), for code that holds no isolate
+// lock. It may outlive the IoContext. Its refcount is not atomic, so it belongs to the IoContext's
+// event loop, as the IoContext does. A struct of its own, as IsolateWeakRef is.
+struct IoContextWeakRef {
+  kj::Own<IoContext::WeakRef> ref;
+};
+
+// A weak reference to the IoContext that `id` identifies.
+kj::Own<IoContextWeakRef> io_context_weak_ref(uint64_t id);
+
+// True while the IoContext exists: WeakRef::tryGet() is not null.
+bool io_context_weak_ref_is_alive(const IoContextWeakRef& weakRef);
+
+// A wait that io_context_weak_ref_try_wait_for_output_locks() started, which Rust waits for with
+// output_locks_wait().
+struct OutputLocksWait {
+  kj::Promise<void> promise;
+};
+
+// If the IoContext of `weakRef` still exists, starts IoContext::waitForOutputLocks(), wrapped in
+// IoContext::wrapCanceledWithContext(), so that the wait is canceled with the IoContext's pending
+// work: once an aborted request is destroyed, or when the IoContext is destroyed. Returns none if
+// the IoContext is gone, as C++ JS RPC's WeakRef::tryGet() is null. Checking and starting in one
+// call leaves the caller no gap between them.
+kj::Maybe<kj::Own<OutputLocksWait>> io_context_weak_ref_try_wait_for_output_locks(
+    const IoContextWeakRef& weakRef);
+
+// Waits for `wait`.
+kj::Promise<void> output_locks_wait(kj::Own<OutputLocksWait> wait);
+
+// Defined in ffi.rs.
+enum class WaitUntilFailure : uint8_t;
+
+// context.addWaitUntil(context.run(...)) on the IoContext that `id` identifies, running `prelude`
+// and the function of `run` as incoming_request_run_in_wait_until() does. With
+// WaitUntilFailure::Ignore, the task catches its failure. Throws unless the IoContext is current,
+// or what run() throws when it is called.
+void io_context_run_in_wait_until(uint64_t id,
+    kj::Own<RunPrelude> prelude,
+    ::rust::Box<RunInContext> run,
+    WaitUntilFailure failure);
+
+// io_context_run_in_wait_until() on the IoContext of `weakRef`, from outside it, as C++ JS RPC
+// disposes of a canceled call's stubs: only if the IoContext still exists and has a current
+// request, without which run() would throw. Otherwise drops `prelude` and `run`. Returns whether
+// it added the task, as IoContext::WeakRef::runIfAlive() returns whether the IoContext was alive.
+//
+// It doesn't throw, so Rust declares it without a Result: as C++ JS RPC's
+// disposeParamStubsOfCanceledCall(), it can fail only if an allocation does, and its callers, such
+// as a Rust Drop, could not pass on the error.
+bool io_context_weak_ref_run_in_wait_until(const IoContextWeakRef& weakRef,
+    kj::Own<RunPrelude> prelude,
+    ::rust::Box<RunInContext> run,
+    WaitUntilFailure failure);
+
+// context.run(...) on the IoContext of `weakRef`, from outside it, as C++ JS RPC enters an
+// entrypoint's IoContext: runs `prelude` and the function of `run` as incoming_request_run() does,
+// and returns the run's promise. Throws, having dropped `prelude` and `run`, if the IoContext is
+// gone, or what run() throws as it is called, as without a current request.
+kj::Own<RunPromise> io_context_weak_ref_run(
+    const IoContextWeakRef& weakRef, kj::Own<RunPrelude> prelude, ::rust::Box<RunInContext> run);
+
+// IoContext::hasOutputGate() of the IoContext that `id` identifies.
+bool io_context_has_output_gate(uint64_t id);
+
+// The id of the Durable Object of the IoContext that `id` identifies, as C++ JS RPC's
+// getCurrentDurableObjectId() finds it: ActorIdFactory::ActorId::toString() of its
+// Worker::Actor::Id, or none outside a Durable Object or if that id is a plain string.
+kj::Maybe<::rust::String> io_context_actor_id(uint64_t id);
+
+// The ExternalPusherImpl of an IoContext, by a name in this namespace.
+using ::workerd::ExternalPusherImpl;
+
+// IoContext::getExternalPusher() of the IoContext that `id` identifies.
+kj::Rc<ExternalPusherImpl> io_context_external_pusher(uint64_t id);
+
 // The async trace resource of a new await_js() wait in the IoContext that `id` identifies, from
 // IoContext::makeAwaitJsResource(), or kj::none if it would be inert, as when the IoContext is not
 // traced, so that an untraced wait allocates nothing for it. The resource may outlive the
@@ -221,7 +299,7 @@ void io_context_require_current(uint64_t id);
 int64_t io_context_now(uint64_t id);
 
 // IoContext::writeLogfwdr(), for a serialized Cap'n Proto message. In a Durable Object, the
-// write waits for the output gate, as AnalyticsEngine::writeDataPoint() does.
+// write waits for the output gate.
 void io_context_write_logfwdr(uint64_t id, uint32_t channel, ::rust::Slice<const uint8_t> message);
 
 // Like io_context_write_logfwdr(), but writes at once, also in a Durable Object whose output gate
@@ -319,21 +397,25 @@ void io_context_add_wait_until(uint64_t id, ::rust::Box<WaitUntilFuture> future)
 // Rust types, defined in ffi.rs.
 struct ReentryFn;
 struct ReentryCall;
+enum class ReentryHold : uint8_t;
+enum class ReentryTopUp : uint8_t;
 
-// The callback IoContext::makeReentryCallbackWeak() returns, for a Rust function. Each call
-// re-enters the IoContext that created it, as that callback does, and runs the function there with
-// the ReentryCall, which receives the future the function returns; the promise call() returns waits
-// for it. The callback holds the IoContext weakly: it does not keep it alive, and once the
+// The callback IoContext::makeReentryCallback() or makeReentryCallbackWeak() returns, for a Rust
+// function, as `hold` says, with IoContext::TOP_UP if `topUp` says so. Each call re-enters the
+// IoContext that created it, as that callback does, and runs the function there with the
+// ReentryCall, which carries the call's argument and receives the future the function returns; the
+// promise call() returns waits for it. The callback never keeps the IoContext alive: once the
 // IoContext is gone, or its Durable Object is hibernating, call() throws the errors that callback
 // throws. It must be called and destroyed on the IoContext's thread.
 class ReentryCallback final {
  public:
-  ReentryCallback(IoContext& context, ::rust::Box<ReentryFn> function);
+  ReentryCallback(
+      IoContext& context, ReentryHold hold, ReentryTopUp topUp, ::rust::Box<ReentryFn> function);
   KJ_DISALLOW_COPY_AND_MOVE(ReentryCallback);
 
   // Const, so that Rust can call it through a shared reference. The callback that
-  // makeReentryCallbackWeak() returns is not reentrant: it only schedules IoContext::run(), which
-  // runs the function in a later turn.
+  // makeReentryCallback() returns is not reentrant: it only schedules IoContext::run(), which runs
+  // the function in a later turn.
   kj::Promise<void> call(::rust::Box<ReentryCall> call) const;
 
  private:
@@ -347,10 +429,12 @@ struct ReentryPromise {
 };
 
 // A ReentryCallback for `function`, in the IoContext that `id` identifies.
-kj::Own<ReentryCallback> io_context_make_reentry_callback_weak(
-    uint64_t id, ::rust::Box<ReentryFn> function);
+kj::Own<ReentryCallback> io_context_make_reentry_callback(
+    uint64_t id, ReentryHold hold, ReentryTopUp topUp, ::rust::Box<ReentryFn> function);
 
-// ReentryCallback::call(). Throws, as the callback does, if the IoContext is gone or hibernating.
+// ReentryCallback::call(). Throws what the callback throws, having destroyed `call`: if the
+// IoContext is gone or hibernating, what the top-up throws, or what IoContext::run() throws as it
+// is called, as without a current request.
 kj::Own<ReentryPromise> reentry_callback_call(
     const ReentryCallback& callback, ::rust::Box<ReentryCall> call);
 

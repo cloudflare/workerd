@@ -10,7 +10,7 @@ const {
   SymbolToStringTag,
 } = primordials;
 
-const { getApiSymbol } = utils;
+const { getApiSymbol } = nativeOps('util');
 
 const kInternalClass = SymbolFor('cloudflare:internal-class');
 const kResourceTypeInspect = getApiSymbol('kResourceTypeInspect');
@@ -81,7 +81,7 @@ function markAsInternalClass(proto: object): void {
 // `proto`. It reads the flags, so it may run only in the post-snapshot
 // phase (main-post.ts) or in a module that loads after it.
 function removeToStringTagUnlessFlagged(proto: object): void {
-  if (utils.getCompatFlags()['set_tostring_tag'] !== true) {
+  if (nativeOps('bootstrap').getCompatFlags()['set_tostring_tag'] !== true) {
     delete (proto as Record<symbol, unknown>)[SymbolToStringTag];
   }
 }

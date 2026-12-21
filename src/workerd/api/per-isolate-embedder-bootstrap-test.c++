@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 #include <workerd/api/per-isolate-bootstrap.h>
+#include <workerd/api/per-isolate-native-ops.h>
 #include <workerd/tests/test-fixture.h>
 
 #include <embedder_bootstrap_test/embedder_bootstrap_test.capnp.h>
@@ -45,7 +46,7 @@ KJ_TEST("embedder bootstrap scripts run after workerd's, in the same bootstrap")
     // The embedder's scripts get the same pseudo-globals as workerd's, and run after workerd's
     // post-snapshot phase and before the WeakRef globals are removed.
     KJ_EXPECT(exports.get(js, "sawPostSnapshotInstall").strictEquals(js.boolean(true)));
-    KJ_EXPECT(exports.get(js, "hasUtils").strictEquals(js.boolean(true)));
+    KJ_EXPECT(exports.get(js, "hasNativeOps").strictEquals(js.boolean(true)));
     KJ_EXPECT(exports.get(js, "sawCompatFlag").strictEquals(js.boolean(true)));
     KJ_EXPECT(exports.get(js, "sawAutogate").strictEquals(js.boolean(true)));
     KJ_EXPECT(exports.get(js, "weakRefType").strictEquals(js.str("function"_kj)));
@@ -67,6 +68,51 @@ KJ_TEST("embedder bootstrap scripts run after workerd's, in the same bootstrap")
           requireLater.call(js, js.undefined(), js.str("test-embedder/webstreams/ring-buffer"_kj));
     }, [&](jsg::Value) { threw = true; });
     KJ_EXPECT(threw, "requiring a missing embedder script should throw");
+  });
+}
+
+KJ_TEST("nativeOps() returns the one object of the native ops of each name") {
+  EmbedderBootstrap embedder(EMBEDDER_BOOTSTRAP_TEST_BUNDLE, "test-embedder/");
+  TestFixture fixture({.embedderBootstrap = embedder});
+  fixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    auto exports = getExports(js, "test-embedder/main");
+    auto nativeOpsLater =
+        KJ_ASSERT_NONNULL(exports.get(js, "nativeOpsLater").tryCast<jsg::JsFunction>());
+    auto getOps = [&](kj::StringPtr name) {
+      return nativeOpsLater.call(js, js.undefined(), js.str(name));
+    };
+
+    // Each set of ops, workerd's and the bootstrap's own, is a frozen object with no prototype
+    // that holds at least one op, and nativeOps() returns the same object every time.
+    auto isFrozen =
+        KJ_ASSERT_NONNULL(KJ_ASSERT_NONNULL(js.global().get(js, "Object").tryCast<jsg::JsObject>())
+                              .get(js, "isFrozen")
+                              .tryCast<jsg::JsFunction>());
+    kj::Vector<kj::StringPtr> names;
+    names.add("bootstrap"_kj);
+    for (auto& ops: getPerIsolateNativeOps()) {
+      names.add(ops.name);
+    }
+    for (auto name: names) {
+      auto ops = KJ_ASSERT_NONNULL(getOps(name).tryCast<jsg::JsObject>(), name);
+      KJ_EXPECT(ops.getPrototype(js).isNull(), name);
+      KJ_EXPECT(isFrozen.call(js, js.undefined(), ops).isTruthy(js), name);
+      auto members =
+          ops.getPropertyNames(js, jsg::OWN_ONLY, jsg::ALL_PROPERTIES, jsg::SKIP_INDICES);
+      KJ_EXPECT(members.size() > 0, name);
+      KJ_EXPECT(getOps(name).strictEquals(ops), name);
+    }
+    KJ_EXPECT(KJ_ASSERT_NONNULL(getOps("types"_kj).tryCast<jsg::JsObject>())
+                  .get(js, "isPromise")
+                  .tryCast<jsg::JsFunction>() != kj::none);
+
+    // A name that names no native ops throws a TypeError.
+    kj::Maybe<kj::String> error;
+    js.tryCatch([&]() { std::ignore = getOps("no-such-ops"_kj); },
+        [&](jsg::Value exception) { error = jsg::JsValue(exception.getHandle(js)).toString(js); });
+    auto message = KJ_ASSERT_NONNULL(kj::mv(error), "nativeOps() of an unknown name should throw");
+    KJ_EXPECT(message == "TypeError: nativeOps() has no ops named 'no-such-ops'"_kj, message);
   });
 }
 

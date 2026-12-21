@@ -1,0 +1,20 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Cache = import "cache-modules.capnp";
+
+# Runs the cache suite against the C++ Cache and CacheStorage on the
+# TypeScript streams implementation (the TS_WEB_STREAMS autogate), which
+# TS_STREAMS declares (which-impl.js).
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "cache-cpp-ts-streams",
+      worker = (
+        modules = Cache.modules,
+        compatibilityFlags = Cache.flags,
+        cacheApiOutbound = "cache-cpp-ts-streams",
+        bindings = [(name = "TS_STREAMS", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

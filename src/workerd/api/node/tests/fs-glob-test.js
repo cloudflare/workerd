@@ -2,7 +2,15 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { glob, globSync, mkdirSync, writeFileSync, promises } from 'node:fs';
+import {
+  glob,
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  symlinkSync,
+  writeFileSync,
+  promises,
+} from 'node:fs';
 
 // Node.js test fixture structure (minus symlinks — not supported in workerd VFS tests)
 function setupFixtures() {
@@ -353,5 +361,48 @@ export const braceWithGlobstar = {
     ok(result.includes('a/b'));
     ok(result.includes('a/b/c'));
     ok(result.includes('a/b/c/d'));
+  },
+};
+
+// Results below match Node.js: a pattern goes through a symbolic link only
+// when it names the link. Wildcards and '**' list the link itself but don't
+// descend into it.
+export const symlinkDirectoryTest = {
+  async test() {
+    const base = mkdtempSync('/tmp/glob-link-');
+    mkdirSync(base + '/dir/sub', { recursive: true });
+    writeFileSync(base + '/dir/a.txt', 'a');
+    writeFileSync(base + '/dir/sub/b.txt', 'b');
+    writeFileSync(base + '/file.txt', 'f');
+    symlinkSync(base + '/dir', base + '/link');
+
+    const cases = [
+      ['link/*.txt', ['link/a.txt']],
+      ['link/sub/*.txt', ['link/sub/b.txt']],
+      ['link/**/*.txt', ['link/a.txt', 'link/sub/b.txt']],
+      ['{link,x}/*.txt', ['link/a.txt']],
+      ['*/*.txt', ['dir/a.txt']],
+      ['li?k/*.txt', []],
+      ['**/*.txt', ['dir/a.txt', 'dir/sub/b.txt', 'file.txt']],
+      ['**/link/*.txt', []],
+      ['*', ['dir', 'file.txt', 'link']],
+      ['li?k/.', []],
+      ['**/./a.txt', ['dir/a.txt']],
+      ['li?k/../file.txt', ['file.txt']],
+      ['li?k/./../file.txt', ['file.txt']],
+      ['**/../file.txt', ['file.txt']],
+    ];
+    for (const [pattern, expected] of cases) {
+      deepStrictEqual(
+        globSync(pattern, { cwd: base }).sort(),
+        expected,
+        pattern
+      );
+      deepStrictEqual(
+        (await Array.fromAsync(promises.glob(pattern, { cwd: base }))).sort(),
+        expected,
+        pattern
+      );
+    }
   },
 };

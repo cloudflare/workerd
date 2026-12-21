@@ -194,6 +194,13 @@ export interface PendingRead<V> {
   reader: object;
 }
 
+// A read that a lock release took from its consumer and has yet to reject
+// (StreamConsumer.takeReadsForReader): a PendingRead or a
+// PullIntoDescriptor.
+export interface TakenRead {
+  reject: (reason: unknown) => void;
+}
+
 // Errors the stream owning a byte cursor (see ByteStreamCursor's
 // errorStreamCallback); `owner` is undefined once it has been collected.
 export type ErrorStreamCallback = (
@@ -318,8 +325,12 @@ export interface StreamConsumer<V> {
   // is buffered (the draining reader handles the empty-then-wait case),
   // and is done once the consumer has reached the end of the stream.
   drain(maxSize?: number): { chunks: V[]; done: boolean };
-  // Reject pending reads submitted by a specific reader (lock release).
-  cancelReadsForReader(reader: object, reason: unknown): void;
+  // Lock release: removes the pending reads a specific reader submitted
+  // and returns them unsettled, for the release to reject once it is
+  // complete (a rejection can run user code that reaches the stream). Runs
+  // no user code itself. A native pull left without demand is aborted with
+  // `abortReason`.
+  takeReadsForReader(reader: object, abortReason: unknown): TakenRead[];
   // Stream-cancel teardown. The STREAM layer owns the source-cancel policy
   // (tee composite hooks vs direct controller cancel) and passes it as
   // `decideSourceCancel`, invoked with whether this consumer is the last
@@ -1008,22 +1019,33 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
     this.#queue.onCursorAdvanced();
   }
 
-  // Reject pending reads submitted by a specific reader (lock release).
-  cancelReadsForReader(reader: object, reason: unknown): void {
+  // Lock release; see StreamConsumer.takeReadsForReader.
+  takeReadsForReader(reader: object, _abortReason: unknown): TakenRead[] {
+    const taken: TakenRead[] = [];
     const pending = this.#pendingReads;
     pending.drain((read) => {
       if (read.reader === reader) {
-        read.reject(reason);
+        ArrayPrototypePush(taken, read);
       } else {
         pending.push(read);
       }
     });
+    return taken;
   }
 
   // Reject all pending reads (stream ERROR path only).
   errorAllReads(reason: unknown): void {
     this.#queueTotalSize = 0;
     this.#pendingReads.drain((read) => read.reject(reason));
+  }
+
+  // Answers every pending read done, for a cursor that has drained to the
+  // close sentinel when the stream errors: the close has closed this
+  // cursor's stream, so the error must not reject its reads (see the
+  // controller's error() in readable.ts). Runs user code; see
+  // StreamQueue#notifyAll.
+  settleReadsAtClose(): void {
+    this.notify();
   }
 
   // Resolve all pending reads as done (stream CANCEL path). Per spec,
@@ -1718,6 +1740,16 @@ class ByteStreamCursor
     super.errorAllReads(reason);
   }
 
+  // BYOB reads settle now, rather than in the deferred end-of-data
+  // settlement, which would find the queue errored. Only a tee branch gets
+  // here (a lone consumer that drains ends its source, whose error() then
+  // does nothing), and no byobRequest covers a branch's reads, so no
+  // respond(0) could claim them in the meantime.
+  override settleReadsAtClose(): void {
+    super.settleReadsAtClose();
+    this.#settlePullIntosAtEndOfData();
+  }
+
   // Stream cancel: pending BYOB reads resolve { done: true, value:
   // undefined } - partial data and buffers are dropped (spec,
   // WPT-verified).
@@ -1729,17 +1761,22 @@ class ByteStreamCursor
     super.resolveAllReadsAsDone();
   }
 
-  // Reject pull-intos submitted by a specific reader (lock release).
-  override cancelReadsForReader(reader: object, reason: unknown): void {
+  // Lock release; see StreamConsumer.takeReadsForReader. The reader's
+  // pull-intos come first, then its default reads.
+  override takeReadsForReader(
+    reader: object,
+    abortReason: unknown
+  ): TakenRead[] {
     // Spec ReleaseSteps: the reader's reads reject and pendingPullIntos
     // shrinks to its head, marked 'none'; respond()/enqueue() then move the
     // head's filled bytes ahead of new data. The byobRequest (over the head)
     // is NOT invalidated. A read already answered keeps its answer ('none').
+    const taken: TakenRead[] = [];
     const pending = this.#pendingPullIntos;
     for (let i = 0; i < pending.length; i++) {
       const desc = pending.get(i) as PullIntoDescriptor;
       if (desc.reader === reader && desc.readerType !== 'none') {
-        desc.reject(reason);
+        ArrayPrototypePush(taken, desc);
       }
     }
     const head = pending.peek();
@@ -1748,7 +1785,11 @@ class ByteStreamCursor
       pending.clear();
       pending.push(head);
     }
-    super.cancelReadsForReader(reader, reason);
+    const reads = super.takeReadsForReader(reader, abortReason);
+    for (let i = 0; i < reads.length; i++) {
+      ArrayPrototypePush(taken, reads[i] as TakenRead);
+    }
+    return taken;
   }
 
   // Fill `desc` from the queue starting at (position, byteOffset). Mirrors

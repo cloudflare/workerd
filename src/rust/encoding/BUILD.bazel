@@ -2,12 +2,29 @@ load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
 
 wd_rust_crate(
     name = "encoding",
-    cxx_bridge_deps = {"text_encoder.rs": [
-        "//src/rust/jsg",
-        "@simdutf",
-    ]},
+    cxx_bridge_deps = {
+        "text_decoder.rs": [
+            "//src/rust/jsg",
+            "@simdutf",
+            "@workerd-v8//:v8",
+        ],
+        "text_encoder.rs": [
+            "//src/rust/jsg",
+            "@simdutf",
+        ],
+    },
+    cxx_bridge_hdrs = {
+        "text_decoder.rs": [
+            "simdutf_shims.h",
+            "text_decoder_shims.h",
+        ],
+        "text_encoder.rs": [
+            "simdutf_shims.h",
+        ],
+    },
     cxx_bridge_srcs = [
         "lib.rs",
+        "text_decoder.rs",
         "text_encoder.rs",
     ],
     proc_macro_deps = ["//src/rust/jsg-macros"],

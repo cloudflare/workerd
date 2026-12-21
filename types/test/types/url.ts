@@ -49,3 +49,6 @@ params.forEach(function (this: number, value, name, parent) {
   expectType<string>(name);
   expectType<URLSearchParams>(parent);
 }, 1);
+
+expectType<typeof URL>(self.URL);
+expectType<typeof URLSearchParams>(self.URLSearchParams);

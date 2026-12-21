@@ -11,7 +11,6 @@ import {
   kNotLatin1,
   throwsInvalidCharacter,
 } from 'helpers';
-import { usingTsImpl } from 'which-impl';
 
 function catching(fn) {
   try {
@@ -160,8 +159,9 @@ export const stackFramesOfThrownErrors = {
 
 export const stackFramesDuringConversion = {
   test() {
-    // Ledger #2: code that the conversion of the argument runs sees a
-    // frame of the TypeScript function between it and the caller.
+    // Code that the conversion of the argument runs sees frames of
+    // workerd:per-isolate/atob-btoa, the last the function called, between
+    // it and the caller.
     for (const [name, fn] of [
       ['atob', atob],
       ['btoa', btoa],
@@ -180,23 +180,16 @@ export const stackFramesDuringConversion = {
       strictEqual(names[0], 'toString');
       deepStrictEqual(names.slice(-3), [null, 'innermost', 'outermost']);
       const between = frames.slice(1, -3);
-      if (usingTsImpl) {
-        strictEqual(between.at(-1)[0], name);
-        for (const [, file] of between) {
-          strictEqual(file, 'workerd:per-isolate/atob-btoa');
-        }
-      } else {
-        deepStrictEqual(between, []);
+      ok(between.length > 0);
+      strictEqual(between.at(-1)[0], name);
+      for (const [, file] of between) {
+        strictEqual(file, 'workerd:per-isolate/atob-btoa');
       }
 
       // So does an error the engine throws for a conversion that fails
       // after running user code.
       const error = catching(() => fn({ toString: () => Symbol() }));
-      strictEqual(
-        error.stack.includes('per-isolate/atob-btoa'),
-        usingTsImpl,
-        error.stack
-      );
+      ok(error.stack.includes('per-isolate/atob-btoa'), error.stack);
     }
   },
 };

@@ -277,7 +277,7 @@ using PushAbortSignalResults = rpc::JsValue::ExternalPusher::PushAbortSignalResu
 // call() whose arguments carry the signal. It couldn't tell send() from sendForPipeline() either,
 // so it would wait for the results, adding a Return and a Release on every membrane, and would
 // hand `signal` across still unresolved.
-class PushAbortSignalRedirect final: public capnp::ClientHook, public kj::Refcounted {
+class PushAbortSignalRedirect final: public capnp::ClientHook {
  public:
   PushAbortSignalRedirect(capnp::Capability::Client target, DetachedMembraneWrapper signalWrapper)
       : target(capnp::ClientHook::from(kj::mv(target))),
@@ -290,7 +290,7 @@ class PushAbortSignalRedirect final: public capnp::ClientHook, public kj::Refcou
 
   VoidPromiseAndPipeline call(uint64_t interfaceId,
       uint16_t methodId,
-      kj::Own<capnp::CallContextHook>&& context,
+      kj::Rc<capnp::CallContextHook> context,
       CallHints hints) override {
     // A call that arrived over RPC. Copy its params into a new call, as RpcClient::call() does,
     // and let the context take the results from it.
@@ -305,12 +305,8 @@ class PushAbortSignalRedirect final: public capnp::ClientHook, public kj::Refcou
     return kj::none;
   }
 
-  kj::Maybe<kj::Promise<kj::Own<capnp::ClientHook>>> whenMoreResolved() override {
+  kj::Maybe<kj::Promise<kj::Rc<capnp::ClientHook>>> whenMoreResolved() override {
     return kj::none;
-  }
-
-  kj::Own<capnp::ClientHook> addRef() override {
-    return kj::addRef(*this);
   }
 
   kj::Maybe<int> getFd() override {
@@ -320,7 +316,7 @@ class PushAbortSignalRedirect final: public capnp::ClientHook, public kj::Refcou
  private:
   class RedirectedRequest;
 
-  kj::Own<capnp::ClientHook> target;
+  kj::Rc<capnp::ClientHook> target;
   DetachedMembraneWrapper signalWrapper;
 
   // The results the caller sees, as a pipeline.
@@ -338,7 +334,7 @@ class PushAbortSignalRedirect final: public capnp::ClientHook, public kj::Refcou
 class PushAbortSignalRedirect::RedirectedRequest final: public capnp::RequestHook {
  public:
   RedirectedRequest(capnp::Request<capnp::AnyPointer, capnp::AnyPointer> request,
-      kj::Own<PushAbortSignalRedirect> redirect)
+      kj::Rc<PushAbortSignalRedirect> redirect)
       : request(kj::mv(request)),
         redirect(kj::mv(redirect)) {}
 
@@ -382,7 +378,7 @@ class PushAbortSignalRedirect::RedirectedRequest final: public capnp::RequestHoo
   };
 
   capnp::Request<capnp::AnyPointer, capnp::AnyPointer> request;
-  kj::Own<PushAbortSignalRedirect> redirect;
+  kj::Rc<PushAbortSignalRedirect> redirect;
 };
 
 capnp::Request<capnp::AnyPointer, capnp::AnyPointer> PushAbortSignalRedirect::newCall(
@@ -393,7 +389,7 @@ capnp::Request<capnp::AnyPointer, capnp::AnyPointer> PushAbortSignalRedirect::ne
   auto inner = target->newCall(interfaceId, methodId, sizeHint, hints);
   capnp::AnyPointer::Builder params = inner;
   return capnp::Request<capnp::AnyPointer, capnp::AnyPointer>(
-      params, kj::heap<RedirectedRequest>(kj::mv(inner), kj::addRef(*this)));
+      params, kj::heap<RedirectedRequest>(kj::mv(inner), addRefToThis()));
 }
 
 }  // namespace
@@ -412,7 +408,7 @@ kj::Maybe<capnp::Capability::Client> redirectPushAbortSignal(uint64_t interfaceI
     return kj::none;
   }
   return capnp::Capability::Client(
-      kj::refcounted<PushAbortSignalRedirect>(kj::mv(target), detachResultWrapper()));
+      kj::rc<PushAbortSignalRedirect>(kj::mv(target), detachResultWrapper()));
 }
 
 // =======================================================================================

@@ -1,0 +1,46 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# transform-cpp-legacy.wd-test's modules against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate), with the same flags
+# omitted. The TypeScript implementation consults
+# transformstream_enable_standard_constructor as C++ does: without it, the
+# TransformStream constructor ignores its arguments, warning once when any
+# are given, and takes over an IdentityTransformStream's pair. The BUILD
+# rule disables the @all-compat-flags variant, which would turn the flag
+# back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-transform-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-main.js"),
+          (name = "legacy-identity-fallback", esModule = embed "legacy-identity-fallback.js"),
+          (name = "legacy-warning", esModule = embed "legacy-warning.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "enable_weak_ref"],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "true"),
+          (name = "FALLBACK", service = "streams-transform-ts-legacy-fallback"),
+          (name = "TAIL", service = "streams-transform-ts-legacy-tail"),
+        ],
+      )
+    ),
+    # For legacy-warning.js.
+    ( name = "streams-transform-ts-legacy-fallback",
+      worker = (
+        modules = [(name = "fallback", esModule = embed "legacy-fallback-worker.js")],
+        compatibilityFlags = ["nodejs_compat"],
+        streamingTails = ["streams-transform-ts-legacy-tail"],
+      )
+    ),
+    ( name = "streams-transform-ts-legacy-tail",
+      worker = (
+        modules = [(name = "tail", esModule = embed "warning-tail.js")],
+        compatibilityFlags = ["nodejs_compat"],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

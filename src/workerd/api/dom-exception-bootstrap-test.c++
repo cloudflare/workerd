@@ -4,13 +4,12 @@
 
 // What native code sees of a DOMException in a context with the per-isolate bootstrap: the bytes
 // it serializes to, what reading tags 7, 8 and 24 creates, the kj::Exception it tunnels as, and
-// how kj::str() and reportError() describe it, and the bytes V8's QuotaExceededError serializes to
-// and what reading them creates. src/tests/dom-exception/ covers what JavaScript sees.
+// how kj::str() and reportError() describe it, and the bytes QuotaExceededError serializes to and
+// what reading them creates. src/tests/dom-exception/ covers what JavaScript sees.
 
 #include <workerd/jsg/script.h>
 #include <workerd/jsg/ser.h>
 #include <workerd/tests/test-fixture.h>
-#include <workerd/util/autogate.h>
 
 #include <capnp/message.h>
 #include <kj/test.h>
@@ -28,10 +27,6 @@ void runWithBootstrap(kj::Function<void(jsg::Lock& js)> body,
   flags.setEnhancedErrorSerialization(enhancedErrorSerialization.toBool());
   TestFixture fixture({.featureFlags = flags.asReader()});
   fixture.runInIoContext([&](const TestFixture::Environment& env) { body(env.js); });
-}
-
-bool usingV8DomException() {
-  return util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION);
 }
 
 jsg::JsValue eval(jsg::Lock& js, kj::StringPtr code) {
@@ -140,26 +135,8 @@ kj::String describe(jsg::Lock& js, jsg::JsValue value) {
   return fn.call(js, js.undefined(), value).toString(js);
 }
 
-KJ_TEST("The C++ DOMException serializes as tag 8") {
+KJ_TEST("A DOMException serializes as tag 24") {
   runWithBootstrap([](jsg::Lock& js) {
-    if (usingV8DomException()) return;
-    // Its own name and message, not properties that shadow them, and no other own properties.
-    auto bytes = serialize(js, eval(js, R"js(
-      class Sub extends DOMException {}
-      const e = new Sub('m', 'AbortError');
-      Object.defineProperty(e, 'name', { value: 'Other' });
-      Object.defineProperty(e, 'message', { value: 'other' });
-      e.extra = 1;
-      e.stack = 'S';
-      e
-    )js"_kj));
-    KJ_EXPECT(bytes == tag8("AbortError"_kj, "m"_kj, "S"_kj), bytes);
-  });
-}
-
-KJ_TEST("V8's DOMException serializes as tag 24") {
-  runWithBootstrap([](jsg::Lock& js) {
-    if (!usingV8DomException()) return;
     // Its own name and message, not properties that shadow them, and, without enhanced error
     // serialization, no other own properties.
     auto bytes = serialize(js, eval(js, R"js(
@@ -176,9 +153,8 @@ KJ_TEST("V8's DOMException serializes as tag 24") {
   });
 }
 
-KJ_TEST("With enhanced error serialization, V8's DOMException serializes its own properties") {
+KJ_TEST("With enhanced error serialization, a DOMException serializes its own properties") {
   runWithBootstrap([](jsg::Lock& js) {
-    if (!usingV8DomException()) return;
     // Those keyed by a string other than `stack`, as for other errors, those that shadow its
     // attributes included.
     auto bytes = serialize(js, eval(js, R"js(
@@ -203,9 +179,8 @@ KJ_TEST("With enhanced error serialization, V8's DOMException serializes its own
   }, jsg::EnhancedErrorSerialization::YES);
 }
 
-KJ_TEST("V8's DOMException serializes its stack as whatever value it holds") {
+KJ_TEST("A DOMException serializes its stack as whatever value it holds") {
   runWithBootstrap([](jsg::Lock& js) {
-    if (!usingV8DomException()) return;
     // `change` changes the stack of `e`.
     auto expectStack = [&](kj::StringPtr change, Bytes& expected) {
       auto code = kj::str(
@@ -231,18 +206,13 @@ KJ_TEST("A DOMException that native code created serializes as the context's doe
       e
     )js"_kj));
     auto message = "() => {} could not be cloned."_kj;
-    kj::Array<kj::byte> expected;
-    if (usingV8DomException()) {
-      expected = Bytes(jsg::SERIALIZATION_TAG_DOM_EXCEPTION_V3)
-                     .lengthDelimited("DataCloneError"_kj)
-                     .lengthDelimited(message)
-                     .varint(1)
-                     .string("S"_kj)
-                     .varint(0)
-                     .array();
-    } else {
-      expected = tag8("DataCloneError"_kj, message, "S"_kj);
-    }
+    auto expected = Bytes(jsg::SERIALIZATION_TAG_DOM_EXCEPTION_V3)
+                        .lengthDelimited("DataCloneError"_kj)
+                        .lengthDelimited(message)
+                        .varint(1)
+                        .string("S"_kj)
+                        .varint(0)
+                        .array();
     KJ_EXPECT(bytes == expected, bytes, expected);
   });
 }
@@ -316,9 +286,6 @@ KJ_TEST("A tunneled jsg.DOMException(name) becomes a DOMException") {
 
 KJ_TEST("kj::str() describes a DOMException by its name and message") {
   runWithBootstrap([](jsg::Lock& js) {
-    // V8's DOMException's. The C++ one's name and message are lazy data properties, which V8's
-    // description doesn't evaluate, so it is empty until JavaScript reads them.
-    if (!usingV8DomException()) return;
     auto expectDescribed = [&](jsg::JsValue value, kj::StringPtr expected) {
       auto description = kj::str(value);
       KJ_EXPECT(description == expected, description);
@@ -385,14 +352,11 @@ KJ_TEST("Reading tag 24 creates the context's DOMException") {
                      .string("extra"_kj)
                      .raw(ONE)
                      .array();
-    // V8's gets the other own properties. The C++ class drops them.
     auto result = readAndDescribe(js, bytes, R"js((e) => [
       Object.getPrototypeOf(e) === DOMException.prototype, Error.isError(e),
       e.name, e.message, e.code, e.stack, e.extra,
     ].join())js"_kj);
-    auto expected = usingV8DomException() ? "true,true,NotFoundError,m,8,S,1"_kj
-                                          : "true,false,NotFoundError,m,8,S,"_kj;
-    KJ_EXPECT(result == expected, result);
+    KJ_EXPECT(result == "true,true,NotFoundError,m,8,S,1"_kj, result);
   });
 }
 
@@ -409,10 +373,9 @@ KJ_TEST("Reading tag 24 keeps its stack, whatever its value, with preserveStackI
     result = stackOf(
         tag24("NotFoundError"_kj).varint(1).raw({0x6f}).string("a"_kj).raw(ONE).raw({0x7b, 1}));
     KJ_EXPECT(result == "true,object,1"_kj, result);
-    // Without a stack, V8's has none, and the C++ class's, which it always has, is undefined.
+    // Without a stack, it has none.
     result = stackOf(tag24("NotFoundError"_kj).varint(0));
-    KJ_EXPECT(
-        result == (usingV8DomException() ? "false,undefined,"_kj : "true,undefined,"_kj), result);
+    KJ_EXPECT(result == "false,undefined,"_kj, result);
   });
 }
 
@@ -428,10 +391,8 @@ KJ_TEST("Without preserveStackInErrors, reading tag 24 or 25 uses the local stac
       auto result = stackOf(bytes);
       KJ_EXPECT(result == "NotFoundError: m"_kj, result);
     }
-    if (usingV8DomException()) {
-      auto result = stackOf(tag25(0, {}));
-      KJ_EXPECT(result == "QuotaExceededError: m"_kj, result);
-    }
+    auto result = stackOf(tag25(0, {}));
+    KJ_EXPECT(result == "QuotaExceededError: m"_kj, result);
   });
 }
 
@@ -473,7 +434,6 @@ KJ_TEST("A DOMException whose stack or other properties refer back to it can't b
 
 KJ_TEST("A QuotaExceededError serializes as tag 25") {
   runWithBootstrap([](jsg::Lock& js) {
-    if (!usingV8DomException()) return;
     // Its own message, not a property that shadows it, and, without enhanced error serialization,
     // no other own properties.
     auto bytes = serialize(js, eval(js, R"js(
@@ -499,7 +459,6 @@ KJ_TEST("A QuotaExceededError serializes as tag 25") {
 
 KJ_TEST("Reading tag 25 creates a QuotaExceededError") {
   runWithBootstrap([](jsg::Lock& js) {
-    if (!usingV8DomException()) return;
     auto describe = R"js((e) => [
       Object.getPrototypeOf(e) === QuotaExceededError.prototype,
       Error.isError(e),
@@ -514,7 +473,6 @@ KJ_TEST("Reading tag 25 creates a QuotaExceededError") {
 
 KJ_TEST("Reading tag 25 rejects malformed data and data the constructor would") {
   runWithBootstrap([](jsg::Lock& js) {
-    if (!usingV8DomException()) return;
     auto expectRejected = [&](kj::Array<kj::byte> bytes, kj::StringPtr expected) {
       auto error = readError(js, bytes);
       KJ_EXPECT(error == expected, error);
@@ -538,16 +496,6 @@ KJ_TEST("Reading tag 25 rejects malformed data and data the constructor would") 
   });
 }
 
-KJ_TEST("Without V8's DOMException, reading tag 25 fails") {
-  runWithBootstrap([](jsg::Lock& js) {
-    if (usingV8DomException()) return;
-    auto error = readError(js, tag25(HAS_QUOTA | HAS_REQUESTED, {1, 2}));
-    KJ_EXPECT(
-        error == "DataCloneError: Deserialization failed: QuotaExceededError is not supported."_kj,
-        error);
-  });
-}
-
 KJ_TEST("A DOMException given its stack captures none") {
   runWithBootstrap([](jsg::Lock& js) {
     // v8::Exception::GetStackTrace() returns the detailed stack trace, which V8 captures with the
@@ -566,9 +514,7 @@ KJ_TEST("A DOMException given its stack captures none") {
     KJ_EXPECT(!captured(read(tag8("NotFoundError"_kj, "m"_kj, "S"_kj))));
     KJ_EXPECT(
         !captured(read(tag24("NotFoundError"_kj).varint(1).raw({NULL_VALUE}).varint(0).array())));
-    if (usingV8DomException()) {
-      KJ_EXPECT(!captured(read(tag25(HAS_QUOTA, {1}))));
-    }
+    KJ_EXPECT(!captured(read(tag25(HAS_QUOTA, {1}))));
   });
 }
 

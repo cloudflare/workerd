@@ -1,0 +1,20 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Cache = import "cache-modules.capnp";
+
+# Runs the cache suite against the C++ Cache and CacheStorage on C++ streams,
+# with the three date-gated flags that the suite pins turned off
+# (Cache.legacyFlags): capture_async_api_throws, set_tostring_tag and
+# fetch_standard_url. LEGACY_FLAGS declares that (which-impl.js).
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "cache-cpp-legacy",
+      worker = (
+        modules = Cache.modules,
+        compatibilityFlags = Cache.legacyFlags,
+        cacheApiOutbound = "cache-cpp-legacy",
+        bindings = [(name = "LEGACY_FLAGS", json = "true")],
+      )
+    ),
+  ],
+);

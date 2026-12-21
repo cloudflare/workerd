@@ -7,7 +7,8 @@ C++ implementation (`src/workerd/api/streams/compression.{h,c++}`, built on
 internal streams over the shared `api/compression.h` CodecStage) and the
 TypeScript implementation (`src/per_isolate/webstreams/compression.ts`,
 behind the `TS_WEB_STREAMS` autogate) are covered. The two wrap the SAME
-C++ codec (the TS pair drives `utils.newCompressionCodec` handles), so
+C++ codec (the TS pair drives `nativeOps('compression').newCompressionCodec`
+handles), so
 codec output is parity by construction; divergences live in the stream
 wrappers.
 
@@ -44,7 +45,8 @@ interface DecompressionStream {
   TypeScript coerces `undefined` into that same validation failure, while
   the C++ jsg layer rejects it at the type boundary ("constructor parameter
   1 is not of type 'string'."). `null` coerces to `"null"` in both.
-- The internal codec factory (`utils.newCompressionCodec`) is never a
+- The internal codec factory (`nativeOps('compression').newCompressionCodec`)
+  is never a
   JS-visible surface.
 
 ## Core semantics
@@ -135,7 +137,12 @@ interface DecompressionStream {
 
 The C++ cell pins every date-gated flag the implementation is subject to
 (see the comment in `compression-cpp.wd-test`); the TS cell pins only
-`strict_compression_checks` (consulted by the shared codec factory),
+the streams flags the TypeScript implementation consults as C++ does
+(`streams_enable_constructors`,
+`transformstream_enable_standard_constructor`,
+`streams_byob_reader_detaches_buffer`, `set_tostring_tag`),
+`strict_compression_checks`
+(consulted by the shared codec factory),
 `unhandled_rejection_after_microtask_checkpoint` (isolate-level event
 timing), and the internal-testing `expose_draining_reader`.
 

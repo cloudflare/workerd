@@ -9,11 +9,23 @@ wd_test(
 )
 
 # `workerd serve` of the cron module; waits for real minutes to pass.
-wd_js_test(
-    name = "cron-test",
+[wd_js_test(
+    name = name,
     size = "large",
     data = ["//src/workerd/server:workerd"],
     entry_point = "cron-test.mjs",
-    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    env = env,
     tags = ["js-test"],
-)
+) for name, env in [
+    (
+        "cron-test",
+        {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    ),
+    (
+        "cron-multithreaded-test",
+        {
+            "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
+            "WORKERD_MULTITHREADED": "1",
+        },
+    ),
+]]

@@ -217,6 +217,11 @@ read never exceeds the maximum byte count specified in the call.
 The `ReadableStream.tee()` method splits data flow into two separate `ReadableStream`
 instances (branches).
 
+When a native source already holds the entire body in memory, each branch can
+read the same immutable bytes with its own cursor. No tee buffer is needed,
+so its limit does not apply. Reading or cancelling one branch does not advance
+the other. Each JavaScript reader still receives its own copy of the data.
+
 In the WHATWG spec, `tee()` creates two branches that share a single reader on the
 original stream (the "trunk"). When one branch pulls, the data fulfills that branch's
 read and a **copy** is pushed into the other branch's queue. This means one branch

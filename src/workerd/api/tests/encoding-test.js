@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import { deepStrictEqual, strictEqual, throws, ok } from 'node:assert';
+import { inspect } from 'node:util';
 
 // Test for the Encoding standard Web API implementation.
 // The implementation for these are in api/encoding.{h|c++}
@@ -1369,5 +1370,246 @@ export const utf8StreamBomAfterAscii = {
         `fatal=${fatal}: leading BOM stripped after empty stream chunk`
       );
     }
+
+    // An initial fatal streaming error on the slow path leaves BOM detection
+    // pending, while an error after a completed chunk (including BOM-only)
+    // preserves a subsequent BOM.
+    {
+      const utf8 = new TextDecoder('utf-8', { fatal: true });
+      throws(
+        () => utf8.decode(new Uint8Array([0xff]), { stream: true }),
+        TypeError
+      );
+      strictEqual(utf8.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x41])), 'A');
+
+      strictEqual(
+        utf8.decode(new Uint8Array([0xef, 0xbb, 0xbf]), { stream: true }),
+        ''
+      );
+      throws(
+        () => utf8.decode(new Uint8Array([0xff]), { stream: true }),
+        TypeError
+      );
+      strictEqual(
+        utf8.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x41])),
+        '\uFEFFA'
+      );
+
+      const u16be = new TextDecoder('utf-16be', { fatal: true });
+      throws(
+        () => u16be.decode(new Uint8Array([0xdc, 0x00]), { stream: true }),
+        TypeError
+      );
+      strictEqual(u16be.decode(new Uint8Array([0xfe, 0xff, 0x00, 0x41])), 'A');
+
+      strictEqual(
+        u16be.decode(new Uint8Array([0xfe, 0xff]), { stream: true }),
+        ''
+      );
+      throws(
+        () => u16be.decode(new Uint8Array([0xdc, 0x00]), { stream: true }),
+        TypeError
+      );
+      strictEqual(
+        u16be.decode(new Uint8Array([0xfe, 0xff, 0x00, 0x41])),
+        '\uFEFFA'
+      );
+
+      // BOM followed by a partial character in the same successful chunk still
+      // marks the BOM as consumed even if the next chunk fails fatally.
+      strictEqual(
+        utf8.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0xc3]), { stream: true }),
+        ''
+      );
+      throws(
+        () => utf8.decode(new Uint8Array([0x41]), { stream: true }),
+        TypeError
+      );
+      strictEqual(
+        utf8.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x42])),
+        '\uFEFFB'
+      );
+
+      strictEqual(
+        u16be.decode(new Uint8Array([0xfe, 0xff, 0xdc]), { stream: true }),
+        ''
+      );
+      throws(
+        () => u16be.decode(new Uint8Array([0x00]), { stream: true }),
+        TypeError
+      );
+      strictEqual(
+        u16be.decode(new Uint8Array([0xfe, 0xff, 0x00, 0x42])),
+        '\uFEFFB'
+      );
+
+      const u16le = new TextDecoder('utf-16le', { fatal: true });
+      strictEqual(
+        u16le.decode(new Uint8Array([0xff, 0xfe, 0x00]), { stream: true }),
+        ''
+      );
+      throws(
+        () => u16le.decode(new Uint8Array([0xdc]), { stream: true }),
+        TypeError
+      );
+      strictEqual(
+        u16le.decode(new Uint8Array([0xff, 0xfe, 0x42, 0x00])),
+        '\uFEFFB'
+      );
+    }
+  },
+};
+
+export const textDecoderInterfaceTest = {
+  test() {
+    const decoder = new TextDecoder();
+    ok(decoder instanceof TextDecoder);
+
+    for (const prop of ['encoding', 'fatal', 'ignoreBOM']) {
+      strictEqual(
+        Object.hasOwn(decoder, prop),
+        !Object.hasOwn(TextDecoder.prototype, prop)
+      );
+    }
+
+    throws(() => TextDecoder(), TypeError);
+    throws(
+      () => TextDecoder.prototype.decode.call({}, new Uint8Array(0)),
+      TypeError
+    );
+
+    // Constructor argument conversion order: label ToString runs before options
+    // check, and options conversion runs before label validation.
+    let labelConverted = false;
+    throws(
+      () =>
+        new TextDecoder(
+          {
+            toString() {
+              labelConverted = true;
+              return 'utf-8';
+            },
+          },
+          123
+        ),
+      {
+        name: 'TypeError',
+        message:
+          "Failed to construct 'TextDecoder': constructor parameter 2 is not of type 'ConstructorOptions'.",
+      }
+    );
+    ok(labelConverted);
+
+    let optionsRead = false;
+    throws(
+      () =>
+        new TextDecoder('invalid-encoding', {
+          get fatal() {
+            optionsRead = true;
+            return false;
+          },
+        }),
+      {
+        name: 'RangeError',
+        message: '"invalid-encoding" is not a valid encoding.',
+      }
+    );
+    ok(optionsRead);
+
+    // Web IDL converts null options to an empty dictionary.
+    const nullOpts = new TextDecoder('utf-8', null);
+    strictEqual(nullOpts.encoding, 'utf-8');
+    strictEqual(nullOpts.fatal, false);
+    strictEqual(nullOpts.ignoreBOM, false);
+    strictEqual(new TextDecoder(undefined, null).encoding, 'utf-8');
+    strictEqual(new TextDecoder('utf-16le', null).encoding, 'utf-16le');
+    strictEqual(
+      new TextDecoder('windows-1252', null).decode(new Uint8Array([0x80])),
+      '\u20ac'
+    );
+    const nullMembers = new TextDecoder('utf-8', {
+      fatal: null,
+      ignoreBOM: null,
+    });
+    strictEqual(nullMembers.fatal, false);
+    strictEqual(nullMembers.ignoreBOM, false);
+    for (const bad of ['bad', 42]) {
+      throws(() => new TextDecoder('utf-8', bad), {
+        name: 'TypeError',
+        message:
+          "Failed to construct 'TextDecoder': constructor parameter 2 is not of type 'ConstructorOptions'.",
+      });
+    }
+    throws(() => new TextDecoder(Symbol()), TypeError);
+
+    // ASCII label stored in a two-byte V8 string (slice >= 13 chars from a
+    // non-Latin-1 parent) must still resolve.
+    strictEqual(
+      new TextDecoder('あx-user-defined'.slice(1)).encoding,
+      'x-user-defined'
+    );
+
+    // decode() argument order: parameter 1 type is checked before options are
+    // read, while parameter 1 bytes are read after options are converted.
+    let decodeOptsRead = false;
+    throws(
+      () =>
+        decoder.decode(123, {
+          get stream() {
+            decodeOptsRead = true;
+            return false;
+          },
+        }),
+      {
+        name: 'TypeError',
+        message:
+          "Failed to execute 'decode' on 'TextDecoder': parameter 1 is not of type 'BufferSource or ArrayBuffer or ArrayBufferView'.",
+      }
+    );
+    strictEqual(decodeOptsRead, false);
+
+    const detachedDuringOpts = new Uint8Array([0x68, 0x69]);
+    strictEqual(
+      decoder.decode(detachedDuringOpts, {
+        get stream() {
+          detachedDuringOpts.buffer.transfer();
+          return false;
+        },
+      }),
+      ''
+    );
+
+    strictEqual(decoder.decode(new Uint8Array([0x61]), null), 'a');
+    strictEqual(decoder.decode(undefined, null), '');
+    // null options end a stream like undefined does: the pending lead byte is flushed.
+    const nullStream = new TextDecoder();
+    strictEqual(
+      nullStream.decode(new Uint8Array([0xc3]), { stream: true }),
+      ''
+    );
+    strictEqual(nullStream.decode(new Uint8Array([0xa9]), null), '\u00e9');
+    strictEqual(
+      nullStream.decode(new Uint8Array([0xc3]), { stream: true }),
+      ''
+    );
+    strictEqual(nullStream.decode(undefined, null), '\ufffd');
+    strictEqual(decoder.decode(new Uint8Array([0x62]), { stream: null }), 'b');
+    const nullSab = new SharedArrayBuffer(1);
+    new Uint8Array(nullSab)[0] = 0x63;
+    strictEqual(decoder.decode(nullSab, null), 'c');
+    for (const bad of ['bad', 42]) {
+      throws(() => decoder.decode(new Uint8Array([0x61]), bad), {
+        name: 'TypeError',
+        message:
+          "Failed to execute 'decode' on 'TextDecoder': parameter 2 is not of type 'DecodeOptions'.",
+      });
+    }
+
+    throws(() => structuredClone(decoder), { name: 'DataCloneError' });
+    const inspected = inspect(decoder);
+    ok(inspected.startsWith('TextDecoder {'));
+    ok(inspected.includes("encoding: 'utf-8'"));
+    ok(inspected.includes('fatal: false'));
+    ok(inspected.includes('ignoreBOM: false'));
   },
 };

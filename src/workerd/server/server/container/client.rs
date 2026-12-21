@@ -514,6 +514,13 @@ struct RestoreMount {
     clone_volume: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartState {
+    Idle,
+    Started,
+    Failed,
+}
+
 pub struct ContainerClient {
     factory: Rc<Factory>,
     this: Weak<Self>,
@@ -532,7 +539,7 @@ pub struct ContainerClient {
     /// Shared only so that a turn can be moved into a task (`OwnedMutexGuard`).
     turns: Arc<tokio::sync::Mutex<()>>,
     egress: Rc<Egress>,
-    started: Cell<bool>,
+    start_state: Cell<StartState>,
     sidecar_started: Cell<bool>,
     listener_started: Cell<bool>,
     ca_cert_injected: Cell<bool>,
@@ -580,7 +587,7 @@ impl ContainerClient {
             pending_cleanup,
             turns: Arc::new(tokio::sync::Mutex::new(())),
             egress: Rc::default(),
-            started: Cell::new(false),
+            start_state: Cell::new(StartState::Idle),
             sidecar_started: Cell::new(false),
             listener_started: Cell::new(false),
             ca_cert_injected: Cell::new(false),
@@ -1445,7 +1452,11 @@ impl ContainerClient {
             .inspect_container()
             .await?
             .is_some_and(|info| info.running);
-        self.started.set(running);
+        self.start_state.set(if running {
+            StartState::Started
+        } else {
+            StartState::Idle
+        });
         if !running {
             self.labels.borrow_mut().clear();
         }
@@ -1471,7 +1482,7 @@ impl ContainerClient {
 
     pub async fn set_labels(&self, labels: Vec<(String, String)>) -> Result<()> {
         let _turn = self.turn().await;
-        if !self.started.get() {
+        if !self.is_started() {
             return Err(js_error("setLabels() requires a running container."));
         }
         *self.labels.borrow_mut() = dedupe_labels(labels);
@@ -1490,8 +1501,16 @@ impl ContainerClient {
     }
 
     pub async fn start(&self, params: StartParams) -> Result<()> {
-        let turn = self.turn().await;
+        let result = self.start_inner(params).await;
+        if result.is_err() {
+            self.start_state.set(StartState::Failed);
+        }
+        result
+    }
 
+    async fn start_inner(&self, params: StartParams) -> Result<()> {
+        let turn = self.turn().await;
+        self.start_state.set(StartState::Idle);
         let snapshot_image;
         let image = match &params.source {
             Source::Image(image) => {
@@ -1525,7 +1544,7 @@ impl ContainerClient {
         // removal keeps the turn, so a start() called meanwhile waits for it rather than having
         // its container removed.
         let _destroy = Defer::new(move || {
-            if !self.started.get() {
+            if !self.is_started() {
                 self.spawn_with_self(|this| async move {
                     let _turn = turn;
                     this.destroy_container().await
@@ -1577,16 +1596,21 @@ impl ContainerClient {
             self.inject_ca_cert().await?;
         }
         self.start_container().await?;
-        self.started.set(true);
+        self.start_state.set(StartState::Started);
         Ok(())
     }
 
     pub async fn monitor(&self) -> Result<i32> {
         // A start() in progress finishes first.
         self.queued_turns().await;
-        // One that failed left no container to wait for.
-        if !self.started.get() {
-            return Err(js_error("Container failed to start"));
+        // One that failed left no container to wait for; one canceled by destroy() exits cleanly.
+        match self.start_state.get() {
+            StartState::Started => {}
+            StartState::Failed => {
+                self.start_state.set(StartState::Idle);
+                return Err(js_error("Container failed to start"));
+            }
+            StartState::Idle => return Ok(0),
         }
 
         let result = async {
@@ -1611,7 +1635,7 @@ impl ContainerClient {
 
         {
             let _turn = self.turn().await;
-            self.started.set(false);
+            self.start_state.set(StartState::Idle);
             self.labels.borrow_mut().clear();
         }
         result
@@ -1622,7 +1646,7 @@ impl ContainerClient {
         // The sidecar stays for the next start(), which saves seconds of network setup; the
         // client's shutdown removes it.
         self.destroy_container().await?;
-        self.started.set(false);
+        self.start_state.set(StartState::Idle);
         self.labels.borrow_mut().clear();
         Ok(())
     }
@@ -1666,7 +1690,7 @@ impl ContainerClient {
         let port = port.unwrap_or(default_port);
 
         self.ensure_egress_listener().await?;
-        if self.started.get() {
+        if self.is_started() {
             match protocol {
                 // The sidecar is made only for a running container.
                 Protocol::Http | Protocol::Tcp => self.ensure_sidecar().await?,
@@ -1688,7 +1712,7 @@ impl ContainerClient {
     pub async fn snapshot_directory(&self, dir: &str) -> Result<DirectorySnapshot> {
         let _turn = self.turn().await;
         let dir = parse_absolute_path(dir)?;
-        if !self.started.get() {
+        if !self.is_started() {
             return Err(js_error(
                 "snapshotDirectory() requires a running container.",
             ));
@@ -1772,7 +1796,7 @@ impl ContainerClient {
 
     pub async fn snapshot_container(&self) -> Result<ContainerSnapshot> {
         let _turn = self.turn().await;
-        if !self.started.get() {
+        if !self.is_started() {
             return Err(js_error(
                 "snapshotContainer() requires a running container.",
             ));
@@ -1812,7 +1836,7 @@ impl ContainerClient {
     }
 
     pub(super) fn is_started(&self) -> bool {
-        self.started.get()
+        self.start_state.get() == StartState::Started
     }
 }
 

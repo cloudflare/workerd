@@ -60,10 +60,196 @@ class GcDetector: public jsg::Object {
   }
 
   JSG_RESOURCE_TYPE(GcDetector) {
-    // NOTE: Using an instance property instead of a prototype property causes V8 to refuse to
-    //   collect the wrapper during minor GCs, as it always thinks the wrapper is "modified".
     JSG_READONLY_PROTOTYPE_PROPERTY(siblingCollected, getSiblingCollected);
     JSG_METHOD(touch);
+  }
+};
+
+// Allocates on the V8 heap, or starts a major GC, from its destructor. A scavenge that drops the
+// wrapper runs the destructor from the HeapTracer's GC epilogue callback, which allows neither.
+class GcEpilogueOffender: public jsg::Object {
+ public:
+  explicit GcEpilogueOffender(bool startMajorGc): startMajorGc(startMajorGc) {}
+
+  static jsg::Ref<GcEpilogueOffender> constructor(jsg::Lock& js, bool startMajorGc) {
+    return js.alloc<GcEpilogueOffender>(startMajorGc);
+  }
+
+  ~GcEpilogueOffender() noexcept(false) {
+    auto* isolate = v8::Isolate::GetCurrent();
+    if (startMajorGc) {
+      isolate->RequestGarbageCollectionForTesting(v8::Isolate::kFullGarbageCollection);
+    } else {
+      v8::HandleScope scope(isolate);
+      KJ_UNUSED auto object = v8::Object::New(isolate);
+    }
+  }
+
+  JSG_RESOURCE_TYPE(GcEpilogueOffender) {}
+
+ private:
+  bool startMajorGc;
+};
+
+// A GcDetector with properties on its instance template, as ExecutionContext has. V8 installs
+// them on each wrapper as native data properties and promotes the boilerplate's fast map to the
+// constructor's initial map.
+class InstancePropertyGcDetector: public jsg::Object {
+ public:
+  static jsg::Ref<InstancePropertyGcDetector> constructor(jsg::Lock& js) {
+    return js.alloc<InstancePropertyGcDetector>();
+  }
+
+  ~InstancePropertyGcDetector() noexcept(false) {
+    KJ_IF_SOME(s, sibling) s.sibling = kj::none;
+  }
+
+  kj::Maybe<InstancePropertyGcDetector&> sibling;
+
+  bool getSiblingCollected() {
+    return sibling == kj::none;
+  }
+
+  int getEager() {
+    return 1;
+  }
+
+  int getLazy() {
+    return 2;
+  }
+
+  int value = 0;
+
+  int getValue() {
+    return value;
+  }
+
+  void setValue(int newValue) {
+    value = newValue;
+  }
+
+  JSG_RESOURCE_TYPE(InstancePropertyGcDetector) {
+    JSG_READONLY_PROTOTYPE_PROPERTY(siblingCollected, getSiblingCollected);
+    JSG_READONLY_INSTANCE_PROPERTY(eager, getEager);
+    JSG_LAZY_INSTANCE_PROPERTY(lazy, getLazy);
+    JSG_INSTANCE_PROPERTY(value, getValue, setValue);
+  }
+};
+
+// Adds an instance property of its own to those it inherits, as Request does to Body's when its
+// compatibility date predates workers_api_getters_setters_on_prototype.
+class InheritedInstancePropertyGcDetector: public InstancePropertyGcDetector {
+ public:
+  static jsg::Ref<InheritedInstancePropertyGcDetector> constructor(jsg::Lock& js) {
+    return js.alloc<InheritedInstancePropertyGcDetector>();
+  }
+
+  int getChildEager() {
+    return 3;
+  }
+
+  JSG_RESOURCE_TYPE(InheritedInstancePropertyGcDetector) {
+    JSG_INHERIT(InstancePropertyGcDetector);
+    JSG_READONLY_INSTANCE_PROPERTY(childEager, getChildEager);
+  }
+};
+
+// Redefines an instance property it inherits. ConfigureInstance() deduplicates the accessors
+// before migrating the boilerplate to fast mode, so its initial map still matches fresh wrappers.
+class ShadowingInstancePropertyGcDetector: public InstancePropertyGcDetector {
+ public:
+  static jsg::Ref<ShadowingInstancePropertyGcDetector> constructor(jsg::Lock& js) {
+    return js.alloc<ShadowingInstancePropertyGcDetector>();
+  }
+
+  int getShadowedEager() {
+    return 4;
+  }
+
+  JSG_RESOURCE_TYPE(ShadowingInstancePropertyGcDetector) {
+    JSG_INHERIT(InstancePropertyGcDetector);
+    JSG_READONLY_INSTANCE_PROPERTY(eager, getShadowedEager);
+  }
+};
+
+// Adds a constant data property on its instance template via `instance->Set()`. Because that
+// populates the template's `property_list`, V8 must not promote its map to `initial_map`.
+class DataPropertyInstanceGcDetector: public InstancePropertyGcDetector {
+ public:
+  static jsg::Ref<DataPropertyInstanceGcDetector> constructor(jsg::Lock& js) {
+    return js.alloc<DataPropertyInstanceGcDetector>();
+  }
+
+  JSG_RESOURCE_TYPE(DataPropertyInstanceGcDetector) {
+    JSG_INHERIT(InstancePropertyGcDetector);
+    registry.registerReadonlyInstanceProperty("constantProp", 42);
+  }
+};
+
+// Combines instance properties with a named-property interceptor (`SetHandler()`), giving its
+// instances `JS_SPECIAL_API_OBJECT_TYPE`, which is still eligible for initial-map promotion.
+class WildcardInstancePropertyGcDetector: public InstancePropertyGcDetector {
+ public:
+  static jsg::Ref<WildcardInstancePropertyGcDetector> constructor(jsg::Lock& js) {
+    return js.alloc<WildcardInstancePropertyGcDetector>();
+  }
+
+  kj::Maybe<int> getWildcard(jsg::Lock& js, kj::String name) {
+    if (name == "dynamic") return 99;
+    return kj::none;
+  }
+
+  JSG_RESOURCE_TYPE(WildcardInstancePropertyGcDetector) {
+    JSG_INHERIT(InstancePropertyGcDetector);
+    JSG_WILDCARD_PROPERTY(getWildcard);
+  }
+};
+
+// Combines instance properties with `SetCallAsFunctionHandler()`, which sets `is_callable` on the
+// map and is still eligible for initial-map promotion.
+class CallableInstancePropertyGcDetector: public InstancePropertyGcDetector {
+ public:
+  static jsg::Ref<CallableInstancePropertyGcDetector> constructor(jsg::Lock& js) {
+    return js.alloc<CallableInstancePropertyGcDetector>();
+  }
+
+  int call(int x) {
+    return x + 1;
+  }
+
+  JSG_RESOURCE_TYPE(CallableInstancePropertyGcDetector) {
+    JSG_INHERIT(InstancePropertyGcDetector);
+    JSG_CALLABLE(call);
+  }
+};
+
+// Holds an InstancePropertyGcDetector through a traced reference, so the detector outlives its
+// wrapper if V8 drops the wrapper, and a later read of `inner` wraps it again.
+class InstancePropertyGcDetectorBox: public jsg::Object {
+ public:
+  explicit InstancePropertyGcDetectorBox(jsg::Lock& js)
+      : inner(js.alloc<InstancePropertyGcDetector>()) {}
+
+  jsg::Ref<InstancePropertyGcDetector> inner;
+
+  jsg::Ref<InstancePropertyGcDetector> getInner() {
+    return inner.addRef();
+  }
+
+  bool getInnerWrapped(jsg::Lock& js) {
+    // Wrappable::tryGetHandle() is out of reach of a jsg::Object subclass; this returns its
+    // result, or an empty handle when there is no wrapper.
+    return !inner->jsgGetMemoryInfoWrapperObject(js.v8Isolate).IsEmpty();
+  }
+
+  JSG_RESOURCE_TYPE(InstancePropertyGcDetectorBox) {
+    JSG_READONLY_PROTOTYPE_PROPERTY(inner, getInner);
+    JSG_READONLY_PROTOTYPE_PROPERTY(innerWrapped, getInnerWrapped);
+  }
+
+ private:
+  void visitForGc(GcVisitor& visitor) {
+    visitor.visit(inner);
   }
 };
 
@@ -130,6 +316,17 @@ class ItemQueue: public jsg::Object {
     return js.alloc<ItemQueue>();
   }
 
+  ~ItemQueue() noexcept(false) {
+    if (movesItemWhenDestroyed && !items.empty()) {
+      auto moved = kj::mv(items.back());
+    }
+  }
+
+  // Makes the destructor move the last item out, which is a bug when the GC finalizes the queue.
+  void moveItemWhenDestroyed() {
+    movesItemWhenDestroyed = true;
+  }
+
   void pushValue(jsg::Value value) {
     items.add(TracedOwn(kj::heap(QueuedItem{.value = kj::mv(value)})));
   }
@@ -139,10 +336,12 @@ class ItemQueue: public jsg::Object {
   }
 
   kj::Vector<TracedOwn<QueuedItem>> items;
+  bool movesItemWhenDestroyed = false;
 
   JSG_RESOURCE_TYPE(ItemQueue) {
     JSG_METHOD(pushValue);
     JSG_METHOD(pushDetector);
+    JSG_METHOD(moveItemWhenDestroyed);
   }
 
  private:
@@ -185,6 +384,49 @@ struct TraceTestContext: public Object, public ContextGlobal {
     return kj::arr(kj::mv(obj1), kj::mv(obj2));
   }
 
+  template <typename Detector>
+  static kj::Array<jsg::Ref<InstancePropertyGcDetector>> makeDetectorPair(jsg::Lock& js) {
+    jsg::Ref<InstancePropertyGcDetector> obj1 = js.alloc<Detector>();
+    jsg::Ref<InstancePropertyGcDetector> obj2 = js.alloc<Detector>();
+    obj1->sibling = *obj2;
+    obj2->sibling = *obj1;
+    return kj::arr(kj::mv(obj1), kj::mv(obj2));
+  }
+
+  kj::Array<jsg::Ref<InstancePropertyGcDetector>> makeInstancePropertyGcDetectorPair(
+      jsg::Lock& js) {
+    return makeDetectorPair<InstancePropertyGcDetector>(js);
+  }
+
+  kj::Array<jsg::Ref<InstancePropertyGcDetector>> makeInheritedInstancePropertyGcDetectorPair(
+      jsg::Lock& js) {
+    return makeDetectorPair<InheritedInstancePropertyGcDetector>(js);
+  }
+
+  kj::Array<jsg::Ref<InstancePropertyGcDetector>> makeShadowingInstancePropertyGcDetectorPair(
+      jsg::Lock& js) {
+    return makeDetectorPair<ShadowingInstancePropertyGcDetector>(js);
+  }
+
+  kj::Array<jsg::Ref<InstancePropertyGcDetector>> makeDataPropertyInstanceGcDetectorPair(
+      jsg::Lock& js) {
+    return makeDetectorPair<DataPropertyInstanceGcDetector>(js);
+  }
+
+  kj::Array<jsg::Ref<InstancePropertyGcDetector>> makeWildcardInstancePropertyGcDetectorPair(
+      jsg::Lock& js) {
+    return makeDetectorPair<WildcardInstancePropertyGcDetector>(js);
+  }
+
+  kj::Array<jsg::Ref<InstancePropertyGcDetector>> makeCallableInstancePropertyGcDetectorPair(
+      jsg::Lock& js) {
+    return makeDetectorPair<CallableInstancePropertyGcDetector>(js);
+  }
+
+  jsg::Ref<InstancePropertyGcDetectorBox> makeInstancePropertyGcDetectorBox(jsg::Lock& js) {
+    return js.alloc<InstancePropertyGcDetectorBox>(js);
+  }
+
   kj::Array<jsg::Ref<GcDetectorBox>> makeGcDetectorBoxPair(jsg::Lock& js) {
     auto obj1 = js.alloc<GcDetectorBox>(js);
     auto obj2 = js.alloc<GcDetectorBox>(js);
@@ -206,12 +448,21 @@ struct TraceTestContext: public Object, public ContextGlobal {
     JSG_NESTED_TYPE(NumberBox);
     JSG_NESTED_TYPE(NumberBoxHolder);
     JSG_NESTED_TYPE(GcDetector);
+    JSG_NESTED_TYPE(GcEpilogueOffender);
+    JSG_NESTED_TYPE(InstancePropertyGcDetector);
     JSG_NESTED_TYPE(ValueBox);
     JSG_NESTED_TYPE(ItemQueue);
     JSG_METHOD(take);
     JSG_METHOD(putBack);
     JSG_METHOD(makeGcDetectorPair);
     JSG_METHOD(makeGcDetectorBoxPair);
+    JSG_METHOD(makeInstancePropertyGcDetectorPair);
+    JSG_METHOD(makeInheritedInstancePropertyGcDetectorPair);
+    JSG_METHOD(makeShadowingInstancePropertyGcDetectorPair);
+    JSG_METHOD(makeDataPropertyInstanceGcDetectorPair);
+    JSG_METHOD(makeWildcardInstancePropertyGcDetectorPair);
+    JSG_METHOD(makeCallableInstancePropertyGcDetectorPair);
+    JSG_METHOD(makeInstancePropertyGcDetectorBox);
     JSG_METHOD(wrapOpaquely);
     JSG_METHOD_NAMED(assert, assert_);
     JSG_PROTOTYPE_PROPERTY(strongRef, getStrongRef, setStrongRef);
@@ -223,6 +474,14 @@ JSG_DECLARE_ISOLATE_TYPE(TraceTestIsolate,
     NumberBox,
     NumberBoxHolder,
     GcDetector,
+    GcEpilogueOffender,
+    InstancePropertyGcDetector,
+    InheritedInstancePropertyGcDetector,
+    ShadowingInstancePropertyGcDetector,
+    DataPropertyInstanceGcDetector,
+    WildcardInstancePropertyGcDetector,
+    CallableInstancePropertyGcDetector,
+    InstancePropertyGcDetectorBox,
     GcDetectorBox,
     ValueBox,
     ItemQueue);
@@ -347,10 +606,320 @@ KJ_TEST("GC collects objects when expected") {
       "undefined", "undefined");
 }
 
+// Makes a pair of detectors with `factory`, runs `change` on the first, drops it and runs a minor
+// GC, then expects the first to have been collected or not, as `collected` says.
+void expectMinorGcCollects(Evaluator<TraceTestContext, TraceTestIsolate>& e,
+    bool collected,
+    kj::StringPtr change,
+    kj::StringPtr factory = "makeInstancePropertyGcDetectorPair"_kj) {
+  KJ_CONTEXT(change, factory);
+  // `change` runs in a function that takes the wrapper as an argument, so no variable of the
+  // script's still holds it at the GC.
+  e.expectEval(kj::str("let pair = ", factory,
+                   R"(();
+    let a = pair[0];
+    let b = pair[1];
+    pair = null;
+    ((a) => {
+      )",
+                   change, R"(
+    })(a);
+    a = null;
+    gc({type: "minor"});
+    b.siblingCollected;
+  )"),
+      "boolean", collected ? "true" : "false");
+}
+
+KJ_TEST("minor GC collects wrappers with instance properties") {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+
+  // The instance properties alone don't make the wrapper "modified".
+  expectMinorGcCollects(e, true, "");
+
+  // Neither does reading an eager instance property.
+  expectMinorGcCollects(e, true, "assert(a.eager === 1);");
+
+  // Nor writing one with a setter, which stores the value in the C++ object.
+  expectMinorGcCollects(e, true, "a.value = 7; assert(a.value === 7);");
+
+  // Nor a write to a readonly one, which sloppy mode ignores.
+  expectMinorGcCollects(e, true, "a.eager = 5; assert(a.eager === 1);");
+
+  // A type's wrappers hold the instance properties of its parent types too.
+  expectMinorGcCollects(e, true, "", "makeInheritedInstancePropertyGcDetectorPair");
+  expectMinorGcCollects(e, true, "assert(a.eager === 1 && a.childEager === 3);",
+      "makeInheritedInstancePropertyGcDetectorPair");
+
+  // A type that redefines an inherited instance property also gets a promoted initial map.
+  expectMinorGcCollects(e, true, "", "makeShadowingInstancePropertyGcDetectorPair");
+  expectMinorGcCollects(
+      e, true, "assert(a.eager === 4);", "makeShadowingInstancePropertyGcDetectorPair");
+
+  // Types with a named-property interceptor or call handler (`JS_SPECIAL_API_OBJECT_TYPE` /
+  // `is_callable`) also promote and remain collectible in minor GC when untouched.
+  expectMinorGcCollects(e, true, "", "makeWildcardInstancePropertyGcDetectorPair");
+  expectMinorGcCollects(e, true, "assert(a.eager === 1 && a.dynamic === 99);",
+      "makeWildcardInstancePropertyGcDetectorPair");
+  expectMinorGcCollects(e, true, "", "makeCallableInstancePropertyGcDetectorPair");
+  expectMinorGcCollects(e, true, "assert(a.eager === 1 && a(41) === 42);",
+      "makeCallableInstancePropertyGcDetectorPair");
+
+  // A type whose instance template installs a data property via `Set()` (`property_list`) must
+  // not promote, so even untouched young wrappers survive minor GC and wait for full GC.
+  expectMinorGcCollects(e, false, "", "makeDataPropertyInstanceGcDetectorPair");
+  expectMinorGcCollects(e, false, "assert(a.constantProp === 42 && a.eager === 1);",
+      "makeDataPropertyInstanceGcDetectorPair");
+  e.expectEval(R"(
+    let pair = makeDataPropertyInstanceGcDetectorPair();
+    let b = pair[1];
+    assert(pair[0].constantProp === 42);
+    pair = null;
+    gc();
+    assert(b.siblingCollected, "full GC did not collect data-property instance wrapper");
+  )",
+      "undefined", "undefined");
+}
+
+KJ_TEST("subclasses and replaced prototypes stay sound after initial_map promotion") {
+  {
+    // All steps run in one script so they share one v8::Context and one constructor.
+    Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+
+    // Promote InstancePropertyGcDetector's initial_map first, then verify JS subclasses
+    // (`class Sub extends ...`) and `Reflect.construct(..., [], Other)` derive from the promoted
+    // initial map and expose identical own properties, descriptors, and C++ getter/setter behavior.
+    e.expectEval(R"(
+      (() => {
+        let pair = makeInstancePropertyGcDetectorPair();
+        let a = pair[0];
+        let b = pair[1];
+        pair = null;
+        assert(a.eager === 1);
+        a = null;
+        gc({type: "minor"});
+        assert(b.siblingCollected, "wrapper should be collected before subclassing");
+      })();
+
+      class EmptySub extends InstancePropertyGcDetector {}
+      let s1 = new EmptySub();
+      assert(s1 instanceof EmptySub && s1 instanceof InstancePropertyGcDetector);
+      assert(Object.getOwnPropertyNames(s1).sort().join(',') === 'eager,lazy,value');
+
+      let eagerDesc = Object.getOwnPropertyDescriptor(s1, 'eager');
+      assert(eagerDesc.enumerable && eagerDesc.configurable && !eagerDesc.writable);
+      assert(eagerDesc.value === 1);
+
+      let valueDesc = Object.getOwnPropertyDescriptor(s1, 'value');
+      assert(valueDesc.enumerable && valueDesc.configurable && valueDesc.writable);
+      assert(valueDesc.value === 0);
+      s1.value = 11;
+      assert(s1.value === 11);
+
+      let lazyDesc = Object.getOwnPropertyDescriptor(s1, 'lazy');
+      assert(lazyDesc.enumerable && lazyDesc.configurable && lazyDesc.writable);
+      assert(lazyDesc.value === 2);
+
+      function Other() {}
+      let r = Reflect.construct(InstancePropertyGcDetector, [], Other);
+      assert(Object.getPrototypeOf(r) === Other.prototype);
+      assert(Object.getOwnPropertyNames(r).sort().join(',') === 'eager,lazy,value');
+      let rEagerDesc = Object.getOwnPropertyDescriptor(r, 'eager');
+      assert(rEagerDesc.enumerable && rEagerDesc.configurable && !rEagerDesc.writable);
+      assert(rEagerDesc.value === 1);
+      r.value = 13;
+      assert(r.value === 13);
+      assert(r.lazy === 2);
+    )",
+        "undefined", "undefined");
+  }
+
+  {
+    // All steps run in one script so they share one v8::Context and one constructor.
+    Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+    e.expectEval(R"(
+      // First promote InstancePropertyGcDetector's initial_map and verify minor-GC collection.
+      (() => {
+        let pair = makeInstancePropertyGcDetectorPair();
+        let a = pair[0];
+        let b = pair[1];
+        pair = null;
+        a = null;
+        gc({type: "minor"});
+        assert(b.siblingCollected, "wrapper should be collected before prototype replacement");
+      })();
+
+      // Replacing `T.prototype` on a type without ReadOnlyPrototype() replaces `T->initial_map()`,
+      // so new instances remain functional but stop being droppable in minor GC.
+      let customProto = { customProto: true };
+      InstancePropertyGcDetector.prototype = customProto;
+      assert(InstancePropertyGcDetector.prototype === customProto);
+
+      (() => {
+        let pair = makeInstancePropertyGcDetectorPair();
+        let a = pair[0];
+        let b = pair[1];
+        pair = null;
+        a = null;
+        gc({type: "minor"});
+        assert(!b.siblingCollected, "wrapper should survive minor GC after prototype replacement");
+      })();
+
+      (() => {
+        let pair = makeInstancePropertyGcDetectorPair();
+        let a = pair[0];
+        let b = pair[1];
+        pair = null;
+        a.value = 19;
+        assert(a.eager === 1 && a.value === 19 && a.lazy === 2);
+        a = null;
+        gc();
+        assert(b.siblingCollected, "full GC did not collect wrapper after prototype replacement");
+      })();
+    )",
+        "undefined", "undefined");
+  }
+}
+
+KJ_TEST("minor GC keeps wrappers that hold more than their instance properties") {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+
+  // Reading a lazy instance property stores its value on the wrapper.
+  expectMinorGcCollects(e, false, "assert(a.lazy === 2);");
+
+  // So does writing one, which replaces it with a data property.
+  expectMinorGcCollects(e, false, "a.lazy = 3;");
+
+  // Each of these changes the wrapper's map in a way a fresh instance can't have.
+  expectMinorGcCollects(e, false, "delete a.lazy;");
+  expectMinorGcCollects(e, false, "a.foo = 1;");
+  expectMinorGcCollects(e, false, "a[0] = 1;");
+  expectMinorGcCollects(e, false, "Object.setPrototypeOf(a, {});");
+  expectMinorGcCollects(e, false, "Object.preventExtensions(a);");
+  expectMinorGcCollects(e, false, "Object.seal(a);");
+  expectMinorGcCollects(e, false, "Object.freeze(a);");
+  expectMinorGcCollects(e, false, "Object.defineProperty(a, 'eager', {enumerable: false});");
+
+  // Replacing an instance property with a JavaScript getter switches the wrapper to dictionary
+  // properties.
+  expectMinorGcCollects(e, false, "Object.defineProperty(a, 'eager', {get() { return 99; }});");
+
+  // A private field, added through a base class constructor that returns the wrapper.
+  expectMinorGcCollects(e, false, R"(
+      class Base { constructor(o) { return o; } }
+      class WithField extends Base { #x = 1; }
+      new WithField(a);
+  )");
+
+  // Using the wrapper as a WeakMap key gives it an identity hash.
+  expectMinorGcCollects(e, false, "globalThis.keys = new WeakMap(); keys.set(a, 1);");
+
+  // Mutating an earlier wrapper (lazy read, expando) leaves the promoted initial map intact for
+  // later instances and for JS subclasses.
+  e.expectEval(R"(
+    let p1 = makeInstancePropertyGcDetectorPair();
+    let p2 = makeInstancePropertyGcDetectorPair();
+    let p3 = makeInstancePropertyGcDetectorPair();
+    let b1 = p1[1], b2 = p2[1], b3 = p3[1];
+    assert(p1[0].lazy === 2);
+    p2[0].extra = 9;
+    assert(p3[0].eager === 1);
+    p1 = p2 = p3 = null;
+    gc({type: "minor"});
+    assert(!b1.siblingCollected, "lazy-read wrapper should survive minor GC");
+    assert(!b2.siblingCollected, "expando wrapper should survive minor GC");
+    assert(b3.siblingCollected, "fresh wrapper should be collected after earlier mutations");
+
+    class Sub extends InstancePropertyGcDetector {
+      subField = 42;
+    }
+    let s = new Sub();
+    assert(s instanceof Sub && s instanceof InstancePropertyGcDetector);
+    assert(s.eager === 1 && s.lazy === 2 && s.subField === 42);
+  )",
+      "undefined", "undefined");
+}
+
+KJ_TEST("minor GC drops the wrapper of a live object with instance properties") {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+
+  // The box keeps the detector alive through a traced reference, so a minor GC can drop the
+  // detector's wrapper, and reading `box.inner` again wraps it anew.
+  e.expectEval(R"(
+    let box = makeInstancePropertyGcDetectorBox();
+    ((d) => {
+      d.value = 7;
+      assert(d.eager === 1);
+    })(box.inner);
+    assert(box.innerWrapped);
+    gc({type: "minor"});
+    assert(!box.innerWrapped, "minor GC did not drop the wrapper of a traced object");
+    ((d) => {
+      assert(d.value === 7, "the new wrapper does not reach the C++ object's state");
+      assert(d.eager === 1);
+      assert(d.lazy === 2);
+    })(box.inner);
+    assert(box.innerWrapped);
+  )",
+      "undefined", "undefined");
+}
+
+KJ_TEST("minor GC keeps the wrapper a WeakRef points to") {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+  e.getIsolate().runInLockScope([&](TraceTestIsolate::Lock& lock) {
+    lock.withinHandleScope([&] {
+      // Both scripts run in one context, which has the WeakRef global.
+      auto context = lock.newContext<TraceTestContext>(NewContextOptions{.enableWeakRef = true})
+                         .getHandle(lock);
+      JSG_WITHIN_CONTEXT_SCOPE(lock, context, [&](Lock& js) {
+        auto run = [&](kj::StringPtr code) {
+          auto script = check(v8::Script::Compile(js.v8Context(), v8Str(js.v8Isolate, code)));
+          return check(script->Run(js.v8Context()));
+        };
+        run(R"(
+          globalThis.box = makeInstancePropertyGcDetectorBox();
+          globalThis.ref = new WeakRef(box.inner);
+        )");
+        // A new WeakRef keeps its target alive until the job that made it ends.
+        js.v8Isolate->ClearKeptObjects();
+        // If V8 dropped the wrapper, the WeakRef would come back empty while the detector lives,
+        // and `box.inner` would be a new wrapper.
+        auto result = run(R"(
+          gc({type: "minor"});
+          ref.deref() === box.inner;
+        )");
+        KJ_EXPECT(result->IsTrue(), "minor GC dropped the wrapper a WeakRef points to");
+      });
+    });
+  });
+}
+
+// Creates a GcEpilogueOffender and drops its wrapper in a scavenge.
+void dropGcEpilogueOffender(bool startMajorGc) {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+  e.expectEval(kj::str("(() => { new GcEpilogueOffender(", startMajorGc,
+                   "); })();"
+                   "gc({type: 'minor'});"),
+      "undefined", "undefined");
+}
+
+// V8 detects both, and the signal it dies of depends on how it was built, so any signal passes.
+KJ_TEST("a destructor run from the GC epilogue cannot allocate on the V8 heap") {
+  KJ_EXPECT_SIGNAL(kj::none, {
+    disableCoreDumps();
+    dropGcEpilogueOffender(false);
+  });
+}
+
+KJ_TEST("a destructor run from the GC epilogue cannot start a major GC") {
+  KJ_EXPECT_SIGNAL(kj::none, {
+    disableCoreDumps();
+    dropGcEpilogueOffender(true);
+  });
+}
+
 KJ_TEST("TracedOwn keeps an object's handles alive after it leaves the owner that visited it") {
   Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
-  util::Autogate::initAutogateForTest({util::AutogateKey::GC_COMPLETE_TRACING});
-  KJ_DEFER(util::Autogate::deinitAutogate());
 
   // A jsg::Value taken out of a traced queue stays alive after the queue is collected.
   e.expectEval(R"(
@@ -409,6 +978,24 @@ KJ_TEST("TracedOwn keeps an object's handles alive after it leaves the owner tha
       "undefined", "undefined");
 }
 
+// Debug builds abort at the move instead.
+#ifndef KJ_DEBUG
+KJ_TEST("moving a TracedOwn during GC finalization logs an error in release builds") {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+  KJ_EXPECT_LOG(ERROR, "TracedOwn moved during GC finalization");
+  e.expectEval(R"(
+    (() => {
+      const queue = new ItemQueue();
+      queue.pushValue({});
+      queue.moveItemWhenDestroyed();
+      gc();  // traces the queued value
+    })();
+    gc();  // finalizes the queue, whose destructor moves the value
+  )",
+      "undefined", "undefined");
+}
+#endif
+
 KJ_TEST("TracedReference usage does not lead to crashes") {
   Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
 
@@ -448,22 +1035,38 @@ KJ_TEST("allocating short-lived wrappers eventually triggers a major GC") {
   uint majorGcCount = 0;
   Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
 
-  // A fresh isolate starts with a large global allocation limit. A full GC sets it from the live
-  // heap, which is nearly empty, so the loop below crosses it quickly.
-  e.expectEval("gc()", "undefined", "undefined");
-
   auto countMajorGc = [](v8::Isolate*, v8::GCType, v8::GCCallbackFlags, void* data) {
     ++*static_cast<uint*>(data);
   };
-  e.getIsolate().runInLockScope([&](TraceTestIsolate::Lock& lock) {
-    lock.v8Isolate->AddGCEpilogueCallback(countMajorGc, &majorGcCount, v8::kGCTypeMarkSweepCompact);
-  });
-  KJ_DEFER(e.getIsolate().runInLockScope([&](TraceTestIsolate::Lock& lock) {
-    lock.v8Isolate->RemoveGCEpilogueCallback(countMajorGc, &majorGcCount);
-  }));
+  e.run([&](TraceTestIsolate::Lock& lock) {
+    auto eval = [&](kj::StringPtr code) {
+      v8::HandleScope scope(lock.v8Isolate);
+      auto script = check(v8::Script::Compile(lock.v8Context(), v8Str(lock.v8Isolate, code)));
+      check(script->Run(lock.v8Context()));
+    };
 
-  e.expectEval("(() => { for (let i = 0; i < 1000000; ++i) new NumberBox(i); })()", "undefined",
-      "undefined");
+    // A fresh isolate starts with a large global allocation limit. A full GC sets it from the live
+    // heap, which is nearly empty, so the loop below crosses it quickly.
+    eval("gc()"_kj);
+
+    // Unmodified NumberBox wrappers are collected in minor GC and return their shims to the
+    // freelist. Disable shim reuse here so every wrapper allocates a fresh shim on cppgc rather
+    // than reusing up to kMaxShimReusesPerMajorGc (2^20); the freelist-cap tests below cover the
+    // reuse path.
+    auto& tracer = HeapTracer::getTracer(lock.v8Isolate);
+    tracer.setMaxShimReusesPerMajorGcForTest(0);
+    lock.v8Isolate->AddGCEpilogueCallback(countMajorGc, &majorGcCount, v8::kGCTypeMarkSweepCompact);
+    // The isolate is shared by every test in this file, so restore the cap afterwards.
+    KJ_DEFER({
+      lock.v8Isolate->RemoveGCEpilogueCallback(countMajorGc, &majorGcCount);
+      tracer.setMaxShimReusesPerMajorGcForTest(HeapTracer::kMaxShimReusesPerMajorGc);
+    });
+
+    constexpr uint kChunk = 50000;
+    for (uint done = 0; done < 1000000 && majorGcCount == 0; done += kChunk) {
+      eval("(() => { for (let i = 0; i < 50000; ++i) new NumberBox(i); })()"_kj);
+    }
+  });
   KJ_EXPECT(majorGcCount > 0);
 }
 

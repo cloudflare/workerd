@@ -23,12 +23,17 @@ kj::Promise<void> startTls(kj::StringPtr hostName) {
 class MockHttpService: public kj::HttpService {
  public:
   virtual ~MockHttpService() {}
+
+  // The method of the last request.
+  kj::Maybe<kj::HttpMethod> requestMethod;
+
   kj::Promise<void> request(kj::HttpMethod method,
       kj::StringPtr url,
       const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody,
       kj::HttpService::Response& response) override {
-    KJ_UNIMPLEMENTED("not exercised by test");
+    requestMethod = method;
+    return kj::READY_NOW;
   }
 
   kj::Promise<void> connect(kj::StringPtr host,
@@ -81,6 +86,19 @@ class DeferredHostService final: public kj::HttpService {
   kj::String& seenHost;
 };
 
+class UnusedResponse final: public kj::HttpService::Response {
+ public:
+  kj::Own<kj::AsyncOutputStream> send(uint statusCode,
+      kj::StringPtr statusText,
+      const kj::HttpHeaders& headers,
+      kj::Maybe<uint64_t> expectedBodySize) override {
+    KJ_UNIMPLEMENTED("not exercised by test");
+  }
+  kj::Own<kj::WebSocket> acceptWebSocket(const kj::HttpHeaders& headers) override {
+    KJ_UNIMPLEMENTED("not exercised by test");
+  }
+};
+
 class TestConnectResponse: public kj::HttpService::ConnectResponse {
  public:
   void accept(uint statusCode, kj::StringPtr statusText, const kj::HttpHeaders& headers) override {
@@ -93,6 +111,8 @@ class TestConnectResponse: public kj::HttpService::ConnectResponse {
     KJ_UNIMPLEMENTED("not exercised by test");
   }
 };
+
+namespace {
 
 KJ_TEST("get header by id round-trip through Rust") {
   // Register a custom header and a second one we'll leave unset.
@@ -294,3 +314,50 @@ KJ_TEST("http connect host outlives the call") {
   proxy->connect(host.asBytes().as<Rust>(), headers, connection, tunnel, settings).wait(waitScope);
   KJ_EXPECT(seenHost == host, seenHost);
 }
+
+KJ_TEST("a request's method crosses to Rust and back") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  auto mock = kj::heap<MockHttpService>();
+  auto& mockRef = *mock;
+  auto proxy = kj::rust::tests::new_proxy_http_service(kj::mv(mock));
+  kj::HttpHeaderTable headerTable;
+  kj::HttpHeaders headers(headerTable);
+  auto body = kj::newOneWayPipe(static_cast<uint64_t>(0));
+  UnusedResponse response;
+
+  // A method kj knows, and one it doesn't know by name (Known::OTHER), whose name crosses too.
+  for (const auto& name: {"PROPFIND"_kj, "BLOCK"_kj}) {
+    auto method = KJ_ASSERT_NONNULL(kj::HttpMethod::tryParse(name));
+    proxy
+        ->request(kj::rust::httpMethodToRust(method), "/"_kj.asBytes().as<Rust>(), headers,
+            *body.in, response)
+        .wait(waitScope);
+    auto& received = KJ_ASSERT_NONNULL(mockRef.requestMethod);
+    KJ_EXPECT(received == method, received);
+  }
+}
+
+KJ_TEST("an OTHER method from Rust that kj refuses fails the request") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+
+  auto mock = kj::heap<MockHttpService>();
+  auto& mockRef = *mock;
+  auto proxy = kj::rust::tests::new_proxy_http_service(kj::mv(mock));
+  kj::HttpHeaderTable headerTable;
+  kj::HttpHeaders headers(headerTable);
+  auto body = kj::newOneWayPipe(static_cast<uint64_t>(0));
+  UnusedResponse response;
+
+  // Rust's Method holds any name, and C++ refuses invalid ones.
+  KJ_EXPECT_THROW_MESSAGE("invalid HTTP method",
+      proxy
+          ->request({.id = kj::HttpMethod::Known::OTHER, .other = ::rust::String("GE T")},
+              "/"_kj.asBytes().as<Rust>(), headers, *body.in, response)
+          .wait(waitScope));
+  KJ_EXPECT(mockRef.requestMethod == kj::none);
+}
+
+}  // namespace

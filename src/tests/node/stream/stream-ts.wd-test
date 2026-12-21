@@ -6,11 +6,9 @@ using StreamModules = import "stream-modules.capnp";
 # byte-for-byte the same ones stream-cpp.wd-test runs against the legacy C++
 # implementation.
 #
-# The streams_enable_constructors and transformstream_enable_standard_constructor
-# flags pinned in stream-cpp.wd-test are deliberately absent here: the
-# TypeScript implementation always exposes the standard constructors, and
-# this cell verifies that indifference — the `@` variant runs with them OFF
-# and `@all-compat-flags` with them ON.
+# streams_enable_constructors and transformstream_enable_standard_constructor
+# are pinned as in stream-cpp.wd-test: the TypeScript implementation
+# consults both, and stream-ts-legacy.wd-test runs their unflagged sides.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -20,6 +18,8 @@ const unitTests :Workerd.Config = (
         modules = StreamModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
           "experimental",
         ],
         bindings = [(name = "USING_TS_IMPL", json = "true")],

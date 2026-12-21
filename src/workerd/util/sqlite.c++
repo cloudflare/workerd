@@ -198,19 +198,9 @@ void tagSentry(kj::Exception& e, kj::StringPtr tag) {
   }
 }
 
-// Applies the context given to `SqliteDatabase::setErrorContext()`, if any. Tunneled exceptions
-// are left untouched because their description is shown to the application; a VFS callback may
-// throw one (e.g. when a write exceeds a storage limit).
-void appendErrorContext(kj::Exception& e, kj::Maybe<kj::StringPtr> errorContext) {
-  if (jsg::isTunneledException(e.getDescription())) return;
-  KJ_IF_SOME(context, errorContext) {
-    e.setDescription(kj::str(e.getDescription(), "; ", context));
-  }
-}
-
 [[noreturn]] void throwSentryException(
     kj::Exception&& e, kj::StringPtr tag, kj::Maybe<kj::StringPtr> errorContext) {
-  appendErrorContext(e, errorContext);
+  jsg::appendInternalErrorContext(e, errorContext);
   tagSentry(e, tag);
   kj::throwException(kj::mv(e));
 }
@@ -247,7 +237,7 @@ class SqliteCallScope {
 
   void rethrowVfsError(kj::Maybe<kj::StringPtr> errorContext) {
     KJ_IF_SOME(e, error) {
-      appendErrorContext(e, errorContext);
+      jsg::appendInternalErrorContext(e, errorContext);
       // Slight hack: The exception already has a stack trace attached which should include the
       // current stack, but `kj::throwException()` would re-append the current stack trace
       // to the exception. We can avoid that by calling

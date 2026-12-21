@@ -2656,20 +2656,8 @@ kj::Promise<void> ActorCache::flushImpl(uint retryCount) {
           .flushImpl(retryCount + 1);
     } else if (jsg::isTunneledException(e.getDescription()) ||
         jsg::isDoNotLogException(e.getDescription())) {
-      // Before passing along the exception, give it the proper brokenness reason.
-      // We were overriding any exception that came through here by ioGateBroken (now outputGateBroken).
-      // without checking for previous brokenness reasons we would be unable to throw
-      // exceededConcurrentStorageOps at all.
-      kj::Maybe<kj::String> newDescription;
-      {
-        auto msg = jsg::stripRemoteExceptionPrefix(e.getDescription());
-        if (!(msg.startsWith("broken."))) {
-          newDescription = kj::str("broken.outputGateBroken; ", msg);
-        }
-      }
-      KJ_IF_SOME(description, newDescription) {
-        e.setDescription(kj::mv(description));
-      }
+      // Preserve more specific reasons such as exceededConcurrentStorageOps.
+      jsg::annotateOutputGateBroken(e, jsg::OutputGateFailure::CACHE_FLUSH);
       return kj::mv(e);
     } else {
       auto wdErrId = makeInternalErrorId();
@@ -3128,13 +3116,7 @@ kj::Promise<void> ActorCache::flushImplDeleteAll(uint retryCount) {
           .flushImplDeleteAll(retryCount + 1);
     } else if (jsg::isTunneledException(e.getDescription()) ||
         jsg::isDoNotLogException(e.getDescription())) {
-      // Before passing along the exception, give it the proper brokenness reason.
-      kj::String newDescription;
-      {
-        auto msg = jsg::stripRemoteExceptionPrefix(e.getDescription());
-        newDescription = kj::str("broken.outputGateBroken; ", msg);
-      }
-      e.setDescription(kj::mv(newDescription));
+      jsg::annotateOutputGateBroken(e, jsg::OutputGateFailure::CACHE_DELETE_ALL);
       return kj::mv(e);
     } else {
       auto wdErrId = makeInternalErrorId();

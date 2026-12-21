@@ -10,7 +10,11 @@ use super::*;
 const PREFIX: &str = "prefix: ";
 
 fn bytes(value: &str) -> Nullable<Bytes> {
-    Nullable::Some(Bytes(value.as_bytes().to_vec()))
+    Nullable::Some(value.as_bytes().to_vec().into())
+}
+
+fn text(value: &str) -> Nullable<Vec<u8>> {
+    Nullable::Some(value.as_bytes().to_vec())
 }
 
 fn error_message(result: jsg::Result<()>) -> String {
@@ -64,9 +68,9 @@ fn each_limit_has_its_error() {
 #[test]
 fn limits_are_checked_for_indexes_then_blobs_then_doubles() {
     let point = |indexes: usize, blobs: usize| DataPoint {
-        indexes: Some(vec![bytes("i"); indexes]),
+        indexes: Some((0..indexes).map(|_| bytes("i")).collect()),
         doubles: Some(vec![1.0; 21]),
-        blobs: Some(vec![bytes("b"); blobs]),
+        blobs: Some((0..blobs).map(|_| bytes("b")).collect()),
     };
     assert!(error_message(validate(&point(2, 21), PREFIX)).contains("indexes"));
     assert!(error_message(validate(&point(1, 21), PREFIX)).contains("blobs"));
@@ -112,13 +116,13 @@ fn an_empty_data_point_has_only_the_header() {
 #[test]
 fn values_go_to_their_numbered_fields() {
     let point = DataPoint {
-        indexes: Some(vec![bytes("idx")]),
+        indexes: Some(vec![text("idx")]),
         doubles: Some((1..=20).map(f64::from).collect()),
         blobs: Some(vec![
             Nullable::Null,
-            bytes("two"),
+            text("two"),
             Nullable::Null,
-            bytes("four"),
+            text("four"),
         ]),
     };
     decode(&encode(&header(), &point, 0), |event| {

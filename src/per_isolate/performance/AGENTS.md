@@ -23,21 +23,21 @@ Keep it that way, or put a change behind a flag.
 | -------- | ----------------------------------------------------------------------- |
 | `now.ts` | `now` and the `timeOrigin` getter, `install()`, `nameGetterIfFlagged()` |
 
-`main.ts` calls `install(utils.getPerformancePrototype())`, and `main-post.ts`
-calls `nameGetterIfFlagged()`.
+`main.ts` calls `install(nativeOps('performance').getPerformancePrototype())`,
+and `main-post.ts` calls `nameGetterIfFlagged()`.
 
 ## THE C++ CONTRACT
 
 The native half is declared in `src/workerd/api/performance-bootstrap.h`,
-implemented in `performance.c++`, and wired into `utils` in
-`src/workerd/api/per-isolate-bootstrap.c++`:
+implemented in `performance.c++`, and wired into `nativeOps('performance')` in
+`src/workerd/api/per-isolate-native-ops.c++`:
 
-- **`utils.performanceNow()`** calls `Performance::now()`. The clock stays
+- **`performanceNow()`** calls `Performance::now()`. The clock stays
   native for two reasons: it is the IoContext's Spectre-safe time
   (`dateNow()`, which is 0 outside a request), and `now()` reports a
   `markPerfEvent("performance_now")` to the isolate limit enforcer. Calling a
   captured `Date.now` from TS would lose the perf event.
-- **`utils.requirePerformance()`** does nothing. It exists for its receiver
+- **`requirePerformance()`** does nothing. It exists for its receiver
   check, for the `timeOrigin` getter, which is the constant 0 and needs
   nothing else native.
 - **The receiver is `this`, and V8 checks it.** Both natives are created with a
@@ -60,7 +60,7 @@ implemented in `performance.c++`, and wired into `utils` in
   without the slow callback. They return primitives and touch the JS heap only
   to throw, which fast calls may do through `liftKj`. Keep anything that
   allocates or runs JS off this path.
-- **`utils.getPerformancePrototype()`** returns `Performance.prototype`.
+- **`getPerformancePrototype()`** returns `Performance.prototype`.
   `globalThis.Performance` exists only under `enable_global_performance_classes`
   or `enable_nodejs_perf_hooks_module`. Reading
   `Object.getPrototypeOf(globalThis.performance)` instead would allocate the
@@ -107,7 +107,8 @@ From the JSG members these replaced:
 ## ANTI-PATTERNS
 
 - **NEVER** read the clock in TS (`Date.now`, a captured primordial). Go
-  through `utils.performanceNow()`, so the perf event is reported.
+  through `nativeOps('performance').performanceNow()`, so the perf event is
+  reported.
 - **NEVER** read a compat flag in `install()`. It runs in the main phase,
   whose effects a startup snapshot shares between Workers with different
   flags; flag-dependent shape belongs in `nameGetterIfFlagged()`.

@@ -744,20 +744,22 @@ jsg::Promise<void> KvNamespace::delete_(jsg::Lock& js, kj::String name) {
 
 jsg::Ref<JsRpcPromise> KvNamespace::deleteBulk(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::Lock& js = jsg::Lock::from(args.GetIsolate());
-  auto fetcher = [&]() -> jsg::Ref<Fetcher> {
+  auto fetcher = [&]() -> ServiceStub {
     KJ_SWITCH_ONEOF(subrequestChannel) {
       KJ_CASE_ONEOF(channel, uint) {
-        return js.alloc<Fetcher>(channel, Fetcher::RequiresHostAndProtocol::NO, true);
+        return newServiceStub(
+            js, ServiceTarget(channel, ServiceTarget::RequiresHostAndProtocol::NO, InHouse::YES));
       }
       KJ_CASE_ONEOF(channel, IoOwn<IoChannelFactory::SubrequestChannel>) {
-        return js.alloc<Fetcher>(IoContext::current().addObject(channel->addRef()),
-            Fetcher::RequiresHostAndProtocol::NO, true);
+        return newServiceStub(js,
+            ServiceTarget(IoContext::current().addObject(channel->addRef()),
+                ServiceTarget::RequiresHostAndProtocol::NO, InHouse::YES));
       }
     }
     KJ_UNREACHABLE;
   }();
   auto method = JSG_REQUIRE_NONNULL(
-      fetcher->getRpcMethodInternal(js, kj::str("delete"_kj)), Error, "missing delete method");
+      fetcher.getRpcMethodInternal(js, kj::str("delete"_kj)), Error, "missing delete method");
   return method->call(args);
 }
 

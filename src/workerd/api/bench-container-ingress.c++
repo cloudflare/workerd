@@ -340,7 +340,7 @@ void runManagedBench(
   runWorkerInterfaceBench(
       state, fixture, *request, headerTable, [&](const TestFixture::Environment& env) {
     auto fetcher = container->getTcpPort(env.js, 8080);
-    return fetcher->getClient(env.context, kj::none, "container"_kjc);
+    return fetcher.getServiceTarget().getClient(env.context, kj::none, "container"_kjc);
   });
 }
 
@@ -361,17 +361,19 @@ void FetchDirect(benchmark::State& state) {
   auto request = fixture.newIncomingRequest(*ioContext);
 
   auto client = makePooledHttp(sharedFakeTimer(), ioContext->getHeaderTable(), body.asPtr());
-  jsg::Ref<Fetcher> fetcher = nullptr;
+  kj::Maybe<ServiceStub> fetcher;
   fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
     kj::Own<Fetcher::OutgoingFactory> factory = kj::heap<DirectOutgoingFactory>(*client);
-    fetcher = env.js.alloc<Fetcher>(
-        env.context.addObject(kj::mv(factory)), Fetcher::RequiresHostAndProtocol::YES, true);
+    fetcher = newServiceStub(env.js,
+        ServiceTarget(env.context.addObject(kj::mv(factory)), Fetcher::RequiresHostAndProtocol::YES,
+            InHouse::YES));
   });
 
   auto& headerTable = ioContext->getHeaderTable();
   runWorkerInterfaceBench(
       state, fixture, *request, headerTable, [&](const TestFixture::Environment& env) {
-    return fetcher->getClient(env.context, kj::none, "container"_kjc);
+    return KJ_ASSERT_NONNULL(fetcher).getServiceTarget().getClient(
+        env.context, kj::none, "container"_kjc);
   });
 }
 

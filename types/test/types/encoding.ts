@@ -15,3 +15,6 @@ expectType<ArrayBuffer>(encoder.encode('hello').buffer);
 // encodeInto() still accepts any Uint8Array.
 declare const shared: Uint8Array<SharedArrayBuffer>;
 expectType<TextEncoderEncodeIntoResult>(encoder.encodeInto('hello', shared));
+
+expectType<string>(encoder.encoding);
+expectType<typeof TextEncoder>(self.TextEncoder);

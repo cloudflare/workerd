@@ -43,7 +43,9 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const { isArrayBuffer, isArrayBufferView, utf8Length } = utils;
+const { isArrayBuffer, isArrayBufferView } = nativeOps('types');
+const { utf8Length } = nativeOps('encoding');
+const { getPrivateSymbol } = nativeOps('util');
 
 // The native backend (see the fence conventions in native.ts). The cast
 // restores the real shape.
@@ -64,13 +66,17 @@ const {
   newHandledPending,
   newHandledRejected,
   slotPromise,
-  slotResolved,
-  slotRejected,
+  slotRejectedPromise,
+  resolveSlot,
+  rejectSlot,
   requireObject,
   convertQueuingStrategy,
   extractHighWaterMark,
   extractSizeAlgorithm,
   convertUnderlyingSink,
+  UnderlyingSinkRecord,
+  isInternalRecord,
+  requireStreamConstructors,
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
@@ -205,6 +211,7 @@ let writableStreamFinishInFlightCloseWithError: StreamOp<
   void
 >;
 let writableStreamCloseQueuedOrInFlight: StreamOp<[], boolean>;
+let getPendingWritableStreamClose: StreamOp<[], Promise<void> | undefined>;
 let writableStreamWriteQueuedOrInFlight: StreamOp<[], boolean>;
 let writableStreamUpdateBackpressure: StreamOp<[backpressure: boolean], void>;
 let writableStreamHasOperationMarkedInFlight: StreamOp<[], boolean>;
@@ -222,7 +229,7 @@ let isWritableStream: (value: unknown) => boolean;
 // unwrap runs during RPC deserialization, inside V8's no-JS-execution
 // scope. Proxies deliberately do not convey it (the C++ check rejects
 // proxies up front), matching the #-brand's no-tunneling behavior.
-const kWritableStreamBrand = utils.getPrivateSymbol('kWritableStreamBrand');
+const kWritableStreamBrand = getPrivateSymbol('kWritableStreamBrand');
 
 // The Node.js stream-interop hooks (see readable.ts for the full note):
 // node:stream observes completion through `stream[kIsClosedPromise].promise`
@@ -287,6 +294,8 @@ let setWritableStreamInteropErrorHook: StreamOp<
   [hook: ((reason: unknown) => void) | undefined],
   void
 >;
+let setWritableStreamPairedReadable: StreamOp<[readable: object], void>;
+let getWritableStreamPairedReadable: StreamOp<[], object | undefined>;
 // Internal writer operations: the pipe implementation must never dispatch
 // through the public prototype methods (user-interceptable once the classes
 // are installed on the global).
@@ -336,6 +345,11 @@ class WritableStream<W = unknown> {
   // stream reaches 'closed' or 'errored', so a settled half does not retain
   // the pair.
   #interopErrorHook?: ((reason: unknown) => void) | undefined;
+  // The readable half of this stream's transform pair, which what is
+  // written here reaches (internalsForPipe.setPairedReadable), for a pipe's
+  // cycle check. Dropped with the interop error hook: a settled half passes
+  // nothing on.
+  #pairedReadable?: object | undefined;
   // The Node.js interop closed-promise (see kIsClosedPromise), created on
   // first request and settled when the stream reaches 'closed' or
   // 'errored'.
@@ -382,6 +396,7 @@ class WritableStream<W = unknown> {
       stream.#state = state;
       settleWritableStreamClosedPromise(stream);
       stream.#interopErrorHook = undefined;
+      stream.#pairedReadable = undefined;
     };
 
     setWritableStreamPendingClosure = <W>(stream: WritableStream<W>) => {
@@ -408,6 +423,10 @@ class WritableStream<W = unknown> {
     setWritableStreamInteropErrorHook = (stream, hook) => {
       stream.#interopErrorHook = hook;
     };
+    setWritableStreamPairedReadable = (stream, readable) => {
+      stream.#pairedReadable = readable;
+    };
+    getWritableStreamPairedReadable = (stream) => stream.#pairedReadable;
     setWritableStreamWriter = (stream, writer) => {
       stream.#writer = writer;
     };
@@ -506,6 +525,9 @@ class WritableStream<W = unknown> {
         stream.#inFlightCloseRequest !== undefined
       );
     };
+
+    getPendingWritableStreamClose = (stream) =>
+      stream.#inFlightCloseRequest?.promise ?? stream.#closeRequest?.promise;
 
     // Includes writes queued before the controller has started. Ignores
     // flush markers, which do no sink I/O; a native sink's flush can be
@@ -817,6 +839,15 @@ class WritableStream<W = unknown> {
     // The body converts the sink to an UnderlyingSink dictionary before it
     // checks anything, so a bad callback beats an invalid type.
     const sinkDict = convertUnderlyingSink(underlyingSink);
+    // As in C++, the flag gates the constructor after its arguments are
+    // converted. The implementation's own streams are made from records,
+    // and a C++ native sink makes a stream of the runtime's.
+    if (
+      !isInternalRecord(underlyingSink) &&
+      !isNativeUnderlyingSink(underlyingSink)
+    ) {
+      requireStreamConstructors('WritableStream');
+    }
     if (sinkDict.type !== undefined) {
       throw new RangeError('Invalid underlying sink type');
     }
@@ -1554,8 +1585,12 @@ class WritableStreamDefaultWriter<
       writer.#stream = undefined;
     };
 
+    // Each stores the settled promise before it settles the slot; see
+    // slotPromise in common.ts.
     writerResolveReadyPromise = (writer) => {
-      writer.#readyPromise = slotResolved(writer.#readyPromise);
+      const slot = writer.#readyPromise;
+      writer.#readyPromise = slotPromise(slot);
+      resolveSlot(slot);
     };
 
     writerResetReadyPromise = (writer) => {
@@ -1563,15 +1598,21 @@ class WritableStreamDefaultWriter<
     };
 
     writerEnsureReadyPromiseRejected = (writer, error) => {
-      writer.#readyPromise = slotRejected(writer.#readyPromise, error);
+      const slot = writer.#readyPromise;
+      writer.#readyPromise = slotRejectedPromise(slot, error);
+      rejectSlot(slot, error);
     };
 
     writerResolveClosedPromise = (writer) => {
-      writer.#closedPromise = slotResolved(writer.#closedPromise);
+      const slot = writer.#closedPromise;
+      writer.#closedPromise = slotPromise(slot);
+      resolveSlot(slot);
     };
 
     writerEnsureClosedPromiseRejected = (writer, error) => {
-      writer.#closedPromise = slotRejected(writer.#closedPromise, error);
+      const slot = writer.#closedPromise;
+      writer.#closedPromise = slotRejectedPromise(slot, error);
+      rejectSlot(slot, error);
     };
   }
 
@@ -1766,12 +1807,12 @@ function isWritableStreamClosedOrClosing<W>(
 }
 
 // The forcible close (JsWritableStream::forceClose's TS arm): the internal
-// close algorithm, deliberately blind to the writer lock. Terminal-state
-// behavior mirrors WritableStreamInternalController::closeImpl exactly:
-// already closed-or-closing resolves (idempotent -- NOT the public close()'s
-// "Stream is already closing" rejection), errored rejects with the stored
-// error.
+// close algorithm, deliberately blind to the writer lock:
+// already closed resolves, an existing close is awaited, and errored rejects
+// with the stored error. Public close() still rejects a repeated close.
 function writableStreamClose<W>(stream: WritableStream<W>): Promise<void> {
+  const pendingClose = getPendingWritableStreamClose(stream);
+  if (pendingClose !== undefined) return pendingClose;
   if (isWritableStreamClosedOrClosing(stream)) {
     return PromiseResolve();
   }
@@ -1862,11 +1903,30 @@ function createNativeWritableStream(
   });
 }
 
+// Runtime-owned value streams do not depend on public constructor exposure.
+function createInternalWritableStream(
+  write: UnderlyingSink<unknown>['write'],
+  close: UnderlyingSink<unknown>['close']
+): WritableStream<unknown> {
+  // Records store absent callbacks as undefined; the public dictionary instead
+  // uses exact optional properties. The record constructor checks callback types.
+  return new WritableStream(
+    new UnderlyingSinkRecord<unknown>(
+      undefined, // abort
+      close,
+      undefined, // start
+      undefined, // type
+      write
+    ) as UnderlyingSink<unknown>
+  );
+}
+
 // The cppExports are not part of the public API. They are exported to the
 // C++ side of the implementation to allow for certain internal operations
 // to be performed on WritableStream instances.
 const cppExports = ObjectFreeze({
   WritableStream,
+  createInternalWritableStream,
   createNativeWritableStream,
   detachWritableStream,
   isWritableStream,
@@ -1973,6 +2033,15 @@ module.exports = {
       stream: WritableStream<W>,
       hook: ((reason: unknown) => void) | undefined
     ): void => setWritableStreamInteropErrorHook(stream, hook),
+    // Records `readable` as the other half of the transform pair whose
+    // writable side `stream` is: what is written to `stream` comes out of
+    // `readable`. A pipe into `stream` reads it to find a cycle. Kept until
+    // the stream reaches 'closed' or 'errored'.
+    setPairedReadable: <W>(stream: WritableStream<W>, readable: object): void =>
+      setWritableStreamPairedReadable(stream, readable),
+    // The readable recorded by setPairedReadable, or undefined.
+    getPairedReadable: <W>(stream: WritableStream<W>): object | undefined =>
+      getWritableStreamPairedReadable(stream),
     // Whether a writer.write() issued NOW would be accepted (enqueued for a
     // sink step) rather than rejected by the state checks. The writer
     // machinery runs the strategy size() callback BEFORE those checks, so

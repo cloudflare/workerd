@@ -4,6 +4,7 @@
 
 #include "invocation-span.h"
 
+#include <workerd/io/span-url-tags.h>
 #include <workerd/util/thread-scopes.h>
 
 #include <capnp/compat/json.h>
@@ -137,7 +138,8 @@ void setCfTags(SpanBuilder& span, kj::StringPtr cfJson) {
 
 void setFetchTags(SpanBuilder& span, const tracing::FetchEventInfo& fetch) {
   span.setTag("http.request.method"_kjc, kj::str(fetch.method));
-  span.setTag("url.full"_kjc, kj::str(fetch.url));
+  setUrlTags(span, fetch.url);
+  span.setTag("network.protocol.name"_kjc, "http"_kjc);
   // Header names are lower-cased when the event info is built (see buildFetchEventInfo()). Only
   // the headers below are recorded; the rest may carry credentials or personal data.
   for (auto& header: fetch.headers) {

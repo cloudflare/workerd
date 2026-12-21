@@ -1169,3 +1169,38 @@ fn a_record_write_held_past_its_settling_writes_answers_as_refused() {
         assert_eq!(record_of(&store, "x").await, record("", 2, 2));
     });
 }
+
+#[test]
+fn led_elsewhere_checks_without_claiming() {
+    block_on(async {
+        let store = Bucket::memory("");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
+        a.renew(0).await.unwrap();
+        b.renew(0).await.unwrap();
+
+        // Cold object: neither node leads it, and probing writes no leader record.
+        assert!(!a_lead.led_elsewhere("ns", "cold", 0).await.unwrap());
+        assert!(
+            store
+                .at("cluster")
+                .get(&leader_key("ns", "cold"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Once b claims and opens the object, a sees it led elsewhere and b does not.
+        assert_eq!(
+            b_lead.acquire_or_route("ns", "cold", 0).await.unwrap(),
+            led(1)
+        );
+        assert!(b_lead.open("ns", "cold", 1).await.unwrap());
+        assert!(a_lead.led_elsewhere("ns", "cold", 0).await.unwrap());
+        assert!(!b_lead.led_elsewhere("ns", "cold", 0).await.unwrap());
+
+        // After b releases it, neither node sees it led elsewhere.
+        assert!(b_lead.release("ns", "cold", 1).await.unwrap());
+        assert!(!a_lead.led_elsewhere("ns", "cold", 0).await.unwrap());
+    });
+}

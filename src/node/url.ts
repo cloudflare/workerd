@@ -18,7 +18,7 @@ import {
   Url,
 } from 'node-internal:legacy_url';
 
-const { URL, URLSearchParams } = globalThis;
+const { URL, URLPattern, URLSearchParams } = globalThis;
 
 export function domainToASCII(domain?: unknown): string {
   if (arguments.length < 1) {
@@ -50,12 +50,13 @@ export {
   resolveObject,
   Url,
 } from 'node-internal:legacy_url';
-export { URL, URLSearchParams };
+export { URL, URLPattern, URLSearchParams };
 
 export default {
   domainToASCII,
   domainToUnicode,
   URL,
+  URLPattern,
   URLSearchParams,
   fileURLToPath,
   fileURLToPathBuffer,

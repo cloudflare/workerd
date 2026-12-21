@@ -92,6 +92,12 @@ impl From<&'static CStr> for TagValue<'_> {
 /// and dropping it off its loop logs an error and leaks the span, which is then never reported.
 pub struct SpanBuilder(ManuallyDrop<LoopChecked<KjOwn<bridge::SpanBuilder>>>);
 
+// A span holds no JavaScript handles. It is not `Traced`: GC may drop a resource or a reaction's
+// data off the span's event loop, which would leak the span, so it reaches them only through the
+// `IoOwned` that `IoContextRef::add_object` returns, as any other value that holds no GC references
+// does.
+impl jsg::NoGcReferences for SpanBuilder {}
+
 impl Drop for SpanBuilder {
     fn drop(&mut self) {
         // SAFETY: `self.0` is not used again.
@@ -178,6 +184,9 @@ impl SpanBuilder {
 /// `Sync`, using it off its loop panics, and dropping it off its loop logs an error and leaks the
 /// spans, and their async trace operation, without touching them.
 pub struct TraceContext(ManuallyDrop<LoopChecked<KjOwn<bridge::TraceContext>>>);
+
+// Holds no JavaScript handles, and is not `Traced`, as for a `SpanBuilder`.
+impl jsg::NoGcReferences for TraceContext {}
 
 impl Drop for TraceContext {
     fn drop(&mut self) {

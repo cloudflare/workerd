@@ -10,7 +10,7 @@ namespace workerd::tracing {
 
 // A WorkerInterface::CustomEvent implementation used to deliver streaming tail
 // events to a tail worker.
-class TailStreamCustomEvent final: public WorkerInterface::CustomEvent {
+class TailStreamCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
  public:
   // `completion`, if given, is kept until the session's work is done. See TraceCompletion in
   // worker-interface.capnp.

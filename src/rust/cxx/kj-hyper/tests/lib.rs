@@ -28,7 +28,8 @@ fn websocket_accept(key: &[u8]) -> String {
 mod ffi {
     #[namespace = "kj::rust"]
     unsafe extern "C++" {
-        include!("workerd/rust/kj/ffi.h");
+        // kj's generated bridge header, which defines HttpMethod and includes ffi.h.
+        include!("workerd/rust/kj/http.rs.h");
 
         type HttpHeaders = kj::http::ffi::HttpHeaders;
         type HttpHeaderTable = kj::http::ffi::HttpHeaderTable;

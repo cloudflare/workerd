@@ -98,6 +98,10 @@ fn serve_sets_up_no_mode_and_keeps_the_factory_defaults() {
     assert!(!process.predictable);
     assert!(!process.gc_stress);
     assert!(!process.bench_mode);
+    assert_eq!(
+        process.v8_background_threads,
+        crate::multithread::default_v8_background_threads()
+    );
 
     assert_eq!(Option::<u32>::from(factory.async_trace_stacks), Some(8));
     assert!(factory.async_trace_promises);

@@ -24,17 +24,23 @@ import unsafe from 'workerd:unsafe';
 
 const MODE = env.MODE;
 
-// Top-level state every case creates. Each object is a JSG resource whose C++ side the snapshot
-// carries either as a snapshotClone() (Headers, URL, TextDecoder) or by recreating a stateless
-// type (Crypto, SubtleCrypto, Navigator), except the TextEncoder: only @all-autogates runs the
-// pipeline, and the TS_TEXT_ENCODER autogate makes it the bootstrap's TypeScript class there,
-// which has no C++ side.
+// Top-level state every case creates. The snapshot carries a JSG resource's C++ side either as a
+// snapshotClone() (Headers, and the LegacyUrlHandle under a URL without url_standard) or by
+// recreating a stateless type (Crypto, SubtleCrypto, Navigator). URL and TextEncoder are the
+// bootstrap's TypeScript classes, and so is TextDecoder under the TS_TEXT_DECODER autogate, which
+// only @all-autogates, the variant that runs the pipeline, turns on (an idle TextDecoder holds no
+// native state or a flushed TextDecoderState whose SnapshotTransfer clones it, while a mid-stream
+// one refuses).
 const headers = new Headers({ 'x-a': '1', 'content-type': 'text/plain' });
 headers.append('x-a', '2');
 const url = new URL('https://example.com/p/a/t/h?query=string&x=1#hash');
 const encoder = new TextEncoder();
-// An ICU decoder, and a windows-1252 one (a LegacyDecoder).
+// Without TS_TEXT_DECODER these are ICU/LegacyDecoders; under it, they are TypeScript
+// TextDecoders (flushedDecoder also retains an idle TextDecoderState across the snapshot).
 const decoder = new TextDecoder('utf-8', { fatal: true });
+const flushedDecoder = new TextDecoder('utf-8', { fatal: true });
+flushedDecoder.decode(new Uint8Array([0xc3]), { stream: true });
+flushedDecoder.decode(new Uint8Array([0xa9]));
 const legacyDecoder = new TextDecoder('windows-1252');
 const cryptoAtTopLevel = crypto;
 const subtle = crypto.subtle;
@@ -74,10 +80,21 @@ switch (MODE) {
     kept = new TextDecoder();
     kept.decode(new Uint8Array([0xc3]), { stream: true });
     break;
+  case 'cjk-legacy-decoder':
+    // A CJK decoder with disable_text_decoder_cjk_decoder: under @all-autogates (which enables
+    // TS_TEXT_DECODER and the snapshot pipeline), an idle legacy CJK decoder has no native #state
+    // and crosses snapshots as a pure JS object.
+    kept = new TextDecoder('shift_jis');
+    break;
+  case 'midstream-cjk-legacy-decoder':
+    // Same CJK decoder left mid-stream: under @all-autogates its Rust TextDecoderState refuses
+    // the snapshot via can_snapshot() returning false while mid_stream.
+    kept = new TextDecoder('shift_jis');
+    kept.decode(new Uint8Array([0x82]), { stream: true });
+    break;
   case 'searchparams':
-    // The C++ URLSearchParams is not transferable either. URL::snapshotClone() drops the one it
-    // created lazily, but a reference the top level keeps makes it reachable. The TypeScript one
-    // (the TS_URL autogate) is a JavaScript object over its URL's LegacyUrlHandle, and travels.
+    // A searchParams the top level keeps: a JavaScript object over its URL's LegacyUrlHandle,
+    // which travels with the URL.
     params = url.searchParams;
     break;
   case 'cpp-streams-pending-pull':
@@ -191,6 +208,10 @@ async function checks() {
     encoder: encoder.encode('héllo').length === 6,
     decoder:
       decoder.fatal && decoder.decode(encoder.encode('héllo')) === 'héllo',
+    flushedDecoder:
+      flushedDecoder.fatal &&
+      flushedDecoder.decode(new Uint8Array([0xc3]), { stream: true }) === '' &&
+      flushedDecoder.decode(new Uint8Array([0xa9])) === 'é',
     legacyDecoder:
       legacyDecoder.encoding === 'windows-1252' &&
       legacyDecoder.decode(new Uint8Array([0x80])) === '€',
@@ -225,6 +246,15 @@ async function checks() {
       break;
     case 'midstream-decoder':
       result.midStreamDecoder = kept.decode(new Uint8Array([0xa9])) === 'é';
+      break;
+    case 'cjk-legacy-decoder':
+      result.cjkLegacyDecoder =
+        kept.encoding === 'shift_jis' &&
+        kept.decode(new Uint8Array([0x82, 0xa0])) === 'あ';
+      break;
+    case 'midstream-cjk-legacy-decoder':
+      result.midStreamCjkLegacyDecoder =
+        kept.decode(new Uint8Array([0xa0])) === 'あ';
       break;
     case 'abort':
       result.abortSignalIdentity = controller.signal === kept;
@@ -359,13 +389,6 @@ async function test(ctrl, env) {
     pipelineOn,
     'runner: snapshotUsed'
   );
-  // Whether URL is the TypeScript implementation (the TS_URL autogate), which decides whether the
-  // searchparams case can be carried. User code cannot read an autogate, but unlike a JSG class,
-  // a TypeScript class's source text is not [native code].
-  const tsUrl = !Function.prototype.toString
-    .call(URL)
-    .includes('[native code]');
-
   // Cases whose top level the zygote can carry: started from the snapshot when the pipeline is
   // on.
   const transferable = [
@@ -388,13 +411,14 @@ async function test(ctrl, env) {
     // node:fs and node:url: the module scope reaches UrlUtil, a Rust JSG resource
     // (src/rust/api/url.rs) marked snapshot_stateless.
     'fs',
-    ...(tsUrl ? ['searchparams'] : []),
+    'cjk-legacy-decoder',
+    'searchparams',
   ];
   // Cases that fail the zygote: always plain Workers.
   const fallback = [
     'unclonable',
-    ...(tsUrl ? [] : ['searchparams']),
     'midstream-decoder',
+    'midstream-cjk-legacy-decoder',
     // A recorded performance entry is JavaScript state the clone cannot carry.
     'performance-entries',
   ];

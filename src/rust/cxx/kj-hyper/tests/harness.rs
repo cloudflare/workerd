@@ -387,12 +387,13 @@ impl TestClient {
 
     pub async fn request(
         &self,
-        method: Method,
+        method: kj::http::ffi::HttpMethod,
         url: &[u8],
         headers: &ffi::HttpHeaders,
         request_body: Pin<&mut AsyncInputStream>,
         response: Pin<&mut ffi::HttpServiceResponse>,
     ) -> ServiceResult {
+        let method = Method::from(method);
         self.client
             .clone()
             .request(

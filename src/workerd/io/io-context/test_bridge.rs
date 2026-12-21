@@ -33,12 +33,17 @@ use io_context::AwaitJs;
 use io_context::IoContextRef;
 use io_context::IoOwned;
 use io_context::IoOwnedSpan;
+use io_context::ReentryCallFuture;
 use io_context::ReentryCallback;
+use io_context::ReentryHold;
+use io_context::ReentryTopUp;
 use io_context::SpanBuilder;
 use jsg::FromJS;
 use jsg::ToJS;
 use jsg::v8;
 use kj_rs::LoopChecked;
+use kj_rs::WeakOwner;
+use kj_rs::WeakRef;
 
 /// C++ receives an error as an exception whose description is the `jsg::Error`'s name and
 /// message.
@@ -113,6 +118,19 @@ mod ffi {
         PreludeThrows,
         /// The future that the function returns never completes.
         Pend,
+    }
+
+    /// What the value of the last `hold_teardown_probe()` has seen.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TeardownProbeObservation {
+        /// The function of the run that holds it has not run.
+        NotHeld,
+        /// Its waitUntil task holds it.
+        Held,
+        /// It was dropped while its weak reference was alive.
+        DroppedAlive,
+        /// It was dropped once its `IoContext` was gone.
+        DroppedGone,
     }
 
     /// How the callback of the last `await_promise()` ends once its future has a value.
@@ -205,6 +223,7 @@ mod ffi {
 
         type IncomingRequest = io_context::IncomingRequest;
         type RunPrelude = io_context::RunPrelude;
+        type ExternalPusherImpl = io_context::ExternalPusherImpl;
     }
 
     #[namespace = "workerd::io_channels"]
@@ -220,6 +239,7 @@ mod ffi {
         fn record_await_context();
         fn record_drop_context();
         fn keep_channel(channel: KjRc<SubrequestChannel>);
+        fn top_up_count() -> u32;
         fn new_run_prelude(throws: bool) -> KjOwn<RunPrelude>;
     }
 
@@ -237,16 +257,20 @@ mod ffi {
         ) -> Result<String>;
         unsafe fn resolve_leaves_termination(isolate: usize, specifier: &str) -> Result<bool>;
         unsafe fn await_released(isolate: usize, ending: AwaitEnding) -> Result<()>;
-        fn run_in_wait_until(request: Pin<&mut IncomingRequest>, ending: RunEnding) -> Result<()>;
+        fn run_in_wait_until(request: &IncomingRequest, ending: RunEnding) -> Result<()>;
         /// A run that `IncomingRequest::run()` started.
         type StartedRun;
         fn start_run_in_context(
-            request: Pin<&mut IncomingRequest>,
+            request: &IncomingRequest,
             ending: RunEnding,
         ) -> Result<Box<StartedRun>>;
         async fn wait_started_run(run: Box<StartedRun>) -> Result<()>;
-        fn start_run_with_empty_prelude(
-            request: Pin<&mut IncomingRequest>,
+        fn start_run_with_empty_prelude(request: &IncomingRequest) -> Result<Box<StartedRun>>;
+        /// As `start_run_in_context()`, through `weak_ref`, outside the lock, with
+        /// `IoContextWeakRef::run()`.
+        fn start_run_through_weak_ref(
+            weak_ref: &HeldIoContextWeakRef,
+            ending: RunEnding,
         ) -> Result<Box<StartedRun>>;
         fn empty_prelude_handles() -> usize;
         /// An event that `IoContext::register_pending_event()` registered.
@@ -311,6 +335,12 @@ mod ffi {
         fn awaited_js_detail_ids() -> Vec<u64>;
         fn take_awaited_js_error() -> Result<()>;
         fn poll_held_awaited_js() -> bool;
+
+        unsafe fn composed_call_start(isolate: usize) -> Result<()>;
+        unsafe fn settle_composed_call(isolate: usize, fulfill: bool) -> Result<()>;
+        fn cancel_composed_call() -> bool;
+        fn composed_call_report() -> String;
+        fn forget_composed_resolver();
         unsafe fn log_uncaught_exception(
             isolate: usize,
             source: LogSource,
@@ -352,6 +382,80 @@ mod ffi {
         fn reentry_function_dropped() -> bool;
         fn reentry_function_dropped_with_callback() -> bool;
 
+        /// A `ReentryCallback` whose calls take an argument, made with
+        /// `make_reentry_callback()` as `open` and `top_up` say.
+        type HeldArgReentryCallback;
+        unsafe fn make_arg_reentry_callback(
+            isolate: usize,
+            open: bool,
+            top_up: bool,
+        ) -> Result<Box<HeldArgReentryCallback>>;
+        async unsafe fn call_arg_reentry_callback<'a>(
+            callback: &'a HeldArgReentryCallback,
+            arg: String,
+        ) -> Result<String>;
+        /// Calls the callback with `arg`, drops the call's future before it settles, and
+        /// returns whether `arg` was dropped by then.
+        fn cancel_arg_reentry_call(callback: &HeldArgReentryCallback, arg: String) -> bool;
+        /// A call that `try_call_arg_reentry_callback()` started.
+        type StartedArgReentryCall;
+        /// `try_call_with(arg)`, which fails as the call fails before it starts.
+        fn try_call_arg_reentry_callback(
+            callback: &HeldArgReentryCallback,
+            arg: String,
+        ) -> Result<Box<StartedArgReentryCall>>;
+        /// Waits for `call`, and returns its output, or the exception it failed with as it is.
+        async fn wait_arg_reentry_call(call: Box<StartedArgReentryCall>) -> Result<String>;
+        fn arg_reentry_function_runs() -> u32;
+        fn arg_reentry_arg_drops() -> u32;
+        fn arg_reentry_function_dropped() -> bool;
+
+        /// An `IoContextWeakRef` taken in a request, which C++ holds outside the lock.
+        type HeldIoContextWeakRef;
+        unsafe fn take_io_context_weak_ref(isolate: usize) -> Result<Box<HeldIoContextWeakRef>>;
+        unsafe fn current_has_output_gate(isolate: usize) -> Result<bool>;
+        /// `IoContextRef::current()?.actor_id()`, or `"<none>"` for `None`.
+        unsafe fn current_actor_id(isolate: usize) -> Result<String>;
+        /// A clone of `IoContextRef::current()?.external_pusher()`, handed back to C++.
+        unsafe fn current_external_pusher(isolate: usize) -> Result<KjRc<ExternalPusherImpl>>;
+        fn io_context_weak_ref_alive(weak_ref: &HeldIoContextWeakRef) -> bool;
+        /// `try_wait_for_output_locks()`, called when this function is: false at once if it
+        /// returned `None`, otherwise true once the wait completes.
+        ///
+        /// # Safety
+        /// The returned future borrows nothing; the lifetime is only for the bridge.
+        async unsafe fn wait_for_output_locks_of_weak_ref<'a>(
+            weak_ref: &'a HeldIoContextWeakRef,
+        ) -> Result<bool>;
+        /// `IoContextRef::current()?.run_in_wait_until()`, with a function that records the run
+        /// (`run_observation()`) and its `IoContext`, then succeeds, throws or panics, as
+        /// `ending` says. Ignores the task's failure if `ignore_failure`.
+        unsafe fn run_in_wait_until_of_current(
+            isolate: usize,
+            ending: RunEnding,
+            ignore_failure: bool,
+        ) -> Result<()>;
+        /// As `run_in_wait_until_of_current()`, through `weak_ref`, outside the lock. Returns
+        /// whether it added the task.
+        fn run_in_wait_until_through_weak_ref(
+            weak_ref: &HeldIoContextWeakRef,
+            ending: RunEnding,
+            ignore_failure: bool,
+        ) -> bool;
+        /// Has a waitUntil task of `request` hold a value until the `IoContext` drops it, as a
+        /// crate's value may be. Dropped, the value records whether `weak_ref` is alive
+        /// (`teardown_probe_observation()`), calls `run_in_wait_until_through_weak_ref()` with
+        /// `RunEnding::Succeed`, and starts a wait for output locks through `weak_ref`, which
+        /// `take_teardown_probe_wait()` takes.
+        fn hold_teardown_probe(
+            request: &IncomingRequest,
+            weak_ref: Box<HeldIoContextWeakRef>,
+        ) -> Result<()>;
+        fn teardown_probe_observation() -> TeardownProbeObservation;
+        /// The wait the last `hold_teardown_probe()` value started when it was dropped, as
+        /// `wait_for_output_locks_of_weak_ref()` returns it.
+        async fn take_teardown_probe_wait() -> Result<bool>;
+
         /// A `ReentryCallback` whose output, a channel, is not `Send`.
         type HeldChannelReentryCallback;
         unsafe fn make_channel_reentry_callback(
@@ -380,6 +484,194 @@ fn wait_for_output_locks_of_request(
     request: &ffi::IncomingRequest,
 ) -> impl Future<Output = std::result::Result<(), cxx::KjException>> + use<'_> {
     request.get_context().wait_for_output_locks()
+}
+
+/// An `IoContextWeakRef` that C++ holds, as a crate that keeps one past the lock would.
+struct HeldIoContextWeakRef(io_context::IoContextWeakRef);
+
+/// `IoContextRef::current()?.weak_ref()`.
+unsafe fn take_io_context_weak_ref(isolate: usize) -> Result<Box<HeldIoContextWeakRef>> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let weak_ref = IoContextRef::current(lock)
+        .and_then(|context| context.weak_ref())
+        .map_err(|err| to_io(&err))?;
+    Ok(Box::new(HeldIoContextWeakRef(weak_ref)))
+}
+
+/// `IoContextRef::current()?.has_output_gate()`.
+unsafe fn current_has_output_gate(isolate: usize) -> Result<bool> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    IoContextRef::current(lock)
+        .and_then(|context| context.has_output_gate())
+        .map_err(|err| to_io(&err))
+}
+
+unsafe fn current_actor_id(isolate: usize) -> Result<String> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let id = IoContextRef::current(lock)
+        .and_then(|context| context.actor_id())
+        .map_err(|err| to_io(&err))?;
+    Ok(id.unwrap_or_else(|| "<none>".to_owned()))
+}
+
+unsafe fn current_external_pusher(
+    isolate: usize,
+) -> Result<kj_rs::KjRc<io_context::ExternalPusherImpl>> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let pusher = IoContextRef::current(lock)
+        .and_then(|context| context.external_pusher())
+        .map_err(|err| to_io(&err))?;
+    let clone = pusher.clone();
+    assert_eq!(clone.as_kj().get(), pusher.as_kj().get());
+    Ok(clone.into_kj())
+}
+
+fn io_context_weak_ref_alive(weak_ref: &HeldIoContextWeakRef) -> bool {
+    weak_ref.0.is_alive()
+}
+
+fn wait_for_output_locks_of_weak_ref(
+    weak_ref: &HeldIoContextWeakRef,
+) -> impl Future<Output = std::result::Result<bool, cxx::KjException>> + use<> {
+    let wait = weak_ref.0.try_wait_for_output_locks();
+    async move {
+        match wait {
+            Some(wait) => wait.await.map(|()| true),
+            None => Ok(false),
+        }
+    }
+}
+
+unsafe fn run_in_wait_until_of_current(
+    isolate: usize,
+    ending: ffi::RunEnding,
+    ignore_failure: bool,
+) -> Result<()> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let function = wait_until_function(ending);
+    IoContextRef::current(lock)
+        .and_then(|context| {
+            context.run_in_wait_until(
+                c"run_in_wait_until test",
+                wait_until_failure(ignore_failure),
+                function,
+            )
+        })
+        .map_err(|err| to_io(&err))
+}
+
+fn run_in_wait_until_through_weak_ref(
+    weak_ref: &HeldIoContextWeakRef,
+    ending: ffi::RunEnding,
+    ignore_failure: bool,
+) -> bool {
+    weak_ref.0.run_in_wait_until(
+        c"run_in_wait_until test",
+        wait_until_failure(ignore_failure),
+        wait_until_function(ending),
+    )
+}
+
+fn wait_until_failure(ignore_failure: bool) -> io_context::WaitUntilFailure {
+    if ignore_failure {
+        io_context::WaitUntilFailure::Ignore
+    } else {
+        io_context::WaitUntilFailure::Report
+    }
+}
+
+/// The function of `run_in_wait_until_of_current()` and `run_in_wait_until_through_weak_ref()`,
+/// which resets the run's observation, so that `run_observation()` says whether it ran or was
+/// dropped unrun.
+fn wait_until_function(
+    ending: ffi::RunEnding,
+) -> impl for<'s> FnOnce(&mut jsg::Lock<'s>, &IoContextRef<'s>) -> jsg::Result<()> + Send + 'static
+{
+    RUN_OBSERVATION.store(ffi::AwaitObservation::Pending.repr, Ordering::SeqCst);
+    let observer = RunDropObserver;
+    move |_lock, _context| {
+        let _observer = observer;
+        ffi::record_await_context();
+        RUN_OBSERVATION.store(ffi::AwaitObservation::Ran.repr, Ordering::SeqCst);
+        match ending {
+            ffi::RunEnding::Throw => Err(jsg::Error::new_type_error("the function threw")),
+            ffi::RunEnding::PanicInFunction => panic!("the function panicked"),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What the value of the last `hold_teardown_probe()` has seen, as a `TeardownProbeObservation`.
+static TEARDOWN_PROBE_OBSERVATION: AtomicU8 =
+    AtomicU8::new(ffi::TeardownProbeObservation::NotHeld.repr);
+
+/// A wait for output locks, as `wait_for_output_locks_of_weak_ref()` returns it.
+type OutputLocksWait = Pin<Box<dyn Future<Output = std::result::Result<bool, cxx::KjException>>>>;
+
+thread_local! {
+    /// The wait the value of the last `hold_teardown_probe()` started when it was dropped.
+    static TEARDOWN_PROBE_WAIT: RefCell<Option<OutputLocksWait>> = const { RefCell::new(None) };
+}
+
+/// The value of `hold_teardown_probe()`, which uses its `IoContext` through a weak reference when
+/// it is dropped.
+struct TeardownProbe(Box<HeldIoContextWeakRef>);
+
+impl Drop for TeardownProbe {
+    fn drop(&mut self) {
+        let observation = if self.0.0.is_alive() {
+            ffi::TeardownProbeObservation::DroppedAlive
+        } else {
+            ffi::TeardownProbeObservation::DroppedGone
+        };
+        TEARDOWN_PROBE_OBSERVATION.store(observation.repr, Ordering::SeqCst);
+        run_in_wait_until_through_weak_ref(&self.0, ffi::RunEnding::Succeed, false);
+        let wait = wait_for_output_locks_of_weak_ref(&self.0);
+        TEARDOWN_PROBE_WAIT.set(Some(Box::pin(wait)));
+    }
+}
+
+fn hold_teardown_probe(
+    request: &io_context::IncomingRequest,
+    weak_ref: Box<HeldIoContextWeakRef>,
+) -> Result<()> {
+    TEARDOWN_PROBE_OBSERVATION.store(
+        ffi::TeardownProbeObservation::NotHeld.repr,
+        Ordering::SeqCst,
+    );
+    TEARDOWN_PROBE_WAIT.set(None);
+    let probe = TeardownProbe(weak_ref);
+    request
+        .run_in_wait_until(
+            io_context::RunPrelude::empty(c"teardown probe test"),
+            move |_lock, _handles| {
+                TEARDOWN_PROBE_OBSERVATION
+                    .store(ffi::TeardownProbeObservation::Held.repr, Ordering::SeqCst);
+                Ok(async move {
+                    let _probe = probe;
+                    std::future::pending().await
+                })
+            },
+        )
+        .map_err(|exception| std::io::Error::other(exception.to_string()))
+}
+
+fn teardown_probe_observation() -> ffi::TeardownProbeObservation {
+    ffi::TeardownProbeObservation {
+        repr: TEARDOWN_PROBE_OBSERVATION.load(Ordering::SeqCst),
+    }
+}
+
+async fn take_teardown_probe_wait() -> std::result::Result<bool, cxx::KjException> {
+    let wait = TEARDOWN_PROBE_WAIT
+        .take()
+        .expect("the value of hold_teardown_probe() has not been dropped");
+    wait.await
 }
 
 /// Delivers `request` from Rust, as an event's code does, and returns the location it records as
@@ -732,10 +1024,7 @@ impl Drop for RunDropObserver {
 /// `io_context::IncomingRequest::run_in_wait_until()`, after a C++ prelude that returns the number
 /// 42, or throws if `ending` says so. The function records that it ran, the number and the
 /// `IoContext` it runs in, then ends as `ending` says.
-fn run_in_wait_until(
-    request: Pin<&mut io_context::IncomingRequest>,
-    ending: ffi::RunEnding,
-) -> Result<()> {
+fn run_in_wait_until(request: &io_context::IncomingRequest, ending: ffi::RunEnding) -> Result<()> {
     let prelude = start_run(ending);
     request
         .run_in_wait_until(prelude, run_function(ending))
@@ -743,16 +1032,28 @@ fn run_in_wait_until(
 }
 
 /// The future of a run that `IncomingRequest::run()` started.
-struct StartedRun(RunFuture);
+struct StartedRun(Pin<Box<dyn Future<Output = std::result::Result<(), cxx::KjException>>>>);
 
 /// As `run_in_wait_until()`, with `io_context::IncomingRequest::run()`, which starts the run before
 /// this returns. Fails as `IncomingRequest::run()` does when it is called.
 fn start_run_in_context(
-    request: Pin<&mut io_context::IncomingRequest>,
+    request: &io_context::IncomingRequest,
     ending: ffi::RunEnding,
 ) -> Result<Box<StartedRun>> {
     let prelude = start_run(ending);
     let run = request
+        .run(prelude, run_function(ending))
+        .map_err(|exception| std::io::Error::other(exception.to_string()))?;
+    Ok(Box::new(StartedRun(Box::pin(run))))
+}
+
+fn start_run_through_weak_ref(
+    weak_ref: &HeldIoContextWeakRef,
+    ending: ffi::RunEnding,
+) -> Result<Box<StartedRun>> {
+    let prelude = start_run(ending);
+    let run = weak_ref
+        .0
         .run(prelude, run_function(ending))
         .map_err(|exception| std::io::Error::other(exception.to_string()))?;
     Ok(Box::new(StartedRun(Box::pin(run))))
@@ -770,9 +1071,7 @@ async fn wait_started_run(run: Box<StartedRun>) -> Result<()> {
 static EMPTY_PRELUDE_HANDLES: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// Starts a run with `RunPrelude::empty()`, whose function records how many handles it receives.
-fn start_run_with_empty_prelude(
-    request: Pin<&mut io_context::IncomingRequest>,
-) -> Result<Box<StartedRun>> {
+fn start_run_with_empty_prelude(request: &io_context::IncomingRequest) -> Result<Box<StartedRun>> {
     EMPTY_PRELUDE_HANDLES.store(usize::MAX, Ordering::SeqCst);
     let run = request
         .run(
@@ -825,7 +1124,8 @@ fn start_run(ending: ffi::RunEnding) -> kj_rs::KjOwn<ffi::RunPrelude> {
 }
 
 /// The future that the function of a run returns.
-type RunFuture = Pin<Box<dyn Future<Output = std::result::Result<(), cxx::KjException>>>>;
+/// The future of a run's function, `Send` as [`io_context::IoContextWeakRef::run`] requires.
+type RunFuture = Pin<Box<dyn Future<Output = std::result::Result<(), cxx::KjException>> + Send>>;
 
 /// The function of a run: see `run_in_wait_until()`.
 fn run_function(
@@ -834,6 +1134,7 @@ fn run_function(
     &mut jsg::Lock<'s>,
     &[v8::Local<'s, v8::Value>],
 ) -> std::result::Result<RunFuture, io_context::RunError>
++ Send
 + 'static {
     let observer = RunDropObserver;
     move |lock, handles| {
@@ -1813,6 +2114,117 @@ fn reentry_function_dropped() -> bool {
     REENTRY_FUNCTION_DROPPED.load(Ordering::SeqCst)
 }
 
+/// The argument of a `make_arg_reentry_callback()` callback, which counts its drops.
+struct CountedArg(String);
+
+impl Drop for CountedArg {
+    fn drop(&mut self) {
+        ARG_REENTRY_ARG_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A `ReentryCallback` whose calls take an argument, held as `HeldReentryCallback` holds its
+/// callback.
+struct HeldArgReentryCallback(ReentryCallback<String, CountedArg>);
+
+/// How many times the function of a `make_arg_reentry_callback()` callback has run.
+static ARG_REENTRY_FUNCTION_RUNS: AtomicU32 = AtomicU32::new(0);
+/// How many arguments of `make_arg_reentry_callback()` callbacks have been dropped.
+static ARG_REENTRY_ARG_DROPS: AtomicU32 = AtomicU32::new(0);
+/// Whether the function of the last `make_arg_reentry_callback()` callback has been dropped.
+static ARG_REENTRY_FUNCTION_DROPPED: AtomicBool = AtomicBool::new(false);
+
+/// Sets `ARG_REENTRY_FUNCTION_DROPPED` when the function holding it is dropped.
+struct ArgReentryDropFlag;
+
+impl Drop for ArgReentryDropFlag {
+    fn drop(&mut self) {
+        ARG_REENTRY_FUNCTION_DROPPED.store(true, Ordering::SeqCst);
+    }
+}
+
+/// In a request, makes a reentry callback with `make_reentry_callback()`, holding its request
+/// open if `open` and topping up if `top_up`, whose function records the `IoContext` it runs in
+/// and returns its argument with the number of top-ups the limit enforcer had made by then.
+unsafe fn make_arg_reentry_callback(
+    isolate: usize,
+    open: bool,
+    top_up: bool,
+) -> Result<Box<HeldArgReentryCallback>> {
+    ARG_REENTRY_FUNCTION_RUNS.store(0, Ordering::SeqCst);
+    ARG_REENTRY_ARG_DROPS.store(0, Ordering::SeqCst);
+    ARG_REENTRY_FUNCTION_DROPPED.store(false, Ordering::SeqCst);
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let hold = if open {
+        ReentryHold::Open
+    } else {
+        ReentryHold::Weak
+    };
+    let top_up = if top_up {
+        ReentryTopUp::Yes
+    } else {
+        ReentryTopUp::No
+    };
+    let drop_flag = ArgReentryDropFlag;
+    let callback = IoContextRef::current(lock)
+        .and_then(|context| {
+            context.make_reentry_callback(hold, top_up, move |_lock, _context, arg: CountedArg| {
+                let _ = &drop_flag;
+                ffi::record_await_context();
+                ARG_REENTRY_FUNCTION_RUNS.fetch_add(1, Ordering::SeqCst);
+                let output = format!("{} after {} top-ups", arg.0, ffi::top_up_count());
+                Ok(std::future::ready(Ok(output)))
+            })
+        })
+        .map_err(|err| to_io(&err))?;
+    Ok(Box::new(HeldArgReentryCallback(callback)))
+}
+
+/// Calls `callback` with `arg`, and returns its output, or the exception it failed with as it is.
+async unsafe fn call_arg_reentry_callback(
+    callback: &HeldArgReentryCallback,
+    arg: String,
+) -> std::result::Result<String, cxx::KjException> {
+    callback.0.call_with(CountedArg(arg)).await
+}
+
+fn cancel_arg_reentry_call(callback: &HeldArgReentryCallback, arg: String) -> bool {
+    let drops = ARG_REENTRY_ARG_DROPS.load(Ordering::SeqCst);
+    drop(callback.0.call_with(CountedArg(arg)));
+    ARG_REENTRY_ARG_DROPS.load(Ordering::SeqCst) > drops
+}
+
+/// The future of a call that `try_call_arg_reentry_callback()` started.
+struct StartedArgReentryCall(ReentryCallFuture<String>);
+
+fn try_call_arg_reentry_callback(
+    callback: &HeldArgReentryCallback,
+    arg: String,
+) -> std::result::Result<Box<StartedArgReentryCall>, cxx::KjException> {
+    Ok(Box::new(StartedArgReentryCall(
+        callback.0.try_call_with(CountedArg(arg))?,
+    )))
+}
+
+async fn wait_arg_reentry_call(
+    call: Box<StartedArgReentryCall>,
+) -> std::result::Result<String, cxx::KjException> {
+    call.0.await
+}
+
+fn arg_reentry_function_runs() -> u32 {
+    ARG_REENTRY_FUNCTION_RUNS.load(Ordering::SeqCst)
+}
+
+fn arg_reentry_arg_drops() -> u32 {
+    ARG_REENTRY_ARG_DROPS.load(Ordering::SeqCst)
+}
+
+fn arg_reentry_function_dropped() -> bool {
+    ARG_REENTRY_FUNCTION_DROPPED.load(Ordering::SeqCst)
+}
+
 /// A `ReentryCallback` whose output is the channel of the `Fetcher` its function resolves, as
 /// `WorkerLoader.get()`'s takes a dynamic Worker's outbound channels from the code it resolves,
 /// held as `HeldReentryCallback` holds its callback.
@@ -2003,4 +2415,263 @@ mod execution_context {
         GATE.with(|cell| cell.borrow_mut().take())
             .is_some_and(|sender| sender.send(()).is_ok())
     }
+}
+
+// =======================================================================================
+// A call served as C++ `JsRpcTargetBase::callImpl()`'s `handleResult()` serves one, composed from
+// the existing APIs: C++ `ctx.awaitJs(js, promise.then(js, ctx.addFunctor(f),
+// ctx.addFunctor(r)))` as `await_js(then_or_catch(promise, data, f, r))`. As in C++, the call's
+// future owns the result target, which holds the call context, and the continuations reach it
+// weakly, through a `kj_rs::WeakOwner` as C++ uses a `WeakOwner`, so a cancelled call releases
+// the call context at once and its continuation disposes of the value rather than writing it.
+// The argument stubs are owned by the continuations' data and disposed of by whichever runs, or
+// through a weak reference when the call is cancelled, as `awaitCancelableIncomingCall()` does.
+
+/// Stands for the capnp call context, which the result target holds.
+#[jsg_macros::jsg_no_gc_references]
+struct ComposedCallContext;
+
+impl Drop for ComposedCallContext {
+    fn drop(&mut self) {
+        COMPOSED_CONTEXT_RELEASES.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Stands for C++ `JsRpcCallResultTarget`: where the result is written.
+#[jsg_macros::jsg_no_gc_references]
+struct ComposedResultTarget {
+    _call_context: ComposedCallContext,
+    written: Cell<Option<f64>>,
+}
+
+/// Stands for C++ `JsRpcParamStubs`: disposes of the argument stubs once.
+#[jsg_macros::jsg_no_gc_references]
+struct ComposedStubs {
+    disposed: Cell<bool>,
+}
+
+impl ComposedStubs {
+    fn dispose_all(&self) {
+        if !self.disposed.replace(true) {
+            COMPOSED_STUB_DISPOSALS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for ComposedStubs {
+    fn drop(&mut self) {
+        self.dispose_all();
+    }
+}
+
+/// The per-call state in the continuations' data, in an `IoOwned`, as `addFunctor()` gives the
+/// `IoContext` the functors and their captures.
+#[jsg_macros::jsg_no_gc_references]
+struct ComposedCallState {
+    target: WeakRef<ComposedResultTarget>,
+    stubs: WeakOwner<ComposedStubs>,
+}
+
+thread_local! {
+    static COMPOSED_RESOLVER: RefCell<Option<v8::Global<v8::PromiseResolver>>> =
+        const { RefCell::new(None) };
+}
+
+static COMPOSED_OUTCOME: Mutex<String> = Mutex::new(String::new());
+static COMPOSED_CANCEL: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+static COMPOSED_WRITTEN: Mutex<Option<f64>> = Mutex::new(None);
+static COMPOSED_DISPOSED_VALUES: AtomicU32 = AtomicU32::new(0);
+static COMPOSED_STUB_DISPOSALS: AtomicU32 = AtomicU32::new(0);
+static COMPOSED_CONTEXT_RELEASES: AtomicU32 = AtomicU32::new(0);
+
+/// The fulfillment continuation: writes the result if the call still wants it, and otherwise
+/// disposes of the value, as the C++ functor does with `tryCallDisposeMethod()`. The state, and
+/// with it the argument stubs, is dropped when it returns.
+fn composed_on_fulfilled<'a>(
+    lock: &mut jsg::Lock<'a>,
+    _context: &IoContextRef<'a>,
+    data: &IoOwned<ComposedCallState>,
+    value: v8::Local<'a, v8::Value>,
+) -> jsg::Result<v8::Local<'a, v8::Value>> {
+    let Some(state) = data.take(lock)? else {
+        return Err(jsg::Error::new_internal_error(
+            "the state was already taken",
+        ));
+    };
+    let written = f64::from_js(lock, value)?;
+    if state
+        .target
+        .try_get(|target| target.written.set(Some(written)))?
+        .is_none()
+    {
+        COMPOSED_DISPOSED_VALUES.fetch_add(1, Ordering::SeqCst);
+    }
+    Ok(lock.undefined())
+}
+
+/// The rejection continuation: disposes of the argument stubs, then rethrows.
+fn composed_on_rejected<'a>(
+    lock: &mut jsg::Lock<'a>,
+    _context: &IoContextRef<'a>,
+    data: &IoOwned<ComposedCallState>,
+    reason: v8::Local<'a, v8::Value>,
+) -> jsg::Result<v8::Local<'a, v8::Value>> {
+    if let Some(state) = data.take(lock)? {
+        state.stubs.get(ComposedStubs::dispose_all)?;
+    }
+    Err(lock.throw_value(reason))
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature of an await_js() conversion"
+)]
+fn composed_ignore<'a>(
+    _lock: &mut jsg::Lock<'a>,
+    _value: v8::Local<'a, v8::Value>,
+) -> jsg::Result<bool> {
+    Ok(true)
+}
+
+fn record_composed(outcome: String) {
+    *COMPOSED_OUTCOME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = outcome;
+}
+
+/// In a request, starts a call on a new promise, as `handleResult()` would for a method that
+/// returned it.
+unsafe fn composed_call_start(isolate: usize) -> Result<()> {
+    record_composed("pending".to_owned());
+    *COMPOSED_WRITTEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    COMPOSED_DISPOSED_VALUES.store(0, Ordering::SeqCst);
+    COMPOSED_STUB_DISPOSALS.store(0, Ordering::SeqCst);
+    COMPOSED_CONTEXT_RELEASES.store(0, Ordering::SeqCst);
+    let (cancel, cancelled) = oneshot::channel::<()>();
+    *COMPOSED_CANCEL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(cancel);
+
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let context = IoContextRef::current(lock).map_err(|err| to_io(&err))?;
+    let resolver = v8::PromiseResolver::new(lock).map_err(|err| to_io(&err))?;
+    let promise = resolver.promise();
+
+    // The call's future owns the result target and reaches the stubs weakly; the continuations'
+    // data owns the stubs and reaches the target weakly.
+    let owned_target = WeakOwner::new(ComposedResultTarget {
+        _call_context: ComposedCallContext,
+        written: Cell::new(None),
+    });
+    let owned_stubs = WeakOwner::new(ComposedStubs {
+        disposed: Cell::new(false),
+    });
+    let weak_target = owned_target.add_weak().map_err(|err| to_io(&err.into()))?;
+    let weak_stubs = owned_stubs.add_weak().map_err(|err| to_io(&err.into()))?;
+    let state = context
+        .add_object(ComposedCallState {
+            target: weak_target,
+            stubs: owned_stubs,
+        })
+        .map_err(|err| to_io(&err))?;
+    let settled = context
+        .then_or_catch(
+            lock,
+            promise,
+            state,
+            composed_on_fulfilled,
+            composed_on_rejected,
+        )
+        .map_err(|err| to_io(&err))?;
+    let wait = context
+        .await_js(lock, settled, composed_ignore)
+        .map_err(|err| to_io(&err))?;
+    let resolver = resolver.to_global(lock);
+    COMPOSED_RESOLVER.with(|cell| *cell.borrow_mut() = Some(resolver));
+
+    let future = async move {
+        let outcome = match futures::future::select(wait, cancelled).await {
+            futures::future::Either::Left((Ok(_), _)) => {
+                let written = owned_target
+                    .get(|target| target.written.get())
+                    .ok()
+                    .flatten();
+                *COMPOSED_WRITTEN
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = written;
+                "fulfilled".to_owned()
+            }
+            futures::future::Either::Left((Err(err), _)) => format!("rejected: {}", err.what()),
+            futures::future::Either::Right((_, wait)) => {
+                // As awaitCancelableIncomingCall() does: the wait is dropped, then the argument
+                // stubs are disposed of through their weak reference.
+                drop(wait);
+                let _ = weak_stubs.try_get(ComposedStubs::dispose_all);
+                "cancelled".to_owned()
+            }
+        };
+        // The result target, and with it the call context, is released with the future.
+        drop(owned_target);
+        drop(weak_stubs);
+        record_composed(outcome);
+    };
+    context
+        .await_io_and_run(future, |_lock, ()| Ok(()))
+        .map_err(|err| to_io(&err))
+}
+
+/// Fulfills the promise of the last `composed_call_start()` with 42, or rejects it with a
+/// `TypeError`, from the request this is called in.
+unsafe fn settle_composed_call(isolate: usize, fulfill: bool) -> Result<()> {
+    // SAFETY: see the module documentation.
+    jsg::callback_scope!(unsafe let lock, isolate as *mut v8::ffi::Isolate);
+    let resolver = COMPOSED_RESOLVER
+        .with(|cell| cell.borrow_mut().take())
+        .ok_or_else(|| std::io::Error::other("composed_call_start() kept no resolver"))?
+        .as_local(lock);
+    if fulfill {
+        let value = 42.0_f64.to_js(lock).map_err(|err| to_io(&err))?;
+        resolver.resolve(lock, value)
+    } else {
+        let reason = lock
+            .exception(&jsg::Error::new_type_error("boom"))
+            .map_err(|err| to_io(&err))?;
+        resolver.reject(lock, reason)
+    }
+    .map_err(|err| to_io(&err))
+}
+
+/// Cancels the call of the last `composed_call_start()`, as capnp does when the caller drops it.
+fn cancel_composed_call() -> bool {
+    COMPOSED_CANCEL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .is_some_and(|cancel| cancel.send(()).is_ok())
+}
+
+/// Drops the resolver of the last `composed_call_start()`'s promise, which then never settles.
+fn forget_composed_resolver() {
+    COMPOSED_RESOLVER.with(|cell| cell.borrow_mut().take());
+}
+
+/// What the last `composed_call_start()`'s call did, for the test to compare.
+fn composed_call_report() -> String {
+    let written = COMPOSED_WRITTEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .map_or_else(|| "none".to_owned(), |value| value.to_string());
+    format!(
+        "{}; written: {}; disposed values: {}; stub disposals: {}; context releases: {}",
+        COMPOSED_OUTCOME
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        written,
+        COMPOSED_DISPOSED_VALUES.load(Ordering::SeqCst),
+        COMPOSED_STUB_DISPOSALS.load(Ordering::SeqCst),
+        COMPOSED_CONTEXT_RELEASES.load(Ordering::SeqCst),
+    )
 }

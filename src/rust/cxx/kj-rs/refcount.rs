@@ -74,6 +74,11 @@ pub mod repr {
     // Safety: the KJ bridge representation and ownership invariants satisfy this operation.
     unsafe impl<T> Sync for KjArc<T> where T: Sync {}
 
+    // Moving a `KjRc<T>` or `KjArc<T>` does not move the pointee, and their drop/clone
+    // implementations do not depend on the handle's own address.
+    impl<T> Unpin for KjRc<T> {}
+    impl<T> Unpin for KjArc<T> {}
+
     impl<T> KjRc<T> {
         #[must_use]
         pub fn is_shared(&self) -> bool {

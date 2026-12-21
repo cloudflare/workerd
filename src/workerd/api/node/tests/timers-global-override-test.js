@@ -407,3 +407,18 @@ export const testGlobalInvalidCallback = {
     }
   },
 };
+
+export const testGlobalTimeoutOverflow = {
+  async test() {
+    for (const delay of [2 ** 31, Infinity]) {
+      const result = await new Promise((resolve) => {
+        const guard = globalThis.setTimeout(() => resolve('hung'), 1000);
+        globalThis.setTimeout(() => {
+          globalThis.clearTimeout(guard);
+          resolve('fired');
+        }, delay);
+      });
+      strictEqual(result, 'fired');
+    }
+  },
+};

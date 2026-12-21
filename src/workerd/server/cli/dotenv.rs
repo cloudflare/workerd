@@ -197,7 +197,15 @@ pub fn load_into_process(parsed: &Vars) {
         .iter()
         .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())));
     let merged = expand(parsed, Vars(own.collect()));
-    for (key, _) in &parsed.0 {
+    // Leave shell values untouched. dotenv-expand unescapes `\$` even in those values.
+    // Check before writing because differently cased keys can name one variable on Windows.
+    let keys: Vec<_> = parsed
+        .0
+        .iter()
+        .map(|(key, _)| key)
+        .filter(|key| std::env::var_os(key).is_none_or(|v| v.is_empty()))
+        .collect();
+    for key in keys {
         let value = merged.get(key).unwrap_or_default();
         if !value.contains('\0') {
             // SAFETY: no other thread runs yet to read the environment.

@@ -19,7 +19,7 @@ wd_rust_crate(
         "//src/rust/jsg",
         "//src/rust/memory-cache",
         "//src/rust/memory-cache/ffi:memory-cache-ffi",
+        "//src/rust/tracing",
         "//src/workerd/io/io-context",
-        "@crates_vendor//tracing",
     ],
 )

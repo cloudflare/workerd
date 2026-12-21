@@ -1,0 +1,26 @@
+---
+/* A header or footer link with the landing's colour-fill hover
+   (src/site-nav.css): orange light, dark, then medium wipe up from the
+   bottom, and medium stays (workerd.css .nav-link sets the shades). Each
+   fill repeats the label so the text stays ink over the colour. */
+interface Props {
+  href: string;
+  external?: boolean;
+  current?: boolean;
+  /** Accessible name when the visible label is an icon. */
+  label?: string;
+  class?: string;
+}
+const { href, external, current, label, class: cls } = Astro.props;
+const html = await Astro.slots.render("default");
+---
+<a
+  class:list={["nav-link", cls]}
+  href={href}
+  aria-label={label}
+  aria-current={current ? "page" : undefined}
+  {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
+>
+  <span set:html={html} />
+  {["light", "dark", "medium"].map((s) => <span class={`nav-fill nav-fill-${s}`} aria-hidden="true" set:html={html} />)}
+</a>

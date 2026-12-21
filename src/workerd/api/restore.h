@@ -52,7 +52,6 @@ class RestoreParamsHandler: public kj::Refcounted {
 // imbued with that token.
 jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
     jsg::JsObject params,
-    const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
     const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler);
 
 // Custom event that calls the `[restore]()` method of the entrypoint and expects that the result
@@ -65,7 +64,7 @@ jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
 //
 // This generally works similarly to `JsRpcSessionCustomEvent` except that instead of `getCap()` we
 // have `getChannel()` returning a `SubrequestChannel`.
-class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent {
+class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
  public:
   RestoreServiceCustomEvent(uint16_t typeId,
       Frankenvalue restoreParams,
@@ -123,6 +122,10 @@ class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent {
   using RestoreServiceContext = capnp::CallContext<rpc::EventDispatcher::RestoreServiceParams,
       rpc::EventDispatcher::RestoreServiceResults>;
 
+  // Holds either the `WorkerInterface` itself or the `ClientHook` of a parent capability server
+  // that owns it.
+  using OwnWorker = kj::OneOf<kj::Own<WorkerInterface>, kj::Rc<capnp::ClientHook>>;
+
   // Common implementation of `EventDispatcher::restoreService()`. Constructs the event (using
   // `paramsHandler` to deserialize the params carried by `context`), dispatches it to `worker`,
   // then returns a `WorkerdBootstrap` representing the restored service. That bootstrap also
@@ -134,7 +137,7 @@ class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent {
       capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
       kj::Rc<RestoreParamsHandler> paramsHandler,
       WorkerInterface& worker,
-      kj::Own<void> ownWorker);
+      OwnWorker ownWorker);
 
   // Like JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE.
   //
@@ -154,7 +157,7 @@ class RestoreServiceCustomEvent final: public WorkerInterface::CustomEvent {
   kj::Maybe<RestoreRehydrateCallback> rehydrateCaps;
 };
 
-class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent {
+class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
  public:
   RestoreRpcStubCustomEvent(uint16_t typeId,
       Frankenvalue restoreParams,
@@ -218,6 +221,8 @@ class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent {
   using RestoreRpcStubContext = capnp::CallContext<rpc::EventDispatcher::RestoreRpcStubParams,
       rpc::EventDispatcher::RestoreRpcStubResults>;
 
+  using OwnWorker = RestoreServiceCustomEvent::OwnWorker;
+
   // Common implementation of `EventDispatcher::restoreRpcStub()`. Constructs the event (using
   // `paramsHandler` to deserialize the params carried by `context`), dispatches it to `worker`,
   // and hooks up the resulting `JsRpcTarget` + `session`, modeled on
@@ -226,7 +231,7 @@ class RestoreRpcStubCustomEvent final: public WorkerInterface::CustomEvent {
   static kj::Promise<void> receiveRpc(RestoreRpcStubContext context,
       kj::Rc<RestoreParamsHandler> paramsHandler,
       WorkerInterface& worker,
-      kj::Own<void> ownWorker);
+      OwnWorker ownWorker);
 
   // We give the two restore events the same event type since they are semantically very similar.
   static constexpr uint16_t RESTORE_RPC_STUB_EVENT_TYPE =

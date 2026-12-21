@@ -11,11 +11,6 @@ namespace workerd::api {
 class Blob;
 class File;
 
-class URL;  // Legacy URL class impl
-namespace url {
-class URL;
-}  // namespace url
-
 // Metadata about a file, directory, or link.
 struct Stat {
   kj::StringPtr type;  // One of either "file", "directory", or "symlink"
@@ -52,7 +47,7 @@ class FileFdHandle final: public jsg::Object {
 
 class FileSystemModule final: public jsg::Object {
  public:
-  using FilePath = kj::OneOf<jsg::Ref<URL>, jsg::Ref<url::URL>, JsUrl>;
+  using FilePath = JsUrl;
 
   struct StatOptions {
     jsg::Optional<bool> followSymlinks;
@@ -67,8 +62,8 @@ class FileSystemModule final: public jsg::Object {
   struct ReadLinkOptions {
     // The readLink method is used for both realpath and readlink. The readlink
     // API will throw an error if the path is not a symlink. The realpath API
-    // will return the resolved path either way. For a symlink, readlink gets
-    // the target as written and realpath gets the absolute target path.
+    // will return the canonical path either way: readlink gets a link's target
+    // as written, and realpath follows every link in the path.
     bool failIfNotSymlink = false;
     JSG_STRUCT(failIfNotSymlink);
   };
@@ -144,9 +139,9 @@ class FileSystemModule final: public jsg::Object {
 
   struct MkdirOptions {
     bool recursive = false;
-    // When temp is true, the directory name will be augmented with an
-    // additional random string to make it unique and the directory name
-    // will be returned.
+    // When tmp is true, the path is a name prefix, which may itself exist: a
+    // counter is appended to it to make the name unique, and the path of the
+    // new directory is returned.
     bool tmp = false;
     JSG_STRUCT(recursive, tmp);
   };

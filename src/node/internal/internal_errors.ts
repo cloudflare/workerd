@@ -1051,6 +1051,19 @@ export class ERR_ENOENT extends NodeSyscallError {
   }
 }
 
+export class ERR_EACCES extends NodeSyscallError {
+  path: string;
+  constructor(path: string, options: { syscall: string }) {
+    super(
+      'EACCES',
+      `permission denied, ${options.syscall} '${path}'`,
+      options.syscall
+    );
+    this.path = path;
+    this.errno = -13; // EACCES
+  }
+}
+
 export class ERR_EBADF extends NodeSyscallError {
   constructor(options: { syscall: string }) {
     super('EBADF', 'Bad file descriptor', options.syscall);
@@ -1109,6 +1122,15 @@ export class ERR_EPERM extends NodeSyscallError {
 export class ERR_DIR_CLOSED extends NodeError {
   constructor() {
     super('ERR_DIR_CLOSED', 'Directory is closed');
+  }
+}
+
+export class ERR_HTTP_SOCKET_ASSIGNED extends NodeError {
+  constructor() {
+    super(
+      'ERR_HTTP_SOCKET_ASSIGNED',
+      'ServerResponse has an already assigned socket'
+    );
   }
 }
 

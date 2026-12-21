@@ -281,9 +281,9 @@ impl<'a> Union<'a> {
                 // Higher-ranked, as for a `#[jsg_struct]`: a variant that holds a GC
                 // reference leaves the union without the impl.
                 #[automatically_derived]
-                impl<#(#impl_lifetime)*> jsg::HoldsNoGcReferences for #self_type
+                impl<#(#impl_lifetime)*> jsg::NoGcReferences for #self_type
                 where
-                    #(for<'__jsgl> #marker_types: jsg::HoldsNoGcReferences,)*
+                    #(for<'__jsgl> #marker_types: jsg::NoGcReferences,)*
                 {
                 }
             }

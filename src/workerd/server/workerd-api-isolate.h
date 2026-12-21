@@ -6,7 +6,6 @@
 
 #include <workerd/api/actor-state.h>
 #include <workerd/api/actor.h>
-#include <workerd/api/analytics-engine.h>
 #include <workerd/api/base64.h>
 #include <workerd/api/basics.h>
 #include <workerd/api/blob.h>
@@ -43,10 +42,7 @@
 #include <workerd/api/trace.h>
 #include <workerd/api/tracing.h>
 #include <workerd/api/unsafe.h>
-#include <workerd/api/url-standard.h>
 #include <workerd/api/url.h>
-#include <workerd/api/urlpattern-standard.h>
-#include <workerd/api/urlpattern.h>
 #include <workerd/api/web-socket.h>
 #include <workerd/api/worker-loader.h>
 #include <workerd/api/worker-rpc.h>
@@ -61,6 +57,7 @@
 // NOLINTNEXTLINE(misc-include-cleaner)
 #include <workerd/jsg/setup.h>
 #include <workerd/rust/jsg-cpp/jsg-cpp.h>
+#include <workerd/server/bundled-process.h>
 #include <workerd/server/workerd-debug-port-client.h>
 
 namespace workerd::server {
@@ -83,7 +80,6 @@ namespace workerd::server {
   EW_GLOBAL_SCOPE_ISOLATE_TYPES,                        \
   EW_ACTOR_ISOLATE_TYPES,                               \
   EW_ACTOR_STATE_ISOLATE_TYPES,                         \
-  EW_ANALYTICS_ENGINE_ISOLATE_TYPES,                    \
   EW_BASE64_ISOLATE_TYPES,                              \
   EW_BASICS_ISOLATE_TYPES,                              \
   EW_BLOB_ISOLATE_TYPES,                                \
@@ -110,9 +106,6 @@ namespace workerd::server {
   EW_MEMORY_CACHE_ISOLATE_TYPES,                        \
   EW_SNAPSHOT_ISOLATE_TYPES,                            \
   EW_URL_ISOLATE_TYPES,                                 \
-  EW_URL_STANDARD_ISOLATE_TYPES,                        \
-  EW_URLPATTERN_ISOLATE_TYPES,                          \
-  EW_URLPATTERN_STANDARD_ISOLATE_TYPES,                 \
   EW_WEB_FILESYSTEM_ISOLATE_TYPE,                       \
   EW_FILESYSTEM_ISOLATE_TYPES,                          \
   EW_WEBSOCKET_ISOLATE_TYPES,                           \
@@ -127,6 +120,7 @@ namespace workerd::server {
   EW_EXPORT_LOOPBACK_ISOLATE_TYPES,                     \
   EW_PERFORMANCE_ISOLATE_TYPES,                         \
   EW_TRACING_ISOLATE_TYPES,                             \
+  EW_BUNDLED_PROCESS_ISOLATE_TYPES,                     \
   EW_WORKERD_DEBUG_PORT_CLIENT_ISOLATE_TYPES,           \
   EW_WRAPPED_BINDING_ISOLATE_TYPES,                     \
   workerd::api::EnvModule,                              \

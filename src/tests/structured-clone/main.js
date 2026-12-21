@@ -54,4 +54,8 @@ export {
   transferSemantics,
 } from 'cloning';
 
-export { patchedBuiltins, errorsUseTheRealTypeError } from 'pollution';
+export {
+  patchedBuiltins,
+  errorsUseTheRealTypeError,
+  arrayPrototypeIndexAccessors,
+} from 'pollution';

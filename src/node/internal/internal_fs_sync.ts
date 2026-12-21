@@ -39,7 +39,6 @@ import {
   type ReadDirOptions,
   type WriteSyncOptions,
   type ValidEncoding,
-  validatePosition,
   toFsPosition,
   validateAccessArgs,
   validateChownArgs,
@@ -53,6 +52,9 @@ import {
   validateWriteArgs,
   validateWriteFileArgs,
   validateOpendirArgs,
+  toEncodingOptions,
+  getValidEncoding,
+  flagsToOpenOptions,
 } from 'node-internal:internal_fs_utils';
 import {
   parseFileMode,
@@ -65,6 +67,7 @@ import {
 import {
   ERR_INVALID_ARG_TYPE,
   ERR_INVALID_ARG_VALUE,
+  ERR_EACCES,
   ERR_ENOENT,
   ERR_EBADF,
   ERR_EINVAL,
@@ -76,18 +79,13 @@ import {
   F_OK,
   X_OK,
   W_OK,
-  O_WRONLY,
-  O_RDWR,
-  O_APPEND,
-  O_CREAT,
-  O_EXCL,
-  O_TRUNC,
   COPYFILE_EXCL,
   COPYFILE_FICLONE,
   COPYFILE_FICLONE_FORCE,
 } from 'node-internal:internal_fs_constants';
 import { Dir, Dirent, direntName } from 'node-internal:internal_fs';
 import { default as cffs } from 'cloudflare-internal:filesystem';
+import type { OpenOptions } from 'cloudflare-internal:filesystem';
 import { getPathFromURLPosix } from 'node-internal:internal_url';
 import { isStdioFd, writeStdio } from 'node-internal:internal_fs_stdio';
 
@@ -124,19 +122,18 @@ export function accessSyncImpl(
 ): void {
   // Input validation should have already been done by the caller.
 
-  // If the X_OK flag is set we will always throw because we don't
-  // support executable files.
-  if (mode & X_OK) {
+  const stat = cffs.stat(path, { followSymlinks });
+
+  if (stat == null) {
     throw new ERR_ENOENT(getPathFromURLPosix(path), { syscall: 'access' });
   }
 
-  const stat = cffs.stat(path, { followSymlinks });
-
-  // Similar to node.js, we make no differentiation between the file
-  // not existing and the file existing but not being accessible.
-  if (stat == null || (mode & W_OK && !stat.writable)) {
-    // Not found... or not writable
-    throw new ERR_ENOENT(getPathFromURLPosix(path), { syscall: 'access' });
+  // Nothing is executable, but a directory can always be searched.
+  if (
+    (mode & W_OK && !stat.writable) ||
+    (mode & X_OK && stat.type !== 'directory')
+  ) {
+    throw new ERR_EACCES(getPathFromURLPosix(path), { syscall: 'access' });
   }
 
   // We always assume that files are readable, so if we get here the
@@ -153,17 +150,10 @@ export function appendFileSync(
   data: string | ArrayBufferView,
   options: ValidEncoding | WriteFileOptions = {}
 ): number {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options as BufferEncoding };
-  }
-  const {
-    encoding = 'utf8',
-    mode = 0o666,
-    flag = 'a',
-    flush = false,
-  } = options ?? {};
-  // We defer to writeFileSync for the actual implementation and validation
-  return writeFileSync(path, data, { encoding, mode, flag, flush });
+  const opts = toEncodingOptions(options);
+  // We defer to writeFileSync for the actual implementation and validation.
+  // Like Node, a falsy flag means the default one, which appends.
+  return writeFileSync(path, data, { ...opts, flag: opts.flag || 'a' });
 }
 
 export function chmodSync(path: FilePath, mode: string | number): void {
@@ -488,14 +478,9 @@ export function mkdtempSync(
   prefix: FilePath,
   options: ValidEncoding | MkdirTempSyncOptions = {}
 ): string {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const { encoding = 'utf8' } = options;
-  if (!Buffer.isEncoding(encoding) && encoding !== 'buffer') {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const encoding = getValidEncoding(opts.encoding);
   prefix = normalizePath(prefix, encoding);
   const ret = cffs.mkdir(normalizePath(prefix), {
     recursive: false,
@@ -555,25 +540,10 @@ export function openSync(
 ): number {
   // We don't actually the the mode in any meaningful way. We just validate it.
   parseFileMode(mode, 'mode', 0o666);
-  const newFlags = stringToFlags(flags);
-
-  const read = !(newFlags & O_WRONLY) || Boolean(newFlags & O_RDWR);
-  const write = Boolean(newFlags & O_WRONLY) || Boolean(newFlags & O_RDWR);
-  const append = Boolean(newFlags & O_APPEND);
-  const create = Boolean(newFlags & O_CREAT);
-  const exclusive = Boolean(newFlags & O_EXCL);
-  const truncate = Boolean(newFlags & O_TRUNC);
-  const followSymlinks = true;
-
-  return cffs.open(normalizePath(path), {
-    read,
-    write,
-    append,
-    create,
-    exclusive,
-    truncate,
-    followSymlinks,
-  });
+  return cffs.open(
+    normalizePath(path),
+    flagsToOpenOptions(stringToFlags(flags))
+  );
 }
 
 export type ReadDirResult = string[] | Buffer[] | Dirent[];
@@ -582,9 +552,6 @@ export function readdirSync(
   path: FilePath,
   options: ValidEncoding | ReadDirOptions = {}
 ): ReadDirResult {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
   const {
     path: normalizedPath,
     encoding,
@@ -620,6 +587,20 @@ export function readdirSync(
   });
 }
 
+// Opens path with openOptions, passes the fd to fn and closes it again.
+function withOpenFd<T>(
+  path: URL,
+  openOptions: OpenOptions,
+  fn: (fd: number) => T
+): T {
+  const fd = cffs.open(path, openOptions);
+  try {
+    return fn(fd);
+  } finally {
+    cffs.close(fd);
+  }
+}
+
 export type ReadFileSyncOptions = {
   encoding?: ValidEncoding | undefined;
   flag?: string | number | undefined;
@@ -641,15 +622,21 @@ export function readFileSync(
   ) {
     throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
   }
-  stringToFlags(flag);
-
-  // TODO(node:fs): We are currently ignoring flags on readFileSync.
+  const openOptions = flagsToOpenOptions(stringToFlags(flag));
 
   const u8 = ((): Uint8Array => {
     if (typeof pathOrFd === 'number') {
+      // As in Node.js, the flag is ignored when reading from an fd.
       return cffs.readAll(getValidatedFd(pathOrFd));
     }
-    return cffs.readAll(normalizePath(pathOrFd));
+    const path = normalizePath(pathOrFd);
+    if (!openOptions.write && !openOptions.create) {
+      return cffs.readAll(path);
+    }
+    // A flag that writes or creates can create, truncate or refuse the
+    // file, so the file is opened with it first, as Node.js does. A
+    // write-only flag then fails the read with EBADF.
+    return withOpenFd(path, openOptions, (fd) => cffs.readAll(fd));
   })();
 
   const buf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -667,14 +654,9 @@ export function readlinkSync(
   path: FilePath,
   options: ValidEncoding | ReadLinkSyncOptions = {}
 ): string | Buffer {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const { encoding = 'utf8' } = options;
-  if (!Buffer.isEncoding(encoding) && encoding !== 'buffer') {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const encoding = getValidEncoding(opts.encoding);
   const dest = Buffer.from(
     cffs.readLink(normalizePath(path), { failIfNotSymlink: true })
   );
@@ -714,11 +696,10 @@ export function readSync(
 export function readvSync(
   fd: number,
   buffers: NodeJS.ArrayBufferView[],
-  position: Position = null
+  position: unknown = null
 ): number {
   fd = getValidatedFd(fd);
   validateBufferArray(buffers);
-  validatePosition(position, 'position');
 
   if (buffers.length === 0) {
     return 0;
@@ -730,14 +711,9 @@ export function realpathSync(
   p: FilePath,
   options: ValidEncoding | ReadLinkSyncOptions = {}
 ): string | Buffer {
-  if (typeof options === 'string' || options == null) {
-    options = { encoding: options };
-  }
-  validateObject(options, 'options');
-  const { encoding = 'utf8' } = options;
-  if (!Buffer.isEncoding(encoding) && encoding !== 'buffer') {
-    throw new ERR_INVALID_ARG_VALUE('options.encoding', encoding);
-  }
+  const opts = toEncodingOptions(options);
+  validateObject(opts, 'options');
+  const encoding = getValidEncoding(opts.encoding);
   const dest = Buffer.from(
     cffs.readLink(normalizePath(p), { failIfNotSymlink: false })
   );
@@ -870,12 +846,31 @@ export function writeFileSync(
   const {
     path: validatedPath,
     data: actualData,
-    append,
-    exclusive,
+    openOptions,
   } = validateWriteFileArgs(path, data, options);
+  return writeFileImpl(validatedPath, actualData, openOptions);
+}
 
-  if (isStdioFd(validatedPath)) return writeStdio(validatedPath, [actualData]);
-  return cffs.writeAll(validatedPath, actualData, { append, exclusive });
+// Writes validated writeFile() arguments. The callback form calls this too.
+export function writeFileImpl(
+  path: number | URL,
+  data: NodeJS.ArrayBufferView,
+  openOptions: OpenOptions
+): number {
+  if (isStdioFd(path)) return writeStdio(path, [data]);
+  const { append, create, truncate, exclusive } = openOptions;
+  // cffs.writeAll() replaces or appends to the whole file, creating it if
+  // it is missing, which is what the usual 'w' and 'a' flags ask for.
+  if (typeof path === 'number' || (create && (truncate || append))) {
+    return cffs.writeAll(path, data, { append, exclusive });
+  }
+  // Other flags, such as 'r+', write over the start of an existing file
+  // without truncating it, and fail with ENOENT if it is missing, so the
+  // file is opened with the flag first, as Node.js does. A read-only flag
+  // then fails the write with EBADF.
+  return withOpenFd(path, openOptions, (fd) =>
+    cffs.write(fd, [data], { position: null })
+  );
 }
 
 export function writeSync(
@@ -897,11 +892,10 @@ export function writeSync(
 export function writevSync(
   fd: number,
   buffers: NodeJS.ArrayBufferView[],
-  position: Position = null
+  position: unknown = null
 ): number {
   fd = getValidatedFd(fd);
   validateBufferArray(buffers);
-  validatePosition(position, 'position');
 
   if (buffers.length === 0) {
     return 0;

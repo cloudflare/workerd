@@ -1,11 +1,11 @@
 'use strict';
 
 // The contract between the URL facade (url/url.ts) and its two backends:
-// url/ada-backend.ts, over ada through utils, and url/kj-backend.ts, over
-// the legacy kj::Url parser through LegacyUrlHandle. The facade picks one
+// url/ada-backend.ts, over ada through nativeOps('url'), and url/kj-backend.ts,
+// over the legacy kj::Url parser through LegacyUrlHandle. The facade picks one
 // for the context from the url_standard flag, does every WebIDL conversion
-// itself, and reaches the backend only through these members, so every
-// argument here is already a USVString.
+// itself, and reaches the backend only through these members, so every argument
+// here is already a USVString.
 //
 // The module's exports are the attribute numbers.
 

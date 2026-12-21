@@ -1,0 +1,22 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "TEST_TMPDIR", disk = (writable = true) ),
+    ( name = "facet-end-test",
+      worker = (
+        modules = [
+          ( name = "worker", esModule = embed "facet-end-test.js" ),
+        ],
+        compatibilityFlags = ["nodejs_compat", "rpc", "experimental", "enable_ctx_exports"],
+        durableObjectNamespaces = [
+          ( className = "Parent", uniqueKey = "parent", enableSql = true ),
+        ],
+        durableObjectStorage = ( localDisk = "TEST_TMPDIR" ),
+        bindings = [
+          ( name = "PARENT", durableObjectNamespace = "Parent" ),
+        ],
+      )
+    ),
+  ],
+);

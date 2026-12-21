@@ -12,6 +12,7 @@
 #include <workerd/api/memory-cache.h>
 #include <workerd/io/io-thread-context.h>
 #include <workerd/io/otlp-span-submitter.h>
+#include <workerd/server/bundled-process.h>
 #include <workerd/server/facet-tree-index.h>
 #include <workerd/server/server/bridge.rs.h>
 #include <workerd/server/workerd.capnp.h>
@@ -86,6 +87,9 @@ uint startInspector(kj::String address,
 
 // =======================================================================================
 
+class LazyCompiler;
+KJ_DECLARE_NON_POLYMORPHIC(LazyCompiler);
+
 class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
  public:
   Impl(WorkerFactory& factory,
@@ -96,7 +100,7 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
       kj::EntropySource& entropySource,
       kj::Filesystem& fs,
       kj::Own<Options> options,
-      ::rust::Vec<uint64_t> config);
+      kj::Arc<const EncodedConfig> config);
 
   jsg::V8System& v8System;
   kj::Timer& timer;
@@ -107,7 +111,7 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   kj::Own<Options> options;
 
   // The reader borrows the message, so the message is declared first.
-  ::rust::Vec<uint64_t> configMessage;
+  kj::Arc<const EncodedConfig> configMessage;
   capnp::FlatArrayMessageReader configReader;
   config::Config::Reader config;
 
@@ -117,10 +121,16 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   ThreadContext threadContext;
   kj::Own<kj::HttpHeaderTable> headerTable;
 
-  kj::Own<api::MemoryCacheProvider> memoryCacheProvider;
+  kj::Maybe<kj::Own<api::MemoryCacheProvider>> ownedMemoryCacheProvider;
+  kj::Maybe<kj::Own<BundledProcessState>> ownedBundledProcessState;
   ChannelTokenHandler channelTokenHandler;
   kj::Maybe<::rust::Box<ServerHandle>> server;
   kj::Maybe<kj::Own<InspectorServiceIsolateRegistrar>> inspectorRegistrar;
+
+  // Only the factory thread touches this handle. The compiler joins before teardown.
+  kj::Own<LazyCompiler> compiler;
+  bool compilerStopped = false;
+  kj::Maybe<size_t> compilerTestId;
 
   // Background work no request owns: container cleanup, trace delivery, and the Rust server's
   // tasks (factory_spawn). Declared last, so that it is destroyed first: a task may hold anything
@@ -129,27 +139,33 @@ class WorkerFactory::Impl final: private kj::TaskSet::ErrorHandler {
   // How many tasks factory_spawn has added; factory_settle_tasks waits for it to stop growing.
   uint64_t spawnCount = 0;
 
+  api::MemoryCacheProvider& getMemoryCacheProvider() {
+    KJ_IF_SOME(shared, options->memoryCacheProvider) {
+      return shared;
+    }
+    return *KJ_ASSERT_NONNULL(ownedMemoryCacheProvider);
+  }
+  const BundledProcessState& getBundledProcessState() const {
+    KJ_IF_SOME(shared, options->bundledProcessState) {
+      return shared;
+    }
+    return *KJ_ASSERT_NONNULL(ownedBundledProcessState);
+  }
   const ServerHandle& getServer() const;
 
  private:
   void taskFailed(kj::Exception&& exception) override;
 };
 
-// Everything requests on a compiled worker share. Refcounted so that the I/O channel factory of a
-// request in flight keeps it alive after the server drops the worker.
-class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::ErrorHandler {
- public:
-  Impl(const WorkerFactory& factory, kj::String name);
-
-  const WorkerFactory& factory;
+// The result of compilation. For a lazy compile this crosses threads with no dynamic
+// source, no outstanding V8 handles outside the Worker, and no event-loop state.
+struct WorkerProgram {
   kj::String name;
-  WorkerTimerChannel timerChannel;
-  kj::Maybe<kj::Rc<OtlpSpanExporter>> otlpExporter;
-  bool otlpExportsLogs = false;
-  double otlpSampleRatio = 1;
-  kj::String otlpInstanceId;
-  kj::TaskSet waitUntilTasks;
-
+  // A compiler thread reads the immutable config bytes through its own reader. Modules
+  // and extensions can retain views into it for the lifetime of the Worker.
+  // Declared before `configReader`, which borrows its words.
+  kj::Maybe<kj::Arc<const EncodedConfig>> configMessage;
+  kj::Own<capnp::FlatArrayMessageReader> configReader;
   // The compiled compatibility flags of a config worker; a dynamic worker's live in its source.
   kj::Own<capnp::MallocMessageBuilder> flagsArena;
   // A dynamic worker's source: its `env`, its tails and the content its script points into.
@@ -157,6 +173,7 @@ class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::Er
   kj::Maybe<kj::String> accessBlobHeader;
   bool isDynamic = false;
 
+  kj::Maybe<kj::Rc<kj::ForkedPromise<void>>> termination;
   kj::Maybe<kj::Own<const Worker>> worker;
   // Held from compilation until `worker_set_ctx_exports()` fills the object in; none for a worker
   // whose script failed to compile.
@@ -170,6 +187,45 @@ class CompiledWorker::Impl final: public kj::Refcounted, private kj::TaskSet::Er
   const Worker& getWorker() const {
     return *KJ_ASSERT_NONNULL(worker);
   }
+};
+
+kj::Exception compileStopped();
+// Stops and joins the factory's lazy compiler thread before destroying factory state.
+void joinLazyCompiler(const WorkerFactory& factory);
+// Blocks until the factory's active lazy compile enters startup JS (`afterStartup == false`)
+// or holds the isolate lock after startup JS exits (`afterStartup == true`), for unit tests.
+void waitForLazyCompilerForTest(const WorkerFactory& factory, bool afterStartup);
+
+kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& factory,
+    const WorkerSpec& spec,
+    uint32_t configService,
+    kj::ArrayPtr<const uint64_t> ctxExports,
+    kj::Arc<StartupGuard> guard,
+    kj::Own<kj::CrossThreadPromiseFulfiller<void>> terminationFulfiller);
+
+kj::Promise<kj::Own<CompiledWorker>> compileConfigWorker(
+    const WorkerFactory& factory, const WorkerSpec& spec, uint32_t configService);
+
+// Everything requests on a compiled worker share. Refcounted so that the I/O channel factory of a
+// request in flight keeps it alive after the server drops the worker.
+class CompiledWorker::Impl final: public kj::Refcounted,
+                                  public WorkerProgram,
+                                  private kj::TaskSet::ErrorHandler {
+ public:
+  Impl(const WorkerFactory& factory, WorkerProgram&& program);
+
+  const WorkerFactory& factory;
+  WorkerTimerChannel timerChannel;
+  kj::Maybe<kj::Rc<OtlpSpanExporter>> otlpExporter;
+  bool otlpExportsLogs = false;
+  double otlpSampleRatio = 1;
+  kj::String otlpInstanceId;
+  kj::TaskSet waitUntilTasks;
+  // Kept separate from `waitUntilTasks` so a memory-limit termination watcher does not make an
+  // idle worker look busy to `worker_is_idle()`. Declared last so it cancels before
+  // `waitUntilTasks`, and as a derived member it always destroys before base-class
+  // `WorkerProgram::termination`.
+  kj::Maybe<kj::Promise<void>> terminationWatcher;
 
  private:
   void taskFailed(kj::Exception&& exception) override;
@@ -199,8 +255,13 @@ class ActorStorage::Impl final: public kj::Refcounted {
   kj::Maybe<kj::Own<FacetTreeIndex>> getFacetTreeIndexIfNotEmpty(
       const kj::Directory& dir, kj::StringPtr rootKey);
 
-  kj::Path getSqlitePath(kj::StringPtr rootKey, uint facetId, kj::StringPtr suffix = ""_kj);
-  void deleteFacet(
+  static kj::Path getSqlitePath(kj::StringPtr rootKey, uint facetId, kj::StringPtr suffix = ""_kj);
+
+  // Removes the databases of the root actor `rootKey` and of its facets from `dir`, and the facet
+  // index once every facet's are gone (`actor_storage_clear`).
+  static void clear(const kj::Directory& dir, kj::StringPtr rootKey);
+  // Removes the databases of facet `facetId` of the root actor `rootKey` and of its descendants.
+  static void deleteFacet(
       const kj::Directory& dir, kj::StringPtr rootKey, FacetTreeIndex& index, uint facetId);
   void deleteDescendantStorage(const kj::Directory& dir, kj::StringPtr rootKey, uint parentId);
   void cloneFacet(const kj::Directory& dir,
@@ -238,16 +299,20 @@ class RpcClient::Impl final {
   rpc::WorkerdBootstrap::Client target;
 };
 
+WD_STRONG_BOOL(TrustCallerTrace);
+
 // The `WorkerdBootstrap` a peer sees over capnp: every event it starts goes to `service`.
 class WorkerdBootstrapImpl final: public rpc::WorkerdBootstrap::Server {
  public:
   WorkerdBootstrapImpl(kj::Rc<IoChannelFactory::SubrequestChannel> service,
-      capnp::HttpOverCapnpFactory& httpOverCapnpFactory);
+      capnp::HttpOverCapnpFactory& httpOverCapnpFactory,
+      TrustCallerTrace trustCallerTrace);
   kj::Promise<void> startEvent(StartEventContext context) override;
 
  private:
   kj::Rc<IoChannelFactory::SubrequestChannel> service;
   capnp::HttpOverCapnpFactory& httpOverCapnpFactory;
+  TrustCallerTrace trustCallerTrace;
   class EventDispatcherImpl;
 };
 

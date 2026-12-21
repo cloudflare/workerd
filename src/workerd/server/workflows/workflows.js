@@ -7,7 +7,7 @@
 // a service binding (src/cloudflare/internal/workflows-api.ts).
 //
 // The config that runs this module (`bundled = "/workerd/workflows.js"`) is
-// an interface: cli/wrangler.rs and hand-written configs write it. Anything
+// an interface: cli/project.rs and hand-written configs write it. Anything
 // added to it later must be optional. It is:
 //
 //   - the app Worker's `workflowsEngine`: `actorClass` this service's

@@ -12,10 +12,10 @@ using Workerd = import "/workerd/workerd.capnp";
 # - transformstream_enable_standard_constructor OFF: `new TransformStream()`
 #   builds an identity transform that ignores its transformer.
 #
-# C++ only: the TypeScript implementation always exposes the constructors,
-# so there is no TS legacy cell. The BUILD rule disables the
-# @all-compat-flags variant — at the 2999-12-31 date both omitted flags turn
-# on, which would contradict this config's purpose.
+# stream-ts-legacy.wd-test runs the same modules against the TypeScript
+# implementation, which consults both flags. The BUILD rule disables the
+# @all-compat-flags variant — at the 2999-12-31 date both omitted flags
+# turn on, which would contradict this config's purpose.
 
 const unitTests :Workerd.Config = (
   services = [

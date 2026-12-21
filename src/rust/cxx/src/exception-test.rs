@@ -440,3 +440,25 @@ fn test_kj_exception_description_bytes() {
     let empty = KjException::new(repr::KjExceptionType::Failed, "", "test.rs", 1, None);
     assert_eq!(empty.description_bytes(), b"");
 }
+
+#[test]
+fn test_kj_exception_set_description() {
+    let mut exception = detailed_exception();
+    exception.set_description("replaced");
+    assert_eq!(exception.what(), "replaced");
+    assert_eq!(exception.r#type(), repr::KjExceptionType::Overloaded);
+    assert_eq!(exception.file(), c"kept.rs");
+    assert_eq!(exception.line(), 11);
+    assert_eq!(exception.details(), Some(vec![(7, b"detail".to_vec())]));
+}
+
+#[test]
+fn test_kj_exception_set_description_bytes() {
+    let mut exception = detailed_exception();
+    // An embedded NUL byte, and a byte that isn't UTF-8, are kept as they are.
+    exception.set_description(b"before\0after\xff");
+    assert_eq!(exception.description_bytes(), b"before\0after\xff");
+    exception.set_description(String::new());
+    assert_eq!(exception.description_bytes(), b"");
+    assert_eq!(exception.what(), "");
+}

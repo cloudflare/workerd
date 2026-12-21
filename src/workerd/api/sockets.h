@@ -7,6 +7,8 @@
 #include <workerd/api/basics.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
+#include <workerd/api/service-stub.h>
+#include <workerd/io/datagram-channel.h>
 #include <workerd/io/features.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/jsg.h>
@@ -16,27 +18,9 @@
 #include <kj/mutex.h>
 #include <kj/refcount.h>
 #include <kj/sticky-flag.h>
+#include <kj/vector.h>
 
 namespace workerd {
-
-// A single logical UDP flow between a peer and this side, used to deliver datagram-shaped
-// connections to a Worker's connect() handler. Unlike kj::AsyncIoStream, this interface has no
-// byte-stream semantics: each receive() resolves to exactly one datagram (or none, once the flow
-// has ended), and each send() transmits exactly one, so callers cannot accidentally merge or split
-// datagrams the way partial tryRead()/write() calls would allow.
-class DatagramChannel {
- public:
-  virtual ~DatagramChannel() noexcept(false) = default;
-
-  // Resolves with the next inbound datagram, or kj::none once the flow has ended (e.g. an idle
-  // timeout). Must not be called again after resolving kj::none, and must not have more than one
-  // outstanding call at a time.
-  virtual kj::Promise<kj::Maybe<kj::Array<kj::byte>>> receive() = 0;
-
-  // Sends one outbound datagram to the peer. The caller keeps `datagram` alive until the returned
-  // promise resolves.
-  virtual kj::Promise<void> send(kj::ArrayPtr<const kj::byte> datagram) = 0;
-};
 
 // A DatagramChannel wrapper that can be disconnected, mirroring
 // workerd::NeuterableIoStream (src/workerd/util/stream-utils.h). Used when a DatagramChannel is
@@ -101,9 +85,21 @@ struct SocketOptions {
   jsg::Optional<kj::String> secureTransport;
   bool allowHalfOpen = false;
   jsg::Optional<uint64_t> highWaterMark;
-  JSG_STRUCT(secureTransport, allowHalfOpen, highWaterMark);
+  jsg::Optional<kj::String> protocol;
+  JSG_STRUCT(secureTransport, allowHalfOpen, highWaterMark, protocol);
+  JSG_STRUCT_TS_OVERRIDE_DYNAMIC(CompatibilityFlags::Reader flags) {
+    if (flags.getUdpEgress()) {
+      JSG_TS_OVERRIDE({
+        protocol?: 'tcp' | 'udp';
+        allowHalfOpen?: boolean;
+      });
+    } else {
+      JSG_TS_OVERRIDE({ protocol: never; });
+    }
+  }
   JSG_MEMORY_INFO(SocketOptions) {
     tracker.trackField("secureTransport", secureTransport);
+    tracker.trackField("protocol", protocol);
   }
 };
 
@@ -116,35 +112,6 @@ struct ProxyToOptions {
   // Aborting the signal fails the relay and tears down both connections.
   jsg::Optional<jsg::Ref<AbortSignal>> signal;
   JSG_STRUCT(signal);
-};
-
-// A non-standard extension: not part of the proposed sockets spec
-// (https://sockets-api.proposal.wintertc.org/), which only covers TCP.
-//
-// The value-mode chunk type carried by a UDP Socket's readable/writable streams. Deliberately
-// not a Uint8Array to avoid consumers treating a UDP stream as a byte stream.
-class Datagram: public jsg::Object {
- public:
-  Datagram(jsg::Lock& js, jsg::JsUint8Array data): data(js, data) {}
-
-  jsg::JsUint8Array getData(jsg::Lock& js) const {
-    return data.getHandle(js);
-  }
-
-  static jsg::Ref<Datagram> constructor(jsg::Lock& js, jsg::JsUint8Array data) {
-    return js.alloc<Datagram>(js, data);
-  }
-
-  JSG_RESOURCE_TYPE(Datagram) {
-    JSG_READONLY_PROTOTYPE_PROPERTY(data, getData);
-  }
-
-  void visitForGc(jsg::GcVisitor& visitor) {
-    visitor.visit(data);
-  }
-
- private:
-  jsg::JsRef<jsg::JsUint8Array> data;
 };
 
 // The errno names of the first recognized read and write failures on a socket's connection. The
@@ -409,16 +376,17 @@ class Socket: public jsg::Object {
   void wireClosedToDisconnect(jsg::Lock& js, kj::Promise<bool> disconnected);
 
   // Observes the `opened` promise and records its settled state in `openedState`. Must be called
-  // after allocation (it uses JSG_THIS, which requires an initialized refcount). This lets
-  // serialize() reject transfers of sockets that haven't finished connecting.
+  // after allocation (it refers to this Socket through JSG_THIS or JSG_THIS_WEAK, which require an
+  // initialized refcount). This lets serialize() reject transfers of sockets that haven't finished
+  // connecting.
   void trackOpenedState(jsg::Lock& js);
 
   // RPC serialization support
   void serialize(jsg::Lock& js, jsg::Serializer& serializer);
 
   // Claims the socket prebuilt by RpcDeserializerExternalHandler::prepare() (see
-  // hydrateRpcSocket below). The TypeHandler unwraps the prebuilt slot's wrapped socket -- an
-  // internal-field read, safe under the deserializer's no-JS scope.
+  // hydrateRpcSocket below). The TypeHandler unwraps the prebuilt slot's wrapped socket -- a
+  // read of the wrapper's CppHeap pointer, safe under the deserializer's no-JS scope.
   static jsg::Ref<Socket> deserialize(jsg::Lock& js,
       rpc::SerializationTag tag,
       jsg::Deserializer& deserializer,
@@ -431,7 +399,7 @@ class Socket: public jsg::Object {
     JSG_READONLY_PROTOTYPE_PROPERTY(opened, getOpened);
     JSG_READONLY_PROTOTYPE_PROPERTY(upgraded, getUpgraded);
     JSG_READONLY_PROTOTYPE_PROPERTY(secureTransport, getSecureTransport);
-    if (isUdpIngressEnabled(flags)) {
+    if (isUdpIngressEnabled(flags) || flags.getUdpEgress()) {
       // non-standard extension, not part of the proposed sockets spec
       JSG_READONLY_PROTOTYPE_PROPERTY(protocol, getProtocol);
       JSG_TS_OVERRIDE({
@@ -543,14 +511,15 @@ class Socket: public jsg::Object {
 
   kj::Promise<kj::Own<kj::AsyncIoStream>> processConnection();
   jsg::Promise<void> maybeCloseWriteSide(jsg::Lock& js);
-  // Cancels the disconnect watcher once `closed` has been settled. The connection stays open, so
-  // writes still queued on the writable reach the peer.
+  // Cancels the disconnect watcher once `closed` has been settled while the writable still has a
+  // close() or flush() queued. The connection stays open, so that operation reaches the peer.
   void cancelDisconnectWatcher();
   jsg::Promise<void> closeImplOld(jsg::Lock& js);
   jsg::Promise<void> closeImplNew(jsg::Lock& js);
 
   // Helper method for handleProxyStatus implementations.
   void handleProxyError(jsg::Lock& js, kj::Exception e);
+  void closeConnection();
 
   // Neutralizes the socket's streams when its connection is handed to another owner (startTls(),
   // takeConnectionStream()), releasing their hold on the connection.
@@ -608,12 +577,63 @@ jsg::Ref<Socket> setupSocket(jsg::Lock& js,
 // writable streams are value-mode: each chunk read or written corresponds to exactly one
 // datagram, since kj::AsyncIoStream's byte-stream semantics cannot preserve datagram boundaries.
 // There is no secureTransport/startTls surface (always SecureTransportKind::OFF) and no
-// allowHalfOpen option: `closed` resolves once the readable side reaches EOF (the channel's flow
-// has ended) and the writable side has been closed in response.
+// allowHalfOpen option. Read EOF leaves the writable usable, preserving ingress behavior for
+// buffered pipes and final replies. socket.close() drains writes via DatagramStream::end(),
+// releases the channel and settles `closed`.
 jsg::Ref<Socket> setupDatagramSocket(jsg::Lock& js,
     kj::Own<DatagramChannel> channel,
     kj::Maybe<kj::String> remoteAddress,
-    kj::Maybe<kj::String> localAddress);
+    kj::Maybe<kj::String> localAddress,
+    kj::Promise<kj::Maybe<kj::Exception>> status);
+
+// An outbound UDP open, routed through the same channel as other subrequests. The target
+// fulfills `connected` only after its network policy and socket/session setup have succeeded.
+// Unlike UdpConnectCustomEvent, this event does not invoke a Worker's ingress handler.
+class UdpEgressCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {
+ public:
+  UdpEgressCustomEvent(
+      kj::String host, kj::Own<kj::PromiseFulfiller<kj::Own<DatagramChannel>>> connected)
+      : host(kj::mv(host)),
+        connected(kj::mv(connected)) {}
+
+  kj::StringPtr getHost() const {
+    return host;
+  }
+  kj::Promise<Result> complete(kj::Promise<kj::Own<DatagramChannel>> channel);
+  void attachToConnection(kj::Own<void> lifetime) {
+    connectionLifetimes.add(kj::mv(lifetime));
+  }
+  kj::Promise<Result> run(kj::Own<IoContext_IncomingRequest>,
+      kj::Maybe<kj::StringPtr>,
+      kj::Maybe<Worker_VersionInfo>,
+      Frankenvalue,
+      kj::TaskSet&,
+      bool) override;
+  kj::Promise<Result> sendRpc(capnp::HttpOverCapnpFactory&,
+      capnp::ByteStreamFactory&,
+      FrankenvalueHandler&,
+      rpc::EventDispatcher::Client dispatcher) override;
+  kj::Promise<Result> notSupported() override;
+  void failed(const kj::Exception& exception) override {
+    connected->reject(exception.clone());
+  }
+  uint16_t getType() override {
+    return EVENT_TYPE;
+  }
+  tracing::EventInfo getEventInfo() const override;
+  static constexpr uint16_t EVENT_TYPE = 16;
+
+  using OpenUdpContext =
+      capnp::CallContext<rpc::EventDispatcher::OpenUdpParams, rpc::EventDispatcher::OpenUdpResults>;
+  static kj::Promise<void> receiveRpc(OpenUdpContext context, kj::Own<WorkerInterface> worker);
+  static kj::Promise<void> receiveRpc(
+      OpenUdpContext context, WorkerInterface& worker, kj::Own<void> ownWorker);
+
+ private:
+  kj::String host;
+  kj::Own<kj::PromiseFulfiller<kj::Own<DatagramChannel>>> connected;
+  kj::Vector<kj::Own<void>> connectionLifetimes;
+};
 
 // A WorkerInterface::CustomEvent that delivers a single UDP flow to a worker's exported
 // `connect(socket)` handler. Unlike TCP ingress, this bypasses kj::HttpService::connect()
@@ -665,7 +685,7 @@ class UdpConnectCustomEvent final: public WorkerInterface::CustomEvent {
 };
 
 jsg::Ref<Socket> connectImpl(jsg::Lock& js,
-    kj::Maybe<jsg::Ref<Fetcher>> fetcher,
+    kj::Maybe<ServiceStub> fetcher,
     AnySocketAddress address,
     jsg::Optional<SocketOptions> options);
 
@@ -711,7 +731,7 @@ class SocketsModule final: public jsg::Object {
       jsg::Lock& js, AnySocketAddress address, jsg::Optional<SocketOptions> options);
 
   // Creates a Fetcher from a Socket that can perform HTTP requests over the socket connection
-  jsg::Promise<jsg::Ref<Fetcher>> internalNewHttpClient(jsg::Lock& js, jsg::Ref<Socket> socket);
+  jsg::Promise<ServiceStub> internalNewHttpClient(jsg::Lock& js, jsg::Ref<Socket> socket);
 
   // Returns the synthetic IP registered for a magic hostname, or undefined. Used by node:dns.
   jsg::Optional<kj::StringPtr> getCallerDnsOverride(jsg::Lock& js, kj::String hostname);
@@ -773,7 +793,7 @@ kj::Own<jsg::modules::ModuleBundle> getInternalSocketModuleBundle(auto featureFl
 
 #define EW_SOCKETS_ISOLATE_TYPES                                                                   \
   api::Socket, api::SocketOptions, api::SocketAddress, api::TlsOptions, api::SocketsModule,        \
-      api::SocketInfo, api::SocketsModule::InboundListener, api::Datagram, api::ProxyToOptions
+      api::SocketInfo, api::SocketsModule::InboundListener, api::ProxyToOptions
 
 // The list of sockets.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 }  // namespace workerd::api

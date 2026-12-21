@@ -2,8 +2,12 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
+// Prefer server-test.rs (`server-test-rust`) for new server tests: these cases move there one group
+// at a time.
+
 #include <workerd/jsg/jsg-test.h>
 #include <workerd/jsg/setup.h>
+#include <workerd/server/factory/single-tenant-policy.h>
 #include <workerd/server/factory/worker-factory.h>
 #include <workerd/server/server/bridge.rs.h>
 #include <workerd/server/workerd.capnp.h>
@@ -21,6 +25,7 @@
 #include <kj/compat/gzip.h>
 #include <kj/encoding.h>
 #include <kj/test.h>
+#include <kj/timer.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -165,12 +170,6 @@ class TestStream {
   void recvWebSocket(kj::StringPtr expected, kj::SourceLocation loc = {}) {
     auto actual = readWebSocketMessage();
     KJ_EXPECT_AT(actual == expected, loc);
-  }
-
-  void recvWebSocketRegex(kj::StringPtr matcher, kj::SourceLocation loc = {}) {
-    auto actual = readWebSocketMessage();
-    std::regex target(matcher.cStr());
-    KJ_EXPECT(std::regex_match(actual.cStr(), target), actual, matcher, loc);
   }
 
   void recvWebSocketClose(int expectedCode) {
@@ -434,9 +433,6 @@ class Server: public kj::PtrTarget {
   void disableTailWorkers() {
     options->tailWorkers = false;
   }
-  void setDefaultCompatibilityDate(kj::String date) {
-    options->defaultCompatibilityDate = kj::mv(date);
-  }
   void setTestCompatibilityDateOverride(kj::String date) {
     options->testCompatibilityDateOverride = kj::mv(date);
   }
@@ -554,8 +550,9 @@ class Server: public kj::PtrTarget {
     auto words = capnp::messageToFlatArray(message);
     auto factory = kj::heap<WorkerFactory>(v8System, timer, monotonicClock, network, entropySource,
         fs, kj::mv(options),
-        kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
-            .as<RustCopy>());
+        encoded_config_new(
+            kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
+                .as<RustCopy>()));
     auto& started = *server.emplace(new_in_process_server(kj::mv(factory)));
     started.mock_internet();
     for (auto& [deployment, service]: deploymentServices) {
@@ -1083,48 +1080,6 @@ KJ_TEST("Server: client disconnect cancels a TypeScript-implemented ReadableStre
   testClientDisconnectCancelsResponseBody(StreamsSelection::TYPESCRIPT_FLAG);
 }
 
-KJ_TEST("Server: serve basic Service Worker") {
-  TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    serviceWorkerScript =
-        `addEventListener("fetch", event => {
-        `  event.respondWith(new Response("Hello: " + event.request.url + "\n"));
-        `})
-  ))"_kj));
-
-  test.start();
-
-  auto conn = test.connect("test-addr");
-
-  // Send a request, get a response.
-  conn.httpGet200("/", "Hello: http://foo/\n");
-
-  // Send another request on the same connection, different path and host.
-  conn.send(R"(
-    GET /baz/qux?corge=grault HTTP/1.1
-    Host: bar
-
-  )"_blockquote);
-  conn.recv(R"(
-    HTTP/1.1 200 OK
-    Content-Length: 39
-    Content-Type: text/plain;charset=UTF-8
-
-    Hello: http://bar/baz/qux?corge=grault
-  )"_blockquote);
-
-  // A request without `Host:` should 400.
-  conn.send(R"(
-    GET /baz/qux?corge=grault HTTP/1.1
-
-  )"_blockquote);
-  conn.recv(R"(
-    HTTP/1.1 400 Bad Request
-    Content-Length: 11
-
-    Bad Request)"_blockquote);
-}
-
 KJ_TEST("Server: serve Service Worker using the new module registry") {
   TestServer test(singleWorker(R"((
     compatibilityDate = "2022-08-17",
@@ -1239,56 +1194,44 @@ KJ_TEST("Server: wrapped bindings work under the new module registry") {
   conn.httpGet200("/", "wrapped: object");
 }
 
-kj::String clusterConfig(kj::StringPtr key) {
-  return kj::str(R"((
-    services = [(
-      name = "hello",
-      worker = (
-        compatibilityDate = "2024-01-01",
-        modules = [(name = "main.js", esModule = "export default {}")]
-      )
-    )],
-    cluster = (bucket = "s3://bucket", address = "127.0.0.1:0", key = ")",
-      key, R"("),
-  ))");
-}
-
-KJ_TEST("Server: cluster mode requires --experimental") {
-  TestServer test(clusterConfig("0123456789abcdef0123456789abcdef"));
-  test.expectErrors(R"(
-    Cluster mode is experimental; it requires --experimental.
-  )"_blockquote);
-}
-
-KJ_TEST("Server: a short cluster key is refused") {
-  TestServer test(clusterConfig("0123456789abcdef"));
-  test.server.allowExperimental();
-  test.expectErrors(R"(
-    cluster.key must be at least 32 bytes. Fix it in the config, or set WORKERD_CLUSTER_KEY or a file named by WORKERD_CLUSTER_KEY_FILE, which override it.
-  )"_blockquote);
-}
-
-KJ_TEST("Server: duplicate module names are reported as config errors (legacy registry)") {
+KJ_TEST("Server: Worker memory limit exceeds the maximum") {
   TestServer test(singleWorker(R"((
-    compatibilityDate = "2024-10-01",
-    modules = [
-      ( name = "worker",
-        esModule =
-          `export default {}
-      ),
-      ( name = "dup",
-        esModule =
-          `export default 1
-      ),
-      ( name = "dup",
-        esModule =
-          `export default 2
-      )
-    ]
+    compatibilityDate = "2025-01-01",
+    modules = [(name = "main.js", esModule = "export default { fetch() {} }")],
+    limits = (memoryMb = 3585)
   ))"_kj));
 
   test.expectErrors(R"(
-    service hello: Uncaught Error: Module "dup" already added to bundle
+    service hello: Worker "hello" limits.memoryMb (3585) cannot exceed 3584 MiB.
+  )"_blockquote);
+}
+
+KJ_TEST("Server: workerLoader memory limit exceeds the maximum") {
+  TestServer test(singleWorker(R"((
+    compatibilityDate = "2025-01-01",
+    modules = [(name = "main.js", esModule = "export default { fetch() {} }")],
+    bindings = [(name = "LOADER", workerLoader = (limits = (memoryMb = 3585)))]
+  ))"_kj));
+
+  test.server.allowExperimental();
+  test.expectErrors(R"(
+    service hello: workerLoader binding "LOADER" limits.memoryMb (3585) cannot exceed 3584 MiB.
+  )"_blockquote);
+}
+
+KJ_TEST("Server: workerLoader bindings sharing an id must agree on the memory limit") {
+  TestServer test(singleWorker(R"((
+    compatibilityDate = "2025-01-01",
+    modules = [(name = "main.js", esModule = "export default { fetch() {} }")],
+    bindings = [
+      (name = "FIRST", workerLoader = (id = "shared")),
+      (name = "SECOND", workerLoader = (id = "shared", limits = (memoryMb = 128)))
+    ]
+  ))"_kj));
+
+  test.server.allowExperimental();
+  test.expectErrors(R"(
+    service hello: workerLoader bindings sharing id "shared" must specify the same limits.memoryMb.
   )"_blockquote);
 }
 
@@ -1398,156 +1341,6 @@ KJ_TEST("Server: python modules without python_workers flag (new module registry
   )"_blockquote);
 }
 
-KJ_TEST("Server: use service name as Service Worker origin") {
-  TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    serviceWorkerScript =
-        `addEventListener("fetch", event => {
-        `  event.respondWith(new Response(new Error("Doh!").stack));
-        `})
-  ))"_kj));
-
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.httpGet200("/", R"(
-    Error: Doh!
-        at hello:2:34)"_blockquote);
-}
-
-KJ_TEST("Server: serve basic modular Worker") {
-  TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    modules = [
-      ( name = "main.js",
-        esModule =
-          `export default {
-          `  async fetch(request) {
-          `    return new Response("Hello: " + request.url);
-          `  }
-          `}
-      )
-    ]
-  ))"_kj));
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.httpGet200("/", "Hello: http://foo/");
-}
-
-KJ_TEST("Server: Expect: 100-continue is answered when the Worker reads the body") {
-  TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    modules = [
-      ( name = "main.js",
-        esModule =
-          `export default {
-          `  async fetch(request) {
-          `    if (new URL(request.url).pathname == "/read") {
-          `      return new Response("read: " + await request.text());
-          `    }
-          `    return new Response("unread");
-          `  }
-          `}
-      )
-    ]
-  ))"_kj));
-  test.start();
-
-  {
-    auto conn = test.connect("test-addr");
-    conn.send(R"(
-      POST /read HTTP/1.1
-      Host: foo
-      Expect: 100-continue
-      Content-Length: 5
-
-    )"_blockquote);
-    conn.recv(R"(
-      HTTP/1.1 100 Continue
-
-    )"_blockquote);
-    conn.send("hello");
-    conn.recvHttp200("read: hello");
-    // The connection stays in sync for the next request.
-    conn.httpGet200("/unread", "unread");
-  }
-
-  {
-    // A Worker that responds without reading the body gets no 100 Continue. The client never
-    // sends the body, so the connection closes after the response.
-    auto conn = test.connect("test-addr");
-    conn.send(R"(
-      POST /unread HTTP/1.1
-      Host: foo
-      Expect: 100-continue
-      Content-Length: 5
-
-    )"_blockquote);
-    conn.recvHttp200("unread");
-    KJ_EXPECT(conn.isEof());
-  }
-}
-
-KJ_TEST("Server: serve modular Worker with imports") {
-  TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    modules = [
-      ( name = "main.js",
-        esModule =
-          `import { MESSAGE as FOO } from "foo.js";
-          `import BAR from "bar.txt";
-          `import BAZ from "baz.bin";
-          `import QUX from "qux.json";
-          `import CORGE from "corge.js";
-          `import SQUARE_WASM from "square.wasm";
-          `const SQUARE = new WebAssembly.Instance(SQUARE_WASM, {});
-          `export default {
-          `  async fetch(request) {
-          `    return new Response([
-          `        FOO, BAR, new TextDecoder().decode(BAZ), QUX.message, CORGE.message,
-          `        "square.wasm says square(5) = " + SQUARE.exports.square(5)]
-          `        .join("\n"));
-          `  }
-          `}
-      ),
-      ( name = "foo.js",
-        esModule =
-          `export let MESSAGE = "Hello from foo.js"
-      ),
-      ( name = "bar.txt",
-        text = "Hello from bar.txt"
-      ),
-      ( name = "baz.bin",
-        data = "Hello from baz.bin"
-      ),
-      ( name = "qux.json",
-        json = `{"message": "Hello from qux.json"}
-      ),
-      ( name = "corge.js",
-        commonJsModule =
-          `module.exports.message = "Hello from corge.js";
-      ),
-      ( name = "square.wasm",
-        # Exports a function 'square(x)' that returns x^2.
-        wasm = 0x"00 61 73 6d 01 00 00 00  01 06 01 60 01 7f 01 7f
-                  03 02 01 00 05 03 01 00  02 06 08 01 7f 01 41 80
-                  88 04 0b 07 13 02 06 6d  65 6d 6f 72 79 02 00 06
-                  73 71 75 61 72 65 00 00  0a 09 01 07 00 20 00 20
-                  00 6c 0b"
-      )
-    ]
-  ))"_kj));
-
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.httpGet200("/",
-      "Hello from foo.js\n"
-      "Hello from bar.txt\n"
-      "Hello from baz.bin\n"
-      "Hello from qux.json\n"
-      "Hello from corge.js\n"
-      "square.wasm says square(5) = 25");
-}
-
 KJ_TEST("Server: compatibility dates") {
   // The easiest flag to test is the presence of the global `navigator`.
   auto selfNavigatorCheckerWorker = [](kj::StringPtr compatProperties) {
@@ -1593,141 +1386,6 @@ KJ_TEST("Server: compatibility dates") {
     auto conn = test.connect("test-addr");
     conn.httpGet200("/", "false");
   }
-}
-
-KJ_TEST("Server: compatibility dates are required") {
-  TestServer test(singleWorker(R"((
-    serviceWorkerScript =
-        `addEventListener("fetch", event => {
-        `  event.respondWith(new Response("Hello: " + event.request.url + "\n"));
-        `})
-  ))"_kj));
-
-  test.expectErrors(R"(
-    service hello: Worker must specify compatibilityDate.
-  )"_blockquote);
-}
-
-KJ_TEST("Server: a default compatibility date applies only to workers that omit one") {
-  auto navigatorChecker = [](kj::StringPtr compatProperties) {
-    return singleWorker(kj::str("(", compatProperties, R"(
-      modules = [
-        ( name = "main.js",
-          esModule =
-              `export default {
-              `  async fetch(request) {
-              `    return new Response(!!self.navigator);
-              `  }
-              `}
-        )
-      ]
-    ))"_kj));
-  };
-
-  // global_navigator is enabled on 2022-03-21.
-  {
-    TestServer test(navigatorChecker(""));
-    test.server.setDefaultCompatibilityDate(kj::str("2020-01-01"));
-    test.start();
-    auto conn = test.connect("test-addr");
-    conn.httpGet200("/", "false");
-  }
-  {
-    TestServer test(navigatorChecker(""));
-    test.server.setDefaultCompatibilityDate(kj::str("2022-08-17"));
-    test.start();
-    auto conn = test.connect("test-addr");
-    conn.httpGet200("/", "true");
-  }
-  {
-    TestServer test(navigatorChecker("compatibilityDate = \"2020-01-01\","));
-    test.server.setDefaultCompatibilityDate(kj::str("2022-08-17"));
-    test.start();
-    auto conn = test.connect("test-addr");
-    conn.httpGet200("/", "false");
-  }
-}
-
-KJ_TEST("Server: naming a flag the compatibility date already enables only warns") {
-  TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    compatibilityFlags = ["global_navigator"],
-    modules = [
-      ( name = "main.js",
-        esModule =
-            `export default {
-            `  async fetch(request) {
-            `    return new Response(!!self.navigator);
-            `  }
-            `}
-      )
-    ]
-  ))"_kj));
-
-  test.expectWarnings(
-      "service hello: The compatibility flag global_navigator became the default as of "
-      "2022-03-21 so does not need to be specified anymore.\n"_kj);
-
-  // The Worker starts anyway, and the flag is on either way.
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.httpGet200("/", "true");
-}
-
-KJ_TEST("Server: value bindings") {
-#if _WIN32
-  _putenv("TEST_ENVIRONMENT_VAR=Hello from environment variable");
-#else
-  setenv("TEST_ENVIRONMENT_VAR", "Hello from environment variable", true);
-#endif
-
-  TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    # (Must use Service Worker syntax to allow Wasm bindings.)
-    serviceWorkerScript =
-      `const SQUARE = new WebAssembly.Instance(BAZ, {});
-      `async function handle(request) {
-      `  let items = [];
-      `  items.push(FOO);
-      `  items.push(new TextDecoder().decode(BAR));
-      `  items.push("wasm says square(5) = " + SQUARE.exports.square(5));
-      `  items.push(QUX.message);
-      `  items.push(CORGE);
-      `  items.push("GRAULT is null? " + (GRAULT === null));
-      `  return new Response(items.join("\n"));
-      `}
-      `addEventListener("fetch", event => {
-      `  event.respondWith(handle(event.request));
-      `});
-      ,
-    bindings = [
-      ( name = "FOO", text = "Hello from text binding" ),
-      ( name = "BAR", data = "Hello from data binding" ),
-      ( name = "BAZ",
-        # Exports a function 'square(x)' that returns x^2.
-        wasmModule = 0x"00 61 73 6d 01 00 00 00  01 06 01 60 01 7f 01 7f
-                        03 02 01 00 05 03 01 00  02 06 08 01 7f 01 41 80
-                        88 04 0b 07 13 02 06 6d  65 6d 6f 72 79 02 00 06
-                        73 71 75 61 72 65 00 00  0a 09 01 07 00 20 00 20
-                        00 6c 0b"
-      ),
-      ( name = "QUX",
-        json = `{"message": "Hello from json binding"}
-      ),
-      ( name = "CORGE", fromEnvironment = "TEST_ENVIRONMENT_VAR" ),
-      ( name = "GRAULT", fromEnvironment = "TEST_NONEXISTENT_ENVIRONMENT_VAR" ),
-    ]
-  ))"_kj));
-
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.httpGet200("/",
-      "Hello from text binding\n"
-      "Hello from data binding\n"
-      "wasm says square(5) = 25\n"
-      "Hello from json binding\n"
-      "Hello from environment variable\n"
-      "GRAULT is null? true");
 }
 
 KJ_TEST("Server: WebCrypto bindings") {
@@ -1881,190 +1539,55 @@ KJ_TEST("Server: WebCrypto bindings") {
       "ec extractable? false, true");
 }
 
-KJ_TEST("Server: subrequest to default outbound") {
+KJ_TEST("Server: limit timeouts start at the call, not the last event loop poll") {
+  kj::EventLoop loop;
+  kj::WaitScope waitScope(loop);
+  kj::TimerImpl timer(kj::origin<kj::TimePoint>());
+  kj::TimerImpl clock(timer.now() + 500 * kj::MILLISECONDS);
+  WorkerTimerChannel channel(timer, clock);
+  auto timeout = channel.afterLimitTimeout(1 * kj::SECONDS);
+  timer.advanceTo(timer.now() + 1 * kj::SECONDS);
+  KJ_EXPECT(!timeout.poll(waitScope));
+  timer.advanceTo(clock.now() + 1 * kj::SECONDS);
+  KJ_EXPECT(timeout.poll(waitScope));
+}
+
+KJ_TEST("Server: EventSource schedules the exact retry delay and ignores malformed retry fields") {
   TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    modules = [
-      ( name = "main.js",
-        esModule =
-          `export default {
-          `  async fetch(request, env) {
-          `    let resp = await fetch("http://subhost/foo");
-          `    let txt = await resp.text();
-          `    return new Response(
-          `        "sub X-Foo header: " + resp.headers.get("X-Foo") + "\n" +
-          `        "sub body: " + txt);
-          `  }
-          `}
-      )
-    ]
+    compatibilityDate = "2025-01-01",
+    bindings = [(name = "self", service = "hello")],
+    modules = [(name = "main.js", esModule =
+      `export default {
+      `  async fetch(request, env) {
+      `    if (request.headers.get('Accept') === 'text/event-stream') {
+      `      const fields = decodeURIComponent(new URL(request.url).pathname.slice(1));
+      `      return new Response(fields + '\ndata:x\n\n', {
+      `        headers: { 'Content-Type': 'text/event-stream' },
+      `      });
+      `    }
+      `    const source = new EventSource(request.url, { fetcher: env.self });
+      `    await new Promise(resolve => { source.onerror = resolve; });
+      `    await new Promise(resolve => { source.onopen = resolve; });
+      `    source.close();
+      `    return new Response('reconnected');
+      `  }
+      `}
+    )]
   ))"_kj));
-
   test.start();
-  auto conn = test.connect("test-addr");
-  conn.sendHttpGet("/");
-
-  auto subreq = test.receiveInternetSubrequest("subhost");
-  subreq.recv(R"(
-    GET /foo HTTP/1.1
-    Host: subhost
-
-  )"_blockquote);
-  subreq.send(R"(
-    HTTP/1.1 200 OK
-    Content-Length: 6
-    X-Foo: bar
-
-    corge
-  )"_blockquote);
-
-  conn.recvHttp200(R"(
-    sub X-Foo header: bar
-    sub body: corge
-  )"_blockquote);
-}
-
-KJ_TEST("Server: override 'internet' service") {
-  TestServer test(R"((
-    services = [
-      ( name = "hello",
-        worker = (
-          compatibilityDate = "2022-08-17",
-          modules = [
-            ( name = "main.js",
-              esModule =
-                `export default {
-                `  async fetch(request, env) {
-                `    return fetch(request);
-                `  }
-                `}
-            )
-          ]
-        )
-      ),
-      ( name = "internet",
-        external = "proxy-host" )
-    ],
-    sockets = [
-      ( name = "main",
-        address = "test-addr",
-        service = "hello"
-      )
-    ]
-  ))"_kj);
-
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.sendHttpGet("/");
-
-  auto subreq = test.receiveSubrequest("proxy-host");
-  subreq.recv(R"(
-    GET / HTTP/1.1
-    Host: foo
-
-  )"_blockquote);
-  subreq.send(R"(
-    HTTP/1.1 200 OK
-    Content-Length: 2
-    Content-Type: text/plain;charset=UTF-8
-
-    OK
-  )"_blockquote);
-
-  conn.recvHttp200("OK");
-}
-
-KJ_TEST("Server: override globalOutbound") {
-  TestServer test(R"((
-    services = [
-      ( name = "hello",
-        worker = (
-          compatibilityDate = "2022-08-17",
-          modules = [
-            ( name = "main.js",
-              esModule =
-                `export default {
-                `  async fetch(request, env) {
-                `    return fetch(request);
-                `  }
-                `}
-            )
-          ],
-          globalOutbound = "alternate-outbound"
-        )
-      ),
-      ( name = "alternate-outbound",
-        external = "proxy-host" )
-    ],
-    sockets = [
-      ( name = "main",
-        address = "test-addr",
-        service = "hello"
-      )
-    ]
-  ))"_kj);
-
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.sendHttpGet("/");
-
-  auto subreq = test.receiveSubrequest("proxy-host");
-  subreq.recv(R"(
-    GET / HTTP/1.1
-    Host: foo
-
-  )"_blockquote);
-  subreq.send(R"(
-    HTTP/1.1 200 OK
-    Content-Length: 2
-    Content-Type: text/plain;charset=UTF-8
-
-    OK
-  )"_blockquote);
-
-  conn.recvHttp200("OK");
-}
-
-KJ_TEST("Server: connect() to default outbound") {
-  TestServer test(singleWorker(R"((
-    compatibilityDate = "2022-08-17",
-    compatibilityFlags = ["nodejs_compat"],
-    modules = [
-      ( name = "main.js",
-        esModule =
-          `import { connect } from 'cloudflare:sockets';
-          `import assert from 'node:assert';
-          `
-          `export default {
-          `  async fetch(request, env) {
-          `    let sock = connect("subhost:123");
-          `
-          `    let writer = sock.writable.getWriter();
-          `    await writer.write(new TextEncoder().encode("hello"));
-          `    await writer.close();
-          `
-          `    let reader = sock.readable.getReader();
-          `    let chunk = await reader.read();
-          `    assert.strictEqual(chunk.done, false);
-          `    assert.strictEqual(new TextDecoder().decode(chunk.value), "goodbye");
-          `
-          `    await sock.close();
-          `    return new Response("OK");
-          `  }
-          `}
-      )
-    ]
-  ))"_kj));
-
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.sendHttpGet("/");
-
-  auto subreq = test.receiveInternetSubrequest("subhost:123");
-  subreq.recv("hello");
-  subreq.send("goodbye");
-
-  conn.recvHttp200("OK");
+  auto check = [&](kj::StringPtr path, size_t seconds) {
+    KJ_EXPECT_LOG(INFO, "The server disconnected.");
+    auto conn = test.connect("test-addr");
+    conn.sendHttpGet(path);
+    test.ws.poll();
+    auto delay = KJ_ASSERT_NONNULL(test.timer.nextEvent()) - test.timer.now();
+    KJ_ASSERT(delay == seconds * kj::SECONDS, path);
+    test.wait(seconds);
+    conn.recvHttp200("reconnected");
+  };
+  check("/retry:03000", 3);
+  check("/retry:3000%0Aretry:1000x", 3);
+  check("/retry:1000%0Aretry:5000x", 1);
 }
 
 KJ_TEST("Server: Hyperdrive designator resolving to a Worker does not crash the process") {
@@ -2676,164 +2199,6 @@ KJ_TEST("Server: Hyperdrive connect via IPv4-mapped IPv6") {
     subreq.recv("hyperdrive-mapped-test");
   }
   conn.recvHttp200("OK");
-}
-
-KJ_TEST("Server: cyclic bindings") {
-  TestServer test(R"((
-    services = [
-      ( name = "service1",
-        worker = (
-          compatibilityDate = "2022-08-17",
-          modules = [
-            ( name = "main.js",
-              esModule =
-                `export default {
-                `  async fetch(request, env) {
-                `    if (request.url.endsWith("/done")) {
-                `      return new Response("!");
-                `    } else {
-                `      let resp2 = await env.service2.fetch(request);
-                `      let text = await resp2.text();
-                `      return new Response("Hello " + text);
-                `    }
-                `  }
-                `}
-            )
-          ],
-          bindings = [(name = "service2", service = "service2")]
-        )
-      ),
-      ( name = "service2",
-        worker = (
-          compatibilityDate = "2022-08-17",
-          modules = [
-            ( name = "main.js",
-              esModule =
-                `export default {
-                `  async fetch(request, env) {
-                `    let resp2 = await env.service1.fetch("http://foo/done");
-                `    let text = await resp2.text();
-                `    return new Response("World" + text);
-                `  }
-                `}
-            )
-          ],
-          bindings = [(name = "service1", service = "service1")]
-        )
-      ),
-    ],
-    sockets = [
-      ( name = "main",
-        address = "test-addr",
-        service = "service1"
-      )
-    ]
-  ))"_kj);
-
-  test.start();
-  auto conn = test.connect("test-addr");
-  conn.httpGet200("/", "Hello World!");
-}
-
-KJ_TEST("Server: named entrypoints") {
-  TestServer test(R"((
-    services = [
-      ( name = "hello",
-        worker = (
-          compatibilityDate = "2022-08-17",
-          modules = [
-            ( name = "main.js",
-              esModule =
-                `export default {
-                `  async fetch(request, env) {
-                `    return new Response("hello from default entrypoint");
-                `  }
-                `}
-                `export let foo = {
-                `  async fetch(request, env) {
-                `    return new Response("hello from foo entrypoint");
-                `  }
-                `}
-                `export let bar = {
-                `  async fetch(request, env) {
-                `    return new Response("hello from bar entrypoint");
-                `  }
-                `}
-                `
-                `// Also export some symbols that aren't valid entrypoints, but we should still
-                `// be allowed to point sockets at them. (Sending any actual requests to them
-                `// will still fail.)
-                `export let invalidObj = {};  // no handlers
-                `export let invalidArray = [1, 2];
-                `export let invalidMap = new Map();
-            )
-          ]
-        )
-      ),
-    ],
-    sockets = [
-      ( name = "main", address = "test-addr", service = "hello" ),
-      ( name = "alt1", address = "foo-addr", service = (name = "hello", entrypoint = "foo")),
-      ( name = "alt2", address = "bar-addr", service = (name = "hello", entrypoint = "bar")),
-
-      ( name = "invalid1", address = "invalid1-addr",
-        service = (name = "hello", entrypoint = "invalidObj")),
-      ( name = "invalid2", address = "invalid2-addr",
-        service = (name = "hello", entrypoint = "invalidArray")),
-      ( name = "invalid3", address = "invalid3-addr",
-        service = (name = "hello", entrypoint = "invalidMap")),
-    ]
-  ))"_kj);
-
-  test.start();
-
-  {
-    auto conn = test.connect("test-addr");
-    conn.httpGet200("/", "hello from default entrypoint");
-  }
-
-  {
-    auto conn = test.connect("foo-addr");
-    conn.httpGet200("/", "hello from foo entrypoint");
-  }
-
-  {
-    auto conn = test.connect("bar-addr");
-    conn.httpGet200("/", "hello from bar entrypoint");
-  }
-}
-
-KJ_TEST("Server: invalid entrypoint") {
-  TestServer test(R"((
-    services = [
-      ( name = "hello",
-        worker = (
-          compatibilityDate = "2022-08-17",
-          modules = [
-            ( name = "main.js",
-              esModule =
-                `export default {
-                `  async fetch(request, env) {
-                `    return env.svc.fetch(request);
-                `  }
-                `}
-            )
-          ],
-          bindings = [(name = "svc", service = (name = "hello", entrypoint = "bar"))],
-        )
-      ),
-    ],
-    sockets = [
-      ( name = "main", address = "test-addr", service = "hello" ),
-      ( name = "alt1", address = "foo-addr", service = (name = "hello", entrypoint = "foo")),
-    ]
-  ))"_kj);
-
-  test.expectErrors(
-      "Worker \"hello\"'s binding \"svc\" refers to service \"hello\" with a named entrypoint "
-      "\"bar\", but \"hello\" has no such named entrypoint.\n"
-      "Socket \"alt1\" refers to service \"hello\" with a named entrypoint \"foo\", but \"hello\" "
-      "has no such named entrypoint.\n");
 }
 
 KJ_TEST("Server: referencing non-extant default entrypoint is not an error") {
@@ -3512,9 +2877,14 @@ const kj::StringPtr FAKE_DOCKER_CONFIG = R"CONFIG((
               `    container.start();
               `    return container.monitor();
               `  }
+              `  async destroyWithReason(container) {
+              `    await container.destroy(new Error("aborted"));
+              `    return "destroyed";
+              `  }
               `  async restartAfterDestroy(container) {
               `    container.start();
               `    const monitor = settle(container.monitor());
+              `    await container.inspect();
               `    await container.destroy();
               `    const first = await monitor;
               `    container.start();
@@ -3705,6 +3075,8 @@ KJ_TEST("Server: a destroyed container's sidecar serves the next start") {
   t.docker.actorStarts();
   t.docker.start();
   auto monitor = t.docker.monitored();
+  t.docker.receive("GET /containers/{name}/json HTTP/1.1")
+      .respond("200 OK", R"({"State":{"Status":"running"},"Config":{"Image":"app"}})");
   t.docker.containerRemoved();
   monitor.respond("200 OK", R"({"StatusCode":137})");
   // The next start only tells the sidecar the egress config, then creates the container.
@@ -3712,6 +3084,23 @@ KJ_TEST("Server: a destroyed container's sidecar serves the next start") {
   t.docker.containerStarts();
   t.docker.monitored().respond("200 OK", R"({"StatusCode":0})");
   t.expectResult("ok ok Error: Container exited with unexpected exit code: 137; ok undefined");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: destroy() cancels an in-flight start() and preserves its reason") {
+  FakeDockerTest t("startAndMonitor");
+  auto monitorConn = kj::mv(t.conn);
+  t.docker.actorStarts();
+  auto bridge = t.docker.receive("GET /networks/bridge HTTP/1.1");
+  t.run("destroyWithReason");
+  char c;
+  KJ_EXPECT(t.docker.within(bridge.stream.getStream().tryRead(&c, 1, 1), "cancellation") == 0);
+  // Canceling start() triggers its cleanup removal, then destroy() runs its own removal.
+  t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1").respond("404 Not Found");
+  t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1").respond("404 Not Found");
+  t.expectResult("ok ok destroyed");
+  t.conn = kj::mv(monitorConn);
+  t.expectResult("ok Error: aborted");
   t.docker.expectNoRequest();
 }
 
@@ -7044,6 +6433,40 @@ KJ_TEST("Server: a drain signal sent before the server serves drains it at once"
   // With no connections to finish, the run ends without the timer advancing.
   KJ_EXPECT(run.poll(test.ws));
   run.wait(test.ws);
+}
+
+KJ_TEST("Server: mocked internet refuses outbound UDP") {
+  TestServer test(R"((
+    services = [
+      (name = "worker", worker = (
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["udp_egress"],
+        globalOutbound = "network",
+        modules = [(name = "worker.js", esModule =
+          `import { connect } from 'cloudflare:sockets';
+          `export default {
+          `  async fetch() {
+          `    const socket = connect({ hostname: '127.0.0.1', port: 9 }, { protocol: 'udp' });
+          `    const closed = socket.closed.then(() => 'closed', error => error.message);
+          `    const opened = await socket.opened.then(() => 'opened', error => error.message);
+          `    // Release a mistakenly opened socket too, so a failing regression does not leak it.
+          `    await socket.close().catch(() => {});
+          `    return new Response(JSON.stringify([opened, await closed]));
+          `  }
+          `};
+        )]
+      )),
+      (name = "network", network = (allow = ["local"]))
+    ],
+    sockets = [(name = "main", address = "test-addr", service = "worker")]
+  ))"_kj);
+
+  test.server.allowExperimental();
+  test.start();
+  auto conn = test.connect("test-addr");
+  conn.sendHttpGet("/");
+  conn.recvHttp200(
+      "[\"UDP is unavailable on the mocked network.\",\"UDP is unavailable on the mocked network.\"]");
 }
 
 // =======================================================================================
@@ -11067,12 +10490,100 @@ KJ_TEST("Server: structured logging with console methods") {
 
 #endif  // __linux__
 
+KJ_TEST("Server: repeated V8 heap limit callbacks leave room for termination") {
+  constexpr size_t limit = size_t{512} << 20;
+  auto adjust = [](size_t current, size_t used) {
+    return SingleTenantIsolateLimitEnforcer::adjustHeapLimit(current, limit, used, limit);
+  };
+
+  auto first = adjust(limit, limit - 1);
+  KJ_EXPECT(!first.terminate);
+  KJ_EXPECT(first.newLimit == 2 * limit);
+
+  auto repeated = adjust(first.newLimit, limit - 1);
+  KJ_EXPECT(repeated.terminate);
+  KJ_EXPECT(repeated.newLimit > first.newLimit);
+
+  auto over = adjust(limit, limit);
+  KJ_EXPECT(over.terminate);
+  KJ_EXPECT(over.newLimit > limit);
+  auto unwinding = adjust(over.newLimit, limit);
+  KJ_EXPECT(unwinding.terminate);
+  KJ_EXPECT(unwinding.newLimit > over.newLimit);
+
+  constexpr size_t max = size_t{3584} << 20;
+  auto high = SingleTenantIsolateLimitEnforcer::adjustHeapLimit(max, max, max, max);
+  auto next = SingleTenantIsolateLimitEnforcer::adjustHeapLimit(high.newLimit, max, max, max);
+  KJ_EXPECT(high.newLimit > max);
+  KJ_EXPECT(next.newLimit > high.newLimit);
+  KJ_EXPECT(next.newLimit < (size_t{4096} << 20));
+}
+
 // Helper types for V8 serialization in tests
 class SerializationContextGlobalObject: public jsg::Object, public jsg::ContextGlobal {};
 struct SerializationTestContext: public SerializationContextGlobalObject {
   JSG_RESOURCE_TYPE(SerializationTestContext) {}
 };
 JSG_DECLARE_ISOLATE_TYPE(SerializationTestIsolate, SerializationTestContext);
+
+KJ_TEST("Server: a single large old-generation allocation fits on V8's last retry") {
+  auto enforcer = kj::refcounted<SingleTenantIsolateLimitEnforcer>(
+      size_t{32} << 20, kj::Own<kj::CrossThreadPromiseFulfiller<void>>());
+  SerializationTestIsolate isolate(
+      v8System, kj::heap<jsg::IsolateObserver>(), enforcer->getCreateParams());
+  isolate.runInLockScope([&](SerializationTestIsolate::Lock& lock) {
+    enforcer->customizeIsolate(lock.v8Isolate);
+    lock.withinHandleScope([&] {
+      // Interned strings go directly into old space. Keep the first live through GC.
+      auto text = kj::heapString(22 << 20);
+      text.asArray().fill('a');
+      auto first = lock.strIntern(text);
+      text[0] = 'b';
+      auto second = lock.strIntern(text);
+      KJ_EXPECT(first != second);
+      v8::HeapStatistics stats;
+      lock.v8Isolate->GetHeapStatistics(&stats);
+      KJ_EXPECT(stats.heap_size_limit() >= (size_t{64} << 20));
+    });
+  });
+}
+
+KJ_TEST("Server: failed ArrayBuffer allocation below the memory limit leaves the isolate usable") {
+  class FailingAllocator final: public v8::ArrayBuffer::Allocator {
+   public:
+    void* Allocate(size_t length) override {
+      failed = true;
+      return nullptr;
+    }
+    void* AllocateUninitialized(size_t length) override {
+      return Allocate(length);
+    }
+    void Free(void*, size_t) override {}
+    bool failed = false;
+  } allocator;
+
+  auto enforcer = kj::refcounted<SingleTenantIsolateLimitEnforcer>(
+      size_t{32} << 20, kj::Own<kj::CrossThreadPromiseFulfiller<void>>());
+  auto params = enforcer->getCreateParams();
+  params.array_buffer_allocator = &allocator;
+  SerializationTestIsolate isolate(v8System, kj::heap<jsg::IsolateObserver>(), params);
+  isolate.runInLockScope([&](SerializationTestIsolate::Lock& lock) {
+    enforcer->customizeIsolate(lock.v8Isolate);
+    JSG_WITHIN_CONTEXT_SCOPE(lock,
+        lock.newContext<SerializationTestContext>().getHandle(lock.v8Isolate), [&](jsg::Lock& js) {
+      auto source = jsg::v8Str(js.v8Isolate,
+          "try { new ArrayBuffer(1024); false } catch (e) { e instanceof RangeError }"_kj);
+      auto script = jsg::check(v8::Script::Compile(js.v8Context(), source));
+      // The last-resort GC should restore the limit between failed reservations.
+      for (auto i KJ_UNUSED: kj::zeroTo(2)) {
+        allocator.failed = false;
+        KJ_EXPECT(jsg::check(script->Run(js.v8Context()))->IsTrue());
+        KJ_EXPECT(allocator.failed);
+        KJ_EXPECT(!enforcer->exitJs(js));
+      }
+    });
+  });
+}
 
 // Helper function to serialize JavaScript values using V8
 kj::Array<kj::byte> serializeJsArguments(
@@ -11681,6 +11192,106 @@ KJ_TEST("Server: workerdDebugPort binding getActor") {
 
   auto conn = test.connect("test-addr");
   conn.httpGet200("/", "DO actor test passed!");
+}
+
+KJ_TEST("Server: actor body over the debug port keeps its order when returned over JS RPC") {
+  // A WorkerEntrypoint gets a streamed body from a Durable Object reached over a capnp connection
+  // and returns it over JS RPC. Returning it pumps one ByteStream into another, which shortens the
+  // path while the object's writes are still arriving; the bytes must still arrive in order.
+  TestServer test(R"((
+    services = [
+      ( name = "main",
+        worker = (
+          compatibilityDate = "2024-01-01",
+          compatibilityFlags = ["experimental"],
+          modules = [
+            ( name = "worker.js",
+              esModule =
+                `import {DurableObject, WorkerEntrypoint} from "cloudflare:workers";
+                `
+                `// 32-bit words that count up, so a misplaced chunk is easy to spot.
+                `const words = new Uint32Array(128 * 1024);
+                `for (let i = 0; i < words.length; i++) words[i] = i;
+                `const bytes = new Uint8Array(words.buffer);
+                `
+                `export class Relay extends DurableObject {
+                `  fetch(request) {
+                `    const params = new URL(request.url).searchParams;
+                `    const chunks = Number(params.get("chunks"));
+                `    const size = Number(params.get("size"));
+                `    const {readable, writable} = new IdentityTransformStream();
+                `    const writer = writable.getWriter();
+                `    this.ctx.waitUntil((async () => {
+                `      const writes = [];
+                `      for (let i = 0; i < chunks; i++) {
+                `        writes.push(writer.write(bytes.subarray(i * size, (i + 1) * size)));
+                `      }
+                `      writes.push(writer.write(bytes.subarray(chunks * size)));
+                `      await Promise.all(writes);
+                `      await writer.close();
+                `    })());
+                `    return new Response(readable);
+                `  }
+                `}
+                `
+                `export class Noop extends WorkerEntrypoint {
+                `  noop() {}
+                `}
+                `
+                `export class Rpc extends WorkerEntrypoint {
+                `  async relayBody(chunks, size, hops) {
+                `    const client = await this.env.debugPort.connect("debug-addr");
+                `    const actor = client.getActor("main", "Relay", "0".repeat(64));
+                `    const response = await actor.fetch(
+                `        `http://relay/?chunks=${chunks}&size=${size}`);
+                `    for (let i = 0; i < hops; i++) await this.env.NOOP.noop();
+                `    return new Response(response.body);
+                `  }
+                `}
+                `
+                `export default {
+                `  async fetch(request, env) {
+                `    const failures = [];
+                `    for (const [chunks, size] of [[64, 4096], [512, 16]]) {
+                `      for (let hops = 0; hops < 15; hops++) {
+                `        const response = await env.RPC.relayBody(chunks, size, hops);
+                `        const got = new Uint32Array(await response.arrayBuffer());
+                `        const first = got.findIndex((word, i) => word !== i);
+                `        if (got.length !== words.length || first !== -1) {
+                `          failures.push(`size=${size} hops=${hops}: length ${got.length}, ` +
+                `              `word ${first} is ${got[first]}`);
+                `        }
+                `      }
+                `    }
+                `    return new Response(failures.length ? failures.join("\n") : "in order");
+                `  }
+                `}
+            )
+          ],
+          durableObjectNamespaces = [
+            ( className = "Relay", uniqueKey = "relay-key" )
+          ],
+          durableObjectStorage = (inMemory = void),
+          bindings = [
+            ( name = "debugPort", workerdDebugPort = void ),
+            ( name = "RPC", service = ( name = "main", entrypoint = "Rpc" ) ),
+            ( name = "NOOP", service = ( name = "main", entrypoint = "Noop" ) )
+          ]
+        )
+      )
+    ],
+    sockets = [
+      ( name = "main", address = "test-addr", service = "main" )
+    ]
+  ))"_kj);
+
+  test.server.enableDebugPort(kj::str("debug-addr"));
+  test.server.allowExperimental();
+
+  test.start();
+
+  auto conn = test.connect("test-addr");
+  conn.httpGet200("/", "in order");
 }
 
 KJ_TEST("Server: workerdDebugPort WebSocket passthrough via WorkerEntrypoint") {
@@ -12307,6 +11918,63 @@ KJ_TEST("Server: handler validation does not evaluate unrelated getters") {
   test.start();
   auto conn = test.connect("test-addr");
   conn.httpGet200("/", "ok");
+}
+
+KJ_TEST("Server: a dynamic worker a Durable Object holds does not leak") {
+  TestServer test(R"((
+    services = [
+      ( name = "hello",
+        worker = (
+          compatibilityDate = "2025-01-01",
+          compatibilityFlags = ["experimental"],
+          modules = [
+            ( name = "main.js",
+              esModule =
+                `import {DurableObject} from "cloudflare:workers";
+                `export class Holder extends DurableObject {
+                `  async fetch(req) {
+                `    this.worker = this.env.LOADER.load({
+                `      compatibilityDate: "2025-01-01",
+                `      mainModule: "main.js",
+                `      modules: {
+                `        "main.js": "export default { fetch() { return new Response('OK'); } }",
+                `      },
+                `    });
+                `    return this.worker.getEntrypoint().fetch(req);
+                `  }
+                `}
+                `export default {
+                `  fetch(req, env) {
+                `    return env.HOLDER.get(env.HOLDER.idFromName("holder")).fetch(req);
+                `  }
+                `}
+            )
+          ],
+          bindings = [
+            ( name = "LOADER", workerLoader = () ),
+            ( name = "HOLDER", durableObjectNamespace = "Holder" ),
+          ],
+          durableObjectNamespaces = [( className = "Holder", uniqueKey = "holder" )],
+          durableObjectStorage = (inMemory = void),
+        )
+      ),
+    ],
+    sockets = [
+      ( name = "main",
+        address = "test-addr",
+        service = "hello"
+      )
+    ]
+  ))"_kj);
+
+  test.server.allowExperimental();
+  test.start();
+  auto conn = test.connect("test-addr");
+  conn.httpGet200("/", "OK");
+
+  // The server's drop aborts the object, which drops its hold on the dynamic worker's stub, and
+  // then clears the factory's tasks, the stub's unlink among them. `~TestServer` fails the case
+  // if the worker still holds the factory.
 }
 
 KJ_TEST("Server: a service that fails to start does not leak the services before it") {

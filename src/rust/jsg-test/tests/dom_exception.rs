@@ -7,8 +7,7 @@
 //! `Error` reads a `DOMException` back as one. Creating one while an exception or a termination
 //! is pending is tested in `pending_exception.rs` and `termination.rs`.
 //!
-//! A `DOMException` that Rust JSG creates is an instance of the C++ class, or, under the
-//! `V8_DOM_EXCEPTION` autogate, of V8's.
+//! A `DOMException` that Rust JSG creates is an instance of V8's.
 
 use jsg::v8;
 use jsg_macros::jsg_constructor;
@@ -109,34 +108,11 @@ impl FailingGetter {
     }
 }
 
-/// The class of the `DOMException`s that native code creates.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum DomExceptionClass {
-    /// C++ JSG's, which native code creates without the `V8_DOM_EXCEPTION` autogate.
-    Cpp,
-    /// V8's, which native code creates under the autogate.
-    V8,
-}
-
-const DOM_EXCEPTION_CLASSES: [DomExceptionClass; 2] =
-    [DomExceptionClass::Cpp, DomExceptionClass::V8];
-
-/// Configures the `V8_DOM_EXCEPTION` autogate for `class`, for as long as the guard lives. A
-/// context created meanwhile has the `DOMException` global of `class`.
-pub(super) fn set_autogates_for(class: DomExceptionClass) -> crate::Autogates {
-    crate::set_autogates(match class {
-        DomExceptionClass::Cpp => &[],
-        DomExceptionClass::V8 => &["v8-dom-exception"],
-    })
-}
-
-/// Runs `callback` in a context of `harness` with `Errors` as a global, in which native code
-/// creates `DOMException`s of `class`.
-fn run<F>(harness: &Harness, class: DomExceptionClass, callback: F)
+/// Runs `callback` in a context of `harness` with `Errors` as a global.
+fn run<F>(harness: &Harness, callback: F)
 where
     F: for<'s> FnOnce(&mut jsg::Lock<'s>, &mut EvalContext<'_>) -> jsg::Result<()>,
 {
-    let _autogates = set_autogates_for(class);
     harness.run_in_context(|lock, ctx| {
         let constructor = jsg::resource::function_template_of::<Errors>(lock)?;
         ctx.set_global(lock, "Errors", constructor);
@@ -161,14 +137,8 @@ const DOM_EXCEPTION_TYPES: &[(&str, u32)] = &[
 
 /// Evaluates `code` with `Errors` as a global and returns the string it produces.
 fn eval(code: &str) -> String {
-    eval_with(DomExceptionClass::Cpp, code)
-}
-
-/// Evaluates `code` as [`eval`] does, in a context in which native code creates `DOMException`s
-/// of `class`.
-fn eval_with(class: DomExceptionClass, code: &str) -> String {
     let mut result = None;
-    run(&Harness::new(), class, |lock, ctx| {
+    run(&Harness::new(), |lock, ctx| {
         result = Some(match ctx.eval::<String>(lock, code) {
             Ok(result) => result,
             Err(err) => panic!("{code}: {}", err.unwrap_jsg_err(lock)),
@@ -179,7 +149,7 @@ fn eval_with(class: DomExceptionClass, code: &str) -> String {
 }
 
 /// Describes the value that `expr` throws or evaluates to: whether it is an `Error`, and its class,
-/// name, message and code. (The harness's global has no `DOMException` property.)
+/// name, message and code.
 fn describe(expr: &str) -> String {
     eval(&format!(
         "let e; try {{ e = {expr}; }} catch (thrown) {{ e = thrown; }}
@@ -283,8 +253,8 @@ fn javascript_error_named_like_a_dom_exception_stays_a_class() {
     );
 }
 
-/// Under the `V8_DOM_EXCEPTION` autogate, each way Rust JSG creates a `DOMException` creates an
-/// instance of V8's, with the name and message it is given.
+/// Each way Rust JSG creates a `DOMException` creates an instance of V8's, with the name and
+/// message it is given.
 #[test]
 fn creates_v8s_dom_exception() {
     for (expr, expected) in [
@@ -308,14 +278,11 @@ fn creates_v8s_dom_exception() {
         ),
     ] {
         assert_eq!(
-            eval_with(
-                DomExceptionClass::V8,
-                &format!(
-                    "let e; try {{ e = {expr}; }} catch (thrown) {{ e = thrown; }}
-                     `${{Object.getPrototypeOf(e) === DOMException.prototype}} \
-                      ${{e.name}}: ${{e.message}}`"
-                ),
-            ),
+            eval(&format!(
+                "let e; try {{ e = {expr}; }} catch (thrown) {{ e = thrown; }}
+                 `${{Object.getPrototypeOf(e) === DOMException.prototype}} \
+                  ${{e.name}}: ${{e.message}}`"
+            )),
             format!("true {expected}"),
             "{expr}",
         );
@@ -323,9 +290,9 @@ fn creates_v8s_dom_exception() {
 }
 
 /// `jsg::try_unwrap_dom_exception` reads the name and message a `DOMException` was created with,
-/// which own properties don't change, from an instance of either class alike.
+/// which own properties don't change.
 #[test]
-fn try_unwrap_dom_exception_reads_both_classes_alike() {
+fn try_unwrap_dom_exception_reads_name_and_message() {
     let cases = [
         (
             "Errors.domException('DataError', 'boom')",
@@ -354,23 +321,21 @@ fn try_unwrap_dom_exception_reads_both_classes_alike() {
             "none",
         ),
     ];
-    for class in DOM_EXCEPTION_CLASSES {
-        run(&Harness::new(), class, |lock, ctx| {
-            for (expr, expected) in cases {
-                let read: String = ctx
-                    .eval(lock, &format!("Errors.tryUnwrap({expr}) ?? 'none'"))
-                    .unwrap();
-                assert_eq!(read, expected, "{expr}, {class:?}");
-            }
-            Ok(())
-        });
-    }
+    run(&Harness::new(), |lock, ctx| {
+        for (expr, expected) in cases {
+            let read: String = ctx
+                .eval(lock, &format!("Errors.tryUnwrap({expr}) ?? 'none'"))
+                .unwrap();
+            assert_eq!(read, expected, "{expr}");
+        }
+        Ok(())
+    });
 }
 
 /// `Lock::exception_to_kj` converts the `DOMException`s Rust JSG creates as C++ JSG's
-/// `jsg::Lock::exceptionToKj()` converts them, and describes an instance of either class alike.
+/// `jsg::Lock::exceptionToKj()` converts them.
 #[test]
-fn exception_to_kj_matches_cpp_jsg_for_both_classes() {
+fn exception_to_kj_matches_cpp_jsg() {
     let values = [
         "Errors.domException('AbortError', 'boom')",
         "Errors.domException('Error', '')",
@@ -383,35 +348,25 @@ fn exception_to_kj_matches_cpp_jsg_for_both_classes() {
          { value: 'other' })",
     ];
     for enhanced in [false, true] {
-        let descriptions = DOM_EXCEPTION_CLASSES.map(|class| {
-            let harness =
-                Harness::with_flags(|mut flags| flags.set_enhanced_error_serialization(enhanced));
-            let mut descriptions = Vec::new();
-            run(&harness, class, |lock, ctx| {
-                for expr in values {
-                    let value = ctx
-                        .eval_raw(lock, expr)
-                        .unwrap_or_else(|_| panic!("{expr} should evaluate"));
-                    let what =
-                        format!("{expr}, {class:?}, enhanced_error_serialization: {enhanced}");
-                    let exception = assert_same_value(lock, value, &what);
-                    descriptions.push(exception.description().to_owned());
-                }
-                Ok(())
-            });
-            descriptions
+        let harness =
+            Harness::with_flags(|mut flags| flags.set_enhanced_error_serialization(enhanced));
+        run(&harness, |lock, ctx| {
+            for expr in values {
+                let value = ctx
+                    .eval_raw(lock, expr)
+                    .unwrap_or_else(|_| panic!("{expr} should evaluate"));
+                let what = format!("{expr}, enhanced_error_serialization: {enhanced}");
+                assert_same_value(lock, value, &what);
+            }
+            Ok(())
         });
-        assert_eq!(
-            descriptions[0], descriptions[1],
-            "enhanced_error_serialization: {enhanced}"
-        );
     }
 }
 
 /// A constructor and a getter that fail with a `DOMException` throw it, as a method does.
 #[test]
 fn constructors_and_getters_throw_dom_exceptions() {
-    run(&Harness::new(), DomExceptionClass::Cpp, |lock, ctx| {
+    run(&Harness::new(), |lock, ctx| {
         let constructor = jsg::resource::function_template_of::<FailingConstructor>(lock)?;
         ctx.set_global(lock, "FailingConstructor", constructor);
         let failing = jsg::Rc::new(lock, FailingGetter);
@@ -444,7 +399,7 @@ fn constructors_and_getters_throw_dom_exceptions() {
     });
 }
 
-/// `FromJS` for `Error` reads a `DOMException` of either class as a `DOMException`, with the name
+/// `FromJS` for `Error` reads a `DOMException` as a `DOMException`, with the name
 /// and message it was created with, whatever the name, including `SyntaxError` and names that are
 /// no `ExceptionType`.
 #[test]
@@ -455,84 +410,77 @@ fn from_js_reads_a_dom_exception() {
         "IndexSizeError",
         "MadeUpError",
     ]);
-    for class in DOM_EXCEPTION_CLASSES {
-        run(&Harness::new(), class, |lock, ctx| {
-            for name in names.clone() {
-                let value = ctx
-                    .eval_raw(
-                        lock,
-                        &format!("Errors.domException('{name}', 'went wrong')"),
-                    )
-                    .unwrap();
-                let err = <jsg::Error as jsg::FromJS>::from_js(lock, value).unwrap();
-                assert!(err.name.is_dom_exception(), "{name}, {class:?}");
-                assert_eq!(err.name.as_str(), name, "{class:?}");
-                assert_eq!(err.message, "went wrong", "{name}, {class:?}");
-            }
-
-            // The name and message it was created with, not own properties that shadow them.
+    run(&Harness::new(), |lock, ctx| {
+        for name in names {
             let value = ctx
                 .eval_raw(
                     lock,
-                    "Object.defineProperties(Errors.domException('DataError', 'boom'), {
-                       name: { value: 'TypeError' },
-                       message: { value: 'other' },
-                     })",
+                    &format!("Errors.domException('{name}', 'went wrong')"),
                 )
                 .unwrap();
             let err = <jsg::Error as jsg::FromJS>::from_js(lock, value).unwrap();
-            assert!(err.name.is_dom_exception(), "{class:?}");
-            assert_eq!(err.name.as_str(), "DataError", "{class:?}");
-            assert_eq!(err.message, "boom", "{class:?}");
+            assert!(err.name.is_dom_exception(), "{name}");
+            assert_eq!(err.name.as_str(), name, "{name}");
+            assert_eq!(err.message, "went wrong", "{name}");
+        }
 
-            // An object that only looks like one is still not an error.
-            let value = ctx
-                .eval_raw(lock, "({ name: 'AbortError', message: 'm' })")
-                .unwrap();
-            let err = <jsg::Error as jsg::FromJS>::from_js(lock, value).unwrap_err();
-            assert_eq!(err.name, jsg::ExceptionType::TypeError, "{class:?}");
-            Ok(())
-        });
-    }
+        // The name and message it was created with, not own properties that shadow them.
+        let value = ctx
+            .eval_raw(
+                lock,
+                "Object.defineProperties(Errors.domException('DataError', 'boom'), {
+                   name: { value: 'TypeError' },
+                   message: { value: 'other' },
+                 })",
+            )
+            .unwrap();
+        let err = <jsg::Error as jsg::FromJS>::from_js(lock, value).unwrap();
+        assert!(err.name.is_dom_exception());
+        assert_eq!(err.name.as_str(), "DataError");
+        assert_eq!(err.message, "boom");
+
+        // An object that only looks like one is still not an error.
+        let value = ctx
+            .eval_raw(lock, "({ name: 'AbortError', message: 'm' })")
+            .unwrap();
+        let err = <jsg::Error as jsg::FromJS>::from_js(lock, value).unwrap_err();
+        assert_eq!(err.name, jsg::ExceptionType::TypeError);
+        Ok(())
+    });
 }
 
 /// A `DOMException` that JavaScript passes to Rust, and Rust throws again, is thrown as the same
-/// `DOMException`, with either class.
+/// `DOMException`.
 #[test]
 fn rethrown_dom_exceptions_stay_dom_exceptions() {
-    for class in DOM_EXCEPTION_CLASSES {
-        for (expr, expected) in [
-            (
-                "(() => { try { Errors.fail('AbortError', 'aborted'); } catch (e) { return e; } })()",
-                "AbortError: aborted",
-            ),
-            (
-                "Errors.domException('SyntaxError', 'bad syntax')",
-                "SyntaxError: bad syntax",
-            ),
-            (
-                "Errors.domException('IndexSizeError', 'too big')",
-                "IndexSizeError: too big",
-            ),
-        ] {
-            assert_eq!(
-                eval_with(
-                    class,
-                    &format!(
-                        "const original = {expr};
-                         let e; try {{ Errors.rethrow(original); }} catch (thrown) {{ e = thrown; }}
-                         `${{e.constructor === original.constructor}} ${{e.name}}: ${{e.message}}`"
-                    ),
-                ),
-                format!("true {expected}"),
-                "{expr}, {class:?}",
-            );
-        }
+    for (expr, expected) in [
+        (
+            "(() => { try { Errors.fail('AbortError', 'aborted'); } catch (e) { return e; } })()",
+            "AbortError: aborted",
+        ),
+        (
+            "Errors.domException('SyntaxError', 'bad syntax')",
+            "SyntaxError: bad syntax",
+        ),
+        (
+            "Errors.domException('IndexSizeError', 'too big')",
+            "IndexSizeError: too big",
+        ),
+    ] {
+        assert_eq!(
+            eval(&format!(
+                "const original = {expr};
+                 let e; try {{ Errors.rethrow(original); }} catch (thrown) {{ e = thrown; }}
+                 `${{e.constructor === original.constructor}} ${{e.name}}: ${{e.message}}`"
+            )),
+            format!("true {expected}"),
+            "{expr}",
+        );
     }
 }
 
-/// A `DOMException` that a script creates with C++ JSG's class, or a subclass of it, converts as
-/// one that native code creates does.
+/// A `DOMException` that a script creates, or an instance of a subclass, converts as one that native
+/// code creates does.
 #[test]
 fn script_created_dom_exceptions_convert() {
     for (expr, expected) in [

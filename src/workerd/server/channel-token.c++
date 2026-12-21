@@ -472,17 +472,15 @@ class ChannelTokenHandler::RestoredSubrequestChannel final
     vendorMetadata.fromPersistentStub = persistent;
     auto worker = vendorChannel->startRequest(kj::mv(vendorMetadata));
 
-    auto event = kj::heap<api::RestoreServiceCustomEvent>(
+    auto event = kj::refcounted<api::RestoreServiceCustomEvent>(
         api::RestoreServiceCustomEvent::RESTORE_SERVICE_EVENT_TYPE, restoreArg.clone());
     auto channel = event->getChannel();
 
-    // Awkward: What do we do with the CustomEvent promise? Presumably if the event fails, the
-    // error will propagate through the channel. But we do need to keep the promise alive so that
-    // it is not canceled. So... we keep it as a member of this class.
-    eventPromise = worker->customEvent(kj::mv(event))
-                       .ignoreResult()
-                       .eagerlyEvaluate(nullptr)
-                       .attach(kj::mv(worker));
+    // If the event fails, the error propagates through the channel. But we do need to keep the
+    // promise alive so that it is not canceled. So... we keep it as a member of this class.
+    eventPromise =
+        worker->customEventReportingFailure(*event).ignoreResult().eagerlyEvaluate(nullptr).attach(
+            kj::mv(worker));
 
     return *restored.emplace(kj::mv(channel));
   }
@@ -581,10 +579,10 @@ class ChannelTokenHandler::RestoredRpcChannel final: public IoChannelFactory::Rp
     vendorMetadata.fromPersistentStub = persistent;
     auto worker = vendorChannel->startRequest(kj::mv(vendorMetadata));
 
-    auto event = kj::heap<api::RestoreRpcStubCustomEvent>(
+    auto event = kj::refcounted<api::RestoreRpcStubCustomEvent>(
         api::RestoreRpcStubCustomEvent::RESTORE_RPC_STUB_EVENT_TYPE, restoreArg.clone());
     auto cap = event->getCap();
-    auto task = worker->customEvent(kj::mv(event))
+    auto task = worker->customEventReportingFailure(*event)
                     .ignoreResult()
                     .attach(kj::mv(vendorChannel))
                     .eagerlyEvaluate(nullptr);

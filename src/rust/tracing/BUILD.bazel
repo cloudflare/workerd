@@ -1,0 +1,11 @@
+load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
+
+wd_rust_crate(
+    name = "tracing",
+    aliases = {"@crates_vendor//tracing": "tracing_upstream"},
+    test_size = "small",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@crates_vendor//tracing",
+    ],
+)

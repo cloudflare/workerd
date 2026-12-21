@@ -59,21 +59,36 @@ export const partialFillAcrossReads = {
   },
 };
 
-// Collects BYOB reads of `viewLength` until done, or until a read is
-// still pending after a macrotask.
-async function readAllByob(reader, viewLength) {
+// Drains `count` BYOB reads of `viewLength` directly, then checks one more
+// read: awaits EOF when `expectDone` is true, or verifies it stays pending
+// across a macrotask yield otherwise.
+async function readAllByob(
+  reader,
+  viewLength,
+  count,
+  { expectDone = false } = {}
+) {
   const reads = [];
-  for (;;) {
-    const result = await Promise.race([
-      reader.read(new Uint8Array(viewLength)),
-      scheduler.wait(5).then(() => 'pending'),
-    ]);
-    if (result === 'pending' || result.done) {
-      reads.push(result === 'pending' ? 'pending' : 'done');
+  for (let i = 0; i < count; i++) {
+    const result = await reader.read(new Uint8Array(viewLength));
+    if (result.done) {
+      reads.push('done');
       return reads;
     }
     reads.push([...result.value].join(''));
   }
+  const tail = reader.read(new Uint8Array(viewLength));
+  const result = expectDone
+    ? await tail
+    : await Promise.race([tail, scheduler.wait(0).then(() => 'pending')]);
+  if (result === 'pending') {
+    reads.push('pending');
+  } else if (result.done) {
+    reads.push('done');
+  } else {
+    reads.push([...result.value].join(''));
+  }
+  return reads;
 }
 
 // DIVERGENCE (ledger #22): a BYOB read fills its view with everything
@@ -121,7 +136,7 @@ export const byobReadSpansQueuedWrites = {
       w.write(new Uint8Array(10).fill(1));
       w.write(new Uint8Array(10).fill(2));
       deepStrictEqual(
-        await readAllByob(its.readable.getReader({ mode: 'byob' }), 12),
+        await readAllByob(its.readable.getReader({ mode: 'byob' }), 12, 2),
         usingTsImpl
           ? ['1'.repeat(10) + '22', '2'.repeat(8), 'pending']
           : ['1'.repeat(10), '2'.repeat(10), 'pending']
@@ -186,11 +201,14 @@ export const byobReadSpanningBoundaries = {
           (e) => e.name
         )
       );
+      const expected = usingTsImpl ? ts : cpp;
       const reads = await readAllByob(
         stream.readable.getReader({ mode: 'byob' }),
-        10
+        10,
+        expected.length - 1,
+        { expectDone: expected.at(-1) === 'done' }
       );
-      deepStrictEqual(reads, usingTsImpl ? ts : cpp);
+      deepStrictEqual(reads, expected);
       deepStrictEqual(await Promise.all(settled), outcomes);
     }
   },

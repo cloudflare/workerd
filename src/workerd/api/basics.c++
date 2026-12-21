@@ -6,6 +6,7 @@
 
 #include "abort-bootstrap.h"
 #include "global-scope.h"
+#include "scheduler-bootstrap.h"
 
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
@@ -1408,6 +1409,9 @@ bool AbortSignal::isRpcReceiverContextCurrent() {
 
 bool AbortSignal::hasPendingReason() {
   KJ_IF_SOME(pr, pendingReason) {
+    if (pr->deliveryPending.load(std::memory_order_acquire)) {
+      return false;
+    }
     return *pr->value.lockShared() != nullptr;
   }
 
@@ -1416,6 +1420,14 @@ bool AbortSignal::hasPendingReason() {
 
 kj::Maybe<jsg::JsValue> AbortSignal::deserializePendingReason(jsg::Lock& js) {
   KJ_IF_SOME(pr, pendingReason) {
+    if (pr->deliveryPending.load(std::memory_order_acquire)) {
+      return kj::none;
+    }
+
+    KJ_IF_SOME(r, reason) {
+      return r.getHandle(js);
+    }
+
     // Copy the pending state out under the mutex; the JS work below then runs without
     // holding it. (The box is written at most once, by the receiving request; it may be read
     // from any context.)
@@ -1437,16 +1449,20 @@ kj::Maybe<jsg::JsValue> AbortSignal::deserializePendingReason(jsg::Lock& js) {
     }();
 
     KJ_IF_SOME(p, pending) {
-      KJ_SWITCH_ONEOF(p) {
-        KJ_CASE_ONEOF(v8Serialized, kj::Array<kj::byte>) {
-          jsg::Deserializer des(js, v8Serialized);
-          return kj::some(des.readValue(js));
+      auto value = [&]() -> jsg::JsValue {
+        KJ_SWITCH_ONEOF(p) {
+          KJ_CASE_ONEOF(v8Serialized, kj::Array<kj::byte>) {
+            jsg::Deserializer des(js, v8Serialized);
+            return des.readValue(js);
+          }
+          KJ_CASE_ONEOF(exception, kj::Exception) {
+            return js.exceptionToJsValue(kj::mv(exception)).getHandle(js);
+          }
         }
-        KJ_CASE_ONEOF(exception, kj::Exception) {
-          return kj::some(js.exceptionToJsValue(kj::mv(exception)).getHandle(js));
-        }
-      }
-      KJ_UNREACHABLE;
+        KJ_UNREACHABLE;
+      }();
+      reason = value.addRef(js);
+      return kj::mv(value);
     }
   }
 
@@ -1485,10 +1501,22 @@ void AbortSignal::subscribeToRpcAbort(jsg::Lock& js) {
   }
 
   KJ_IF_SOME(promise, rpcAbortPromise) {
-    IoContext::current().awaitIo(js, kj::mv(*promise), [self = JSG_THIS](jsg::Lock& js) mutable {
+    // Only suppress synchronous reads of pendingReason if no remote abort has already arrived;
+    // otherwise signal.aborted would briefly flip from true back to false until awaitIo() runs.
+    kj::Maybe<PendingReason::DeliveryGuard> deliveryGuard;
+    if (!hasPendingReason()) {
+      KJ_IF_SOME(pr, pendingReason) {
+        deliveryGuard = PendingReason::DeliveryGuard(pr.addRef());
+      }
+    }
+
+    IoContext::current().awaitIo(js, kj::mv(*promise),
+        [self = JSG_THIS, guard = kj::mv(deliveryGuard)](jsg::Lock& js) mutable {
+      guard = kj::none;
       KJ_IF_SOME(r, self->deserializePendingReason(js)) {
         self->triggerAbort(js, r);
       }
+      self->pendingReason = kj::none;
     });
 
     rpcAbortPromise = kj::none;
@@ -1529,44 +1557,68 @@ void EventTarget::visitForGc(jsg::GcVisitor& visitor) {
   }
 }
 
-kj::Promise<void> Scheduler::wait(
+jsg::Promise<void> Scheduler::wait(
     jsg::Lock& js, double delay, jsg::Optional<WaitOptions> maybeOptions) {
+  kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
   KJ_IF_SOME(options, maybeOptions) {
-    KJ_IF_SOME(s, options.signal) {
-      if (s->getAborted(js)) {
-        return js.exceptionToKj(s->getReason(js));
-      }
-    }
+    maybeSignal = kj::mv(options.signal);
   }
+  return waitImpl(js, delay, kj::mv(maybeSignal));
+}
 
-  // TODO(cleanup): Use jsg promise and resolver to avoid an unlock/relock. However, we need
-  //   the abort signal to support wrapping jsg promises.
-  auto paf = kj::newPromiseAndFulfiller<void>();
-
+jsg::Promise<void> Scheduler::waitImpl(
+    jsg::Lock& js, double delay, kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal) {
   auto context = js.v8Context();
-
   auto& global = jsg::extractInternalPointer<ServiceWorkerGlobalScope, true>(
       js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
-  auto timeoutId = global.setTimeoutInternal(
-      [fulfiller = IoContext::current().addObject(kj::mv(paf.fulfiller))](jsg::Lock& lock) mutable {
-    fulfiller->fulfill();
-  }, delay, "scheduler.wait"_kj);
 
-  auto promise = kj::mv(paf.promise);
+  // The timer callback already runs under the isolate lock. Resolve here so the
+  // continuation runs during this turn's microtask checkpoint.
+  auto waitForTimer = [&]() {
+    auto [promise, resolver] = js.newPromiseAndResolver<void>();
+    global.setTimeoutInternal([resolver = kj::mv(resolver)](jsg::Lock& lock) mutable {
+      resolver.resolve(lock);
+    }, delay, "scheduler.wait"_kj);
+    return kj::mv(promise);
+  };
 
-  KJ_IF_SOME(options, maybeOptions) {
-    KJ_IF_SOME(s, options.signal) {
-      promise = s->wrap(js, kj::mv(promise));
-      // When the signal aborts and the canceler drops the promise, clear the underlying
-      // timeout to free the quota slot. clearTimeoutImpl is a no-op if the timeout has
-      // already fired, so this is safe on the normal completion path as well.
-      promise = promise.attach(kj::defer([timeoutId, &ioContext = IoContext::current()]() {
-        ioContext.clearTimeoutImpl(TimeoutId::fromNumber(timeoutId));
-      }));
+  KJ_IF_SOME(s, maybeSignal) {
+    if (s->getNeverAborts()) return waitForTimer();
+    auto& ioContext = IoContext::current();
+    if (s->getAborted(js)) {
+      return js.rejectedPromise<void>(s->getReason(js));
     }
+
+    // AbortSignal::wrap cancels a KJ promise in the originating IoContext.
+    // TODO(cleanup): Use addAbortAction to settle the JS promise directly on abort too.
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    auto timeoutId = global.setTimeoutInternal(
+        [fulfiller = ioContext.addObject(kj::mv(paf.fulfiller))](jsg::Lock&) mutable {
+      fulfiller->fulfill();
+    }, delay, "scheduler.wait"_kj);
+    auto promise = s->wrap(js, kj::mv(paf.promise));
+    // When the signal aborts and the canceler drops the promise, clear the underlying
+    // timeout to free the quota slot. clearTimeoutImpl is a no-op if the timeout has
+    // already fired, so this is safe on the normal completion path as well.
+    return ioContext.awaitIo(js, promise.attach(kj::defer([timeoutId, &ioContext]() {
+      ioContext.clearTimeoutImpl(TimeoutId::fromNumber(timeoutId));
+    })));
   }
 
-  return kj::mv(promise);
+  return waitForTimer();
+}
+
+jsg::JsValue schedulerWaitForBootstrap(jsg::Lock& js, double delay, jsg::JsValue signal) {
+  kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
+  if (!signal.isUndefined()) {
+    // AbortSignal is registered in EW_BASICS_ISOLATE_TYPES.
+    auto& signalHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<AbortSignal>>(),
+        "AbortSignal is missing from the isolate type list");
+    maybeSignal = JSG_REQUIRE_NONNULL(signalHandler.tryUnwrap(js, signal), TypeError,
+        "Incorrect type for the 'signal' field on 'WaitOptions': the provided value is not of "
+        "type 'AbortSignal'.");
+  }
+  return jsg::JsValue(Scheduler::waitImpl(js, delay, kj::mv(maybeSignal)).consumeHandle(js));
 }
 
 size_t EventTarget::EventHandler::jsgGetMemorySelfSize() const {

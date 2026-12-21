@@ -92,14 +92,15 @@ impl<T: 'static> jsg::Traced for LoopOwned<T> {
     fn trace(&self, _visitor: &mut v8::GcVisitor) {}
 }
 
-impl<T: 'static> jsg::HoldsNoGcReferences for LoopOwned<T> {}
+impl<T: 'static> jsg::NoGcReferences for LoopOwned<T> {}
 
 /// The value of a [`LoopOwned`].
 struct Checked<T>(LoopChecked<T>);
 
-// Nothing traces the value; see `LoopOwned`.
-impl<T> jsg::Traced for Checked<T> {
-    fn trace(&self, _visitor: &mut v8::GcVisitor) {}
-}
-
-impl<T> jsg::HoldsNoGcReferences for Checked<T> {}
+// A deliberate, unchecked claim for every `T`, not a precedent: the values are the REPL's
+// event-loop values (`std::rc::Rc`-based config servers and environments), which don't implement
+// `NoGcReferences`, so `T` can't be bound by it. Unlike what `NoGcReferences` promises, a `jsg::Rc`
+// in one would be a strong reference that nothing traces, held until the `IoContext` drops it, as
+// in C++ `IoOwn` (see `LoopOwned`). Bound `T` once those types implement `NoGcReferences`. Not
+// `Traced`: GC must not drop the `LoopChecked`, which only the `IoOwned` holds.
+impl<T> jsg::NoGcReferences for Checked<T> {}

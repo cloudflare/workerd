@@ -24,8 +24,9 @@ using IdentityModules = import "identity-modules.capnp";
 # - enhanced_error_serialization: error tunneling preserves a custom error
 #   subclass's name instead of folding it into a plain Error's message
 #   (observable in cancel-reason surfacing; see cancel-reason-types.js).
-# The TypeScript implementation hard-codes these modern behaviors, so the
-# flags also keep the two cells comparable at the oldest compat date.
+# The TypeScript implementation hard-codes these modern behaviors, but for
+# streams_byob_reader_detaches_buffer, which its cell pins too, so the flags
+# also keep the two cells comparable at the oldest compat date.
 
 const unitTests :Workerd.Config = (
   services = [

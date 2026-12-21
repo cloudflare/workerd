@@ -2,8 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! `AnalyticsEngine`, the JavaScript API of a Workers Analytics Engine binding. It does what
-//! `src/workerd/api/analytics-engine.c++` does.
+//! `AnalyticsEngine`, the JavaScript API of a Workers Analytics Engine binding.
 //!
 //! Each data point is written to a logfwdr channel as an `AnalyticsEngineEvent` message
 //! (`src/workerd/api/analytics-engine.capnp`).
@@ -45,8 +44,7 @@ impl AnalyticsEngine {
     }
 }
 
-// A binding transfers through a startup snapshot as its channel and header, as the C++ one does
-// through snapshotClone().
+// A binding transfers through a startup snapshot as its channel and header.
 impl jsg::SnapshotTransfer for AnalyticsEngine {
     type Snapshot = Binding;
 
@@ -74,6 +72,7 @@ impl AnalyticsEngine {
         context.new_analytics_engine_request()?;
         let point = event.unwrap_or_default();
         encode::validate(&point, ERROR_PREFIX)?;
+        let point = point.read(lock);
         let header = self.binding.header.clone();
         context.write_logfwdr_with(self.binding.channel, move || {
             encode::encode(&header, &point, timestamp())
@@ -81,9 +80,9 @@ impl AnalyticsEngine {
     }
 }
 
-/// The time, in nanoseconds since the Unix epoch, as C++ `AnalyticsEngine::now()` computes it:
-/// the request's clock in whole milliseconds, converted to nanoseconds in double arithmetic, so
-/// not exact above 2^53. Outside a request, it is 0.
+/// The time, in nanoseconds since the Unix epoch: the request's clock in whole milliseconds,
+/// converted to nanoseconds in double arithmetic, so not exact above 2^53. Outside a request, it
+/// is 0.
 fn timestamp() -> i64 {
     let millis = IoContextRef::now_in_current_request()
         .and_then(|now| now.duration_since(UNIX_EPOCH).ok())
@@ -91,7 +90,7 @@ fn timestamp() -> i64 {
     #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
-        reason = "C++ converts the milliseconds to a double, and the product back to an integer"
+        reason = "the milliseconds convert to a double, and the product back to an integer"
     )]
     let nanos = (millis as f64 * 1e6) as i64;
     nanos

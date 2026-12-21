@@ -7,7 +7,6 @@
 #include "dom-exception.h"
 #include "setup.h"
 
-#include <workerd/util/autogate.h>
 #include <workerd/util/sentry.h>
 
 #include <v8-exception.h>
@@ -153,7 +152,7 @@ kj::Maybe<OwnDataProperty> tryGetOwnDataProperty(
     Lock& js, v8::Local<v8::Object> object, kj::StringPtr name) {
   // GetOwnPropertyDescriptor() below calls an API object's interceptors and native accessors,
   // which may run code. Anything this reads is an ordinary object.
-  if (object->InternalFieldCount() > 0) return kj::none;
+  if (Wrappable::tryGetWrapperTag(js.v8Isolate, object) != kj::none) return kj::none;
   auto context = js.v8Context();
   v8::Local<v8::String> key = js.strIntern(name);
   // False for a Proxy, so the descriptor below is not a Proxy trap's.
@@ -318,16 +317,16 @@ void Serializer::ThrowDataCloneError(v8::Local<v8::String> message) {
 }
 
 bool Serializer::HasCustomHostObject(v8::Isolate* isolate) {
-  // By default, V8 will call WriteHostObject() only for objects that have internal fields. We
-  // treat pure-JS objects differently too: instances of classes implemented in JavaScript, native
-  // errors if treatErrorsAsHostObjects is true, and class instances if
-  // treatClassInstancesAsPlainObjects is false.
+  // By default, V8 will call WriteHostObject() only for objects that have internal fields, which
+  // the wrapper of a workerd API object does not. We treat pure-JS objects differently too:
+  // instances of classes implemented in JavaScript, native errors if treatErrorsAsHostObjects is
+  // true, and class instances if treatClassInstancesAsPlainObjects is false.
   return true;
 }
 
 v8::Maybe<bool> Serializer::IsHostObject(v8::Isolate* isolate, v8::Local<v8::Object> object) {
-  // Any object with internal fields is DEFINITELY a host object!
-  if (object->InternalFieldCount() > 0) {
+  // A workerd API object is DEFINITELY a host object!
+  if (Wrappable::tryGetWrapperTag(isolate, object) != kj::none) {
     return v8::Just(true);
   }
 
@@ -358,8 +357,8 @@ v8::Maybe<bool> Serializer::IsHostObject(v8::Isolate* isolate, v8::Local<v8::Obj
 
   // If the object's prototype is Object.prototype, then it is a plain object, which we'll allow
   // to be serialized normally. Otherwise, it is a class instance, which we should treat as a host
-  // object. Inside `WriteHostObject()` we will throw DataCloneError due to the object not having
-  // internal fields.
+  // object. Inside `WriteHostObject()` we will throw DataCloneError due to the object not being a
+  // workerd API object.
   return v8::Just(prototype != prototypeOfObject);
 }
 
@@ -438,6 +437,14 @@ void Serializer::writeApiObject(Lock& js, v8::Local<v8::Object> object) {
 
   Wrappable* wrappable = Wrappable::tryUnwrapWorkerdApiObject(js.v8Isolate, object);
   if (wrappable == nullptr) {
+    Wrappable* rustWrappable = Wrappable::tryUnwrapRustApiObject(js.v8Isolate, object);
+    if (rustWrappable != nullptr) {
+      // Checked before the ExternalHandler gets functions: a resource that JavaScript can call is
+      // one to V8, but is no more sent as one than a C++ resource is.
+      writeRustObject(js, object, *rustWrappable);
+      return;
+    }
+
     KJ_IF_SOME(eh, externalHandler) {
       if (object->IsProxy()) {
         eh.serializeProxy(js, *this, object.As<v8::Proxy>());
@@ -448,8 +455,9 @@ void Serializer::writeApiObject(Lock& js, v8::Local<v8::Object> object) {
       }
     }
 
-    // v8::ValueSerializer by default will send us anything that has internal fields, but this
-    // object doesn't wrap a C++ JSG object.
+    // v8::ValueSerializer sends us every object that has interceptors or access checks, and
+    // IsHostObject() accepts the wrappers of Rust JSG resources, but this object is not the
+    // wrapper of a C++ JSG object.
     //
     // We also get here if treatClassInstancesAsPlainObjects is false, and the object is an
     // application-defined class. We don't currently support serializing class instances. An
@@ -467,6 +475,16 @@ void Serializer::writeApiObject(Lock& js, v8::Local<v8::Object> object) {
 
   if (!IsolateBase::from(js.v8Isolate).serialize(js, typeid(*wrappable), *obj, *this)) {
     // This type is not serializable.
+    throwDataCloneErrorForObject(js, object);
+  }
+}
+
+void Serializer::writeRustObject(Lock& js, v8::Local<v8::Object> object, Wrappable& wrappable) {
+  bool written;
+  if (!wrappable.serializeForeign(js.v8Isolate, ser).To(&written)) {
+    throw JsExceptionThrown();
+  }
+  if (!written) {
     throwDataCloneErrorForObject(js, object);
   }
 }
@@ -522,8 +540,11 @@ void Serializer::writeDomException(Lock& js, v8::Local<v8::DOMException> domExce
 
 kj::Maybe<v8::Local<v8::Value>> Serializer::tryGetJsSerializeMark(
     Lock& js, v8::Local<v8::Object> object) {
-  // Such an instance has no internal fields, unlike a workerd API object.
-  if (jsSerializeModeKey.IsEmpty() || object->InternalFieldCount() > 0) return kj::none;
+  // Such an instance is not a workerd API object.
+  if (jsSerializeModeKey.IsEmpty() ||
+      Wrappable::tryGetWrapperTag(js.v8Isolate, object) != kj::none) {
+    return kj::none;
+  }
   // No mark is undefined (see serialization.ts), so undefined means that there is none.
   auto mark = check(object->GetPrivate(js.v8Context(), jsSerializeModeKey));
   if (mark->IsUndefined()) return kj::none;
@@ -554,7 +575,10 @@ void Serializer::writeJsSerializable(
 
 Serializer::JsSerializableClass& Serializer::getJsSerializableClass(
     Lock& js, v8::Local<v8::Object> object, v8::Local<v8::Value> mark) {
-  // The mark of a cloneable instance is its class's descriptor.
+  // The mark of a cloneable instance is its class's descriptor. A string mark is the message.
+  if (mark->IsString()) {
+    js.throwException(JsValue(check(newDataCloneError(js.v8Isolate, mark.As<v8::String>()))));
+  }
   if (!mark->IsObject()) throwDataCloneErrorForObject(js, object);
   auto descriptor = mark.As<v8::Object>();
   for (auto& cls: jsSerializableClasses) {
@@ -945,12 +969,43 @@ v8::Local<v8::Object> Deserializer::readApiObject(Lock& js, uint32_t tag) {
   if (tag == SERIALIZATION_TAG_DOM_EXCEPTION_V3 || tag == SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR) {
     return readDomException(js, tag);
   }
-  KJ_IF_SOME(result, IsolateBase::from(js.v8Isolate).deserialize(js, tag, *this)) {
+  if (tag == SERIALIZATION_TAG_DOM_EXCEPTION_V1 || tag == SERIALIZATION_TAG_DOM_EXCEPTION_V2) {
+    return readLegacyDomException(js, tag);
+  }
+  auto& isolateBase = IsolateBase::from(js.v8Isolate);
+  KJ_IF_SOME(result, readRustObject(js, isolateBase, tag)) {
+    return result;
+  }
+  KJ_IF_SOME(result, isolateBase.deserialize(js, tag, *this)) {
     return result;
   } else {
     // Unknown tag is a platform error, so use KJ assert.
     KJ_FAIL_ASSERT("encountered unknown tag in deserialization", tag);
   }
+}
+
+kj::Maybe<v8::Local<v8::Object>> Deserializer::readRustObject(
+    Lock& js, IsolateBase& isolateBase, uint32_t tag) {
+  auto hook = isolateBase.getDeserializeHook();
+  if (hook == nullptr) return kj::none;
+  // Through afterRead(), which hands each callback to whichever reader is reading the whole value,
+  // as the type's reader adds it, so that a nested object's callbacks follow those its reader added
+  // before reading it.
+  // A kj::FunctionParam, which refers to the lambda instead of allocating, since the hook is asked
+  // for every workerd API object read.
+  auto addAfterRead = [this](kj::Function<bool(v8::Isolate*)> callback) {
+    this->afterRead([callback = kj::mv(callback)](Lock& js) mutable {
+      if (!callback(js.v8Isolate)) throw JsExceptionThrown();
+    });
+  };
+  kj::FunctionParam<void(kj::Function<bool(v8::Isolate*)>)> afterRead(addAfterRead);
+  v8::Local<v8::Object> result;
+  bool found;
+  if (!hook(js.v8Isolate, tag, deser, afterRead, result).To(&found)) {
+    throw JsExceptionThrown();
+  }
+  if (!found) return kj::none;
+  return result;
 }
 
 namespace {
@@ -992,12 +1047,6 @@ void setOwnStack(Lock& js, JsObject object, JsValue value) {
 
 v8::Local<v8::Object> Deserializer::readDomException(Lock& js, uint32_t tag) {
   bool isQuotaExceededError = tag == SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR;
-  // Without the autogate, the context's DOMException is the C++ class, and there is no
-  // QuotaExceededError.
-  bool isV8DomException = util::Autogate::isEnabled(util::AutogateKey::V8_DOM_EXCEPTION);
-  JSG_REQUIRE(isV8DomException || !isQuotaExceededError, DOMDataCloneError,
-      "Deserialization failed: QuotaExceededError is not supported.");
-
   auto name = readLengthDelimitedString();
   auto message = readLengthDelimitedString();
   JSG_REQUIRE(!isQuotaExceededError || name == "QuotaExceededError"_kj, DOMDataCloneError,
@@ -1028,15 +1077,11 @@ v8::Local<v8::Object> Deserializer::readDomException(Lock& js, uint32_t tag) {
   if (preserveStackInErrors) {
     KJ_IF_SOME(value, stack) {
       setOwnStack(js, object, value);
-    } else if (isV8DomException) {
-      object.delete_(js, stackName);
     } else {
-      // The C++ class always has an own `stack`, so it is undefined instead.
-      setOwnStack(js, object, js.undefined());
+      object.delete_(js, stackName);
     }
   }
 
-  // The C++ class, without the autogate, drops the other own properties.
   auto count = readRawUint32();
   for (uint32_t n = 0; n < count; n++) {
     auto key = readValue(js);
@@ -1045,9 +1090,54 @@ v8::Local<v8::Object> Deserializer::readDomException(Lock& js, uint32_t tag) {
     JSG_REQUIRE(!key.strictEquals(stackName), DOMDataCloneError,
         "Deserialization failed: DOMException has `stack` among its other properties.");
     auto value = readValue(js);
-    if (isV8DomException) object.createDataProperty(js, key, value);
+    object.createDataProperty(js, key, value);
   }
   return object;
+}
+
+namespace {
+// The own property `name` of `object`, which the deserializer made, or undefined. A deserializer
+// can't get() it: that would look a missing property up the prototype chain, which can run
+// JavaScript, and none can run while V8 reads a value.
+JsValue getOwnWhileReading(Lock& js, JsObject object, kj::StringPtr name) {
+  v8::Local<v8::Object> handle = object;
+  v8::Local<v8::String> key = js.strIntern(name);
+  if (!check(handle->HasRealNamedProperty(js.v8Context(), key))) return js.undefined();
+  return JsValue(check(handle->GetRealNamedProperty(js.v8Context(), key)));
+}
+}  // namespace
+
+v8::Local<v8::Object> Deserializer::readLegacyDomException(Lock& js, uint32_t tag) {
+  kj::String name = readLengthDelimitedString();
+  kj::String message;
+  kj::String stack;
+  if (tag == SERIALIZATION_TAG_DOM_EXCEPTION_V2) {
+    message = readLengthDelimitedString();
+    stack = readLengthDelimitedString();
+  } else {
+    // Written for only a few weeks, but values written then may persist.
+    auto errorForStack = KJ_UNWRAP_OR(readValue(js).tryCast<JsObject>(), {
+      JSG_FAIL_REQUIRE(
+          DOMDataCloneError, "Deserialization failed: DOMException payload is not an object");
+    });
+    auto messageJs =
+        KJ_UNWRAP_OR(getOwnWhileReading(js, errorForStack, "message"_kj).tryCast<JsString>(), {
+          JSG_FAIL_REQUIRE(
+              DOMDataCloneError, "Deserialization failed: DOMException message is not a string");
+        });
+    auto stackJs =
+        KJ_UNWRAP_OR(getOwnWhileReading(js, errorForStack, "stack"_kj).tryCast<JsString>(), {
+          JSG_FAIL_REQUIRE(
+              DOMDataCloneError, "Deserialization failed: DOMException stack is not a string");
+        });
+    message = messageJs.toString(js);
+    stack = stackJs.toString(js);
+  }
+
+  // Without preserveStackInErrors, the received stack is dropped and the local stack is used.
+  kj::Maybe<kj::String> keptStack;
+  if (preserveStackInErrors) keptStack = kj::mv(stack);
+  return js.domException(kj::mv(name), kj::mv(message), kj::mv(keptStack));
 }
 
 kj::Maybe<BootstrapModules&> tryGetBootstrapModules(Lock& js) {
@@ -1224,13 +1314,10 @@ void SerializedBufferDisposer::disposeImpl(void* firstElement,
   free(firstElement);
 }
 
-JsValue structuredClone(
-    Lock& js, const JsValue& value, kj::Maybe<kj::Array<JsValue>> maybeTransfer) {
+JsValue structuredClone(Lock& js, const JsValue& value, kj::ArrayPtr<JsValue> transfer) {
   Serializer ser(js);
-  KJ_IF_SOME(transfers, maybeTransfer) {
-    for (auto& item: transfers) {
-      ser.transfer(js, item);
-    }
+  for (auto& item: transfer) {
+    ser.transfer(js, item);
   }
   ser.write(js, value);
   auto released = ser.release();

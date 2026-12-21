@@ -28,7 +28,10 @@ import {
   promises,
   opendirSync,
   opendir,
+  symlinkSync,
 } from 'node:fs';
+import { basename } from 'node:path';
+import { promisify } from 'node:util';
 
 strictEqual(typeof existsSync, 'function');
 strictEqual(typeof writeFileSync, 'function');
@@ -60,6 +63,7 @@ const kENoEntError = { code: 'ENOENT' };
 const kEExistError = { code: 'EEXIST' };
 const kENotDirError = { code: 'ENOTDIR' };
 const kENotEmptyError = { code: 'ENOTEMPTY' };
+const kELoopError = { code: 'ELOOP' };
 
 export const mkdirSyncTest = {
   test() {
@@ -268,6 +272,43 @@ export const mkdtempSyncTest = {
     ok(existsSync(ret1));
     ok(existsSync(ret2));
     throws(() => mkdtempSync('/bundle/testdir-'), kEPermError);
+  },
+};
+
+// The prefix is only the start of a name, so it may name an existing
+// directory or file. A prefix ending in '/' creates the directory inside it.
+export const mkdtempExistingPrefixTest = {
+  async test() {
+    const base = mkdtempSync('/tmp/prefix-');
+    mkdirSync(`${base}/dir`);
+    writeFileSync(`${base}/file`, '');
+    const assertTmpDir = (path, prefix) => {
+      match(path, new RegExp(`^${prefix}\\d+$`));
+      ok(statSync(path).isDirectory());
+    };
+
+    const inDir = mkdtempSync(`${base}/dir/`);
+    assertTmpDir(inDir, `${base}/dir/`);
+    deepStrictEqual(readdirSync(`${base}/dir`), [basename(inDir)]);
+    assertTmpDir(mkdtempSync(`${base}/dir`), `${base}/dir`);
+    assertTmpDir(mkdtempSync(`${base}/file`), `${base}/file`);
+
+    assertTmpDir(await promises.mkdtemp(`${base}/dir/`), `${base}/dir/`);
+    const viaCallback = await new Promise((resolve, reject) => {
+      mkdtemp(`${base}/dir/`, (err, dir) => {
+        if (err) reject(err);
+        else resolve(dir);
+      });
+    });
+    assertTmpDir(viaCallback, `${base}/dir/`);
+    {
+      using disposable = mkdtempDisposableSync(`${base}/dir/`);
+      assertTmpDir(disposable.path, `${base}/dir/`);
+    }
+
+    throws(() => mkdtempSync(`${base}/file/`), kENotDirError);
+    throws(() => mkdtempSync(`${base}/missing/`), kENoEntError);
+    throws(() => mkdtempSync('/bundle/'), kEPermError);
   },
 };
 
@@ -1105,5 +1146,175 @@ export const readdirRecursiveNamesAreRelative = {
     deepStrictEqual(readdirSync('/tmp/rd/sub'), ['b.txt']);
 
     rmSync('/tmp/rd', { recursive: true });
+  },
+};
+
+// Builds base/dir, holding a file, a subdirectory and a link to another
+// directory, and next to it links to base/dir with an absolute target, a
+// relative target and a link to a link. It also adds a dangling link, a link
+// to a file and a link to itself.
+function makeLinkTree() {
+  const base = mkdtempSync('/tmp/readdir-link-');
+  mkdirSync(`${base}/dir/sub`, { recursive: true });
+  writeFileSync(`${base}/dir/a.txt`, 'a');
+  mkdirSync(`${base}/other`);
+  writeFileSync(`${base}/other/o.txt`, 'o');
+  symlinkSync(`${base}/other`, `${base}/dir/inner`);
+  writeFileSync(`${base}/file`, 'f');
+  symlinkSync(`${base}/dir`, `${base}/abs`);
+  symlinkSync('dir', `${base}/rel`);
+  symlinkSync('abs', `${base}/chain`);
+  symlinkSync(`${base}/missing`, `${base}/dangling`);
+  symlinkSync(`${base}/file`, `${base}/tofile`);
+  symlinkSync(`${base}/loop`, `${base}/loop`);
+  return base;
+}
+
+const kLinkNames = ['a.txt', 'inner', 'sub'];
+const kLinks = ['abs', 'rel', 'chain'];
+
+// The error a read of each bad link throws, as in Node.js.
+function linkErrors(base) {
+  return [
+    ['dangling', kENoEntError],
+    ['tofile', kENotDirError],
+    ['loop', kELoopError],
+  ].map(([name, err]) => [
+    `${base}/${name}`,
+    { ...err, path: `${base}/${name}` },
+  ]);
+}
+
+// [name, parentPath, type] for each entry, sorted.
+function direntSummary(ents) {
+  return ents
+    .map((e) => {
+      let type = 'other';
+      if (e.isSymbolicLink()) type = 'link';
+      else if (e.isDirectory()) type = 'dir';
+      else if (e.isFile()) type = 'file';
+      return [e.name, e.parentPath, type];
+    })
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function expectedDirents(path) {
+  return [
+    ['a.txt', path, 'file'],
+    ['inner', path, 'link'],
+    ['sub', path, 'dir'],
+  ];
+}
+
+export const readdirSyncSymlinkTest = {
+  test() {
+    const base = makeLinkTree();
+    for (const link of kLinks) {
+      const path = `${base}/${link}`;
+      deepStrictEqual(readdirSync(path).sort(), kLinkNames);
+      deepStrictEqual(
+        readdirSync(path, 'buffer')
+          .map((b) => b.toString())
+          .sort(),
+        kLinkNames
+      );
+      deepStrictEqual(
+        direntSummary(readdirSync(path, { withFileTypes: true })),
+        expectedDirents(path)
+      );
+      // A trailing slash reads the same directory.
+      deepStrictEqual(readdirSync(`${path}/`).sort(), kLinkNames);
+      // A link in the middle of the path is followed too.
+      deepStrictEqual(readdirSync(`${path}/sub`), []);
+      // Links found while recursing were already followed.
+      deepStrictEqual(readdirSync(path, { recursive: true }).sort(), [
+        'a.txt',
+        'inner',
+        'inner/o.txt',
+        'sub',
+      ]);
+    }
+    for (const [path, err] of linkErrors(base)) {
+      throws(() => readdirSync(path), err);
+      throws(() => readdirSync(path, { withFileTypes: true }), err);
+      throws(() => readdirSync(path, { recursive: true }), err);
+    }
+    // The links themselves are untouched.
+    deepStrictEqual(readdirSync(base).sort(), [
+      'abs',
+      'chain',
+      'dangling',
+      'dir',
+      'file',
+      'loop',
+      'other',
+      'rel',
+      'tofile',
+    ]);
+    rmSync(base, { recursive: true });
+  },
+};
+
+const readdirCallback = promisify(readdir);
+
+export const readdirAsyncSymlinkTest = {
+  async test() {
+    const base = makeLinkTree();
+    for (const link of kLinks) {
+      const path = `${base}/${link}`;
+      deepStrictEqual((await readdirCallback(path, {})).sort(), kLinkNames);
+      deepStrictEqual((await promises.readdir(path)).sort(), kLinkNames);
+      deepStrictEqual(
+        direntSummary(await readdirCallback(path, { withFileTypes: true })),
+        expectedDirents(path)
+      );
+      deepStrictEqual(
+        direntSummary(await promises.readdir(path, { withFileTypes: true })),
+        expectedDirents(path)
+      );
+      deepStrictEqual(await readdirCallback(`${path}/sub`, {}), []);
+      deepStrictEqual(await promises.readdir(`${path}/sub`), []);
+    }
+    for (const [path, err] of linkErrors(base)) {
+      await rejects(readdirCallback(path, {}), err);
+      await rejects(promises.readdir(path), err);
+      await rejects(promises.readdir(path, { withFileTypes: true }), err);
+    }
+    rmSync(base, { recursive: true });
+  },
+};
+
+const opendirCallback = promisify(opendir);
+
+export const opendirSymlinkTest = {
+  async test() {
+    const base = makeLinkTree();
+    for (const link of kLinks) {
+      const path = `${base}/${link}`;
+
+      const dir = opendirSync(path);
+      strictEqual(dir.path, path);
+      const syncEnts = [];
+      for (let ent; (ent = dir.readSync()) !== null;) syncEnts.push(ent);
+      dir.closeSync();
+      deepStrictEqual(direntSummary(syncEnts), expectedDirents(path));
+
+      const callbackDir = await opendirCallback(path);
+      const callbackEnts = [];
+      for await (const ent of callbackDir) callbackEnts.push(ent);
+      deepStrictEqual(direntSummary(callbackEnts), expectedDirents(path));
+
+      const promiseDir = await promises.opendir(path);
+      strictEqual(promiseDir.path, path);
+      const promiseEnts = [];
+      for await (const ent of promiseDir) promiseEnts.push(ent);
+      deepStrictEqual(direntSummary(promiseEnts), expectedDirents(path));
+    }
+    for (const [path, { code }] of linkErrors(base)) {
+      throws(() => opendirSync(path), { code });
+      await rejects(opendirCallback(path), { code });
+      await rejects(promises.opendir(path), { code });
+    }
+    rmSync(base, { recursive: true });
   },
 };

@@ -716,7 +716,7 @@ auto webCryptoOperationBegin(
 }
 
 template <typename T,
-    typename = kj::EnableIf<kj::isSameType<kj::String, decltype(kj::instance<T>().name)>()>>
+    typename = kj::EnableIf<std::is_base_of_v<kj::String, decltype(kj::instance<T>().name)>>>
 [[gnu::always_inline]] auto webCryptoOperationBegin(
     const char* operation, const T& algorithm, kj::Maybe<kj::StringPtr> context = kj::none) {
   return kj::defer([operation, algorithm = kj::str(algorithm.name), context] {

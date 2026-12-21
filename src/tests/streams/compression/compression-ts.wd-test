@@ -7,10 +7,12 @@ using CompressionModules = import "compression-modules.capnp";
 # The internal-stream flags pinned in compression-cpp.wd-test are
 # deliberately absent: the TypeScript implementation hard-codes the modern
 # behaviors, and the `@` / `@all-compat-flags` variants verify that
-# indifference with the flags all off and all on. strict_compression_checks
-# IS pinned — it configures the shared C++ codec primitive both
-# implementations wrap, not a streams behavior — as is the rejection-event
-# timing flag the unhandled-rejection regression depends on.
+# indifference with the flags all off and all on. The exceptions are the
+# flags the TypeScript implementation consults as C++ does, pinned here:
+# ../AGENTS.md lists them with the cells that run their unflagged sides.
+# strict_compression_checks IS pinned — it configures the shared C++ codec
+# primitive both implementations wrap, not a streams behavior — as is the
+# rejection-event timing flag the unhandled-rejection regression depends on.
 # expose_draining_reader installs the internal-testing
 # ReadableStreamDrainingReader global (see draining-reader.js, added by the
 # expansion phases).
@@ -22,6 +24,10 @@ const unitTests :Workerd.Config = (
         modules = CompressionModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
+          "streams_byob_reader_detaches_buffer",
           "strict_compression_checks",
           "unhandled_rejection_after_microtask_checkpoint",
           "expose_draining_reader",

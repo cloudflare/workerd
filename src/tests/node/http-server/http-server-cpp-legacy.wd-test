@@ -17,10 +17,11 @@ using Workerd = import "/workerd/workerd.capnp";
 # The http module flags are pinned as in the flagged cells; nodejs_compat_v2
 # is again deliberately absent.
 #
-# C++ only: the TypeScript implementation always exposes the constructor,
-# so there is no TS legacy cell. The BUILD rule disables the
-# @all-compat-flags variant — at the 2999-12-31 date the omitted flag turns
-# on, which would contradict this config's purpose.
+# http-server-ts-legacy.wd-test runs the streams_enable_constructors tests
+# against the TypeScript implementation, which consults that flag. The
+# BUILD rule disables the @all-compat-flags variant — at the 2999-12-31
+# date the omitted flags turn on, which would contradict this config's
+# purpose.
 
 const unitTests :Workerd.Config = (
   services = [

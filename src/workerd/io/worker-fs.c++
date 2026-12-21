@@ -454,12 +454,9 @@ class DirectoryBase final: public Directory {
           return dir->tryOpen(js, path, kj::mv(opts));
         }
         KJ_CASE_ONEOF(link, kj::Rc<SymbolicLink>) {
-          // If the symbolic link resolves to a directory, then we can continue
-          // searching, otherwise we return nothing.
-          // Unless we're being asked to not follow links, then just return kj::none.
-          if (!opts.followLinks) {
-            return kj::none;
-          }
+          // A link in the middle of the path is always followed, as on POSIX:
+          // followLinks only applies to the last component. If the link resolves
+          // to a directory, we continue searching there, otherwise we return nothing.
           SymbolicLinkRecursionGuardScope guardScope;
           KJ_IF_SOME(err, guardScope.checkSeen(link.get())) {
             return kj::Maybe<FsNodeWithError>(err);
@@ -944,10 +941,6 @@ class FileImpl final: public File {
 
   kj::ArrayPtr<kj::byte> writableView() {
     return KJ_REQUIRE_NONNULL(ownedOrView.tryGet<Owned>()).data.asPtr();
-  }
-
-  jsg::ExternalMemoryAdjustment& getAdjustment() {
-    return KJ_REQUIRE_NONNULL(ownedOrView.tryGet<Owned>()).adjustment;
   }
 
   kj::ArrayPtr<const kj::byte> readableView() const {
@@ -1624,6 +1617,52 @@ kj::Maybe<FsNodeWithError> VirtualFileSystem::resolve(
         });
   }
   return FsNodeWithError(FsError::INVALID_PATH);
+}
+
+kj::Maybe<kj::OneOf<FsError, kj::Path>> VirtualFileSystem::realpath(
+    jsg::Lock& js, const jsg::Url& url) const {
+  using Result = kj::OneOf<FsError, kj::Path>;
+  if (url.getProtocol() != "file:"_kj) {
+    // We only accept file URLs.
+    return kj::none;
+  }
+  kj::Path remaining = KJ_UNWRAP_OR(fileUrlToPath(url), return Result(FsError::INVALID_PATH));
+
+  // Walk the path one component at a time, so remaining.slice(0, index) is the canonical
+  // path of `dir`. A link restarts the walk from the root with the link's target (stored
+  // absolute) followed by the rest of the path. Counting the links followed, rather than
+  // remembering which ones were seen, lets a path pass through the same link twice.
+  auto root = getRoot(js);
+  kj::Rc<Directory> dir = root.addRef();
+  size_t index = 0;
+  size_t linksFollowed = 0;
+  while (index < remaining.size()) {
+    auto node = KJ_UNWRAP_OR_RETURN(
+        dir->tryOpen(js, remaining.slice(index, index + 1), {.followLinks = false}), kj::none);
+    KJ_SWITCH_ONEOF(node) {
+      KJ_CASE_ONEOF(err, FsError) {
+        return Result(err);
+      }
+      KJ_CASE_ONEOF(file, kj::Rc<File>) {
+        // A file in the middle of the path doesn't resolve, as tryOpen() treats it.
+        if (index + 1 < remaining.size()) return kj::none;
+        index++;
+      }
+      KJ_CASE_ONEOF(child, kj::Rc<Directory>) {
+        dir = kj::mv(child);
+        index++;
+      }
+      KJ_CASE_ONEOF(link, kj::Rc<SymbolicLink>) {
+        if (++linksFollowed > kMaxSymlinkDepth) {
+          return Result(FsError::SYMLINK_DEPTH_EXCEEDED);
+        }
+        remaining = link->getTargetPath().append(remaining.slice(index + 1, remaining.size()));
+        index = 0;
+        dir = root.addRef();
+      }
+    }
+  }
+  return Result(kj::mv(remaining));
 }
 
 kj::Maybe<kj::OneOf<FsError, Stat>> VirtualFileSystem::resolveStat(

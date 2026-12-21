@@ -235,14 +235,14 @@ jsg::Promise<void> UnsafeModule::deleteAllDurableObjects(jsg::Lock& js) {
 }
 
 jsg::Promise<void> UnsafeModule::evict(
-    jsg::Lock& js, jsg::Ref<Fetcher> stub, jsg::Optional<EvictOptions> options) {
+    jsg::Lock& js, ServiceStub stub, jsg::Optional<EvictOptions> options) {
   auto& context = IoContext::current();
 
   // Resolve the stub to its underlying channel. For a Durable Object stub this is an actor
   // channel that supports evictForTest(); for any other Fetcher, evictForTest() throws.
   // Use kj::evalNow() so that a synchronous throw (e.g. "not a Durable Object stub" or "not
   // currently running") becomes a rejected promise rather than a synchronous exception.
-  auto channel = stub->getSubrequestChannel(context);
+  auto channel = stub.getServiceTarget().getSubrequestChannel(context);
   auto promise = kj::evalNow([&channel, options = kj::mv(options)]() mutable {
     return channel->evictForTest(parseEvictWebSocketMode(kj::mv(options)));
   }).attach(kj::mv(channel));

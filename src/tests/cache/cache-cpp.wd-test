@@ -1,0 +1,21 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Cache = import "cache-modules.capnp";
+
+# Runs the cache suite against the C++ Cache and CacheStorage
+# (src/workerd/api/cache.c++) on the C++ streams implementation, and the
+# spans services, which only this cell runs.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "cache-cpp",
+      worker = (
+        modules = Cache.modules,
+        compatibilityFlags = Cache.flags,
+        cacheApiOutbound = "cache-cpp",
+      )
+    ),
+    (name = "cache-spans", worker = Cache.spansWorker),
+    (name = "cache-spans-backend", worker = Cache.spansBackendWorker),
+    (name = "cache-spans-tail", worker = Cache.spansTailWorker),
+  ],
+);

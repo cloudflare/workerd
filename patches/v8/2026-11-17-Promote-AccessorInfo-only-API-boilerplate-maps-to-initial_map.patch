@@ -1,0 +1,739 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dan Lapid <dlapid@cloudflare.com>
+Date: Tue, 17 Nov 2026 12:00:00 +0000
+Subject: Promote AccessorInfo-only API boilerplate maps to initial_map
+
+A young API object is weak in a scavenge only if
+IsUnmodifiedApiObject() holds, which checks
+`constructor->initial_map() == map`. An ObjectTemplate with native
+data properties (SetNativeDataProperty, SetLazyDataProperty) installs
+those properties in ConfigureInstance() and migrates the boilerplate
+to a new fast map, so instances never match `constructor->initial_map()`
+and survive until the next full GC along with everything they reach.
+
+When InstantiateObject() caches the fast boilerplate for a
+constructor's canonical instance template and every own descriptor on
+it is a stateless, non-interesting, non-private-symbol AccessorInfo
+(no property_list entries, no data fields, no JS accessors, no
+elements, no in-object slack tracking or transitions on the old initial
+map, matching bit_field/bit_field2), promote that boilerplate's map to
+`constructor->initial_map()`. Cloned instances then match
+`constructor->initial_map()` directly in O(1), while any JS
+modification, including reading a lazy data property, transitions off
+the map as usual.
+
+To keep the invariant sound across the rest of V8:
+- ConfigureInstance() release-CHECKs that any pre-existing fast own
+  descriptors on an ObjectTemplateInfo instance match the template's
+  deduplicated AccessorInfo set and skips re-installing them (preserving
+  fast maps for JS subclasses and catching non-canonical templates).
+- TurboFan (NodeProperties::GetJSCreateMap) and Maglev
+  (MaglevGraphBuilder::HasValidInitialMap) bail out for API functions so
+  neither assumes an API constructor's initial_map has no descriptors.
+- Promotion is suppressed while `isolate->serializer_enabled()`, and
+  cache hits in restored isolates promote once when
+  `--promote-accessor-only-api-initial-map` is enabled (caching
+  template-inherent rejections in the spare bit of
+  `ObjectTemplateInfo::Flags`).
+- Controlled by `--promote-accessor-only-api-initial-map` (enabled by
+  default; excluded from FlagList::Hash() because it does not affect
+  generated code or code cache layout).
+---
+ src/api/api-natives.cc             | 243 +++++++++++++++++++++++++++++++++++--
+ src/compiler/heap-refs.h           |  27 +++--
+ src/compiler/node-properties.cc    |   4 +
+ src/flags/flag-definitions.h       |   4 +
+ src/flags/flags.cc                 |   5 +
+ src/maglev/maglev-graph-builder.cc |   1 +
+ src/objects/js-objects.cc          |  14 ++-
+ src/objects/templates-inl.h        |   8 ++
+ src/objects/templates.h            |   5 +
+ src/objects/templates.tq           |   1 +
+ test/unittests/api/api-unittest.cc | 190 +++++++++++++++++++++++++++++
+ 11 files changed, 477 insertions(+), 25 deletions(-)
+
+diff --git a/src/api/api-natives.cc b/src/api/api-natives.cc
+index f3a0102..675d1ae 100644
+--- a/src/api/api-natives.cc
++++ b/src/api/api-natives.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "src/api/api-natives.h"
+ 
++#include <type_traits>
++
+ #include "src/api/api-inl.h"
+ #include "src/common/globals.h"
+ #include "src/common/message-template.h"
+@@ -11,10 +13,13 @@
+ #include "src/execution/protectors-inl.h"
+ #include "src/flags/flags.h"
+ #include "src/heap/heap-inl.h"
++#include "src/heap/heap-layout-inl.h"
+ #include "src/logging/runtime-call-stats-scope.h"
+ #include "src/objects/api-callbacks.h"
++#include "src/objects/dependent-code.h"
+ #include "src/objects/lookup.h"
+ #include "src/objects/templates.h"
++#include "src/objects/transitions-inl.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -199,11 +204,11 @@ MaybeHandle<JSObject> ConfigureInstance(Isolate* isolate, Handle<JSObject> obj,
+     info = info->GetParent(isolate);
+   }
+ 
++  int valid_descriptors = 0;
++  DirectHandle<FixedArray> array;
+   if (max_number_of_properties > 0) {
+-    int valid_descriptors = 0;
+     // Use a temporary FixedArray to accumulate unique accessors.
+-    DirectHandle<FixedArray> array =
+-        isolate->factory()->NewFixedArray(max_number_of_properties);
++    array = isolate->factory()->NewFixedArray(max_number_of_properties);
+ 
+     // TODO(leszeks): Avoid creating unnecessary handles for cases where we
+     // don't need to append anything.
+@@ -217,18 +222,45 @@ MaybeHandle<JSObject> ConfigureInstance(Isolate* isolate, Handle<JSObject> obj,
+             valid_descriptors);
+       }
+     }
++  }
+ 
+-    // Install accumulated accessors.
+-    for (int i = 0; i < valid_descriptors; i++) {
+-      DirectHandle<AccessorInfo> accessor(Cast<AccessorInfo>(array->get(i)),
+-                                          isolate);
+-      DirectHandle<Name> name(Cast<Name>(accessor->name()), isolate);
+-      JSObject::SetAccessor(obj, name, accessor,
+-                            accessor->initial_property_attributes())
+-          .Assert();
++  if constexpr (std::is_same_v<TemplateInfoT, ObjectTemplateInfo>) {
++    // If `constructor->initial_map()` was promoted from the canonical instance
++    // template (or derived from it for a JS subclass), `obj` already carries
++    // those AccessorInfo descriptors in fast mode. Verify that this template
++    // asks for the exact same set — catching any second ObjectTemplate bound
++    // to the same FunctionTemplate with different accessors — and skip
++    // re-installing them so the fast map is preserved.
++    if (obj->HasFastProperties() && obj->map()->NumberOfOwnDescriptors() != 0) {
++      DisallowGarbageCollection no_gc;
++      Tagged<Map> map = obj->map();
++      CHECK_EQ(map->NumberOfOwnDescriptors(), valid_descriptors);
++      Tagged<DescriptorArray> descriptors = map->instance_descriptors();
++      for (int i = 0; i < valid_descriptors; i++) {
++        Tagged<AccessorInfo> accessor = Cast<AccessorInfo>(array->get(i));
++        InternalIndex entry = descriptors->Search(Cast<Name>(accessor->name()),
++                                                  valid_descriptors);
++        CHECK(entry.is_found());
++        PropertyDetails details = descriptors->GetDetails(entry);
++        CHECK_EQ(details.kind(), PropertyKind::kAccessor);
++        CHECK_EQ(details.location(), PropertyLocation::kDescriptor);
++        CHECK_EQ(details.attributes(), accessor->initial_property_attributes());
++        CHECK_EQ(descriptors->GetStrongValue(entry), accessor);
++      }
++      valid_descriptors = 0;
+     }
+   }
+ 
++  // Install accumulated accessors.
++  for (int i = 0; i < valid_descriptors; i++) {
++    DirectHandle<AccessorInfo> accessor(Cast<AccessorInfo>(array->get(i)),
++                                        isolate);
++    DirectHandle<Name> name(Cast<Name>(accessor->name()), isolate);
++    JSObject::SetAccessor(obj, name, accessor,
++                          accessor->initial_property_attributes())
++        .Assert();
++  }
++
+   Tagged<Object> maybe_property_list = data->property_list();
+   if (IsUndefined(maybe_property_list)) return obj;
+   DirectHandle<ArrayList> properties(Cast<ArrayList>(maybe_property_list),
+@@ -296,6 +328,175 @@ bool IsSimpleInstantiation(Isolate* isolate, Tagged<ObjectTemplateInfo> info,
+   return fun->native_context() == isolate->raw_native_context();
+ }
+ 
++// If `result` is the canonical boilerplate for `constructor`'s instance
++// template and every own property on it is a stateless AccessorInfo descriptor
++// (no data fields, no JS accessors, no elements), promote its fast map to
++// `constructor->initial_map()`. Cloned instances then share
++// `constructor->initial_map()` directly, so `JSObject::IsUnmodifiedApiObject()`
++// recognizes them in O(1), while any JS modification (including reading a lazy
++// data property) transitions off the map as usual.
++//
++// Never promotes while `isolate->serializer_enabled()` so snapshots stay
++// independent of `--promote-accessor-only-api-initial-map`; on cache hits in a
++// restored isolate, `InstantiateObject()` promotes once when the flag is on and
++// caches template-inherent rejections on `info`.
++void MaybePromoteInitialMap(Isolate* isolate,
++                            DirectHandle<ObjectTemplateInfo> info,
++                            DirectHandle<JSFunction> constructor,
++                            DirectHandle<JSObject> result) {
++  if (!v8_flags.promote_accessor_only_api_initial_map ||
++      isolate->serializer_enabled() || info->initial_map_promotion_rejected()) {
++    return;
++  }
++  DirectHandle<Map> old_map;
++  DirectHandle<Map> new_map;
++  DirectHandle<JSPrototype> proto;
++  {
++    DisallowGarbageCollection no_gc;
++    auto reject_template = [&]() {
++      if (!HeapLayout::InReadOnlySpace(*info)) {
++        info->set_initial_map_promotion_rejected(true);
++      }
++    };
++    if (IsUndefined(info->constructor())) {
++      reject_template();
++      return;
++    }
++    if (!constructor->shared()->IsApiFunction()) {
++      reject_template();
++      return;
++    }
++    Tagged<FunctionTemplateInfo> func_info =
++        constructor->shared()->api_func_data();
++    if (func_info != info->constructor() ||
++        func_info->GetInstanceTemplate() != *info) {
++      reject_template();
++      return;
++    }
++    for (Tagged<ObjectTemplateInfo> t = *info; !t.is_null();
++         t = t->GetParent(isolate)) {
++      Tagged<Object> props = t->property_list();
++      if (!IsUndefined(props) && Cast<ArrayList>(props)->length() != 0) {
++        reject_template();
++        return;
++      }
++    }
++
++    if (constructor->native_context() != isolate->raw_native_context()) return;
++    if (!constructor->has_initial_map()) return;
++
++    Tagged<Map> old_initial_map = constructor->initial_map();
++    if (old_initial_map->NumberOfOwnDescriptors() != 0) return;
++
++    Tagged<Map> result_map = result->map();
++    if (result_map == old_initial_map) return;
++    if (result_map->is_dictionary_map()) {
++      reject_template();
++      return;
++    }
++    int own_descriptors = result_map->NumberOfOwnDescriptors();
++    if (own_descriptors == 0) {
++      reject_template();
++      return;
++    }
++    if (result_map->is_deprecated() ||
++        result_map->construction_counter() != Map::kNoSlackTracking ||
++        old_initial_map->IsInobjectSlackTrackingInProgress() ||
++        TransitionsAccessor(isolate, old_initial_map).NumberOfTransitions() !=
++            0) {
++      return;
++    }
++    if (!IsUndefined(result_map->GetBackPointer()) ||
++        !result_map->owns_descriptors() || result_map->is_prototype_map()) {
++      return;
++    }
++    if (result_map->GetConstructor() != *constructor ||
++        result_map->prototype() != old_initial_map->prototype()) {
++      return;
++    }
++    if (result_map->bit_field() != old_initial_map->bit_field() ||
++        result_map->bit_field2() != old_initial_map->bit_field2() ||
++        result_map->is_extensible() != old_initial_map->is_extensible() ||
++        result_map->instance_type() != old_initial_map->instance_type() ||
++        result_map->instance_size() != old_initial_map->instance_size() ||
++        result_map->GetInObjectProperties() !=
++            old_initial_map->GetInObjectProperties()) {
++      reject_template();
++      return;
++    }
++    if (result->elements()->ulength().value() != 0 ||
++        result_map->NumberOfFields(ConcurrencyMode::kSynchronous) != 0) {
++      reject_template();
++      return;
++    }
++
++    Tagged<DescriptorArray> descriptors = result_map->instance_descriptors();
++    if (descriptors->number_of_descriptors() != own_descriptors) return;
++    for (InternalIndex i : result_map->IterateOwnDescriptors()) {
++      Tagged<Name> key = descriptors->GetKey(i);
++      if (key->IsInteresting(isolate) || key->IsAnyPrivate()) {
++        reject_template();
++        return;
++      }
++      PropertyDetails details = descriptors->GetDetails(i);
++      if (details.kind() != PropertyKind::kAccessor ||
++          details.location() != PropertyLocation::kDescriptor ||
++          !IsAccessorInfo(descriptors->GetStrongValue(i))) {
++        reject_template();
++        return;
++      }
++      Tagged<AccessorInfo> accessor =
++          Cast<AccessorInfo>(descriptors->GetStrongValue(i));
++      if (accessor->name() != key ||
++          details.attributes() != accessor->initial_property_attributes()) {
++        reject_template();
++        return;
++      }
++    }
++
++#ifdef DEBUG
++    auto expected_accessor = [&](Tagged<Name> name) -> Tagged<AccessorInfo> {
++      for (Tagged<ObjectTemplateInfo> t = *info; !t.is_null();
++           t = t->GetParent(isolate)) {
++        Tagged<Object> props = t->property_accessors();
++        if (IsUndefined(props)) continue;
++        Tagged<ArrayList> list = Cast<ArrayList>(props);
++        for (int j = static_cast<int>(list->ulength().value()) - 1; j >= 0;
++             --j) {
++          Tagged<AccessorInfo> candidate = Cast<AccessorInfo>(list->get(j));
++          if (candidate->name() == name) return candidate;
++        }
++      }
++      return Tagged<AccessorInfo>();
++    };
++    for (InternalIndex i : result_map->IterateOwnDescriptors()) {
++      Tagged<Name> key = descriptors->GetKey(i);
++      DCHECK_EQ(descriptors->GetStrongValue(i), expected_accessor(key));
++    }
++    for (Tagged<ObjectTemplateInfo> t = *info; !t.is_null();
++         t = t->GetParent(isolate)) {
++      Tagged<Object> props = t->property_accessors();
++      if (IsUndefined(props)) continue;
++      Tagged<ArrayList> list = Cast<ArrayList>(props);
++      for (uint32_t j = 0; j < list->ulength().value(); ++j) {
++        Tagged<AccessorInfo> accessor = Cast<AccessorInfo>(list->get(j));
++        DCHECK(
++            descriptors->Search(Cast<Name>(accessor->name()), own_descriptors)
++                .is_found());
++      }
++    }
++#endif
++
++    old_map = direct_handle(old_initial_map, isolate);
++    new_map = direct_handle(result_map, isolate);
++    proto = direct_handle(result_map->prototype(), isolate);
++  }
++
++  JSFunction::SetInitialMap(isolate, constructor, new_map, proto);
++  DependentCode::DeoptimizeDependencyGroups(
++      isolate, *old_map, DependentCode::kInitialMapChangedGroup);
++}
++
+ MaybeHandle<JSObject> InstantiateObject(Isolate* isolate,
+                                         DirectHandle<ObjectTemplateInfo> info,
+                                         DirectHandle<JSReceiver> new_target,
+@@ -318,6 +519,18 @@ MaybeHandle<JSObject> InstantiateObject(Isolate* isolate,
+             isolate, isolate->native_context(), info,
+             TemplateInfo::CachingMode::kLimited)
+             .ToHandle(&result)) {
++      if (v8_flags.promote_accessor_only_api_initial_map &&
++          !isolate->serializer_enabled() &&
++          !info->initial_map_promotion_rejected()) {
++        Tagged<Object> maybe_ctor = result->map()->GetConstructor();
++        if (IsJSFunction(maybe_ctor)) {
++          Tagged<JSFunction> ctor = Cast<JSFunction>(maybe_ctor);
++          if (ctor->has_initial_map() && ctor->initial_map() != result->map()) {
++            MaybePromoteInitialMap(isolate, info, direct_handle(ctor, isolate),
++                                   result);
++          }
++        }
++      }
+       return isolate->factory()->CopyJSObject(result);
+     }
+   }
+@@ -366,6 +579,14 @@ MaybeHandle<JSObject> InstantiateObject(Isolate* isolate,
+       TemplateInfo::CacheTemplateInstantiation(
+           isolate, isolate->native_context(), info,
+           TemplateInfo::CachingMode::kLimited, result);
++      DirectHandle<JSObject> cached;
++      if (TemplateInfo::ProbeInstantiationsCache<JSObject>(
++              isolate, isolate->native_context(), info,
++              TemplateInfo::CachingMode::kLimited)
++              .ToHandle(&cached) &&
++          *cached == *result) {
++        MaybePromoteInitialMap(isolate, info, constructor, result);
++      }
+       result = isolate->factory()->CopyJSObject(result);
+     }
+   }
+diff --git a/src/compiler/heap-refs.h b/src/compiler/heap-refs.h
+index d0717e2..ef582d1 100644
+--- a/src/compiler/heap-refs.h
++++ b/src/compiler/heap-refs.h
+@@ -1250,19 +1250,20 @@ class ScopeInfoRef : public HeapObjectRef {
+   ScopeInfoRef OuterScopeInfo(JSHeapBroker* broker) const;
+ };
+ 
+-#define BROKER_SFI_FIELDS(V)                               \
+-  V(bool, has_simple_parameters)                           \
+-  V(bool, has_duplicate_parameters)                        \
+-  V(int, function_map_index)                               \
+-  V(FunctionKind, kind)                                    \
+-  V(LanguageMode, language_mode)                           \
+-  V(bool, native)                                          \
+-  V(bool, HasBuiltinId)                                    \
+-  V(bool, construct_as_builtin)                            \
+-  V(bool, HasBytecodeArray)                                \
+-  V(int, StartPosition)                                    \
+-  V(bool, is_compiled)                                     \
+-  V(bool, IsUserJavaScript)                                \
++#define BROKER_SFI_FIELDS(V)        \
++  V(bool, has_simple_parameters)    \
++  V(bool, has_duplicate_parameters) \
++  V(int, function_map_index)        \
++  V(FunctionKind, kind)             \
++  V(LanguageMode, language_mode)    \
++  V(bool, native)                   \
++  V(bool, HasBuiltinId)             \
++  V(bool, construct_as_builtin)     \
++  V(bool, HasBytecodeArray)         \
++  V(int, StartPosition)             \
++  V(bool, is_compiled)              \
++  V(bool, IsUserJavaScript)         \
++  V(bool, IsApiFunction)            \
+   V(bool, requires_instance_members_initializer)
+ 
+ class V8_EXPORT_PRIVATE SharedFunctionInfoRef : public HeapObjectRef {
+diff --git a/src/compiler/node-properties.cc b/src/compiler/node-properties.cc
+index ca6f888..1992918 100644
+--- a/src/compiler/node-properties.cc
++++ b/src/compiler/node-properties.cc
+@@ -388,6 +388,10 @@ OptionalMapRef NodeProperties::GetJSCreateMap(JSHeapBroker* broker,
+   if (mtarget.HasResolvedValue() && mnewtarget.HasResolvedValue() &&
+       mnewtarget.Ref(broker).IsJSFunctionWithPrototype()) {
+     ObjectRef target = mtarget.Ref(broker);
++    if (target.IsJSFunction() &&
++        target.AsJSFunction().shared(broker).IsApiFunction()) {
++      return std::nullopt;
++    }
+     JSFunctionRef newtarget = mnewtarget.Ref(broker).AsJSFunction();
+     if (newtarget.has_initial_map(broker)) {
+       MapRef initial_map = newtarget.initial_map(broker);
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index 184797d..d278b93 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -2904,6 +2904,10 @@ DEFINE_BOOL(
+     "reclaim otherwise unreachable unmodified wrapper objects when possible")
+ DEFINE_BOOL(parallel_reclaim_unmodified_wrappers, true,
+             "reclaim wrapper objects in parallel")
++DEFINE_BOOL(promote_accessor_only_api_initial_map, true,
++            "promote AccessorInfo-only API boilerplate maps to "
++            "constructor initial_map so young instances can be reclaimed "
++            "in minor GCs")
+ 
+ DEFINE_BOOL(concurrent_marking_high_priority_threads, false,
+             "use high priority threads for concurrent Marking")
+diff --git a/src/flags/flags.cc b/src/flags/flags.cc
+index 9ff49e8..a7d752d 100644
+--- a/src/flags/flags.cc
++++ b/src/flags/flags.cc
+@@ -664,6 +664,11 @@ uint32_t ComputeFlagListHash() {
+     // code caching.
+     if (flag.PointsTo(&v8_flags.random_seed)) continue;
+     if (flag.PointsTo(&v8_flags.predictable)) continue;
++    // Only changes API wrapper initial-map promotion, not generated code or
++    // cache layout.
++    if (flag.PointsTo(&v8_flags.promote_accessor_only_api_initial_map)) {
++      continue;
++    }
+ 
+     // These flags are not relevant for code caching and are often set by
+     // embedders to tune memory usage.
+diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
+index f8a77ca..d30705c 100644
+--- a/src/maglev/maglev-graph-builder.cc
++++ b/src/maglev/maglev-graph-builder.cc
+@@ -7387,6 +7387,7 @@ ReduceResult MaglevGraphBuilder::VisitGetSuperConstructor() {
+ 
+ bool MaglevGraphBuilder::HasValidInitialMap(
+     compiler::JSFunctionRef new_target, compiler::JSFunctionRef constructor) {
++  if (constructor.shared(broker()).IsApiFunction()) return false;
+   if (!new_target.IsJSFunctionWithPrototype()) return false;
+   if (!new_target.has_initial_map(broker())) return false;
+   compiler::MapRef initial_map = new_target.initial_map(broker());
+diff --git a/src/objects/js-objects.cc b/src/objects/js-objects.cc
+index 1c3fa5c..cb95c73 100644
+--- a/src/objects/js-objects.cc
++++ b/src/objects/js-objects.cc
+@@ -3333,7 +3333,19 @@ bool JSObject::IsUnmodifiedApiObject(FullObjectSlot o) {
+   if (!IsUndefined(js_object->GetIdentityHash())) return false;
+ 
+   Tagged<JSFunction> constructor = Cast<JSFunction>(maybe_constructor);
+-  return constructor->initial_map() == map;
++  if (constructor->initial_map() != map) return false;
++#ifdef ENABLE_SLOW_DCHECKS
++  if (v8_flags.enable_slow_asserts && map->NumberOfOwnDescriptors() > 0) {
++    Tagged<DescriptorArray> descriptors = map->instance_descriptors();
++    for (InternalIndex i : map->IterateOwnDescriptors()) {
++      PropertyDetails details = descriptors->GetDetails(i);
++      DCHECK_EQ(details.kind(), PropertyKind::kAccessor);
++      DCHECK_EQ(details.location(), PropertyLocation::kDescriptor);
++      DCHECK(IsAccessorInfo(descriptors->GetStrongValue(i)));
++    }
++  }
++#endif
++  return true;
+ }
+ 
+ // static
+diff --git a/src/objects/templates-inl.h b/src/objects/templates-inl.h
+index 2cac7ac..db01707 100644
+--- a/src/objects/templates-inl.h
++++ b/src/objects/templates-inl.h
+@@ -364,6 +364,14 @@ void ObjectTemplateInfo::set_code_like(bool is_code_like) {
+   return set_data(data().with_is_code_kind(is_code_like));
+ }
+ 
++bool ObjectTemplateInfo::initial_map_promotion_rejected() const {
++  return data().initial_map_promotion_rejected();
++}
++
++void ObjectTemplateInfo::set_initial_map_promotion_rejected(bool rejected) {
++  return set_data(data().with_initial_map_promotion_rejected(rejected));
++}
++
+ bool FunctionTemplateInfo::IsTemplateFor(Tagged<JSObject> object) const {
+   return IsTemplateFor(object->map());
+ }
+diff --git a/src/objects/templates.h b/src/objects/templates.h
+index 82251f6..88df973 100644
+--- a/src/objects/templates.h
++++ b/src/objects/templates.h
+@@ -486,6 +486,7 @@ V8_OBJECT class ObjectTemplateInfo : public TemplateInfoWithProperties {
+   DECL_INT_ACCESSORS(embedder_field_count)
+   DECL_BOOLEAN_ACCESSORS(immutable_proto)
+   DECL_BOOLEAN_ACCESSORS(code_like)
++  DECL_BOOLEAN_ACCESSORS(initial_map_promotion_rejected)
+ 
+   // Starting from given object template's constructor walk up the inheritance
+   // chain till a function template that has an instance template is found.
+@@ -510,10 +511,14 @@ V8_OBJECT class ObjectTemplateInfo : public TemplateInfoWithProperties {
+     using IsImmutablePrototypeBit = First<bool, 1>;
+     using IsCodeKindBit = IsImmutablePrototypeBit::Next<bool, 1>;
+     using EmbedderFieldCountBits = IsCodeKindBit::Next<int32_t, 28>;
++    using InitialMapPromotionRejectedBit =
++        EmbedderFieldCountBits::Next<bool, 1>;
+ 
+     BIT_FIELD_GROUP_ACCESSORS(is_immutable_prototype, IsImmutablePrototypeBit)
+     BIT_FIELD_GROUP_ACCESSORS(is_code_kind, IsCodeKindBit)
+     BIT_FIELD_GROUP_ACCESSORS(embedder_field_count, EmbedderFieldCountBits)
++    BIT_FIELD_GROUP_ACCESSORS(initial_map_promotion_rejected,
++                              InitialMapPromotionRejectedBit)
+   };
+ 
+   inline Flags data() const;
+diff --git a/src/objects/templates.tq b/src/objects/templates.tq
+index 390d077..5fd0542 100644
+--- a/src/objects/templates.tq
++++ b/src/objects/templates.tq
+@@ -114,6 +114,7 @@ bitfield struct ObjectTemplateInfoFlags extends uint31 {
+   is_immutable_prototype: bool: 1 bit;
+   is_code_kind: bool: 1 bit;
+   embedder_field_count: int32: 28 bit;
++  initial_map_promotion_rejected: bool: 1 bit;
+ }
+ 
+ @cppObjectLayoutDefinition
+diff --git a/test/unittests/api/api-unittest.cc b/test/unittests/api/api-unittest.cc
+index e08e1c0..53f5219 100644
+--- a/test/unittests/api/api-unittest.cc
++++ b/test/unittests/api/api-unittest.cc
+@@ -33179,5 +33179,195 @@ TEST_F(ApiTest, MaglevFastProxyCheckTrapResultLazyDeopt) {
+ }
+ #endif  // V8_ENABLE_MAGLEV
+ 
++namespace {
++void InitialMapPromotionTestGetter(
++    v8::Local<v8::Name> property,
++    const v8::PropertyCallbackInfo<v8::Value>& info) {
++  info.GetReturnValue().Set(42);
++}
++}  // namespace
++
++TEST_F(ApiTest, NonCanonicalObjectTemplateFailsCheckAfterPromotion) {
++  i::v8_flags.hard_abort.Set(true);
++  i::FlagScope<bool> enable_promotion(
++      &i::v8_flags.promote_accessor_only_api_initial_map, true);
++
++  v8::Isolate* isolate = v8_isolate();
++  v8::HandleScope scope(isolate);
++  LocalContext env;
++  v8::Local<v8::Context> context = env.local();
++
++  v8::Local<v8::FunctionTemplate> ft = v8::FunctionTemplate::New(isolate);
++  ft->InstanceTemplate()->SetNativeDataProperty(v8_str("prop"),
++                                                InitialMapPromotionTestGetter);
++  v8::Local<v8::Function> ctor = ft->GetFunction(context).ToLocalChecked();
++  v8::Local<v8::Object> canonical = ctor->NewInstance(context).ToLocalChecked();
++  EXPECT_EQ(42, canonical->Get(context, v8_str("prop"))
++                    .ToLocalChecked()
++                    ->Int32Value(context)
++                    .FromJust());
++
++  // A second ObjectTemplate bound to the same FunctionTemplate with a
++  // different descriptor set must trip ConfigureInstance()'s release CHECK.
++  v8::Local<v8::ObjectTemplate> empty_other =
++      v8::ObjectTemplate::New(isolate, ft);
++  EXPECT_DEATH_IF_SUPPORTED(empty_other->NewInstance(context).ToLocalChecked(),
++                            "");
++
++  v8::Local<v8::ObjectTemplate> different_other =
++      v8::ObjectTemplate::New(isolate, ft);
++  different_other->SetNativeDataProperty(v8_str("other"),
++                                         InitialMapPromotionTestGetter);
++  EXPECT_DEATH_IF_SUPPORTED(
++      different_other->NewInstance(context).ToLocalChecked(), "");
++}
++
++TEST_F(ApiUninitializedTest, PromoteAccessorOnlyApiInitialMapSnapshotMatrix) {
++  const intptr_t external_references[] = {
++      reinterpret_cast<intptr_t>(InitialMapPromotionTestGetter), 0};
++  std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
++      v8::ArrayBuffer::Allocator::NewDefaultAllocator());
++
++  for (bool capture_flag : {false, true}) {
++    for (bool restore_flag : {false, true}) {
++      v8::StartupData blob;
++      {
++        i::FlagScope<bool> capture_scope(
++            &i::v8_flags.promote_accessor_only_api_initial_map, capture_flag);
++        v8::Isolate::CreateParams params;
++        params.array_buffer_allocator = allocator.get();
++        params.external_references = external_references;
++        v8::SnapshotCreator creator(params);
++        v8::Isolate* isolate = creator.GetIsolate();
++        {
++          v8::HandleScope handle_scope(isolate);
++          v8::Local<v8::Context> context = v8::Context::New(isolate);
++          v8::Context::Scope context_scope(context);
++
++          // Eligible AccessorInfo-only template, instantiated before capture
++          // so its boilerplate sits in the snapshot's instantiations cache.
++          v8::Local<v8::FunctionTemplate> promoted_ft =
++              v8::FunctionTemplate::New(isolate);
++          promoted_ft->InstanceTemplate()->SetNativeDataProperty(
++              v8::String::NewFromUtf8Literal(isolate, "prop"),
++              InitialMapPromotionTestGetter);
++          v8::Local<v8::Function> promoted_ctor =
++              promoted_ft->GetFunction(context).ToLocalChecked();
++          context->Global()
++              ->Set(context, v8::String::NewFromUtf8Literal(isolate, "Foo"),
++                    promoted_ctor)
++              .Check();
++          v8::Local<v8::Object> pre =
++              promoted_ctor->NewInstance(context).ToLocalChecked();
++          EXPECT_EQ(42, pre->Get(context, v8::String::NewFromUtf8Literal(
++                                              isolate, "prop"))
++                            .ToLocalChecked()
++                            ->Int32Value(context)
++                            .FromJust());
++          // Promotion is suppressed while serializing so the snapshot is
++          // independent of the flag.
++          i::DirectHandle<i::JSFunction> i_ctor = i::Cast<i::JSFunction>(
++              v8::Utils::OpenDirectHandle(*promoted_ctor));
++          EXPECT_EQ(0, i_ctor->initial_map()->NumberOfOwnDescriptors());
++
++          // Ineligible template with a data property, also cached in the
++          // snapshot.
++          v8::Local<v8::FunctionTemplate> data_ft =
++              v8::FunctionTemplate::New(isolate);
++          data_ft->InstanceTemplate()->Set(
++              v8::String::NewFromUtf8Literal(isolate, "dataProp"),
++              v8::Integer::New(isolate, 7));
++          v8::Local<v8::Function> data_ctor =
++              data_ft->GetFunction(context).ToLocalChecked();
++          context->Global()
++              ->Set(context, v8::String::NewFromUtf8Literal(isolate, "Bar"),
++                    data_ctor)
++              .Check();
++          data_ctor->NewInstance(context).ToLocalChecked();
++
++          creator.SetDefaultContext(context);
++        }
++        blob = creator.CreateBlob(
++            v8::SnapshotCreator::FunctionCodeHandling::kKeep);
++        ASSERT_NE(nullptr, blob.data);
++      }
++
++      {
++        i::FlagScope<bool> restore_scope(
++            &i::v8_flags.promote_accessor_only_api_initial_map, restore_flag);
++        v8::Isolate::CreateParams params;
++        params.array_buffer_allocator = allocator.get();
++        params.external_references = external_references;
++        params.snapshot_blob = &blob;
++        v8::Isolate* isolate = v8::Isolate::New(params);
++        {
++          v8::Isolate::Scope isolate_scope(isolate);
++          v8::HandleScope handle_scope(isolate);
++          v8::Local<v8::Context> context = v8::Context::New(isolate);
++          v8::Context::Scope context_scope(context);
++
++          v8::Local<v8::Function> foo_ctor =
++              context->Global()
++                  ->Get(context, v8::String::NewFromUtf8Literal(isolate, "Foo"))
++                  .ToLocalChecked()
++                  .As<v8::Function>();
++          i::DirectHandle<i::JSFunction> i_foo_ctor =
++              i::Cast<i::JSFunction>(v8::Utils::OpenDirectHandle(*foo_ctor));
++          EXPECT_EQ(0, i_foo_ctor->initial_map()->NumberOfOwnDescriptors());
++
++          // First instantiation in the restored isolate hits the cached
++          // boilerplate and promotes iff `restore_flag` is enabled.
++          v8::Local<v8::Object> foo =
++              foo_ctor->NewInstance(context).ToLocalChecked();
++          EXPECT_EQ(42, foo->Get(context, v8::String::NewFromUtf8Literal(
++                                              isolate, "prop"))
++                            .ToLocalChecked()
++                            ->Int32Value(context)
++                            .FromJust());
++          EXPECT_EQ(restore_flag ? 1 : 0,
++                    i_foo_ctor->initial_map()->NumberOfOwnDescriptors());
++          i::DirectHandle<i::JSObject> i_foo =
++              i::Cast<i::JSObject>(v8::Utils::OpenDirectHandle(*foo));
++          EXPECT_EQ(restore_flag, i_foo->map() == i_foo_ctor->initial_map());
++
++          // Second instantiation stays consistent.
++          v8::Local<v8::Object> foo2 =
++              foo_ctor->NewInstance(context).ToLocalChecked();
++          i::DirectHandle<i::JSObject> i_foo2 =
++              i::Cast<i::JSObject>(v8::Utils::OpenDirectHandle(*foo2));
++          EXPECT_EQ(restore_flag, i_foo2->map() == i_foo_ctor->initial_map());
++
++          // Ineligible data-property template never promotes and caches the
++          // rejection on its ObjectTemplateInfo when the flag is on.
++          v8::Local<v8::Function> bar_ctor =
++              context->Global()
++                  ->Get(context, v8::String::NewFromUtf8Literal(isolate, "Bar"))
++                  .ToLocalChecked()
++                  .As<v8::Function>();
++          v8::Local<v8::Object> bar =
++              bar_ctor->NewInstance(context).ToLocalChecked();
++          EXPECT_EQ(7, bar->Get(context, v8::String::NewFromUtf8Literal(
++                                             isolate, "dataProp"))
++                           .ToLocalChecked()
++                           ->Int32Value(context)
++                           .FromJust());
++          i::DirectHandle<i::JSFunction> i_bar_ctor =
++              i::Cast<i::JSFunction>(v8::Utils::OpenDirectHandle(*bar_ctor));
++          i::DirectHandle<i::JSObject> i_bar =
++              i::Cast<i::JSObject>(v8::Utils::OpenDirectHandle(*bar));
++          EXPECT_NE(i_bar->map(), i_bar_ctor->initial_map());
++          i::Tagged<i::ObjectTemplateInfo> bar_template =
++              i::Cast<i::ObjectTemplateInfo>(
++                  i_bar_ctor->shared()->api_func_data()->GetInstanceTemplate());
++          EXPECT_EQ(restore_flag,
++                    bar_template->initial_map_promotion_rejected());
++        }
++        isolate->Dispose();
++      }
++      delete[] blob.data;
++    }
++  }
++}
++
+ }  // namespace api_unittest
+ }  // namespace v8

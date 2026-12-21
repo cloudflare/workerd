@@ -30,6 +30,8 @@ use workerd_capnp::service_designator;
 use workerd_capnp::worker;
 use workerd_capnp::worker::binding;
 
+pub const MAX_ISOLATE_MEMORY_MB: u32 = 3584;
+
 /// `IoContext::SPECIAL_SUBREQUEST_CHANNEL_COUNT` (src/workerd/io/io-context.h): the subrequest
 /// channels with a special meaning (the global outbound), ahead of the bindings' channels.
 pub const SPECIAL_SUBREQUEST_CHANNEL_COUNT: u32 = 2;
@@ -93,6 +95,8 @@ pub struct WorkerLoaderDesignator {
     pub name: String,
     /// Bindings with the same id share one loader.
     pub id: Option<String>,
+    /// Per-isolate memory limit in MiB for loaded workers (`0` uses V8's own limits).
+    pub memory_limit_mb: u32,
 }
 
 /// A configured Workflow (`workflowsEngine.workflows`) the config's first pass found valid.
@@ -483,7 +487,7 @@ impl Compiler<'_> {
                 if !self.experimental_feature("Worker loader") {
                     return Ok(false);
                 }
-                self.worker_loader(loader, name, global)?;
+                return self.worker_loader(loader, name, global);
             }
             Which::WorkerdDebugPort(()) => {
                 if !self.experimental_feature("workerdDebugPort") {
@@ -603,19 +607,28 @@ impl Compiler<'_> {
         loader: binding::worker_loader::Reader<'_>,
         name: &str,
         mut global: global::Builder<'_>,
-    ) -> capnp::Result<()> {
+    ) -> capnp::Result<bool> {
         let id = if loader.has_id() {
             Some(loader.get_id()?.to_string()?)
         } else {
             None
         };
+        let memory_limit_mb = loader.get_limits()?.get_memory_mb();
+        if memory_limit_mb > MAX_ISOLATE_MEMORY_MB {
+            self.out.errors.push(format!(
+                "workerLoader binding \"{name}\" limits.memoryMb ({memory_limit_mb}) cannot exceed \
+                 {MAX_ISOLATE_MEMORY_MB} MiB."
+            ));
+            return Ok(false);
+        }
         let channel = len_u32(&self.out.worker_loaders);
         self.out.worker_loaders.push(WorkerLoaderDesignator {
             name: id.clone().unwrap_or_else(|| name.to_owned()),
             id,
+            memory_limit_mb,
         });
         global.set_worker_loader(channel);
-        Ok(())
+        Ok(true)
     }
 
     /// Takes the next subrequest channel for `designator`.

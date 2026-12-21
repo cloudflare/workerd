@@ -1,10 +1,11 @@
 using Workerd = import "/workerd/workerd.capnp";
 using IocontextModules = import "iocontext-modules.capnp";
 
-# The SAME modules against the TypeScript implementation. Module
-# evaluation under the per-isolate JavaScript bootstrap is exactly where
-# global-scope stream construction is riskiest, so this cell is the
-# point of the suite.
+# The SAME modules against the TypeScript implementation. Module evaluation
+# under the per-isolate JavaScript bootstrap is exactly where global-scope
+# stream construction is riskiest, so this cell is the point of the suite.
+# Of the flags the C++ cell pins, it pins only those the TypeScript
+# implementation consults as C++ does, which ../AGENTS.md lists.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -13,6 +14,8 @@ const unitTests :Workerd.Config = (
         modules = IocontextModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
           "experimental",
         ],
         bindings = [

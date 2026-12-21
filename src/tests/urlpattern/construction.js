@@ -8,7 +8,7 @@
 // are.
 
 import { throws, strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl, urlPatternStandard } from 'which-impl';
+import { urlPatternStandard } from 'which-impl';
 import { kComponents } from 'helpers';
 
 function components(pattern) {
@@ -27,17 +27,7 @@ function legacyError(message) {
 
 export const constructorRequiresNew = {
   test() {
-    throws(
-      () => URLPattern({}),
-      // Ledger #8.
-      usingTsImpl
-        ? { name: 'TypeError' }
-        : {
-            name: 'TypeError',
-            message:
-              "Failed to construct 'URLPattern': Please use the 'new' operator, this object constructor cannot be called as a function.",
-          }
-    );
+    throws(() => URLPattern({}), { name: 'TypeError' });
   },
 };
 
@@ -170,19 +160,12 @@ export const overloads = {
 
 export const threeArgumentOverload = {
   test() {
-    // With three arguments the second is the baseURL, whatever its type
-    // (ledger #6); the C++ makes undefined no baseURL and an object the
-    // options.
-    const make = () =>
-      new URLPattern('https://a/x', undefined, { ignoreCase: true });
-    if (usingTsImpl) {
-      throws(
-        make,
-        urlPatternStandard ? kFailed : legacyError('Invalid base URL.')
-      );
-    } else {
-      strictEqual(make().test('https://a/X'), true);
-    }
+    // With three arguments the second is the baseURL, whatever its type:
+    // undefined converts to "undefined", which is not a URL.
+    throws(
+      () => new URLPattern('https://a/x', undefined, { ignoreCase: true }),
+      urlPatternStandard ? kFailed : legacyError('Invalid base URL.')
+    );
 
     const log = [];
     const base = {
@@ -202,22 +185,10 @@ export const threeArgumentOverload = {
           return false;
         },
       });
-    if (usingTsImpl) {
-      strictEqual(make3().test('https://a/X'), false);
-      deepStrictEqual(log, ['base', 'options']);
-    } else {
-      // The object is the options, so the relative pattern has no baseURL.
-      throws(
-        make3,
-        urlPatternStandard
-          ? kFailed
-          : legacyError(
-              'Syntax error in URL Pattern: a relative pattern must have a base URL.'
-            )
-      );
-      // The third argument is read too, and ignored.
-      deepStrictEqual(log, ['ignoreCase', 'options']);
-    }
+    // An object second argument is the baseURL too, converted to a
+    // string, and the third is the options.
+    strictEqual(make3().test('https://a/X'), false);
+    deepStrictEqual(log, ['base', 'options']);
   },
 };
 
@@ -242,16 +213,9 @@ export const optionsArgument = {
       new URLPattern({ pathname: '/A' }, { ignoreCase: true }).pathname,
       '/A'
     );
-    throws(
-      () => new URLPattern('https://a/x', 'https://a', 'x'),
-      usingTsImpl
-        ? { name: 'TypeError' }
-        : {
-            name: 'TypeError',
-            message:
-              "Failed to construct 'URLPattern': constructor parameter 3 is not of type 'URLPatternOptions'.",
-          }
-    );
+    throws(() => new URLPattern('https://a/x', 'https://a', 'x'), {
+      name: 'TypeError',
+    });
     strictEqual(
       new URLPattern('https://a/x', 'https://a', null).pathname,
       '/x'

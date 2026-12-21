@@ -381,11 +381,7 @@ HeapTracer::HeapTracer(v8::Isolate* isolate)
   // the crash report names the throw site so the thrower can be fixed.
   isolate->AddGCEpilogueCallback(
       [](v8::Isolate* isolate, v8::GCType type, v8::GCCallbackFlags flags, void* data) noexcept {
-    auto& self = *static_cast<HeapTracer*>(data);
-    for (Wrappable* wrappable: self.detachLater) {
-      wrappable->detachWrapper(true);
-    }
-    self.detachLater.clear();
+    static_cast<HeapTracer*>(data)->detachDroppedWrappers();
   }, this, v8::GCType::kGCTypeAll);
 }
 
@@ -491,7 +487,7 @@ IsolateWithSnapshotCreator newIsolateWithSnapshotCreator(v8::Isolate::CreatePara
         }
         KJ_CASE_ONEOF(finalizedSnapshot, FinalizedSnapshot) {
           const SnapshotArtifact& artifact = *finalizedSnapshot.artifact;
-          KJ_REQUIRE(artifact.blob.data != nullptr, "snapshot artifact holds no blob");
+          KJ_REQUIRE(artifact.blob.raw_size > 0, "snapshot artifact holds no blob");
           params.snapshot_blob = &artifact.blob;
           params.external_references = artifact.externalReferences.begin();
         }
@@ -584,7 +580,6 @@ IsolateBase::IsolateBase(V8System& system,
       // Create opaqueTemplate
       auto opaqueTemplate = v8::FunctionTemplate::New(ptr, &throwIllegalConstructor);
       opaqueTemplate->ReadOnlyPrototype();
-      opaqueTemplate->InstanceTemplate()->SetInternalFieldCount(Wrappable::INTERNAL_FIELD_COUNT);
       // Opaque wrappers flow through v8::Promise::Resolver::Resolve(), whose thenable check does
       // Get(value, "then"). This shadowing property ends that lookup before Object.prototype, so
       // application code can't intercept it. It lives on the prototype rather than the instance
@@ -807,6 +802,10 @@ void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandl
   // reference it.
   artifact.blob =
       getSnapshotCreator()->CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
+  // CreateBlob() returns the empty blob when it refuses the heap, after printing why. The zygote
+  // then fails like any other that can't be snapshotted, instead of taking the process with it.
+  KJ_REQUIRE(artifact.blob.raw_size > 0,
+      "PREPARE_SNAPSHOT: V8 refused to create the snapshot; it printed why");
 
   KJ_REQUIRE(*unexpectedFieldsCount == 0,
       "PREPARE_SNAPSHOT: internal fields reachable from the context hold aligned pointers, which "

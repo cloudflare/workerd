@@ -17,6 +17,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import assert from 'node:assert';
 
+const MULTITHREADED =
+  env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
+const MULTITHREADED_ARGS = MULTITHREADED
+  ? ['--multithreaded', '--loops=3']
+  : [];
+
 // Fails the first attempt at each occurrence.
 const WORKER = `const attempts = new Map();
 export default {
@@ -96,7 +102,7 @@ async function forget(dir, key) {
 
 // Runs workerd on `dir`'s config. `calls` holds each scheduled() call so far;
 // `until(f, ms)` resolves once f() holds, checked as each call arrives;
-// `clock(ms)` advances the cron Worker's clock and resolves to its time.
+// `clock(ms)` advances the cron Worker's clock and resolves to `{now, at}`.
 function serve(dir, args) {
   const child = spawn(
     env.WORKERD_BINARY,
@@ -105,6 +111,7 @@ function serve(dir, args) {
       join(dir, 'config.capnp'),
       '--control-fd=3',
       '--socket-addr=http=127.0.0.1:0',
+      ...MULTITHREADED_ARGS,
       ...args,
     ],
     { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] }
@@ -121,7 +128,7 @@ function serve(dir, args) {
   });
   const clock = async (ms) => {
     const url = `http://127.0.0.1:${await port}/clock?advance=${ms}`;
-    return (await (await fetch(url, { method: 'POST' })).json()).now;
+    return (await fetch(url, { method: 'POST' })).json();
   };
   const calls = [];
   const waiters = new Set();
@@ -166,16 +173,37 @@ function serve(dir, args) {
   };
 }
 
+// Targets the occurrence `app` is already armed for and moves the clock forward
+// to a second before it, leaving the clock unchanged if already past that point.
+// If a real minute already fired before /clock, `at.app` is its retry within
+// that minute, so rounding down recovers the occurrence.
+async function advanceToOccurrence(server, initial) {
+  const { now, at } = initial ?? (await server.clock(0));
+  const occurrence = at.app - (at.app % 60_000);
+  if (occurrence - 1000 > now) {
+    await server.clock(occurrence - 1000 - now);
+  }
+  return occurrence;
+}
+
 test('a failed occurrence is retried, and a restart does not drop it', async () => {
   const dir = await project();
   let server = serve(dir, ['--experimental']);
   try {
-    // A second before the next minute, which then runs; a real minute may
-    // run first, before the move.
-    const now = await server.clock(0);
-    const at = now - (now % 60_000) + 60_000;
+    // If a real minute already fired during startup, let its retry finish so
+    // the kill below always targets a fresh occurrence with a full retry
+    // window.
+    let state = await server.clock(0);
+    while (state.at.app % 60_000 !== 0) {
+      const fired = state.at.app - (state.at.app % 60_000);
+      await server.until(
+        () => server.calls.some((c) => c.at === fired && c.n === 2),
+        15_000
+      );
+      state = await server.clock(0);
+    }
+    const at = await advanceToOccurrence(server, state);
     const runs = () => server.calls.filter((c) => c.at === at);
-    await server.clock(at - 1000 - now);
     await server.until(() => runs().length >= 1, 10_000);
     const [first] = runs();
     assert.deepStrictEqual(first, { cron: '* * * * *', at, n: 1 });
@@ -195,17 +223,12 @@ test('a clock stepped back does not run an occurrence again', async () => {
   const dir = await project();
   const server = serve(dir, ['--experimental']);
   try {
-    // A second before a minute at least two seconds away, so that the clock
-    // moves forward; a real minute may run first.
-    const now = await server.clock(0);
-    let at = now - (now % 60_000) + 60_000;
-    if (at - now < 2000) at += 60_000;
+    const at = await advanceToOccurrence(server);
     const runs = () => server.calls.filter((c) => c.at === at);
-    await server.clock(at - 1000 - now);
     // The first attempt fails, and its retry runs the occurrence.
     await server.until(() => runs().length >= 2, 15_000);
     // Back to before the occurrence, which the schedule does not arm again.
-    await server.clock(at - 1000 - (await server.clock(0)));
+    await server.clock(at - 1000 - (await server.clock(0)).now);
     await assert.rejects(server.until(() => runs().length > 2, 3000));
     assert.deepStrictEqual(
       runs().map(({ n }) => n),
@@ -221,16 +244,13 @@ test('a schedule stored without its last occurrence keeps its retry', async () =
   const dir = await project(['* * * * *', FAILING], ONE_FAILS);
   let server = serve(dir, ['--experimental']);
   try {
-    const now = await server.clock(0);
-    let at = now - (now % 60_000) + 60_000;
-    if (at - now < 2000) at += 60_000;
+    const at = await advanceToOccurrence(server);
     const runs = (cron) =>
       server.calls.filter((c) => c.at === at && c.cron === cron);
-    await server.clock(at - 1000 - now);
     // Its third attempt leaves the failing expression a retry 8 s away,
     // stored once the run is over, which an arm waits out.
     await server.until(() => runs(FAILING).length >= 3, 20_000);
-    await server.clock(0);
+    assert.notStrictEqual((await server.clock(0)).at.app % 60_000, 0);
     await server.stop('SIGKILL');
     // As a schedule stored before `fired` was: the retry alone records the
     // occurrence.
@@ -238,7 +258,7 @@ test('a schedule stored without its last occurrence keeps its retry', async () =
     server = serve(dir, ['--experimental']);
     // Short of the occurrence again: the retry is kept, and the expression
     // that ran does not run again.
-    await server.clock(at - 500 - (await server.clock(0)));
+    await server.clock(at - 500 - (await server.clock(0)).now);
     await assert.rejects(
       server.until(() => runs('* * * * *').length > 0, 3000)
     );

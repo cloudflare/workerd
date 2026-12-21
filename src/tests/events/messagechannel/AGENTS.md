@@ -56,6 +56,9 @@ dictionary PostMessageOptions { sequence<any> transfer = []; };
 - **Transfer:** unsupported. A non-empty transfer list throws
   `Error: Transfer list is not supported`, after the options and every
   list element have been read and before the message is serialized.
+  The options' `transfer` may be any iterable, which is stepped to the
+  end, as WebIDL converts a `sequence<any>`; JSG took only an array.
+  Anything else, `{}` included, throws JSG's TypeError for a non-array.
 - **Cloning:** postMessage() structured-clones its message first, so an
   uncloneable value throws `DataCloneError` (SharedArrayBuffer a
   `TypeError`) even on a closed pair, and getters run. The peer is looked
@@ -111,7 +114,7 @@ pinned everywhere for `node:assert`, `node:test`, `node:util` and
 | `inspect.js` | `util.inspect()` of a port, a channel and `MessagePort.prototype` |
 | `construction.js` | MessagePort not constructible, from a subclass either; `new` required; MessageChannel subclassable |
 | `illegal-invocation.js` | every member brand-checked against every non-port receiver |
-| `post-message-arguments.js` | options conversion errors; accepted empty forms; `transfer` type; non-empty lists refused; read order; proxied arrays |
+| `post-message-arguments.js` | options conversion errors; accepted empty forms; `transfer` type and iterables; non-empty lists refused; read order; proxied arrays |
 | `cloning.js` | SharedArrayBuffer and uncloneable values; closed pairs still serialize; closing during serialization drops the message; the receiver gets a copy; Blob round trip |
 | `delivery.js` | both directions, before and while listening; event shape; deferral and order |
 | `message-event.js` | user-constructed MessageEvent with port `source` and `ports` |

@@ -15,6 +15,7 @@ const unitTests :Workerd.Config = (
           "nodejs_compat",
           "streams_enable_constructors",
           "transformstream_enable_standard_constructor",
+          "strip_bom_in_read_all_text",
           "fixup-transform-stream-backpressure",
           "capture_async_api_throws",
           "workers_api_getters_setters_on_prototype",
@@ -23,6 +24,7 @@ const unitTests :Workerd.Config = (
           "pedantic_wpt",
           "fetch_iterable_type_support",
           "enable_weak_ref",
+          "handle_cross_request_promise_resolution",
         ],
         bindings = [
           ( name = "SELF", service = "streams-readable-cpp-pedantic" ),

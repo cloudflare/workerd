@@ -149,6 +149,10 @@ impl Leadership {
         }
     }
 
+    fn can_claim(&self) -> bool {
+        self.may_claim.get() && !self.registry.is_draining()
+    }
+
     /// Forgets that `node` serves the object, after it answered that it does
     /// not. The route there goes, and the next claim reads the leader record
     /// and, if that still names `node`, `node`'s own record: the listing may
@@ -225,7 +229,7 @@ impl Leadership {
                 None => (LeaderRecord::default(), Guard::Absent),
                 Some((body, version)) => {
                     let record: LeaderRecord = serde_json::from_slice(&body)?;
-                    if record.node == me && self.may_claim.get() {
+                    if record.node == me && self.can_claim() {
                         return Ok(Claim::Led(record.led()));
                     }
                     // A draining node lets its objects go, its own too. One
@@ -258,7 +262,7 @@ impl Leadership {
             };
             // No live instance leads it, and a draining one claims nothing:
             // a peer does.
-            if !self.may_claim.get() {
+            if !self.can_claim() {
                 return self.successor(&key, refused, now_ms).await;
             }
             let record = previous.successor(me);
@@ -273,7 +277,7 @@ impl Leadership {
             };
             // Draining may have started during the write: the object it
             // claimed is let go like the others this node leads.
-            if !self.may_claim.get() && written.is_some() {
+            if !self.can_claim() && written.is_some() {
                 return Ok(Claim::Releasing(record.epoch));
             }
             if let Some(guard) = written {
@@ -375,20 +379,29 @@ impl Leadership {
         claim
     }
 
+    /// Which live peer, if any, currently leads `key` in the bucket, without claiming.
+    async fn remote_leader(&self, key: &str, now_ms: u64) -> Result<Option<NodeRecord>> {
+        let node = match self.bucket.get(key).await? {
+            Some((body, _)) => serde_json::from_slice::<LeaderRecord>(&body)?.node,
+            None => return Ok(None),
+        };
+        if node.is_empty() || node == self.registry.node() {
+            return Ok(None);
+        }
+        self.registry.live(&node, now_ms).await
+    }
+
+    /// Whether a live peer currently leads `(namespace, actor)` in the bucket, without claiming.
+    pub async fn led_elsewhere(&self, namespace: &str, actor: &str, now_ms: u64) -> Result<bool> {
+        let key = leader_key(namespace, actor);
+        Ok(self.remote_leader(&key, now_ms).await?.is_some())
+    }
+
     /// Reread a stale route's leader record. The route goes if no live peer
     /// leads the object any more; the next request then claims or routes.
     pub async fn refresh_route(&self, namespace: &str, actor: &str, now_ms: u64) -> Result<()> {
         let key = leader_key(namespace, actor);
-        let node = match self.bucket.get(&key).await? {
-            Some((body, _)) => serde_json::from_slice::<LeaderRecord>(&body)?.node,
-            None => String::new(),
-        };
-        let peer = if node.is_empty() || node == self.registry.node() {
-            None
-        } else {
-            self.registry.live(&node, now_ms).await?
-        };
-        match peer {
+        match self.remote_leader(&key, now_ms).await? {
             Some(peer) => drop(self.route(key, peer, now_ms)),
             None => drop(self.routes.borrow_mut().remove(&key)),
         }

@@ -218,6 +218,7 @@ The loaded checklists cover general KJ style, safety, and API conventions. These
 - **Reuse `src/workerd/util/`** — `weak-refs.h`, `state-machine.h`, `ring-buffer.h`, `small-weak-vector.h` and friends. Flag reinvention.
 - **`KJ_TRY`/`KJ_CATCH` and `JSG_TRY`/`JSG_CATCH`** where they would improve error handling.
 - **Member ordering** for cache locality and memory layout.
+- **New server end-to-end tests belong in `server-test-rust`.** A change that adds a `KJ_TEST` to `src/workerd/server/server-test.c++` gets a LOW finding suggesting the Rust target instead (`src/workerd/server/server-test.rs`, harness `server-test/harness.rs`); it is a suggestion, never a reason to block. Moving or deleting C++ cases needs no comment.
 - **Never suggest `noexcept`.** The project does not declare it; explicit destructors use `noexcept(false)`.
 
 ## Output format

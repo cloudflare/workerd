@@ -3,6 +3,8 @@
 //     https://opensource.org/licenses/Apache-2.0
 import { WorkerEntrypoint, DurableObject } from 'cloudflare:workers';
 import assert from 'node:assert';
+// This module itself, to find its test cases (see the end of the file).
+import * as cases from 'worker';
 
 export class GreeterLoopback extends WorkerEntrypoint {
   async greet(name) {
@@ -1336,3 +1338,20 @@ export let doStubAsTail = {
     assert.strictEqual(event[0].logs[0].message[0], 'hello from tailed worker');
   },
 };
+
+// Each case starts one or more dynamic workers, so Bazel runs the cases in
+// shards (`shard_count`). A shard runs every TEST_TOTAL_SHARDS-th case in name
+// order, starting at its TEST_SHARD_INDEX-th; the others pass at once.
+const shardCases = Object.entries(cases)
+  .filter(([, value]) => typeof value?.test === 'function')
+  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+for (const [index, [, testCase]] of shardCases.entries()) {
+  const runCase = testCase.test;
+  testCase.test = async function (ctrl, env, ctx) {
+    const shards = Number(env.TEST_TOTAL_SHARDS ?? 1);
+    const shard = Number(env.TEST_SHARD_INDEX ?? 0);
+    if (index % shards === shard) {
+      await runCase.call(this, ctrl, env, ctx);
+    }
+  };
+}

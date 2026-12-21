@@ -25,10 +25,10 @@ pub async fn block_on_task_join(task: Box<BlockOnTask>) {
 /// A thread's KJ event loop on the tokio-backed port (tokio-event-port.h), with its tokio
 /// `current_thread` runtime, for a Rust `main` to own and block on.
 ///
-/// One per thread. The KJ loop schedules the thread, and tokio runs whenever that loop sleeps;
-/// the thread stays inside the tokio runtime's context for the Runtime's whole life, so tokio
-/// resources created anywhere on it -- including by C++ inside KJ turns -- register with its
-/// drivers.
+/// One per thread. The KJ loop schedules the thread, and tokio runs whenever that loop sleeps,
+/// and about every `BUSY_POLL_INTERVAL` (tokio-event-port.c++) while it stays busy; the thread
+/// stays inside the tokio runtime's context for the Runtime's whole life, so tokio resources
+/// created anywhere on it -- including by C++ inside KJ turns -- register with its drivers.
 pub struct Runtime {
     context: KjOwn<TokioAsyncIoContext>,
 }
@@ -107,6 +107,22 @@ impl Runtime {
             },
             None => unreachable!("the wait returned before the task ended"),
         }
+    }
+
+    /// Runs the loop without blocking (`kj::WaitScope::poll()`): turns KJ's events until none is
+    /// queued, then gives tokio a bounded pass of yields, each letting the tasks that are ready
+    /// run, and repeats while that pass queued KJ events. The first pass is a single yield when a
+    /// [`Self::block_on`] returned less than `BUSY_POLL_INTERVAL` (tokio-event-port.c++) before;
+    /// every other pass is a fixed number of yields. Returns once KJ's queue stays empty after a
+    /// pass. A tokio task that is still ready then, because it kept re-readying itself or others
+    /// through the whole pass without waking KJ, runs on the next call. What waits on a timer or
+    /// on I/O that hasn't arrived stays pending.
+    ///
+    /// # Errors
+    ///
+    /// A `kj::Exception` thrown by an event that nothing caught, as for [`Self::block_on`].
+    pub fn run_until_idle(&mut self) -> Result<(), KjError> {
+        Ok(self.context.as_mut().poll()?)
     }
 }
 

@@ -4,19 +4,14 @@
 
 /* global QuotaExceededError */
 
-// QuotaExceededError (WebIDL section 2.8.3), the DOMException subclass that
-// only V8's implementation has (ledger #14). It is cloneable as tag 25, as
-// a DOMException is as tag 24 (serialization.js), with its amounts too;
-// dom-exception-bootstrap-test.c++ pins the bytes, and what reading them does
-// with either implementation.
+// QuotaExceededError (WebIDL section 2.8.3), the DOMException subclass. It
+// is cloneable as tag 25, as a DOMException is as tag 24
+// (serialization.js), with its amounts too; dom-exception-bootstrap-test.c++
+// pins the bytes, and what reading them does.
 
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { env } from 'cloudflare:workers';
-import {
-  enhancedErrorSerialization,
-  setToStringTag,
-  usingV8Impl,
-} from 'which-impl';
+import { enhancedErrorSerialization } from 'flags';
 import { assertDomException, attributesOf } from 'helpers';
 
 // Asserts `error` is a QuotaExceededError as
@@ -42,10 +37,6 @@ function assertQuotaExceededError(
 
 export const quotaExceededErrorPlacement = {
   test() {
-    if (!usingV8Impl) {
-      strictEqual('QuotaExceededError' in globalThis, false);
-      return;
-    }
     // Where DOMException is (api-surface.js's globalPlacement).
     strictEqual(
       attributesOf(Object.getPrototypeOf(globalThis), 'QuotaExceededError'),
@@ -57,7 +48,6 @@ export const quotaExceededErrorPlacement = {
 
 export const quotaExceededErrorShape = {
   test() {
-    if (!usingV8Impl) return;
     strictEqual(QuotaExceededError.name, 'QuotaExceededError');
     strictEqual(QuotaExceededError.length, 0);
     strictEqual(Object.getPrototypeOf(QuotaExceededError), DOMException);
@@ -72,7 +62,7 @@ export const quotaExceededErrorShape = {
       'constructor',
       'quota',
       'requested',
-      ...(setToStringTag ? ['Symbol(Symbol.toStringTag)'] : []),
+      'Symbol(Symbol.toStringTag)',
     ]);
     strictEqual(attributesOf(proto, 'constructor'), 'datawc');
     for (const attribute of ['quota', 'requested']) {
@@ -84,14 +74,13 @@ export const quotaExceededErrorShape = {
     }
     strictEqual(
       Object.prototype.toString.call(new QuotaExceededError()),
-      setToStringTag ? '[object QuotaExceededError]' : '[object Object]'
+      '[object QuotaExceededError]'
     );
   },
 };
 
 export const quotaExceededErrorInstances = {
   test() {
-    if (!usingV8Impl) return;
     const error = new QuotaExceededError();
     ok(error instanceof DOMException);
     ok(error instanceof Error);
@@ -126,7 +115,6 @@ export const quotaExceededErrorInstances = {
 
 export const quotaExceededErrorConversion = {
   test() {
-    if (!usingV8Impl) return;
     // The message, then the dictionary's members in lexicographic order,
     // each converted as it is read.
     const log = [];
@@ -198,7 +186,6 @@ export const quotaExceededErrorConversion = {
 
 export const quotaExceededErrorRangeErrors = {
   test() {
-    if (!usingV8Impl) return;
     for (const options of [
       { quota: -1 },
       { quota: -0.5 },
@@ -212,7 +199,6 @@ export const quotaExceededErrorRangeErrors = {
 
 export const quotaExceededErrorBrandChecks = {
   test() {
-    if (!usingV8Impl) return;
     const proto = QuotaExceededError.prototype;
     const getters = ['quota', 'requested'].map(
       (attribute) => Object.getOwnPropertyDescriptor(proto, attribute).get
@@ -255,7 +241,6 @@ export const quotaExceededErrorBrandChecks = {
 
 export const quotaExceededErrorCloned = {
   async test() {
-    if (!usingV8Impl) return;
     const error = new QuotaExceededError('m', {
       quota: 0.1,
       requested: Number.MAX_VALUE,
@@ -352,7 +337,6 @@ export const quotaExceededErrorCloned = {
 
 export const quotaExceededErrorOverRpc = {
   async test() {
-    if (!usingV8Impl) return;
     // RPC gives the objects it returns a disposer.
     assertQuotaExceededError(
       await env.RPC.returnQuotaExceededError(),

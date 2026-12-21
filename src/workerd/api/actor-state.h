@@ -508,7 +508,7 @@ class DurableObjectFacets: public jsg::Object {
   //
   // Returns a `Fetcher` instead of a `DurableObject` becasue the returend stub does not have the
   // `id` or `name` methods that a DO stub normally has.
-  jsg::Ref<Fetcher> get(jsg::Lock& js,
+  ServiceStub get(jsg::Lock& js,
       kj::String name,
       jsg::Function<jsg::Promise<StartupOptions>()> getStartupOptions);
 
@@ -652,7 +652,6 @@ class DurableObjectState: public jsg::Object {
   // Same as ExecutionContext::restore() but calls `[restore]()` on the actor instance.
   jsg::Promise<jsg::Value> restore(jsg::Lock& js,
       jsg::JsObject params,
-      const jsg::TypeHandler<jsg::Ref<Fetcher>>& fetcherHandler,
       const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler);
 
   kj::OneOf<jsg::Ref<DurableObjectId>, kj::StringPtr> getId(jsg::Lock& js);

@@ -2,9 +2,9 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// NonCoercible<T> takes only the types a value is otherwise coerced to (String, bool and f64),
-// as C++ JSG's takes only a CoercibleType, so not an integer. A union or a resource has no
-// coercion of its own to disable.
+// NonCoercible<T> takes only the types a value is otherwise coerced to (String, Wtf8String, bool
+// and f64), as C++ JSG's takes only a CoercibleType, so not an integer. A union or a resource has
+// no coercion of its own to disable.
 
 use jsg::FromJS;
 use jsg::NonCoercible;

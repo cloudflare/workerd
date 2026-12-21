@@ -87,6 +87,11 @@ class TestHarness {
 // `Worker::Isolate` does, the isolate-level JSG switches derived from them.
 kj::Own<TestHarness> create_test_harness(::rust::Slice<const uint8_t> flags, FastApi fast_api);
 
+// Has `registerTypes` register types, describes them in an RTTI context whose compatibility flags
+// are `flags`, as the RTTI encoder does, and returns the context's encoded structure groups.
+::rust::Vec<uint8_t> describe_registered_types(::rust::Slice<const uint8_t> flags,
+    ::rust::Fn<void(::workerd::rust::jsg::ModuleRegistry&)> registerTypes);
+
 // Builds a startup snapshot the way a Worker's zygote does and starts an isolate from it. Calls
 // `topLevel` in a context of the zygote, with its Rust realm created from `flags`, and then, if the
 // snapshot was created, `restored` in the context of a new isolate started from it. Returns why the
@@ -138,9 +143,9 @@ int64_t external_memory(Isolate* isolate);
 // sizeof(::workerd::rust::jsg::Wrappable).
 size_t rust_wrappable_size();
 
-// Creates a V8 object with C++ JSG's internal field count that was never wrapped.
-// Used to test that Rust unwrap correctly rejects objects that are not Rust wrappables.
-::workerd::rust::jsg::Local create_unwrapped_jsg_shaped_object(Isolate* isolate);
+// Creates the wrapper of a C++ Wrappable: an opaque wrapper (jsg::wrapOpaque()), whose CppHeap
+// pointer has a C++ tag. Used to test that Rust unwrap rejects the wrappers of C++ objects.
+::workerd::rust::jsg::Local create_cpp_wrapped_object(Isolate* isolate);
 
 // Calls a function that C++ JSG wrapped (Lock::wrapReturningFunction()), whose data is also an
 // opaque wrapper, and returns whether rust::jsg::fci_get_data_wrappable() finds a Rust Wrappable
@@ -157,11 +162,19 @@ bool cpp_sees_empty_maybe_local(::workerd::rust::jsg::MaybeLocal value);
 // Returns false if serialization throws, leaving the exception pending.
 bool cpp_serialize(
     Isolate* isolate, ::workerd::rust::jsg::Local value, ::rust::Vec<uint8_t>& result);
+// Serializes `value` as cpp_serialize() does, but with an ExternalHandler that serializes every
+// function and Proxy as an external, as the RPC ExternalHandler does. Returns false if
+// serialization throws, leaving the exception pending.
+bool cpp_serialize_with_external_handler(
+    Isolate* isolate, ::workerd::rust::jsg::Local value, ::rust::Vec<uint8_t>& result);
 // Deserializes `data` with C++ JSG's jsg::Deserializer. Returns none if deserialization throws,
 // leaving the exception pending: a KJ exception becomes a JavaScript one, as a JSG method's glue
 // makes it one.
 ::workerd::rust::jsg::MaybeLocal cpp_deserialize(
     Isolate* isolate, ::rust::Slice<const uint8_t> data);
+// The serialization tags that C++ JSG reads itself, as rpc::SerializationTag (worker-interface.capnp)
+// numbers them: invalid, nativeError, jsSerializable, domExceptionV3 and quotaExceededError.
+::rust::Vec<uint32_t> cpp_reserved_serialization_tags();
 // Throws the KJ exception C++ JSG's jsg::Lock::exceptionToKj() creates for `value`, for
 // comparison with Rust JSG's. Returns false if creating it threw, leaving the exception pending.
 bool cpp_exception_to_kj(Isolate* isolate, ::workerd::rust::jsg::Local value);
@@ -172,7 +185,7 @@ bool cpp_exception_to_kj(Isolate* isolate, ::workerd::rust::jsg::Local value);
     Isolate* isolate, ::workerd::rust::jsg::Local exception);
 
 // The key of the V8 private property `name`, as the per-isolate bootstrap's
-// utils.getPrivateSymbol() gives it to JavaScript.
+// nativeOps('util').getPrivateSymbol() gives it to JavaScript.
 ::workerd::rust::jsg::Local private_symbol(Isolate* isolate, ::rust::Str name);
 
 // Disallows JavaScript execution, as jsg::DisallowJavaScriptScope does for JSG code, without V8's
@@ -227,6 +240,23 @@ void run_in_async_context(Isolate* isolate,
 
 // Returns whether C++ jsg::AsyncContextFrame::current() finds no frame, i.e. sees the root frame.
 bool cpp_sees_root_frame(Isolate* isolate);
+
+// C++ JSG's functions for the description of a failure (jsg/exception.h and jsg/util.h), which
+// Rust JSG reimplements: jsg-test checks that both agree.
+bool cpp_is_tunneled_exception(::rust::Slice<const uint8_t> description);
+::rust::Vec<uint8_t> cpp_strip_remote_exception_prefix(::rust::Slice<const uint8_t> description);
+bool cpp_is_exception_from_input_gate_broken(::rust::Slice<const uint8_t> description);
+kj::Exception cpp_add_remote_exception_prefix_if_tunneled(kj::Exception exception);
+// jsg::maybeAddDurableObjectId() of `exception`, with `durableObjectId` if `hasId`, else none.
+kj::Exception cpp_maybe_add_durable_object_id(
+    kj::Exception exception, bool hasId, ::rust::Str durableObjectId);
+// jsg::getDurableObjectId() of `exception`, or an empty string if it has none. Throws if the id
+// isn't UTF-8.
+::rust::String cpp_durable_object_id(kj::Exception exception);
+
+// Sets `buffer`'s V8 detach key to `key`, so detaching it without a matching key fails.
+void set_array_buffer_detach_key(
+    ::workerd::rust::jsg::Local buffer, ::workerd::rust::jsg::Local key);
 
 }  // namespace rust::jsg_test
 

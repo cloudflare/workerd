@@ -1,0 +1,6 @@
+{
+  "name": "cf-bo-1207",
+  "compatibilityDate": "2026-12-03",
+  "env": { "WORLD": { "type": "text", "value": "World" } },
+  "manifest": { "type": "partial", "mainModule": "index.js", "modules": {} }
+}

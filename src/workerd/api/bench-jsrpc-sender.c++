@@ -114,7 +114,9 @@ enum class ArgumentKind {
 
 class JsRpcSenderHarness {
  public:
-  explicit JsRpcSenderHarness(size_t payloadSize = 0): io(kj::setupAsyncIo()) {
+  explicit JsRpcSenderHarness(size_t payloadSize = 0,
+      kj::Maybe<TestFixture::ActorCallReplayMemoryReserver> reserve = kj::none)
+      : io(kj::setupAsyncIo()) {
     capnp::MallocMessageBuilder flagsMessage;
     auto flags = flagsMessage.initRoot<CompatibilityFlags>();
     flags.setFetcherRpc(true);
@@ -130,15 +132,17 @@ class JsRpcSenderHarness {
       .waitScope = io.waitScope,
       .featureFlags = flags.asReader(),
       .useRealTimers = false,
+      .actorCallReplayMemoryReserver = kj::mv(reserve),
     });
     ioContext = sender->newIoContext();
     request = sender->newIncomingRequest(*ioContext);
 
     sender->enterContext(*request, [&](const TestFixture::Environment& env) {
-      auto fetcher = env.js.alloc<Fetcher>(env.context.addObject<Fetcher::OutgoingFactory>(
-                                               kj::heap<LocalOutgoingFactory>(*receiver, callGate)),
-          Fetcher::RequiresHostAndProtocol::YES);
-      accept = wrapMethod(env.js, *fetcher, "accept"_kj);
+      auto fetcher = newServiceStub(env.js,
+          ServiceTarget(env.context.addObject<Fetcher::OutgoingFactory>(
+                            kj::heap<LocalOutgoingFactory>(*receiver, callGate)),
+              Fetcher::RequiresHostAndProtocol::YES));
+      accept = wrapMethod(env.js, fetcher, "accept"_kj);
       if (payloadSize > 0) {
         payload =
             jsg::JsRef<jsg::JsString>(env.js, env.js.str(kj::str(kj::repeat('x', payloadSize))));
@@ -164,7 +168,8 @@ class JsRpcSenderHarness {
       externalBefore = env.js.v8Isolate->GetExternalMemory();
       auto promises = kj::heapArrayBuilder<kj::Promise<void>>(callCount);
       for (size_t i = 0; i < callCount; ++i) {
-        promises.add(call(env, KJ_ASSERT_NONNULL(accept), ArgumentKind::PLAIN));
+        promises.add(call(env, KJ_ASSERT_NONNULL(accept),
+            payload == kj::none ? ArgumentKind::NONE : ArgumentKind::PLAIN));
       }
       pending = kj::joinPromises(promises.finish());
       externalWhilePending = env.js.v8Isolate->GetExternalMemory();
@@ -187,8 +192,8 @@ class JsRpcSenderHarness {
 
  private:
   static jsg::JsRef<jsg::JsFunction> wrapMethod(
-      jsg::Lock& js, Fetcher& fetcher, kj::StringPtr name) {
-    auto method = KJ_REQUIRE_NONNULL(fetcher.getRpcMethodForTestOnly(js, kj::str(name)));
+      jsg::Lock& js, ServiceStub& fetcher, kj::StringPtr name) {
+    auto method = KJ_REQUIRE_NONNULL(fetcher.getRpcMethodInternal(js, kj::str(name)));
     auto& handler = KJ_REQUIRE_NONNULL(js.tryGetTypeHandler<jsg::Ref<JsRpcProperty>>());
     auto function = KJ_REQUIRE_NONNULL(
         jsg::JsValue(handler.wrap(js, kj::mv(method))).tryCast<jsg::JsFunction>());
@@ -298,6 +303,35 @@ void JsRpcConcurrentSmallCalls(benchmark::State& state) {
   runPendingCallsBenchmark(state, 1024, CONCURRENT_CALLS);
 }
 
+// The fixture normally denies replay reservations. Grant them here so the calls
+// still own their retry payloads when runPendingCalls samples the allocator.
+void JsRpcPendingReplayableCalls(benchmark::State& state) {
+  size_t held = 0;
+  size_t peak = 0;
+  double totalPeak = 0;
+  double totalAllocated = 0;
+  JsRpcSenderHarness harness(state.range(0),
+      TestFixture::ActorCallReplayMemoryReserver([&](size_t bytes) -> kj::Maybe<kj::Own<void>> {
+    held += bytes;
+    peak = kj::max(held, peak);
+    return kj::heap(kj::defer([&held, bytes]() { held -= bytes; }));
+  }));
+  for (auto _: state) {
+    peak = 0;
+    auto memory = harness.runPendingCalls(CONCURRENT_CALLS);
+    KJ_REQUIRE(peak > 0 && held == 0);
+    totalPeak += peak;
+    KJ_IF_SOME(bytes, memory.allocatedBytes) {
+      totalAllocated += bytes;
+    }
+  }
+  state.counters["pending_calls"] = CONCURRENT_CALLS;
+  state.counters["peak_reserved_bytes"] = totalPeak / state.iterations();
+#ifdef WD_USE_TCMALLOC
+  state.counters["pending_allocated_bytes"] = totalAllocated / state.iterations();
+#endif
+}
+
 void JsRpcPendingLargeCalls(benchmark::State& state) {
   runPendingCallsBenchmark(state, LARGE_VALUE_SIZE, state.range(0));
 }
@@ -307,6 +341,7 @@ WD_BENCHMARK(JsRpcPlainValue)->Arg(1024)->Arg(64 * 1024)->Arg(1024 * 1024)->Arg(
 WD_BENCHMARK(JsRpcWritableStream);
 WD_BENCHMARK(JsRpcTransferredStub);
 WD_BENCHMARK(JsRpcConcurrentSmallCalls)->Iterations(1);
+WD_BENCHMARK(JsRpcPendingReplayableCalls)->Arg(0)->Arg(1024)->Iterations(1);
 WD_BENCHMARK(JsRpcPendingLargeCalls)->Arg(1)->Arg(2)->Iterations(1);
 
 }  // namespace

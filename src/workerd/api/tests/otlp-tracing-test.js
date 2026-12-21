@@ -34,6 +34,7 @@ export default {
       span.setAttribute('flags', [true]);
       span.setAttribute('scores', [1.5, undefined]);
       span.setAttribute('none', []);
+      span.setAttribute('url.full', 'https://example.com:8443/user?a=1');
       span.recordException(new Error('handled'));
       await (await env.SELF.fetch('http://traced/leaf?secret=1')).text();
     });
@@ -104,9 +105,12 @@ export const test = {
     assert.strictEqual(root.attributes['faas.trigger'], 'http');
     assert.strictEqual(root.attributes['http.request.method'], 'GET');
     assert.strictEqual(root.attributes['url.full'], 'http://traced/outer?x=1');
+    assert.strictEqual(root.attributes['url.scheme'], 'http');
     assert.strictEqual(root.attributes['url.path'], '/outer');
     assert.strictEqual(root.attributes['url.query'], 'x=1');
     assert.strictEqual(root.attributes['server.address'], 'traced');
+    assert.strictEqual(root.attributes['server.port'], undefined);
+    assert.strictEqual(root.attributes['network.protocol.name'], 'http');
     assert.strictEqual(root.attributes['http.response.status_code'], 503);
     assert.strictEqual(root.attributes['cloudflare.outcome'], 'ok');
     assert.strictEqual(
@@ -129,6 +133,21 @@ export const test = {
     assert.deepStrictEqual(mySpan.attributes.flags, [true]);
     assert.deepStrictEqual(mySpan.attributes.scores, [1.5, null]);
     assert.deepStrictEqual(mySpan.attributes.none, []);
+    // It has the URL attributes the worker set and no others.
+    assert.strictEqual(
+      mySpan.attributes['url.full'],
+      'https://example.com:8443/user?a=1'
+    );
+    for (const key of [
+      'url.scheme',
+      'url.path',
+      'url.query',
+      'server.address',
+      'server.port',
+      'network.protocol.name',
+    ]) {
+      assert.strictEqual(mySpan.attributes[key], undefined, key);
+    }
     // Recording an exception adds an event without changing an UNSET span status.
     assert.strictEqual(mySpan.status, undefined);
     assert.deepStrictEqual(
@@ -148,7 +167,12 @@ export const test = {
       fetch.attributes['url.full'],
       'http://traced/leaf?secret=1'
     );
+    assert.strictEqual(fetch.attributes['url.scheme'], 'http');
+    assert.strictEqual(fetch.attributes['server.address'], 'traced');
+    assert.strictEqual(fetch.attributes['server.port'], undefined);
+    assert.strictEqual(fetch.attributes['url.path'], '/leaf');
     assert.strictEqual(fetch.attributes['url.query'], 'secret=1');
+    assert.strictEqual(fetch.attributes['network.protocol.name'], 'http');
 
     // The invocation the subrequest started continues the trace under the fetch span.
     assert.deepStrictEqual(

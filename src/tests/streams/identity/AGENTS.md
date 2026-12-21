@@ -13,7 +13,8 @@ Unless marked otherwise, behaviors below describe the **current default**
 semantics — the six compatibility flags pinned by `identity-cpp.wd-test`
 all enabled. Pre-flag behaviors are specified in the
 [Legacy behaviors](#legacy-unflagged-behaviors) section and guarded by
-`identity-cpp-legacy.wd-test`.
+`identity-cpp-legacy.wd-test`, the BYOB ones also by
+`identity-ts-legacy.wd-test`.
 
 ## Interfaces
 
@@ -196,7 +197,8 @@ The readable side supports `getReader({ mode: 'byob' })` (unlike a standard
   pending read and has taken everything delivered), as a pending read on
   any cursor overrides backpressure in the queue's pull rule. Either way,
   reading one branch (or one nested leaf) to completion never deadlocks:
-  the unread branch buffers.
+  the unread branch buffers: under C++ up to the embedder's buffering
+  limit, under TypeScript without a limit of its own (ledger #27).
 - Each branch's BYOB reads are sized independently and, under TypeScript,
   span the writes already made (ledger #22, #23); C++ caps a branch's reads
   at the sizes the first-reading branch requested.
@@ -221,7 +223,7 @@ consult — its variants prove TS behavior is identical with them off or on.
 | `capture_async_api_throws` (2022-10-31) | invalid chunk → rejected promise | `legacyInvalidChunkThrowsSynchronously` |
 | `internal_stream_byob_return_view` (2024-05-13) | BYOB EOF → zero-length view | `legacyByobEofReturnsUndefined` |
 | `internal_writable_stream_abort_clears_queue` (2024-09-02) | abort clears in-flight write | `legacyAbortWaitsForPendingWrite` |
-| `set_tostring_tag` (2024-09-26) | `Symbol.toStringTag` branding | `legacyToStringTag` |
+| `set_tostring_tag` (2024-09-26) | `Symbol.toStringTag` branding (every stream class, the async iterator included; the TypeScript implementation consults it) | `legacyToStringTag` (both legacy cells) |
 
 `identity-ts.wd-test` additionally sets the internal-testing
 `expose_draining_reader` flag, which the TS bootstrap consults to install
@@ -243,7 +245,8 @@ classes.
 ## Divergence ledger (C++ vs TypeScript)
 
 Every entry is asserted on both sides via the `which-impl` conditional
-pattern; a change to either side fails its cell.
+pattern; a change to either side fails its cell. The exception is #27,
+whose Pinned in cell says why no wd-test can reach it.
 
 | # | Area | C++ | TypeScript | Pinned in |
 | --- | --- | --- | --- | --- |
@@ -261,7 +264,7 @@ pattern; a change to either side fails its cell.
 | 12 | (no divergence) Already-detached `ArrayBuffer` chunk: a zero-length no-op, as a detached view is, adding nothing toward a `FixedLengthStream`'s length | same | same | `alreadyDetachedBufferAtWrite` (parity) |
 | 13 | Single tee-branch cancel promise | resolves immediately | WHATWG semantics: shared promise, settles when both branches cancel | `cancelOneBranchKeepsWriterFlowing` |
 | 14 | Write after both tee branches cancel | parks forever (composite cancel not propagated to the writable) | rejects `AggregateError` "All readable stream tee branches were canceled" — also a write in flight when the last branch cancels, even if a branch had read it | `writeAfterBothBranchesCancel`, `inFlightWriteRejectsWhenBranchesLeaveAfterRead` |
-| 15 | Piping between identity streams | not implemented: `pipeTo()` takes both locks then rejects `TypeError` ("Inter-TransformStream ReadableStream.pipeTo() is not implemented."); `pipeThrough()` throws it synchronously | fully functional: delivery, completion, and error propagation in both directions with original reason instances; circular `pipeThrough(its)` currently succeeds and locks both sides — `TODO(streams-ts)`: it should fail | `pipe-integration.js` |
+| 15 | Piping between identity streams | not implemented: `pipeTo()` takes both locks then rejects `TypeError` ("Inter-TransformStream ReadableStream.pipeTo() is not implemented."); `pipeThrough()` throws it synchronously | fully functional: delivery, completion, and error propagation in both directions with original reason instances; a circular pipe, such as `pipeThrough(its)`, succeeds and locks both sides until it errors or is aborted, as a cycle of any transform streams does; the pipe that closes the cycle logs a warning (the piping suite's ledger #19) | `pipe-integration.js` |
 | 16 | Second concurrent default read | rejected at `read()` time: `TypeError` "This ReadableStream only supports a single pending read request at a time." | parked and served in order | `closeFromReadContinuationWithSecondReadParked` |
 | 17 | Default-HWM accounting | inert: `desiredSize` stays 1 regardless of buffered writes; `ready` never replaced | one unit per buffered chunk against the default HWM of 1: `desiredSize` goes negative, `ready` replaced until drained | `defaultHighWaterMarkAccounting` |
 | 18 | `readAtLeast` validation | `TypeError` always: negative minimums visibly sign-extend to 18446744073709551615 before the element-count check rejects them; values ≥ 2^31 rejected at the jsg int boundary; in-range minimums exceeding the buffer rejected on the element count | `TypeError` for a negative minimum, `RangeError` for any minimum exceeding the view | `readAtLeastValidation` |
@@ -273,6 +276,9 @@ pattern; a change to either side fails its cell.
 | 24 | `highWaterMark` conversion | to a uint64: non-finite (`'abc'`, NaN, ±Infinity) and negative values throw `TypeError`; fractions truncate (`1.5`→1); a bigint converts (`3n`→3); `desiredSize` narrows to a 32-bit int (`2**32 + 5` reads 5) | the WHATWG writable conversion, the same for ITS and FLS: NaN and negative values throw `RangeError`; Infinity and fractions are kept (FLS caps the converted number at its length); a bigint throws `TypeError` | `highWaterMarkConversionDivergence` |
 | 25 | String chunk containing NUL | written up to the first NUL only (`'a\0b'` delivers `61`); the string branch of `WritableStreamInternalController::write` | every UTF-8 byte (`61 00 62`) | `stringWithNulDivergence` |
 | 26 | the Content-Length of a FixedLengthStream's tee branches made after a read (the readable, and branches teed before any read, carry the full length in both) | what each branch has left (5 of 10 after a 5-byte read) | none, so they go out chunked: the branches share the readable's controller, which knows the total but not what is left once something has been read (the readable suite's ledger #35) | `fixedLengthTeeAfterReadContentLength`, `fixedLengthBodyContentLength` (parity) |
+| 27 | `tee()` of an identity readable with one branch never read while the other reads on | the unread branch's backlog is held outside the V8 heap (`kj::newTee`), up to the buffering limit the embedder sets (`LimitEnforcer::getBufferingLimit()`); past it, the read branch's reads reject `TypeError` "ReadableStream.tee() buffer limit exceeded. ..." | no limit of its own, as for a C++ tee of a JavaScript-backed stream: the backlog is in the V8 heap, which the isolate's memory limit already bounds. Deliberate: the C++ limit guards memory the isolate's limit does not count | not pinned: workerd's own buffering limit is unlimited, so the C++ limit never applies in a wd-test, and the TypeScript side ends only when the isolate runs out of memory |
+| 28 | an identity stream used from a request other than the one that made it (the writer's `close()`, a read) | both reject `Error` "Cannot perform I/O on behalf of a different request. ...": both sides are bound to the request that made them | both work: the close resolves and the read resolves done. Deliberate: the stream holds only JavaScript state, which any request can use | `crossRequestClose` |
+| 29 | BYOB read at the end of the stream, in a worker without `internal_stream_byob_return_view` (and, here, without `streams_byob_reader_detaches_buffer`) | resolves `value` undefined | resolves a zero-length view over the caller's buffer, as with the flag: the TypeScript implementation consults `streams_byob_reader_detaches_buffer`, so its BYOB reads fill the caller's buffer in place as C++'s do, but not this flag | `legacyByobEofReturnsUndefined` (both legacy cells) |
 
 ## Assertion catalogue
 
@@ -298,8 +304,9 @@ pattern; a change to either side fails its cell.
 | `tee-nested.js` | nested tee delivers to all leaves in order; single-leaf read does not hang |
 | `draining-reader.js` | TS only (C++ cell asserts the global's absence): `expectedLength` pass-through (bigint for FLS, undefined for ITS, undefined after release); a single read drains every synchronously buffered chunk plus the close sentinel in one batch (tee-sibling backlog), and over a rendezvous stream the first read sweeps every write made before it, one chunk per write (the close sentinel with them or in its own read); write/close settlement through the conduit; lock exclusivity and release |
 | `body-integration.js` | Response/Request with identity-stream bodies: `text()` drives the rendezvous; `resp.body` is the same stream object (unwrapped, unconsumed, unlocked); FLS happy path and underwrite through body consumption (types per ledger #11); multi-megabyte patterned bodies verified byte-for-byte through `arrayBuffer()` (ITS and FLS Response, Request) |
+| `cross-request.js` | an identity stream made in one SELF request and used from another, served at `/cross-request/`: the writer's `close()` and a read reject under C++ and work under TypeScript (ledger #28) |
 | `content-length.js` | the Content-Length a FixedLengthStream body carries through the SELF echo: the readable and branches teed before any read carry the full length (parity); branches teed after a read (ledger #26) |
-| `pipe-integration.js` | `pipeTo`/`pipeThrough` between identity streams (ledger #15): TS delivery (small and multi-megabyte patterned bodies), completion, and both error-propagation directions with original reasons; C++ not-implemented wall (rejection for pipeTo, synchronous throw for pipeThrough); circular `pipeThrough(its)` with the `TODO(streams-ts)` pin |
+| `pipe-integration.js` | `pipeTo`/`pipeThrough` between identity streams (ledger #15): TS delivery (small and multi-megabyte patterned bodies), completion, and both error-propagation directions with original reasons; C++ not-implemented wall (rejection for pipeTo, synchronous throw for pipeThrough); circular `pipeThrough(its)` |
 | `payload-helpers.js` | shared machinery: continuous prime-modulus byte pattern for large-body generation and byte-exact verification |
 | `reentrancy.js` | user code re-entering mid-processing: `Object.prototype.then` interception during read resolution (consulted once per read) incl. a re-entrant `writer.close()` or `writer.abort()` from inside the getter (an abort rejects the write being answered, in TS); close/write/sibling-cancel from read continuations; second-concurrent-read divergence (ledger #16) |
 | `lock-release.js` | `releaseLock()` rejects the released handle's `closed` promise with TypeError ("has been released"); the stream returns to a lockable state |
@@ -313,8 +320,12 @@ pattern; a change to either side fails its cell.
 
 ## Legacy (unflagged) behaviors
 
-Guarded by `identity-cpp-legacy.wd-test` (C++ only; the TypeScript
-implementation does not implement the pre-flag behaviors):
+Guarded by `identity-cpp-legacy.wd-test`. Of the flags behind these rows,
+the TypeScript implementation consults only
+`streams_byob_reader_detaches_buffer` and `set_tostring_tag`, so the five
+BYOB rows and the `[object Object]` row also run against it, in
+`identity-ts-legacy.wd-test`, which pins the EOF row's divergence (ledger
+#29). It implements none of the other pre-flag behaviors.
 
 | Behavior | Asserted by |
 | --- | --- |
@@ -327,4 +338,4 @@ implementation does not implement the pre-flag behaviors):
 | Abort with only a pending read behaves like the modern one | `legacyAbortWithPendingReadResolves` |
 | Invalid chunk `write()` throws synchronously; the stream survives | `legacyInvalidChunkThrowsSynchronously` |
 | `readable`/`writable` are enumerable own data properties; nothing on the prototype chain | `legacyPropertyPlacement` |
-| Instances stringify as `[object Object]` | `legacyToStringTag` |
+| No stream class has a `Symbol.toStringTag`: instances, a body and its async iterator stringify as `[object Object]` | `legacyToStringTag` |

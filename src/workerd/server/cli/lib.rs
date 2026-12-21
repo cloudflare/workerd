@@ -24,6 +24,7 @@ mod deployments;
 mod dotenv;
 mod help;
 mod process;
+mod project;
 mod repl;
 #[cfg(target_os = "linux")]
 mod rseq;
@@ -32,7 +33,6 @@ pub use rseq::reexec_without_glibc_rseq;
 mod socket_fd;
 mod wasm;
 mod watch;
-mod wrangler;
 
 use std::fmt::Display;
 use std::io::IsTerminal;
@@ -121,18 +121,20 @@ fn run_compiled(
     });
     let (_, env_read) = env_files::<T>(&args.serve.env_files);
     let watcher = watcher::<T>(&args.serve_or_test, executable.as_ref());
+    let mode = args.serve.serve_mode();
     let (options, inherited_sockets) = serve_options::<T>(args.serve, &args.serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
     watch_env_files::<T>(&process, &env_read);
-    let config = with_environment(config);
     let (config, options) =
         with_cluster::<T>(config, &args.serve_or_test, options, &process, false);
     let config = with_telemetry(config, None, args.serve_or_test.experimental);
+    let config = with_environment(config);
     entry::serve(
         args.global.verbose,
         config.into_words(),
         (&args.serve_or_test).into(),
         options,
+        mode,
         watching(process),
     )
 }
@@ -182,10 +184,7 @@ fn run_command(args: args::Main, executable: Option<Executable>) -> workerd_serv
                 config,
                 None,
                 &process,
-                &options,
-                serve_or_test.data_dir.as_deref(),
-                serve_or_test.experimental,
-                &Vars::default(),
+                LoadTarget::Test(&options, &serve_or_test),
             );
             entry::test(
                 verbose,
@@ -247,20 +246,21 @@ fn run_deploy(
     };
     let process = Process::new(executable, None, Vec::new());
     let (name, deployment) = match deploy::project(project, args.binary) {
-        Ok(deploy::Project::Wrangler(path)) => {
+        Ok(deploy::Project::Worker(path)) => {
             if let Some(name) = const_name {
                 usage_error::<T>(format!(
-                    "A wrangler config has no named constants. Remove the <const-name> argument \
-                     \"{name}\"."
+                    "A build output or wrangler config has no named constants. Remove the \
+                     <const-name> argument \"{name}\"."
                 ));
             }
             if !args.import_paths.is_empty() {
                 usage_error::<T>(
-                    "--import-path applies to Cap'n Proto configs, not wrangler configs.",
+                    "--import-path applies to Cap'n Proto configs, not to build outputs or \
+                     wrangler configs.",
                 );
             }
             let path = path.to_string_lossy();
-            match wrangler::load_deployment(&path, args.name.as_deref(), &process) {
+            match project::load_deployment(&path, args.name.as_deref(), &process) {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     let error = format!("{path}: {error}");
@@ -279,15 +279,7 @@ fn run_deploy(
                 binary: args.binary,
                 config_file,
             };
-            let config = load_config::<T>(
-                config,
-                const_name,
-                &process,
-                &RunOptions::default(),
-                None,
-                true,
-                &Vars::default(),
-            );
+            let config = load_config::<T>(config, const_name, &process, LoadTarget::Compile);
             (name, config)
         }
         Err(error) => usage_error::<T>(error),
@@ -332,16 +324,7 @@ fn run_compile(
     }
     let process = Process::new(executable, None, Vec::new());
     // The binary checks `--experimental` when it runs (the server, for bundled modules).
-    let options = RunOptions::default();
-    let config = load_config::<T>(
-        config,
-        const_name,
-        &process,
-        &options,
-        None,
-        true,
-        &Vars::default(),
-    );
+    let config = load_config::<T>(config, const_name, &process, LoadTarget::Compile);
     let written = if config_only {
         config.write_to_stdout()
     } else {
@@ -364,6 +347,7 @@ fn run_serve(
     check_serve_or_test::<T>(serve_or_test);
     let (env, env_read) = env_files::<T>(&serve.env_files);
     let watcher = watcher::<T>(serve_or_test, executable.as_ref());
+    let mode = serve.serve_mode();
     let (options, inherited_sockets) = serve_options::<T>(serve, serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
     watch_env_files::<T>(&process, &env_read);
@@ -372,19 +356,17 @@ fn run_serve(
         config,
         const_name,
         &process,
-        &options,
-        serve_or_test.data_dir.as_deref(),
-        serve_or_test.experimental,
-        &env,
+        LoadTarget::Serve(&options, serve_or_test, &env),
     );
-    let config = with_environment(config);
     let (config, options) = with_cluster::<T>(config, serve_or_test, options, &process, true);
     let config = with_telemetry(config, state.as_deref(), serve_or_test.experimental);
+    let config = with_environment(config);
     entry::serve(
         verbose,
         config.into_words(),
         serve_or_test.into(),
         options,
+        mode,
         watching(process),
     )
 }
@@ -411,10 +393,7 @@ fn run_test(
         config,
         filter.const_name.clone(),
         &process,
-        &options,
-        serve_or_test.data_dir.as_deref(),
-        serve_or_test.experimental,
-        &Vars::default(),
+        LoadTarget::Test(&options, serve_or_test),
     );
     entry::test(
         verbose,
@@ -446,10 +425,7 @@ fn run_bench(
         config,
         filter.test.const_name.clone(),
         &process,
-        &options,
-        serve_or_test.data_dir.as_deref(),
-        serve_or_test.experimental,
-        &Vars::default(),
+        LoadTarget::Test(&options, serve_or_test),
     );
     entry::bench(
         verbose,
@@ -502,31 +478,38 @@ pub(crate) fn release_version() -> &'static str {
     VERSION.get_or_init(|| String::from_utf8_lossy(ffi::release_version()).into_owned())
 }
 
+#[derive(Clone, Copy)]
+enum LoadTarget<'a> {
+    Serve(&'a RunOptions, &'a args::ServeOrTestArgs, &'a Vars),
+    Test(&'a RunOptions, &'a args::ServeOrTestArgs),
+    Compile,
+}
+
 /// The config to run: a schema file compiled now (the compiler registers every file it reads with
-/// the process's watcher before reading it), a wrangler config translated now for a run with
-/// `options`, or an encoded message read from a file or stdin. Exits with a usage error on a
+/// the process's watcher before reading it), a build output or wrangler config translated now for
+/// `target`, or an encoded message read from a file or stdin. Exits with a usage error on a
 /// problem with the file itself. Parse errors in a schema file are printed; without `--watch` they
 /// end the process, with it the process waits for the files to change and reloads.
 fn load_config<T: CommandFactory>(
     config: args::ConfigFileArgs,
     const_name: Option<String>,
     process: &Process,
-    options: &RunOptions,
-    data_dir: Option<&str>,
-    experimental: bool,
-    env: &Vars,
+    target: LoadTarget<'_>,
 ) -> Config {
     let args::ConfigFileArgs {
         import_paths,
         binary,
         config_file,
     } = config;
-    let wrangler_path =
-        std::path::Path::new(&config_file).is_dir() || wrangler::is_wrangler_config(&config_file);
-    if data_dir.is_some() && (binary || !wrangler_path) {
+    let data_dir = match target {
+        LoadTarget::Serve(_, s, ..) | LoadTarget::Test(_, s) => s.data_dir.as_deref(),
+        LoadTarget::Compile => None,
+    };
+    if data_dir.is_some() && (binary || !project::is_project_config(&config_file)) {
         usage_error::<T>(
-            "--data-dir: only a wrangler config keeps its state there. A Cap'n Proto config names \
-             its disk services' directories, or takes them from --directory-path.",
+            "--data-dir: only a build output or wrangler config keeps its state there. A Cap'n \
+             Proto config names its disk services' directories, or takes them from \
+             --directory-path.",
         );
     }
     for dir in &import_paths {
@@ -552,14 +535,33 @@ fn load_config<T: CommandFactory>(
         usage_error::<T>("-: Reading config from stdin is only allowed with --binary.");
     }
     if let Some(path) =
-        wrangler::named_config(&config_file).unwrap_or_else(|error| usage_error::<T>(error))
+        project::named_config(&config_file).unwrap_or_else(|error| usage_error::<T>(error))
     {
         if let Some(name) = const_name {
-            usage_error::<T>(format!("{name}: A wrangler config has no named constants."));
+            usage_error::<T>(format!(
+                "{name}: A build output or wrangler config has no named constants."
+            ));
         }
         let path = path.to_string_lossy();
-        let data_dir = data_dir.map(std::path::Path::new);
-        return wrangler::load(&path, process, options, data_dir, experimental, env)
+        let loaded = match target {
+            LoadTarget::Serve(options, serve_or_test, env) => project::load(
+                &path,
+                process,
+                options,
+                serve_or_test.data_dir.as_deref().map(Path::new),
+                serve_or_test.experimental,
+                env,
+            ),
+            LoadTarget::Test(options, serve_or_test) => project::load_optional_secrets(
+                &path,
+                process,
+                options,
+                serve_or_test.data_dir.as_deref().map(Path::new),
+                serve_or_test.experimental,
+            ),
+            LoadTarget::Compile => project::compile(&path, process),
+        };
+        return loaded
             .unwrap_or_else(|error| config_errors(&[format!("{path}: {error}")], process));
     }
 
@@ -585,24 +587,25 @@ fn load_config<T: CommandFactory>(
 fn with_environment(config: Config) -> Config {
     config
         .with_shutdown_delay_environment(|name: &str| std::env::var_os(name))
+        .and_then(|config| config.with_isolate_memory_environment(&cluster_var))
         .unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(1);
         })
 }
 
-/// The state directory of `config` if it names a wrangler config; errors are left to
-/// [`load_config`].
+/// The state directory of `config` if it names a build output or wrangler config; errors are left
+/// to [`load_config`].
 fn state_dir(config: &args::ConfigFileArgs, data_dir: Option<&str>) -> Option<PathBuf> {
-    let path = wrangler::named_config(&config.config_file).ok().flatten()?;
+    let path = project::named_config(&config.config_file).ok().flatten()?;
     let file = std::path::absolute(path).ok()?;
     let data_dir = data_dir.map(Path::new);
-    wrangler::state_dir(file.parent()?, data_dir).ok()
+    project::state_dir(&file, data_dir).ok()
 }
 
 /// Points `config`'s tracing at the collector the environment names
 /// ([`Config::with_telemetry_environment`]), once [`with_cluster`] has settled whether it is in a
-/// cluster. `state` is a wrangler config's state directory. An unusable variable ends the
+/// cluster. `state` is a project's state directory. An unusable variable ends the
 /// process, as in [`with_environment`].
 fn with_telemetry(config: Config, state: Option<&Path>, experimental: bool) -> Config {
     config
@@ -830,12 +833,13 @@ fn patterns(filter: args::TestFilter) -> (String, String) {
     )
 }
 
-/// `process` as the server's `--watch` half, when watching: a config change reloads it.
+/// `process` as the server's `--watch` half, when watching: a config change resolves to a reload
+/// action so the server can flush coordinator-side state before `exec`.
 fn watching(process: Process) -> Option<entry::Watch> {
     process.is_watching().then(|| -> entry::Watch {
         Box::pin(async move {
             process::wait_for_changes(&process).await?;
-            process.reload()
+            Ok(Box::new(move || process.reload()) as entry::Reload)
         })
     })
 }

@@ -150,7 +150,7 @@ export class ClientRequest extends OutgoingMessage implements _ClientRequest {
   reusedSocket: boolean = false;
   maxHeadersCount: number = Infinity;
   connection: Socket | null = null;
-  socket: Socket | null = null;
+  override socket: Socket | null = null;
 
   [kUniqueHeaders]: Set<string> | null = null;
 
@@ -622,7 +622,7 @@ export class ClientRequest extends OutgoingMessage implements _ClientRequest {
   // the request is sent and this method has been called, whichever is
   // later, and starts over on every chunk of the response. The response's
   // setTimeout() sets the same timer.
-  setTimeout(msecs: number, callback?: VoidFunction): this {
+  override setTimeout(msecs: number, callback?: VoidFunction): this {
     this.#setIdleTimeout(getTimerDuration(msecs, 'msecs'));
 
     if (callback) this.once('timeout', callback);

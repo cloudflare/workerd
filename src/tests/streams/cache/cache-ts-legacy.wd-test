@@ -1,0 +1,31 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# cache-cpp-legacy.wd-test's modules against the TypeScript implementation
+# (the TS_WEB_STREAMS autogate): concurrent clone puts run under the
+# TransformStream that, without transformstream_enable_standard_constructor,
+# takes over an IdentityTransformStream's pair, as C++'s does. The BUILD
+# rule disables the @all-compat-flags variant, which would turn the flag
+# back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-cache-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-main.js"),
+          (name = "cache-streams", esModule = embed "cache-streams.js"),
+        ],
+        cacheApiOutbound = "cache-backend",
+        compatibilityFlags = ["nodejs_compat"],
+      )
+    ),
+    ( name = "cache-backend",
+      worker = (
+        modules = [
+          (name = "backend", esModule = embed "cache-backend.js"),
+        ],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

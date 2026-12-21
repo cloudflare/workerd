@@ -23,7 +23,7 @@ class TimersUtil final: public jsg::Object {
   jsg::Ref<Immediate> setImmediate(jsg::Lock& js,
       jsg::Function<void(jsg::Arguments<jsg::Value>)> function,
       jsg::Arguments<jsg::Value> args);
-  void clearImmediate(jsg::Lock& js, kj::Maybe<jsg::Ref<Immediate>> immediate);
+  void clearImmediate(jsg::Lock& js, kj::OneOf<jsg::Ref<Immediate>, jsg::JsValue> immediate);
 
   JSG_RESOURCE_TYPE(TimersUtil) {
     JSG_METHOD(setImmediate);

@@ -42,6 +42,7 @@ import {
   validateAbortSignal,
   validateBoolean,
   validateFunction,
+  validateNumber,
   validateObject,
 } from 'node-internal:validators';
 import { spliceOne } from 'node-internal:internal_utils';
@@ -53,6 +54,8 @@ import { inspect } from 'node-internal:internal_inspect';
 
 const enableNodejsProcessV2 =
   !!Cloudflare.compatibilityFlags['enable_nodejs_process_v2'];
+const standardArgValidation =
+  !!Cloudflare.compatibilityFlags['node_events_args_standard'];
 
 const kRejection = Symbol.for('nodejs.rejection');
 const kCapture = Symbol('kCapture');
@@ -268,9 +271,7 @@ export function setMaxListeners(
   n = defaultMaxListeners,
   ...eventTargets: any[]
 ) {
-  if (typeof n !== 'number' || n < 0 || Number.isNaN(n)) {
-    throw new ERR_OUT_OF_RANGE('n', 'a non-negative number', n);
-  }
+  validateMaxListeners(n);
   if (eventTargets.length === 0) {
     defaultMaxListeners = n;
   } else {
@@ -350,13 +351,27 @@ function emitUnhandledRejectionOrErr(
   }
 }
 
-EventEmitter.prototype.setMaxListeners = function setMaxListeners(n: number) {
-  if (typeof n !== 'number' || n < 0 || Number.isNaN(n)) {
+function validateMaxListeners(n: unknown): asserts n is number {
+  if (standardArgValidation) {
+    validateNumber(n, 'setMaxListeners', 0);
+  } else if (typeof n !== 'number' || n < 0 || Number.isNaN(n)) {
     throw new ERR_OUT_OF_RANGE('n', 'a non-negative number', n);
   }
+}
+
+EventEmitter.prototype.setMaxListeners = function setMaxListeners(n: number) {
+  validateMaxListeners(n);
   this._maxListeners = n;
   return this;
 };
+
+function throwInvalidEmitter(value: unknown): never {
+  throw new ERR_INVALID_ARG_TYPE(
+    'emitter',
+    ['EventEmitter', 'EventTarget'],
+    value
+  );
+}
 
 function _getMaxListeners(that: any) {
   if (that._maxListeners === undefined) {
@@ -373,6 +388,12 @@ export function getMaxListeners(emitterOrTarget: any): number {
       (emitterOrTarget as any)[kMaxEventTargetListeners] ??
       (EventEmitter as any).defaultMaxListeners
     );
+  }
+  if (
+    standardArgValidation &&
+    typeof emitterOrTarget?.getMaxListeners !== 'function'
+  ) {
+    throwInvalidEmitter(emitterOrTarget);
   }
   return _getMaxListeners(emitterOrTarget);
 }
@@ -791,6 +812,11 @@ export function listenerCount(emitter: any, type: string | symbol) {
   if (typeof emitter.listenerCount === 'function') {
     return emitter.listenerCount(type);
   }
+  if (standardArgValidation) {
+    // workerd's EventTarget doesn't expose its listeners, so its count is 0.
+    if (emitter instanceof EventTarget) return 0;
+    throwInvalidEmitter(emitter);
+  }
   return _listenerCount.call(emitter, type);
 }
 
@@ -837,11 +863,7 @@ export function getEventListeners(emitterOrTarget: any, type: string | symbol) {
     // EventTarget the way that Node.js does. We simply return empty here.
     return [];
   }
-  throw new ERR_INVALID_ARG_TYPE(
-    'emitter',
-    ['EventEmitter', 'EventTarget'],
-    emitterOrTarget
-  );
+  throwInvalidEmitter(emitterOrTarget);
 }
 
 export interface OnceOptions {

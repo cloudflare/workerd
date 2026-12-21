@@ -4,10 +4,44 @@
 
 // Pre-flag object shape, as seen by workers predating
 // workers_api_getters_setters_on_prototype (2022-01-31) and
-// set_tostring_tag (2024-09-26). Legacy suite: C++ implementation only; see
-// identity-cpp-legacy.wd-test.
+// set_tostring_tag (2024-09-26). identity-cpp-legacy.wd-test runs both
+// tests; identity-ts-legacy.wd-test runs legacyToStringTag only, since the
+// TypeScript implementation consults set_tostring_tag but not the other.
 
 import { ok, strictEqual } from 'node:assert';
+import { usingTsImpl } from 'which-impl';
+
+// The runtime's stream classes that are global whatever the flags say.
+const kStreamClasses = [
+  'ReadableStream',
+  'ReadableStreamDefaultReader',
+  'ReadableStreamBYOBReader',
+  'ByteLengthQueuingStrategy',
+  'CountQueuingStrategy',
+  'WritableStream',
+  'WritableStreamDefaultWriter',
+  'TransformStream',
+  'IdentityTransformStream',
+  'FixedLengthStream',
+  'TextEncoderStream',
+  'TextDecoderStream',
+  'CompressionStream',
+  'DecompressionStream',
+];
+
+// C++ makes these global only under streams_enable_constructors, which this
+// cell omits; TypeScript makes them global regardless (readable ledger #39).
+const kControllerClasses = [
+  'ReadableStreamDefaultController',
+  'ReadableByteStreamController',
+  'ReadableStreamBYOBRequest',
+  'WritableStreamDefaultController',
+  'TransformStreamDefaultController',
+];
+
+function stringTagOf(value) {
+  return Object.prototype.toString.call(value);
+}
 
 export const legacyPropertyPlacement = {
   test() {
@@ -33,15 +67,27 @@ export const legacyPropertyPlacement = {
 };
 
 export const legacyToStringTag = {
-  test() {
-    // Without set_tostring_tag, JSG does not brand these classes.
-    strictEqual(
-      Object.prototype.toString.call(new IdentityTransformStream()),
-      '[object Object]'
-    );
-    strictEqual(
-      Object.prototype.toString.call(new FixedLengthStream(0)),
-      '[object Object]'
-    );
+  async test() {
+    // Without set_tostring_tag, JSG does not brand these classes, and the
+    // TypeScript implementation removes its tags to match (parity).
+    strictEqual(stringTagOf(new IdentityTransformStream()), '[object Object]');
+    strictEqual(stringTagOf(new FixedLengthStream(0)), '[object Object]');
+    const names = usingTsImpl
+      ? [...kStreamClasses, ...kControllerClasses]
+      : kStreamClasses;
+    for (const name of names) {
+      // Inherited tags count too.
+      strictEqual(
+        globalThis[name].prototype[Symbol.toStringTag],
+        undefined,
+        name
+      );
+    }
+    // Objects the runtime makes, the async iterator among them.
+    const body = new Response('x').body;
+    const iterator = body.values();
+    strictEqual(stringTagOf(body), '[object Object]');
+    strictEqual(stringTagOf(iterator), '[object Object]');
+    await iterator.return();
   },
 };

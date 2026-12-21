@@ -1,8 +1,7 @@
 load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
 
 # AnalyticsEngine, the JavaScript API of a Workers Analytics Engine binding, in Rust. C++ creates
-# it for an Analytics Engine binding when the RUST_ANALYTICS_ENGINE autogate is on;
-# analytics-engine.c++ otherwise.
+# it for each Analytics Engine binding.
 wd_rust_crate(
     name = "analytics-engine-api",
     cxx_bridge_deps = ["//src/rust/jsg"],

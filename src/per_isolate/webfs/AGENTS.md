@@ -36,8 +36,9 @@ nothing to replace.
 
 `writable-file-stream.ts` owns only the stream wiring. The file semantics are a
 native `FileSystemWriteContextHandle` (`src/workerd/api/filesystem.h`), reached
-through `utils.createFileSystemWriteContext(fileHandle, keepExistingData)`,
-registered in `src/workerd/api/per-isolate-bootstrap.c++` via the deliberately
+through `nativeOps('filesystem').createFileSystemWriteContext(fileHandle,
+keepExistingData)`, registered in `src/workerd/api/per-isolate-native-ops.c++`
+via the deliberately
 filesystem-free declaration in `src/workerd/api/filesystem-bootstrap.h`.
 
 The same context backs both implementations, so the file semantics are not
@@ -96,11 +97,6 @@ directory in it.
 
 ## INTENTIONAL DIVERGENCES
 
-- **`Symbol.toStringTag` is set unconditionally.** JSG gates it on the
-  `set_tostring_tag` compat flag, so a worker with a compatibility date before
-  that flag's 2024-09-26 default sees a tag here where the C++ implementation
-  exposes none. This matches the rest of the TypeScript streams implementation,
-  which also sets it unconditionally.
 - **The option bag is read before the receiver is checked**, the opposite of
   JSG's order. A call that is wrong in both ways reports the bag where C++
   reports the receiver. Both are synchronous TypeErrors, so only the message

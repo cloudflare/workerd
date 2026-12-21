@@ -7,6 +7,7 @@ wd_rust_compile_test(
     srcs = glob(["*.rs"]),
     proc_macro_deps = ["//src/rust/jsg-macros"],
     deps = [
+        "//src/rust/cxx/kj-rs",
         "//src/rust/jsg",
         "//src/rust/jsg-cpp",
     ],

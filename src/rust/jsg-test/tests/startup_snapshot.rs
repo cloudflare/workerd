@@ -219,6 +219,81 @@ fn a_restored_reference_is_to_the_restored_resource() {
     .unwrap();
 }
 
+/// A resource whose `SnapshotTransfer::can_snapshot()` decides per-instance whether it can cross
+/// a startup snapshot.
+#[jsg_resource]
+struct ConditionalSnapshot {
+    allow: bool,
+    value: u32,
+}
+
+impl jsg::SnapshotTransfer for ConditionalSnapshot {
+    type Snapshot = u32;
+
+    fn can_snapshot(&self) -> bool {
+        self.allow
+    }
+
+    fn snapshot(&self) -> u32 {
+        self.value
+    }
+
+    fn restore(value: &u32) -> Self {
+        Self {
+            allow: true,
+            value: *value,
+        }
+    }
+}
+
+#[jsg_resource]
+impl ConditionalSnapshot {
+    #[jsg_constructor]
+    fn constructor(allow: bool, value: u32) -> Self {
+        Self { allow, value }
+    }
+
+    #[jsg_method]
+    fn value(&self) -> u32 {
+        self.value
+    }
+}
+
+#[test]
+fn a_resource_whose_can_snapshot_returns_false_fails_the_zygote() {
+    crate::snapshot_round_trip(
+        |lock, ctx| {
+            define::<ConditionalSnapshot>(lock, ctx, "ConditionalSnapshot");
+            ctx.eval_raw(
+                lock,
+                "globalThis.ok = new ConditionalSnapshot(true, 7); undefined",
+            )
+            .unwrap();
+            Ok(())
+        },
+        |lock, ctx| {
+            assert_eq!(ctx.eval::<u32>(lock, "ok.value()").unwrap(), 7);
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    let failure = crate::snapshot_round_trip(
+        |lock, ctx| {
+            define::<ConditionalSnapshot>(lock, ctx, "ConditionalSnapshot");
+            ctx.eval_raw(
+                lock,
+                "globalThis.bad = new ConditionalSnapshot(false, 7); undefined",
+            )
+            .unwrap();
+            Ok(())
+        },
+        |_, _| panic!("no isolate starts from a snapshot that was not created"),
+    )
+    .unwrap_err();
+    assert!(failure.contains("ConditionalSnapshot"), "{failure}");
+}
+
 #[test]
 fn a_resource_without_snapshot_transfer_fails_the_zygote() {
     let failure = crate::snapshot_round_trip(

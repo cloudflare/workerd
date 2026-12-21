@@ -120,13 +120,19 @@ KJ_TEST("JsString::toArray() of a forged string holds no stale memory") {
   });
 }
 
+jsg::JsUint8Array encodeWithTextEncoder(jsg::Lock& js, jsg::JsString str) {
+  auto util = KJ_ASSERT_NONNULL(getTextEncoderUtil(js).tryCast<jsg::JsObject>());
+  auto encode = KJ_ASSERT_NONNULL(util.get(js, "encode"_kj).tryCast<jsg::JsFunction>());
+  return KJ_ASSERT_NONNULL(encode.call(js, util, str).tryCast<jsg::JsUint8Array>());
+}
+
 KJ_TEST("TextEncoder.encode() of a forged one-byte string encodes no stale memory") {
   withIsolate([](jsg::Lock& js) {
     for (auto length: HALF_LENGTHS) {
       ForgedString forged(js, oneByteString(js, length));
       dirtyHeap(forged.size());
       dirtyStack();
-      auto utf8 = TextEncoder::constructor(js)->encode(js, jsg::JsString(forged));
+      auto utf8 = encodeWithTextEncoder(js, jsg::JsString(forged));
       forged.expectZeroTail<kj::byte>(utf8.asArrayPtr(), 'x');
     }
   });
@@ -138,7 +144,7 @@ KJ_TEST("TextEncoder.encode() of a forged two-byte string encodes no stale memor
       ForgedString forged(js, twoByteString(js, length));
       dirtyHeap(forged.size() * sizeof(uint16_t));
       dirtyStack();
-      auto utf8 = TextEncoder::constructor(js)->encode(js, jsg::JsString(forged)).asArrayPtr();
+      auto utf8 = encodeWithTextEncoder(js, jsg::JsString(forged)).asArrayPtr();
 
       // Each unit of the halves encodes to two bytes, and each zero to one.
       size_t honestBytes = forged.size();

@@ -2165,6 +2165,18 @@ export const copy = {
     // Try to copy from before the beginning of b. Should not throw.
     b.copy(c, 0, 100, 10);
 
+    {
+      // sourceStart > sourceEnd copies nothing and returns 0, also when
+      // sourceEnd is 0 or coerces to 0.
+      const target = Buffer.from('xxxx');
+      strictEqual(Buffer.from('ab').copy(target, 0, 1, 0), 0);
+      strictEqual(Buffer.from('ab').copy(target, 0, 1, NaN), 0);
+      strictEqual(Buffer.from('ab').copy(target, 0, 1, 0.5), 0);
+      strictEqual(Buffer.from('_').copy(target, 2, '1', 0), 0);
+      strictEqual(Buffer.from('abc').copy(target, 0, 2, 1), 0);
+      strictEqual(target.toString(), 'xxxx');
+    }
+
     // Throw with invalid source type
     throws(() => Buffer.prototype.copy.call(0), {
       code: 'ERR_INVALID_ARG_TYPE',
@@ -4615,6 +4627,37 @@ export const slice = {
       deepStrictEqual(buf.slice(0, middle), chunk1);
       deepStrictEqual(buf.slice(middle), chunk2);
     }
+
+    {
+      // slice() takes offsets the way subarray() does: Infinity is not
+      // coerced to 0, and offsets past 2 ** 31 don't wrap around.
+      const buf = Buffer.from('abcde', 'utf8');
+      const cases = [
+        [Infinity, -1, ''],
+        [-Infinity, Infinity, 'abcde'],
+        [0, Infinity, 'abcde'],
+        [Infinity, undefined, ''],
+        [2 ** 31, undefined, ''],
+        [2 ** 32, undefined, ''],
+        [0, 2 ** 32 + 1, 'abcde'],
+        [-(2 ** 32), 2, 'ab'],
+        [NaN, 2, 'ab'],
+        [1.5, 2.7, 'b'],
+        ['1', '2', 'b'],
+        [undefined, NaN, ''],
+        [{ valueOf: () => 1 }, null, ''],
+      ];
+      for (const [start, end, expected] of cases) {
+        const sliced = buf.slice(start, end);
+        ok(sliced instanceof Buffer);
+        strictEqual(sliced.toString('utf8'), expected);
+      }
+
+      // As in Node.js, slicing a plain Uint8Array gives a Uint8Array.
+      const u8 = Buffer.prototype.slice.call(new Uint8Array([1, 2, 3]), 1);
+      strictEqual(Object.getPrototypeOf(u8), Uint8Array.prototype);
+      deepStrictEqual([...u8], [2, 3]);
+    }
   },
 };
 
@@ -6030,6 +6073,44 @@ export const isUtf8Test = {
   },
 };
 
+// Like Node.js, isAscii() and isUtf8() take any ArrayBuffer,
+// SharedArrayBuffer or TypedArray, and read the bytes behind it.
+export const isAsciiIsUtf8AcceptAnyBufferTest = {
+  test() {
+    for (const fn of [isAscii, isUtf8]) {
+      strictEqual(fn(new ArrayBuffer(2)), true);
+      strictEqual(fn(new SharedArrayBuffer(2)), true);
+      strictEqual(fn(new Uint16Array([0x6161])), true);
+      strictEqual(fn(new Float64Array(1)), true);
+      strictEqual(fn(new Uint16Array([0xffff])), false);
+      strictEqual(fn(new Int8Array([-1])), false);
+      strictEqual(fn(new Uint8Array([0xff]).buffer), false);
+
+      // Only the view's own bytes are read, not the whole buffer.
+      const bytes = new Uint8Array([0xff, 0xff, 0x61, 0x61, 0xff, 0xff]);
+      strictEqual(fn(new Uint16Array(bytes.buffer, 2, 1)), true);
+      strictEqual(fn(new Uint16Array(bytes.buffer, 2, 2)), false);
+      strictEqual(fn(new Uint8Array(bytes.buffer, 2, 2)), true);
+
+      throws(() => fn(new DataView(new ArrayBuffer(2))), {
+        name: 'TypeError',
+        code: 'ERR_INVALID_ARG_TYPE',
+      });
+      throws(() => fn('hello'), {
+        name: 'TypeError',
+        code: 'ERR_INVALID_ARG_TYPE',
+      });
+
+      // Unlike Node.js, a detached buffer throws.
+      const detached = new ArrayBuffer(2);
+      const view = new Uint16Array(detached);
+      detached.transfer();
+      throws(() => fn(detached), /when it is detached/);
+      throws(() => fn(view), /when it is detached/);
+    }
+  },
+};
+
 export const transcodeDoesNotExposeUninitializedMemoryTest = {
   test(ctrl, env, ctx) {
     const result = transcode(Buffer.from('☕'), 'utf8', 'ascii');
@@ -6466,6 +6547,117 @@ export const sliceOffsetLimits = {
     strictEqual(Buffer.from('abcd').utf8Slice(2, 3).toString(), 'c');
     // Make sure to handle (end < start) edge case.
     strictEqual(Buffer.from('abcd').utf8Slice(1, 0).toString(), '');
+  },
+};
+
+// The *Slice() and *Write() methods parse their index arguments as Node.js
+// does. The expected values come from Node.js 24.
+// Ref: https://github.com/cloudflare/workerd/issues/6875
+export const sliceWriteArgCoercion = {
+  test() {
+    const sliceCases = [
+      // [hex, method, args, expected string | error code]
+      ['', 'latin1Slice', ['1', '1'], ''],
+      ['', 'asciiSlice', [null, 1], ''],
+      ['', 'base64urlSlice', [0, 4], ''],
+      ['', 'utf8Slice', [-1, 100], ''],
+      ['9d136ccd7e', 'asciiSlice', [1.5, 4], '\u0013lM'],
+      ['6d', 'asciiSlice', [7, 1.5], ''],
+      ['edfabf', 'latin1Slice', [8, 3], ''],
+      ['7e', 'base64urlSlice', [Infinity, Infinity], ''],
+      ['a60f1b6daf0f0ff18307', 'latin1Slice', [3, NaN], ''],
+      ['61626364', 'utf8Slice', [null, null], ''],
+      ['61626364', 'utf8Slice', [-0.5, 2], 'ab'],
+      ['61626364', 'hexSlice', ['1', '3.9'], '6263'],
+      ['61626364', 'utf8Slice', [{ valueOf: () => 2 }], 'cd'],
+      ['61626364', 'utf8Slice', [NaN], 'abcd'],
+      ['61626364', 'base64Slice', [undefined, 3], 'YWJj'],
+      ['61626364', 'ucs2Slice', [0, 4], '扡摣'],
+      ['61626364', 'utf8Slice', [3, 1], ''],
+      ['61626364', 'utf8Slice', [0, 4], 'abcd'],
+      ['61626364', 'latin1Slice', [-1, 2], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [0, 5], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [0, Infinity], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [Infinity, -1], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [-Infinity], 'ERR_OUT_OF_RANGE'],
+      ['61626364', 'latin1Slice', [1n, 2], 'TypeError'],
+    ];
+
+    const writeCases = [
+      // [hex, method, args, [returned, buffer hex] | error code]
+      ['000000', 'utf8Write', ['zz', 1], [2, '007a7a']],
+      ['00000000', 'utf8Write', ['zz', NaN, Infinity], [2, '7a7a0000']],
+      ['00000000', 'utf8Write', ['zz', NaN], [0, '00000000']],
+      ['00000000', 'asciiWrite', ['zz', '1', '1.9'], [1, '007a0000']],
+      ['00000000', 'latin1Write', ['zz', 2.5], [1, '00007a00']],
+      ['00000000', 'utf8Write', ['zz', 1n, 1n], [1, '007a0000']],
+      ['00000000', 'utf8Write', ['zz', 4], [0, '00000000']],
+      ['9aa900', 'utf8Write', ['..', 8, 2], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['00000000', 'utf8Write', ['zz', -1], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['00000000', 'utf8Write', ['zz', 1, 4], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['00000000', 'latin1Write', ['zz', 0, -0.5], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['', 'utf8Write', ['中', '1', Infinity], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      ['e61e107c', 'hexWrite', ['#', 4, 8], [0, 'e61e107c']],
+      ['00000000', 'hexWrite', ['abcd', 1], [2, '00abcd00']],
+      ['00000000', 'hexWrite', ['abcdef', '1', 100], [3, '00abcdef']],
+      ['00000000', 'hexWrite', ['abcd', 1.9, 1.9], [1, '00ab0000']],
+      ['00000000', 'base64Write', ['YWJj', NaN, Infinity], [3, '61626300']],
+      ['00000000', 'base64urlWrite', ['YWJj', 2], [2, '00006162']],
+      ['00000000', 'ucs2Write', ['ab', 1, 3], [2, '00610000']],
+      ['00000000', 'ucs2Write', ['zz', 1.9, 1.9], [0, '00000000']],
+      ['6696', 'hexWrite', ['foo bar', 2, -1], 'ERR_OUT_OF_RANGE'],
+      ['00000000', 'hexWrite', ['ab', -1], 'ERR_OUT_OF_RANGE'],
+      ['50', 'hexWrite', ['foo bar', 4, 7], 'ERR_BUFFER_OUT_OF_BOUNDS'],
+      [
+        '00000000',
+        'base64Write',
+        ['YWJj', Infinity],
+        'ERR_BUFFER_OUT_OF_BOUNDS',
+      ],
+      ['00000000', 'hexWrite', ['ab', 1n], 'TypeError'],
+    ];
+
+    const run = (hex, method, args) => {
+      const buf = Buffer.from(hex, 'hex');
+      try {
+        return [buf[method](...args), buf.toString('hex')];
+      } catch (err) {
+        return err.code ?? err.name;
+      }
+    };
+    for (const [hex, method, args, expected] of sliceCases) {
+      const result = run(hex, method, args);
+      strictEqual(
+        Array.isArray(result) ? result[0] : result,
+        expected,
+        `${hex}.${method}(${util.inspect(args)})`
+      );
+    }
+    for (const [hex, method, args, expected] of writeCases) {
+      deepStrictEqual(
+        run(hex, method, args),
+        expected,
+        `${hex}.${method}(${util.inspect(args)})`
+      );
+    }
+
+    // The protobufjs pattern: a string at a non-zero offset, with no length.
+    const buf = Buffer.allocUnsafe(100);
+    strictEqual(buf.utf8Write('x'.repeat(45), 40), 45);
+    strictEqual(buf.toString('utf8', 40, 85), 'x'.repeat(45));
+
+    // These differ from Node.js on purpose, for compatibility with existing
+    // Workers: a null length means the rest of the buffer, and the string is
+    // coerced.
+    const utf8 = Buffer.alloc(4);
+    strictEqual(utf8.utf8Write('abcd', 0, null), 4);
+    strictEqual(utf8.toString(), 'abcd');
+    const hex = Buffer.alloc(4);
+    strictEqual(hex.hexWrite('1234', 1, null), 2);
+    strictEqual(hex.toString('hex'), '00123400');
+    const dst = Buffer.alloc(2);
+    strictEqual(dst.utf8Write(12), 2);
+    strictEqual(dst.toString(), '12');
   },
 };
 

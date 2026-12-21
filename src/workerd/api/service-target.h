@@ -231,6 +231,9 @@ class ServiceTarget {
       kj::Maybe<ActorCallRetryState::Attempt> actorCallAttempt);
 
   kj::Maybe<ActorCallTargetRetryable> getActorTargetRetryability();
+  bool supportsActorCallRetries() {
+    return getActorTargetRetryability().orDefault(ActorCallTargetRetryable::NO).toBool();
+  }
   kj::Maybe<UserDefinedRetryPolicy> getUserDefinedRetryPolicy();
   void onActorCallRetry();
 

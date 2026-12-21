@@ -4,19 +4,6 @@
 
 import { type TestRunnerConfig } from 'harness/harness';
 
-// The TypeScript URL (the TS_URL autogate) is only an own property of the
-// global, as WebIDL installs an interface; JSG puts the C++ one on the
-// global's prototype (src/tests/url/api-surface.js).
-const usingTsUrl = !Object.hasOwn(
-  Object.getPrototypeOf(globalThis) as object,
-  'URL'
-);
-
-// V8's DOMException (the V8_DOM_EXCEPTION autogate) follows WebIDL, and its
-// instances are native errors; the C++ one's are not
-// (src/tests/dom-exception/).
-const usingV8DomException = Error.isError(new DOMException());
-
 export default {
   'ecmascript-binding/builtin-function-properties.any.js': {},
   'ecmascript-binding/class-string-interface.any.js': {
@@ -25,16 +12,7 @@ export default {
       '@@toStringTag exists on the prototype with the appropriate descriptor',
     ],
   },
-  'ecmascript-binding/class-string-iterator-prototype-object.any.js': {
-    comment: "The C++ URLSearchParams iterator's @@toStringTag differs",
-    expectedFailures: usingTsUrl
-      ? []
-      : [
-          '@@toStringTag exists with the appropriate descriptor',
-          'Object.prototype.toString',
-          'Object.prototype.toString applied to a null-prototype instance',
-        ],
-  },
+  'ecmascript-binding/class-string-iterator-prototype-object.any.js': {},
   'ecmascript-binding/class-string-named-properties-object.window.js': {
     comment: 'Window-specific test',
     omittedTests: true,
@@ -44,27 +22,13 @@ export default {
       'AudioWorklet processor module loaded by an HTML test, not a test; AudioWorkletProcessor does not exist in workerd',
     omittedTests: true,
   },
-  'ecmascript-binding/es-exceptions/DOMException-constants.any.js': {
-    comment: 'DOMException constants have wrong configurable descriptor',
-    expectedFailures: usingV8DomException ? [] : true,
-  },
+  'ecmascript-binding/es-exceptions/DOMException-constants.any.js': {},
   'ecmascript-binding/es-exceptions/DOMException-constructor-and-prototype.any.js':
-    {
-      comment: 'DOMException property descriptors differ from spec',
-      expectedFailures: usingV8DomException ? [] : true,
-    },
-  'ecmascript-binding/es-exceptions/DOMException-constructor-behavior.any.js': {
-    comment: 'DOMException property inheritance differs from spec',
-    expectedFailures: usingV8DomException ? [] : true,
-  },
-  'ecmascript-binding/es-exceptions/DOMException-custom-bindings.any.js': {
-    comment: 'DOMException property descriptors differ from spec',
-    expectedFailures: usingV8DomException ? [] : true,
-  },
-  'ecmascript-binding/es-exceptions/DOMException-is-error.any.js': {
-    comment: 'DOMException instances are not native errors',
-    expectedFailures: usingV8DomException ? [] : [''],
-  },
+    {},
+  'ecmascript-binding/es-exceptions/DOMException-constructor-behavior.any.js':
+    {},
+  'ecmascript-binding/es-exceptions/DOMException-custom-bindings.any.js': {},
+  'ecmascript-binding/es-exceptions/DOMException-is-error.any.js': {},
   'ecmascript-binding/es-exceptions/DOMException-stack-accessor.any.js': {
     comment:
       'V8 exposes `stack` as an own data property on the error instance rather than as an ' +
@@ -119,23 +83,5 @@ export default {
     omittedTests: true,
   },
   'ecmascript-binding/support/create-realm.js': {},
-  'idlharness.any.js': {
-    comment:
-      'The C++ DOMException fails attribute/inherit checks and has no QuotaExceededError',
-    expectedFailures: [
-      // The C++ DOMException's attributes (name, message, code) are instance properties
-      // instead of prototype accessors, so both the attribute descriptor checks and inherit
-      // checks fail
-      ...(usingV8DomException
-        ? []
-        : [
-            'DOMException interface: attribute name',
-            'DOMException interface: attribute message',
-            'DOMException interface: attribute code',
-            /^DOMException interface: new DOMException.*must inherit property/,
-          ]),
-      // Only V8's implementation has QuotaExceededError.
-      ...(usingV8DomException ? [] : [/^QuotaExceededError interface/]),
-    ],
-  },
+  'idlharness.any.js': {},
 } satisfies TestRunnerConfig;

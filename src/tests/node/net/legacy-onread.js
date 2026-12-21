@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// Without streams_byob_reader_detaches_buffer the C++ implementation fills a
+// Without streams_byob_reader_detaches_buffer both implementations fill a
 // BYOB read's view in place: the onread fixed buffer is never transferred,
 // the caller's Uint8Array keeps its extent, and every callback sees a
 // Buffer over that very same backing store.

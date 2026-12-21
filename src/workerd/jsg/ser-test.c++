@@ -284,8 +284,8 @@ struct SerTestContext: public ContextGlobalObject {
     setAlignedPointerInEmbedderData(js.v8Context(), ContextPointerSlot::BOOTSTRAP_STATE, nullptr);
   }
 
-  // The key of the V8 private property `name`, as the bootstrap's utils.getPrivateSymbol()
-  // returns it.
+  // The key of the V8 private property `name`, as the bootstrap's
+  // nativeOps('util').getPrivateSymbol() returns it.
   JsValue getPrivateSymbol(Lock& js, kj::String name) {
     v8::Local<v8::String> slot = js.strIntern("key"_kj);
     auto holder = v8::ObjectTemplate::New(js.v8Isolate);
@@ -364,6 +364,13 @@ struct SerTestContext: public ContextGlobalObject {
         isolate->ThrowException(exception);
       }
     }
+    bool HasCustomHostObject(v8::Isolate*) override {
+      // A wrapper has no internal fields, which is what V8 takes for a host object by default.
+      return true;
+    }
+    v8::Maybe<bool> IsHostObject(v8::Isolate* isolate, v8::Local<v8::Object> object) override {
+      return v8::Just(jsg::Wrappable::tryGetWrapperTag(isolate, object) != kj::none);
+    }
     v8::Maybe<bool> WriteHostObject(v8::Isolate* isolate, v8::Local<v8::Object> object) override {
       return writeApiObject(isolate, ser, object, EnhancedErrorSerialization::NO);
     }
@@ -438,11 +445,10 @@ struct SerTestContext: public ContextGlobalObject {
   // Mirror of the global `structuredClone(value, { transfer })`, for testing transfer handling.
   JsValue structuredCloneWithTransfer(
       Lock& js, JsValue value, jsg::Optional<kj::Array<JsValue>> transfer) {
-    kj::Maybe<kj::Array<JsValue>> maybeTransfer;
     KJ_IF_SOME(t, transfer) {
-      maybeTransfer = kj::mv(t);
+      return jsg::structuredClone(js, value, t);
     }
-    return jsg::structuredClone(js, value, kj::mv(maybeTransfer));
+    return jsg::structuredClone(js, value);
   }
 
   JSG_RESOURCE_TYPE(SerTestContext) {
@@ -959,14 +965,15 @@ KJ_TEST("serialization of classes implemented in JavaScript") {
              "`${Object.getPrototypeOf(r) === Point.prototype} ${r.x} ${log}`",
       "string", "true 2 clone 1,deserialize 1");
 
-  // An instance whose mark is not a descriptor is not serializable.
+  // An instance whose mark is neither a descriptor nor a string is not serializable.
   expectEval("try { roundTrip(new Opaque()); } catch (e) { `${e.name}: ${e.message}` }", "string",
       "DataCloneError: Could not serialize object of type \"Opaque\". This type does not support "
       "serialization.");
+  // A string mark is the message.
   expectEval("const p = new Point(1);\n"
              "p[kMode] = 'yes';\n"
-             "try { roundTrip(p); } catch (e) { e.name }",
-      "string", "DataCloneError");
+             "try { roundTrip(p); } catch (e) { `${e.name}: ${e.message}` }",
+      "string", "DataCloneError: yes");
   // Nor is one whose descriptor lacks a clone function or a deserializeInfo string, or isn't
   // frozen, so that the serializer reads each descriptor once.
   // Nor is a descriptor that is a workerd API object, whose interceptors could run code.

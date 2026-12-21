@@ -19,25 +19,26 @@
 // 2024-04-03 or later, or the flag `rpc`.
 //
 // The config that runs this module (`bundled = "/workerd/ratelimit.js"`) is
-// an interface: cli/wrangler.rs and hand-written configs write it. Anything
+// an interface: cli/project.rs and hand-written configs write it. Anything
 // added to it later must be optional. It is a Worker with, for tests,
 // optionally the binding:
 //
 //   TEST_CLOCK  JSON `true`: POST /clock?advance=<ms> moves this process's
 //               clock.
 //
-// Counts are in this isolate's memory, so a restart forgets them. They take
-// memory for the keys of each namespace and period's current window; a new
-// window frees the last.
+// Counts are in each isolate's memory, so a restart forgets them and under
+// `--multithreaded` each worker thread keeps its own (approximate) counts.
+// They take memory for the keys of each namespace and period's current window;
+// a new window frees the last.
 
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import bundled from 'workerd:bundled';
 
 const OPTIONS = ['key', 'limit', 'period', 'delta'];
 const PERIODS = [10, 60];
 const MAX_UINT32 = 0xffffffff;
 
-let skew = 0;
-const clock = () => Date.now() + skew;
+const clock = () => Date.now() + bundled.clockSkew;
 
 // By namespace and period, the current window: its number and each key's
 // count.
@@ -113,7 +114,7 @@ export default {
     if (env.TEST_CLOCK && url.pathname === '/clock') {
       const advance = Number(url.searchParams.get('advance'));
       if (!Number.isFinite(advance)) return new Response(null, { status: 400 });
-      skew += advance;
+      bundled.advanceClock(advance);
       return Response.json({ now: clock() });
     }
     return new Response('Not Found', { status: 404 });

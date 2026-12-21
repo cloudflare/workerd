@@ -19,6 +19,8 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::Arc;
@@ -26,6 +28,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
 use std::task::Waker;
+use std::time::Duration;
 
 use compat_date::CompatDate;
 use cxx::KjError;
@@ -38,6 +41,7 @@ use jsg::v8;
 use kj_rs::KjArc;
 use kj_rs::KjOwn;
 use tokio::sync::Notify;
+use tokio::sync::oneshot;
 use workerd_server::bridge::ffi::ProcessState;
 
 use super::api;
@@ -112,6 +116,27 @@ pub struct Evaluation {
     pub threw: bool,
 }
 
+/// What became of an interruptible input ([`Environment::evaluate_interruptible`]).
+pub enum Outcome<T = Evaluation> {
+    /// The input finished, with its rendered result or exception.
+    Evaluated(T),
+    /// The session stopped awaiting the input. Its promise and what the input started go on.
+    Abandoned,
+    /// The session stopped awaiting the input once it had taken this long, as for
+    /// [`Self::Abandoned`].
+    TimedOut(Duration),
+}
+
+impl<T> Outcome<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Outcome<U> {
+        match self {
+            Self::Evaluated(value) => Outcome::Evaluated(f(value)),
+            Self::Abandoned => Outcome::Abandoned,
+            Self::TimedOut(timeout) => Outcome::TimedOut(timeout),
+        }
+    }
+}
+
 /// A REPL session: the environment input typed at the console is evaluated in.
 pub struct Session {
     environment: Environment,
@@ -119,6 +144,14 @@ pub struct Session {
 
 #[cfg(test)]
 impl Session {
+    /// [`Environment::evaluate`] in the session's environment.
+    pub(super) async fn evaluate(
+        &self,
+        candidates: Vec<ReplCandidate>,
+    ) -> Result<Evaluation, KjError> {
+        self.environment.evaluate(candidates).await
+    }
+
     /// Runs `function` in the session's environment, as an input runs.
     pub(super) fn run<T, Fut, F>(
         &self,
@@ -153,9 +186,16 @@ impl Session {
         Ok(Self { environment })
     }
 
-    /// [`Environment::evaluate`] in the session's environment.
-    pub async fn evaluate(&self, candidates: Vec<ReplCandidate>) -> Result<Evaluation, KjError> {
-        self.environment.evaluate(candidates).await
+    /// [`Environment::evaluate_interruptible`] in the session's environment.
+    pub async fn evaluate_interruptible(
+        &self,
+        candidates: Vec<ReplCandidate>,
+        abandon: oneshot::Receiver<()>,
+        timeout: Option<Duration>,
+    ) -> Result<Outcome, KjError> {
+        self.environment
+            .evaluate_interruptible(candidates, abandon, timeout)
+            .await
     }
 
     /// [`Environment::property_names`] in the session's environment.
@@ -288,25 +328,66 @@ impl Environment {
     /// awaited. An error only if the environment itself fails.
     pub async fn evaluate(&self, candidates: Vec<ReplCandidate>) -> Result<Evaluation, KjError> {
         let state = Rc::clone(&self.state);
-        let ran = self
+        let settled = self
             .run(move |lock, context| {
                 let ran = run_input(lock, context, &state, &candidates)?;
                 Ok(async move {
                     match ran {
-                        Ran::Done(evaluation) => Ok(Ran::Done(evaluation)),
+                        Ran::Done(evaluation) => Ok(Settled::Done(evaluation)),
                         // The event loop runs meanwhile: timers fire, servers serve, output flows.
                         Ran::Awaiting { result, settled } => {
                             settled.await?;
-                            Ok(Ran::Settled(result))
+                            Ok(Settled::Promise(result))
                         }
-                        Ran::Settled(result) => Ok(Ran::Settled(result)),
                     }
                 })
             })?
             .await?;
-        let result = match ran {
-            Ran::Done(evaluation) => return Ok(evaluation),
-            Ran::Settled(result) | Ran::Awaiting { result, .. } => result,
+        self.finish_evaluation(settled).await
+    }
+
+    /// Like [`Self::evaluate`], except that while the input awaits its promise, a send on
+    /// `abandon` or elapsing `timeout` stops awaiting it. Synchronous execution, isolate entry,
+    /// and rendering the result once settled are never timed out or abandoned.
+    pub async fn evaluate_interruptible(
+        &self,
+        candidates: Vec<ReplCandidate>,
+        abandon: oneshot::Receiver<()>,
+        timeout: Option<Duration>,
+    ) -> Result<Outcome, KjError> {
+        let state = Rc::clone(&self.state);
+        let outcome = self
+            .run(move |lock, context| {
+                let ran = run_input(lock, context, &state, &candidates)?;
+                Ok(async move {
+                    match ran {
+                        Ran::Done(evaluation) => Ok(Outcome::Evaluated(Settled::Done(evaluation))),
+                        // The event loop runs meanwhile: timers fire, servers serve, output flows.
+                        // `timeout` starts here, once the input is actually awaiting its promise,
+                        // so isolate entry or synchronous work (such as first-time module loading
+                        // in `inspect()`) cannot time out an input that does not await.
+                        Ran::Awaiting { result, settled } => {
+                            let awaited = await_settled(settled, abandon, timeout).await?;
+                            Ok(awaited.map(|()| Settled::Promise(result)))
+                        }
+                    }
+                })
+            })?
+            .await?;
+        match outcome {
+            Outcome::Evaluated(settled) => {
+                let evaluation = self.finish_evaluation(settled).await?;
+                Ok(Outcome::Evaluated(evaluation))
+            }
+            Outcome::Abandoned => Ok(Outcome::Abandoned),
+            Outcome::TimedOut(timeout) => Ok(Outcome::TimedOut(timeout)),
+        }
+    }
+
+    async fn finish_evaluation(&self, settled: Settled) -> Result<Evaluation, KjError> {
+        let result = match settled {
+            Settled::Done(evaluation) => return Ok(evaluation),
+            Settled::Promise(result) => result,
         };
         let state = Rc::clone(&self.state);
         Ok(self
@@ -784,8 +865,45 @@ enum Ran {
         result: v8::Global<v8::Promise>,
         settled: io_context::AwaitJs<()>,
     },
+}
+
+/// What became of running an input once any promise it awaited has settled.
+enum Settled {
+    Done(Evaluation),
     /// The promise of an awaited candidate, settled.
-    Settled(v8::Global<v8::Promise>),
+    Promise(v8::Global<v8::Promise>),
+}
+
+/// Waits for `settled`, unless `abandon` fires or `timeout` elapses first. Dropping `settled`
+/// cancels the wait without disturbing the promise or what the input started.
+async fn await_settled(
+    settled: io_context::AwaitJs<()>,
+    abandon: oneshot::Receiver<()>,
+    timeout: Option<Duration>,
+) -> Result<Outcome<()>, cxx::KjException> {
+    let mut settled = pin!(settled);
+    // None once the console has dropped its sender without sending: it never abandons then.
+    let mut abandon = Some(abandon);
+    let mut deadline = pin!(timeout.map(tokio::time::sleep));
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(result) = settled.as_mut().poll(cx) {
+            return Poll::Ready(result.map(Outcome::Evaluated));
+        }
+        if let Some(receiver) = abandon.as_mut() {
+            match Pin::new(receiver).poll(cx) {
+                Poll::Ready(Ok(())) => return Poll::Ready(Ok(Outcome::Abandoned)),
+                Poll::Ready(Err(_)) => abandon = None,
+                Poll::Pending => {}
+            }
+        }
+        if let (Some(timeout), Some(deadline)) = (timeout, deadline.as_mut().as_pin_mut())
+            && deadline.poll(cx).is_ready()
+        {
+            return Poll::Ready(Ok(Outcome::TimedOut(timeout)));
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 /// Compiles and runs an input: what became of it, or the promise it awaits.

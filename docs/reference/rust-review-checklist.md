@@ -132,9 +132,11 @@ Rust types exposed to JavaScript via the JSG bindings follow these patterns:
   cause use-after-free when the child is collected prematurely. `Traced::trace` has no
   default; a struct with nothing to trace uses `#[jsg_traced]`, which checks that each field
   holds no GC references, rather than an empty `trace` next to a hand-written
-  `HoldsNoGcReferences`. `jsg::jsg_traced_unchecked!` makes the same claim without checking it;
+  `NoGcReferences` (`HoldsNoGcReferences` can't be implemented by hand: it is exactly `Traced` +
+  `NoGcReferences`). `jsg::jsg_traced_unchecked!` makes the same claim without checking it;
   accept it only for a type whose fields can't implement the marker, such as a wrapper of a type
-  from outside JSG.
+  from outside JSG. A type that GC must not drop, such as one holding a `kj_rs::LoopChecked`, and
+  that only an `IoOwned` holds, uses `#[jsg_no_gc_references]` and is not `Traced` at all.
 
 ### Rust JSG Safety Rules
 
@@ -144,7 +146,7 @@ some violations, and the README says which. Reviewers flag these:
 - A C++ shim that passes a context to V8 without first checking
   `if (exceptionPending(isolate)) return ...;`, and without a comment saying why it needn't.
   Such an API takes a `v8::Local<v8::Context>` or uses the current one: a call, a property read
-  or write, a coercion, `Array::Iterate`, `ObjectTemplate::NewInstance`, `Function::New`,
+  or write, a coercion, `ObjectTemplate::NewInstance`, `Function::New`,
   `FunctionTemplate::GetFunction`, `Date::New`, `ArrayBuffer::Detach`, the promise APIs. While an
   exception or a termination is pending, V8 either clears it on entry, so it is lost and
   JavaScript runs on, or fails a debug check and in a release build runs on with it pending. Creating strings, numbers, objects, arrays, error objects and
@@ -153,7 +155,7 @@ some violations, and the README says which. Reviewers flag these:
   `IsExecutionTerminating()` check first. `isolate_throw_*` already check, and so do
   `Lock::throw_*` and `fast_api_throw_*`, which call them.
 - A `jsg::Error` from a call that ran JavaScript (`Function::call`, `Object::get`/`has`/`set`,
-  `Array::set`/`iterate`, a coercion) that is discarded with `.ok()`, `.is_ok()` or `unwrap_or*`,
+  `Array::get`/`set`, a coercion) that is discarded with `.ok()`, `.is_ok()` or `unwrap_or*`,
   or replaced with `map_err` or a custom `Into<jsg::Error>`. It may be the termination or a pending exception;
   it should be passed on with `?`, or caught with `Lock::try_catch`.
 - An empty result from an FFI shim that is treated as "terminating" without checking.
@@ -165,7 +167,10 @@ some violations, and the README says which. Reviewers flag these:
   that a hand-written `impl Traced` visits through `borrow()`. A `jsg::Rc` or `TracedGlobal` in
   a std cell field of a `#[jsg_resource]` or `#[jsg_struct]` does not compile; these are the
   paths the compiler cannot see ([#7976](https://github.com/cloudflare/workerd/issues/7976)).
-- A hand-written `impl HoldsNoGcReferences` on a type whose `trace` visits something.
+- A hand-written `impl NoGcReferences` on a type that holds a GC reference, `Traced` or not.
+  The compiler doesn't check these impls, so check each new one. io-context's `Untraced<T>` and
+  the REPL's `Checked<T>` claim it deliberately for every `T`; io-context's `SpanBuilder`, which
+  holds only a C++ object, is the sound pattern.
 - A `jsg::v8::Global` inside a type with a hand-written `impl Traced`.
 - New C++ JSG (`jsg::Lock`, `JSG_TRY`/`JSG_CATCH`, `jsg::check`, `JsExceptionThrown`,
   `createTunneledException`, `makeInternalError`, `jsg::Data`/`jsg::Value`) in a `.c++` or `.h`

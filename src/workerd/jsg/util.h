@@ -193,6 +193,10 @@ void addJsExceptionMetadata(Lock& js, kj::Exception& exception, v8::Local<v8::Va
 // Attach the Durable Object id that produced an exception before it is propagated over RPC.
 void addDurableObjectId(kj::Exception& exception, kj::StringPtr durableObjectId);
 
+// addDurableObjectId() with `durableObjectId`, if any, unless `exception` is a failure of the
+// Durable Object's broken input gate (isExceptionFromInputGateBroken()).
+void maybeAddDurableObjectId(kj::Exception& exception, kj::Maybe<kj::StringPtr> durableObjectId);
+
 // Read Durable Object id metadata attached by addDurableObjectId(), if present.
 kj::Maybe<kj::String> getDurableObjectId(const kj::Exception& exception);
 
@@ -372,14 +376,6 @@ inline v8::Local<v8::String> v8Str(v8::Isolate* isolate,
     kj::StringPtr str,
     v8::NewStringType newType = v8::NewStringType::kNormal) {
   return v8Str(isolate, str.asArray(), newType);
-}
-
-// Make a JavaScript String in v8's Heap with the kj::ArrayPtr interpreted as Latin1.
-inline v8::Local<v8::String> v8StrFromLatin1(v8::Isolate* isolate,
-    kj::ArrayPtr<const kj::byte> ptr,
-    v8::NewStringType newType = v8::NewStringType::kNormal) {
-  KJ_REQUIRE(ptr.size() <= v8::String::kMaxLength, "String is too long for a V8 string");
-  return check(v8::String::NewFromOneByte(isolate, ptr.begin(), newType, ptr.size()));
 }
 
 inline v8::Local<v8::String> v8StrIntern(v8::Isolate* isolate, kj::StringPtr str) {

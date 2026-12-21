@@ -14,6 +14,9 @@ using PipingModules = import "piping-modules.capnp";
 #   writable_stream_spec_compliant_writer: as in the sibling suites
 #   (rejection vs throw shapes, accessor placement, pump backpressure,
 #   writer behavior at the pipe destination).
+# - pipe_to_backward_propagation: the destination's errors and closure
+#   reject the pipe (ledger #4, #7); unflagged side guarded by
+#   piping-cpp-legacy-backward.wd-test.
 const unitTests :Workerd.Config = (
   services = [
     ( name = "streams-piping-cpp",
@@ -28,8 +31,21 @@ const unitTests :Workerd.Config = (
           "set_tostring_tag",
           "fixup-transform-stream-backpressure",
           "writable_stream_spec_compliant_writer",
+          "pipe_to_backward_propagation",
         ],
-        bindings = [(name = "USING_TS_IMPL", json = "false")],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "SELF", service = "streams-piping-cpp"),
+          (name = "TAIL", service = "streams-piping-cpp-tail"),
+        ],
+        # For cycles.js.
+        streamingTails = ["streams-piping-cpp-tail"],
+      )
+    ),
+    ( name = "streams-piping-cpp-tail",
+      worker = (
+        modules = [(name = "cycle-tail", esModule = embed "cycle-tail.js")],
+        compatibilityFlags = ["nodejs_compat"],
       )
     ),
   ],

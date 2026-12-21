@@ -57,9 +57,9 @@
 // instances were read. So:
 //
 // - Keep the state deserialize() restores under private symbols
-//   (utils.getPrivateSymbol), not #private fields, which an instance made
-//   without the constructor lacks; and brand-check it the same way, not with
-//   `#field in`.
+//   (nativeOps('util').getPrivateSymbol), not #private fields, which an
+//   instance made without the constructor lacks; and brand-check it the same
+//   way, not with `#field in`.
 // - Define the instance's other properties with ObjectDefineProperty(), not
 //   `=`, which calls any setter on the prototype chain, where user code may
 //   have installed one: on the class's prototype if user code can reach it,
@@ -100,13 +100,14 @@ const {
   TypedArrayPrototype,
   TypeError,
 } = primordials;
-const { getPrivateSymbol } = utils;
+const { getPrivateSymbol } = nativeOps('util');
 
 const kSerializeMode = getPrivateSymbol('workerd:serializeMode');
 const kCloneable = getPrivateSymbol('workerd:cloneable');
 
 // The mark of an uncloneable instance, JS_SERIALIZE_MODE_UNCLONEABLE in
-// jsg/ser.h. Any mark but a Cloneable would do.
+// jsg/ser.h. Any mark but a Cloneable or a string would do: a string mark is
+// the DataCloneError's message (see markUncloneable()).
 const kUncloneable = 0;
 
 // The prototypes of the built-ins that V8 serializes itself, never offering
@@ -149,9 +150,11 @@ ObjectSetPrototypeOf(Cloneable.prototype, null);
 delete (Cloneable.prototype as { constructor?: unknown }).constructor;
 ObjectFreeze(Cloneable.prototype);
 
-// Marks `instance` as not serializable.
-function markUncloneable(instance: object): void {
-  (instance as Record<symbol, unknown>)[kSerializeMode] = kUncloneable;
+// Marks `instance` as not serializable. Serializing it throws DataCloneError
+// with `message`, if given, as its message: the mark is then the message.
+function markUncloneable(instance: object, message?: string): void {
+  (instance as Record<symbol, unknown>)[kSerializeMode] =
+    message ?? kUncloneable;
 }
 
 // Marks `instance` as serializable as `cloneable` says.

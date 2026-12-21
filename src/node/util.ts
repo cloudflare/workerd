@@ -28,6 +28,7 @@ export { debuglog };
 
 import {
   ERR_INVALID_ARG_TYPE,
+  ERR_INVALID_ARG_VALUE,
   ERR_OUT_OF_RANGE,
 } from 'node-internal:internal_errors';
 import {
@@ -237,8 +238,8 @@ export function _extend<T extends Record<string, unknown>>(
 export const TextDecoder = globalThis.TextDecoder;
 export const TextEncoder = globalThis.TextEncoder;
 
-export function toUSVString(input: string): string {
-  return input.toWellFormed();
+export function toUSVString(input: unknown): string {
+  return `${input}`.toWellFormed();
 }
 
 function pad(n: unknown): string {
@@ -321,8 +322,12 @@ export function deprecate<T = unknown>(
 export const getCallSite = utilImpl.getCallSites.bind(utilImpl);
 export const getCallSites = utilImpl.getCallSites.bind(utilImpl);
 
-export function isDeepStrictEqual(a: unknown, b: unknown): boolean {
-  return _isDeepStrictEqual(a, b);
+export function isDeepStrictEqual(
+  a: unknown,
+  b: unknown,
+  skipPrototype?: boolean
+): boolean {
+  return _isDeepStrictEqual(a, b, skipPrototype);
 }
 
 export function getSystemErrorMap(): Map<number, [string, string]> {
@@ -349,6 +354,36 @@ export function getSystemErrorMessage(err: unknown): string {
 function escapeStyleCode(code: number | undefined): string {
   if (code === undefined) return '';
   return `\u001b[${code}m`;
+}
+
+const hexColorRegExp = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+// Resets the foreground color, which closes a 24-bit color.
+const kHexCloseSeq = '\u001b[39m';
+
+// Returns the 24-bit foreground escape sequence for a valid #RGB or
+// #RRGGBB color.
+function hexToOpenSeq(hex: string): string {
+  const rrggbb =
+    hex.length === 4
+      ? `${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`
+      : hex.slice(1);
+  const r = parseInt(rrggbb.slice(0, 2), 16);
+  const g = parseInt(rrggbb.slice(2, 4), 16);
+  const b = parseInt(rrggbb.slice(4, 6), 16);
+  return `\u001b[38;2;${r};${g};${b}m`;
+}
+
+// Replaces each closeSeq inside the text, except one at the very end, with
+// openSeq, so the outer style comes back after a nested one ends.
+function replaceCloseCode(
+  str: string,
+  closeSeq: string,
+  openSeq: string
+): string {
+  if (!str.endsWith(closeSeq)) return str.replaceAll(closeSeq, openSeq);
+  return (
+    str.slice(0, -closeSeq.length).replaceAll(closeSeq, openSeq) + closeSeq
+  );
 }
 
 // TODO(soon): We do not yet implement process.stdout, so to ensure the correct
@@ -410,8 +445,24 @@ export function styleText(
 
   let left = '';
   let right = '';
+  let processedText = text;
   for (const key of formatArray) {
     if (key === 'none') continue;
+    if (typeof key === 'string' && key[0] === '#') {
+      if (!hexColorRegExp.test(key)) {
+        throw new ERR_INVALID_ARG_VALUE(
+          'format',
+          key,
+          'must be a valid hex color (#RGB or #RRGGBB)'
+        );
+      }
+      if (skipColorize) continue;
+      const openSeq = hexToOpenSeq(key);
+      left += openSeq;
+      right = `${kHexCloseSeq}${right}`;
+      processedText = replaceCloseCode(processedText, kHexCloseSeq, openSeq);
+      continue;
+    }
     const formatCodes =
       typeof key === 'string' ? inspect.colors[key] : undefined;
     // If the format is not a valid style, throw an error
@@ -423,7 +474,7 @@ export function styleText(
     right = `${escapeStyleCode(formatCodes ? formatCodes[1] : undefined)}${right}`;
   }
 
-  return skipColorize ? text : `${left}${text}${right}`;
+  return skipColorize ? text : `${left}${processedText}${right}`;
 }
 
 export function convertProcessSignalToExitCode(signalCode: string): number {

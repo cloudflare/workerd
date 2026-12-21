@@ -10,7 +10,7 @@
 //            props = (json = "{\"queue\": \"<name>\"}"))
 //
 // The config that runs this module (`bundled = "/workerd/queues.js"`) is an
-// interface: cli/wrangler.rs and hand-written configs write it, each for the
+// interface: cli/project.rs and hand-written configs write it, each for the
 // workerd it runs on. Anything added to it later must be optional. It is:
 //
 //   - a Worker with RPC and the `service_binding_extra_handlers` flag;
@@ -61,6 +61,7 @@
 // clock.
 
 import { DurableObject, env } from 'cloudflare:workers';
+import bundled from 'workerd:bundled';
 
 const SHARDS = 1024;
 // Production's limits: 128 KB a message, 100 messages and 256 KB a batch.
@@ -112,14 +113,17 @@ const consumers = Object.fromEntries(
   })
 );
 
-// This isolate's token: in a cluster random, made on first use (not allowed
-// at load), else fixed, so a restart sends to the same shard.
-// TODO(soon): one per thread, once an instance runs several.
-let skew = 0;
-const clock = () => Date.now() + skew;
+const clock = () => Date.now() + bundled.clockSkew;
 
-let token;
-const me = () => (token ??= env.CLUSTERED ? crypto.randomUUID() : 'local');
+// This process's instance id: in a cluster, shared across worker threads so
+// producers recognize shards hosted on sibling threads as local; else fixed.
+const instanceId = () => (env.CLUSTERED ? bundled.processId : 'local');
+// This isolate's shard seed: in a cluster random per isolate (made on first
+// use, not allowed at load) so threads spread across distinct shards; else
+// fixed so a restart sends to the same shard.
+let shardSeed;
+const seed = () =>
+  (shardSeed ??= env.CLUSTERED ? crypto.randomUUID() : 'local');
 const picks = new Map();
 
 function fnv(s) {
@@ -134,7 +138,7 @@ function shard(queue) {
   const p = picks.get(queue) ?? { miss: 0 };
   picks.set(queue, p);
   const n = Math.min(consumers[queue]?.maxConcurrency || SHARDS, SHARDS);
-  const name = `${queue}#${fnv(`${me()}/${queue}/${p.miss}`) % n}`;
+  const name = `${queue}#${fnv(`${seed()}/${queue}/${p.miss}`) % n}`;
   return { stub: env.SHARD.getByName(name), miss: () => p.miss++ };
 }
 
@@ -144,7 +148,7 @@ async function send(queue, op, format, delay, body) {
   for (let i = 0; ; i++) {
     const { stub, miss } = shard(queue);
     const r = await stub.call(queue, op, format, delay, body);
-    if (r.instance !== me() || r.status === 429) miss();
+    if (r.instance !== instanceId() || r.status === 429) miss();
     if (r.status !== 429 || i + 1 === ATTEMPTS) return r;
   }
 }
@@ -154,7 +158,9 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     if (env.TEST_CLOCK && pathname === '/clock') {
-      skew += Number(url.searchParams.get('advance'));
+      const advance = Number(url.searchParams.get('advance'));
+      if (!Number.isFinite(advance)) return new Response(null, { status: 400 });
+      bundled.advanceClock(advance);
       return Response.json({ now: clock() });
     }
     if (pathname === '/dead') return new Response('Not Found', { status: 404 });
@@ -253,7 +259,7 @@ export class QueueShard extends DurableObject {
     const reply = (status, res) => ({
       status,
       body: JSON.stringify(res),
-      instance: me(),
+      instance: instanceId(),
     });
     const full = this.#count >= SHARD_MESSAGES || this.#bytes >= SHARD_BYTES;
     if (full && op !== '/metrics') return reply(429, 'Queue is overloaded.');
@@ -480,7 +486,7 @@ export class QueueShard extends DurableObject {
   // Sets the alarm unless it is set no later: setting it again, even when
   // due, delays it. A stale alarm costs one pump.
   #arm(next) {
-    const at = next - skew;
+    const at = next - bundled.clockSkew;
     if (next === Infinity || (this.#alarm !== null && this.#alarm <= at)) {
       return;
     }

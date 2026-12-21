@@ -1,0 +1,17 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# A bootstrap script that loads after user code has run, here MessageChannel at
+# the first read of the global, takes its exports from an own data property of
+# its module object, not through an accessor on Object.prototype.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "per-isolate-require-exports-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "per-isolate-require-exports-test.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "expose_global_message_channel"],
+      ),
+    ),
+  ],
+);

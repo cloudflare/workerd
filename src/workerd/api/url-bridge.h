@@ -8,32 +8,28 @@
 
 namespace workerd::api {
 
-namespace url {
-class URL;
-class URLSearchParams;
-}  // namespace url
-
-// The C++ side of the TypeScript URL and URLSearchParams (src/per_isolate/url/), which replace
-// the C++ classes under the TS_URL autogate: JSG types that accept them where C++ takes those
-// classes. Each recognizes an instance by the V8-private brand its constructor stamps, without
-// running JavaScript, and never recognizes a proxy. It reads the instance through the
+// The C++ side of URL and URLSearchParams, which the per-isolate bootstrap implements
+// (src/per_isolate/url/): JSG types that accept their instances where C++ takes a URL or a
+// URLSearchParams. Each recognizes an instance by the V8-private brand its constructor stamps,
+// without running JavaScript, and never recognizes a proxy. It reads the instance through the
 // url/cpp_exports bootstrap module, whose functions use the implementation's own state rather
 // than any method user code can replace.
 //
 // Neither may be read in a no-JS scope, such as V8's deserializer's.
+//
+// RTTI describes each as an object; a TypeScript override or define that names one of them
+// names the class, which src/per_isolate/url/url.ts declares.
 
-// A TypeScript URL.
+// A URL.
 class JsUrl final {
  public:
-  // The URL's serialization. The legacy backend's can throw a TypeError, as the legacy C++ URL's
-  // href can.
+  // The URL's serialization. The legacy backend's can throw a TypeError, as its href getter can.
   kj::String getHref(jsg::Lock& js) const;
 
-  // Undefined unless `value` is a TypeScript URL.
+  // Undefined unless `value` is a URL.
   static kj::Maybe<JsUrl> tryUnwrap(jsg::Lock& js, jsg::JsValue value);
 
-  // Described to RTTI, and so to the generated types, as the C++ URL.
-  using JsgRttiDelegate = jsg::Ref<url::URL>;
+  using JsgRttiDelegate = jsg::JsObject;
 
   static v8::Local<v8::Value> jsgWrap(auto& typeWrapper,
       jsg::Lock& js,
@@ -57,17 +53,16 @@ class JsUrl final {
   jsg::JsRef<jsg::JsObject> object;
 };
 
-// A TypeScript URLSearchParams.
+// A URLSearchParams.
 class JsUrlSearchParams final {
  public:
   // URLSearchParams.prototype.toString(), whatever the instance's own toString() does.
   kj::String serialize(jsg::Lock& js) const;
 
-  // Undefined unless `value` is a TypeScript URLSearchParams.
+  // Undefined unless `value` is a URLSearchParams.
   static kj::Maybe<JsUrlSearchParams> tryUnwrap(jsg::Lock& js, jsg::JsValue value);
 
-  // Described to RTTI, and so to the generated types, as the C++ URLSearchParams.
-  using JsgRttiDelegate = jsg::Ref<url::URLSearchParams>;
+  using JsgRttiDelegate = jsg::JsObject;
 
   static v8::Local<v8::Value> jsgWrap(auto& typeWrapper,
       jsg::Lock& js,

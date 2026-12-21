@@ -11,8 +11,9 @@ import {
   segmentToRegexStr,
 } from 'node-internal:internal_glob_pattern';
 
-// UV_DIRENT_DIR constant from internal_fs_constants
+// UV_DIRENT_DIR and UV_DIRENT_LINK constants from internal_fs_constants
 const UV_DIRENT_DIR = 2;
+const UV_DIRENT_LINK = 3;
 
 // Maximum recursion depth to prevent stack overflow on deeply nested VFS
 const MAX_WALK_DEPTH = 256;
@@ -140,6 +141,27 @@ function getDirectoryEntries(
 
 function isDirectory(entry: DirEntryHandle): boolean {
   return entry.type === UV_DIRENT_DIR;
+}
+
+function isSymbolicLink(entry: DirEntryHandle): boolean {
+  return entry.type === UV_DIRENT_LINK;
+}
+
+// Like Node.js, the walk goes through a symbolic link only when the pattern
+// names it: the segment is a literal name and no '**' comes before it.
+// Wildcards and '**' only descend into real directories.
+function followsLinks(segments: string[], segIdx: number): boolean {
+  const seg = segments[segIdx] ?? '';
+  if (/[*?[\\]|[@!+]\(/.test(seg)) return false;
+  return !segments.slice(0, segIdx).includes('**');
+}
+
+// Whether matching segments[from..] under a link would read the link's
+// target. A '..' (after any '.') only steps back out of the link, so Node.js
+// still matches 'li?k/../file.txt'.
+function readsLinkTarget(segments: string[], from: number): boolean {
+  const next = segments.slice(from).find((seg) => seg !== '.');
+  return next !== '..';
 }
 
 // ============================================================================
@@ -279,7 +301,15 @@ export function walkGlob(
         ? relativePath + '/' + entry.name
         : entry.name;
 
-      // Try matching next segment against this child
+      // Try matching next segment against this child. '**' never descends
+      // into a link.
+      if (
+        segIdx + 1 < segments.length &&
+        isSymbolicLink(entry) &&
+        readsLinkTarget(segments, segIdx + 1)
+      ) {
+        continue;
+      }
       walkGlob(
         cwd,
         segments,
@@ -328,7 +358,11 @@ export function walkGlob(
         if (!results.has(childRel)) {
           results.set(childRel, { relativePath: childRel, handle: entry });
         }
-      } else {
+      } else if (
+        !isSymbolicLink(entry) ||
+        followsLinks(segments, segIdx) ||
+        !readsLinkTarget(segments, segIdx + 1)
+      ) {
         // More segments to match - recurse
         walkGlob(
           cwd,

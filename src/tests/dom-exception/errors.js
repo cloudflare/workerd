@@ -6,20 +6,16 @@
 // a string, the attributes' brand checks, and writes to its attributes.
 
 import { strictEqual, throws } from 'node:assert';
-import { usingV8Impl, setToStringTag } from 'which-impl';
 
 export const isAnError = {
   test() {
     const error = new DOMException('m', 'AbortError');
     strictEqual(error instanceof Error, true);
-    // Ledger #3: WebIDL gives DOMException [[ErrorData]].
-    strictEqual(Error.isError(error), usingV8Impl);
-    strictEqual(
-      Error.isError(new (class extends DOMException {})()),
-      usingV8Impl
-    );
-    strictEqual(Error.isError(AbortSignal.abort().reason), usingV8Impl);
-    strictEqual(Error.isError(structuredClone(error)), usingV8Impl);
+    // WebIDL gives DOMException [[ErrorData]].
+    strictEqual(Error.isError(error), true);
+    strictEqual(Error.isError(new (class extends DOMException {})()), true);
+    strictEqual(Error.isError(AbortSignal.abort().reason), true);
+    strictEqual(Error.isError(structuredClone(error)), true);
     strictEqual(Error.isError(DOMException.prototype), false);
     strictEqual(Error.isError(Object.create(DOMException.prototype)), false);
   },
@@ -28,10 +24,7 @@ export const isAnError = {
 export const objectToString = {
   test() {
     const error = new DOMException('m', 'AbortError');
-    const expected = setToStringTag
-      ? '[object DOMException]'
-      : '[object Object]';
-    strictEqual(Object.prototype.toString.call(error), expected);
+    strictEqual(Object.prototype.toString.call(error), '[object DOMException]');
   },
 };
 
@@ -50,33 +43,25 @@ export const errorToString = {
 export const attributesAreBrandChecked = {
   test() {
     const notADomException = Object.create(DOMException.prototype);
-    if (usingV8Impl) {
-      // Ledger #6: the getters throw for anything but a DOMException.
-      for (const attribute of ['name', 'message', 'code']) {
-        throws(() => notADomException[attribute], TypeError);
-        const { get } = Object.getOwnPropertyDescriptor(
-          DOMException.prototype,
-          attribute
-        );
-        for (const receiver of [
-          {},
-          new Error('m'),
-          DOMException.prototype,
-          undefined,
-          null,
-        ]) {
-          throws(() => get.call(receiver), TypeError);
-        }
+    // The getters throw for anything but a DOMException.
+    for (const attribute of ['name', 'message', 'code']) {
+      throws(() => notADomException[attribute], TypeError);
+      const { get } = Object.getOwnPropertyDescriptor(
+        DOMException.prototype,
+        attribute
+      );
+      for (const receiver of [
+        {},
+        new Error('m'),
+        DOMException.prototype,
+        undefined,
+        null,
+      ]) {
+        throws(() => get.call(receiver), TypeError);
       }
-      throws(() => String(DOMException.prototype), TypeError);
-      throws(() => String(notADomException), TypeError);
-    } else {
-      // Error.prototype's.
-      strictEqual(notADomException.name, 'Error');
-      strictEqual(notADomException.message, '');
-      strictEqual(notADomException.code, undefined);
-      strictEqual(String(DOMException.prototype), 'Error');
     }
+    throws(() => String(DOMException.prototype), TypeError);
+    throws(() => String(notADomException), TypeError);
     strictEqual(notADomException instanceof DOMException, true);
   },
 };
@@ -113,17 +98,10 @@ export const deletingAttributes = {
     strictEqual(delete error.name, true);
     strictEqual(delete error.message, true);
     strictEqual(delete error.code, true);
-    if (usingV8Impl) {
-      // Ledger #1: nothing own to delete.
-      strictEqual(error.name, 'AbortError');
-      strictEqual(error.message, 'm');
-      strictEqual(error.code, 20);
-    } else {
-      // Error.prototype's again.
-      strictEqual(error.name, 'Error');
-      strictEqual(error.message, '');
-      strictEqual(error.code, undefined);
-    }
+    // Nothing own to delete.
+    strictEqual(error.name, 'AbortError');
+    strictEqual(error.message, 'm');
+    strictEqual(error.code, 20);
   },
 };
 

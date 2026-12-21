@@ -172,15 +172,25 @@ class RpcSerializerExternalHandler final: public jsg::Serializer::ExternalHandle
   Replayability replayability = Replayability::REPLAYABLE;
 };
 
-// Owns one serialized call independently of any destination request and can copy it into attempts.
-// `message` holds the method path, operation, and external metadata; the V8-serialized argument
-// bytes are kept separately so the buffer released by the serializer is never copied into the
-// metadata message.
+enum class JsRpcOperation {
+  CALL,
+  GET_PROPERTY,
+};
+
+// Owns the serialized arguments independently of any destination request. Only calls with
+// externals need a Cap'n Proto message. The caller supplies the same method path it uses for
+// tracing each attempt; no views into the JS property chain are kept in the plan.
 class JsRpcCallPlan {
  public:
   static constexpr uint METADATA_SEGMENT_WORDS = 64;
 
-  JsRpcCallPlan(kj::Own<capnp::MallocMessageBuilder> message,
+  struct Target {
+    kj::Maybe<const kj::String&> name;
+    kj::ArrayPtr<const kj::StringPtr> path;
+    JsRpcOperation operation;
+  };
+
+  JsRpcCallPlan(kj::Maybe<kj::Own<capnp::MallocMessageBuilder>> externals,
       kj::Array<const byte> serializedData,
       size_t serializedDataCapacity,
       RpcSerializerExternalHandler::Replayability serializerReplayability);
@@ -193,21 +203,20 @@ class JsRpcCallPlan {
 
   size_t getReplayReservationBytes() {
     size_t result = serializedDataCapacity;
-    for (const auto& segment: message->getSegmentsForOutput()) {
-      result += kj::max(segment.size(), static_cast<size_t>(METADATA_SEGMENT_WORDS)) *
-          sizeof(capnp::word);
+    KJ_IF_SOME(message, externals) {
+      for (const auto& segment: message->getSegmentsForOutput()) {
+        result += kj::max(segment.size(), static_cast<size_t>(METADATA_SEGMENT_WORDS)) *
+            sizeof(capnp::word);
+      }
     }
     return result;
   }
 
-  void copyTo(rpc::JsRpcTarget::CallParams::Builder builder);
+  kj::Maybe<capnp::MessageSize> requestSizeHint(Target target) const;
+  void copyTo(rpc::JsRpcTarget::CallParams::Builder builder, Target target);
 
  private:
-  rpc::JsRpcTarget::CallParams::Reader getParams() {
-    return message->getRoot<rpc::JsRpcTarget::CallParams>().asReader();
-  }
-
-  kj::Own<capnp::MallocMessageBuilder> message;
+  kj::Maybe<kj::Own<capnp::MallocMessageBuilder>> externals;
   kj::Array<const byte> serializedData;
   size_t serializedDataCapacity;
   bool replayable;
@@ -250,7 +259,7 @@ class RpcDeserializerExternalHandler final: public jsg::Deserializer::ExternalHa
   // not of the claimed type, the message is malformed (the V8 tag stream disagrees with the
   // external table) and this throws. The socket slot holds the WRAPPED socket (Socket is
   // incomplete here); Socket::deserialize() unwraps it through its TypeHandler, which reads
-  // internal fields only -- no JS.
+  // the wrapper's CppHeap pointer only -- no JS.
   JsReadableStream claimPrebuiltReadable();
   JsWritableStream claimPrebuiltWritable();
   jsg::JsRef<jsg::JsObject> claimPrebuiltSocket();
@@ -549,6 +558,10 @@ class JsRpcProperty: public JsRpcClientProvider {
   // Call the property as a method.
   jsg::Ref<JsRpcPromise> call(const v8::FunctionCallbackInfo<v8::Value>& args);
 
+  // Call the property as a method with `args`, from C++ rather than JavaScript. An empty `args`
+  // is still a call, with no arguments.
+  jsg::Ref<JsRpcPromise> callInternal(jsg::Lock& js, kj::ArrayPtr<v8::Local<v8::Value>> args);
+
   // Treat the property as a promise to obtain the value.
   //
   // Note that we intentionally return jsg::JsValue rather than jsg::JsPromise because we actually
@@ -789,7 +802,11 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
   using JsRpcSessionContext = capnp::CallContext<rpc::EventDispatcher::JsRpcSessionParams,
       rpc::EventDispatcher::JsRpcSessionResults>;
 
-  // Common implemnetation of EventDispatcher::jsRpcSession().
+  // Holds either the `WorkerInterface` itself or the `ClientHook` of a parent capability server
+  // that owns it.
+  using OwnWorker = kj::OneOf<kj::Own<WorkerInterface>, kj::Rc<capnp::ClientHook>>;
+
+  // Common implementation of EventDispatcher::jsRpcSession().
   static kj::Promise<void> receiveRpc(JsRpcSessionContext context,
       kj::Own<WorkerInterface> worker,
       kj::Maybe<kj::String> wrapperModule = kj::none) {
@@ -797,10 +814,11 @@ class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public
     return receiveRpc(context, ref, kj::mv(worker), kj::mv(wrapperModule));
   }
 
-  // Sometimes callers need to pass an `Own<void>` owning some parent object of `worker`.
+  // Variant for callers whose `worker` is owned by a capability server (e.g. a multi-use
+  // EventDispatcher), keeping `ownWorker` alive until the session completes.
   static kj::Promise<void> receiveRpc(JsRpcSessionContext context,
       WorkerInterface& worker,
-      kj::Own<void> ownWorker,
+      OwnWorker ownWorker,
       kj::Maybe<kj::String> wrapperModule = kj::none);
 
   uint16_t getType() override {

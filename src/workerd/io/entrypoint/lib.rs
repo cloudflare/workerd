@@ -220,8 +220,8 @@ impl Delivered {
     }
 
     /// Starts the event's scheduled handler with a `ScheduledEvent` for `scheduled_time` and
-    /// `cron`, in a waitUntil task of the request, with the C++ function that
-    /// `WorkerEntrypoint::runScheduled()` also calls, `entrypoint::startScheduledInWaitUntil()`:
+    /// `cron`, in a waitUntil task of the request, with the C++ function
+    /// `entrypoint::startScheduledInWaitUntil()`:
     /// `ServiceWorkerGlobalScope::startScheduled()` calls the exported handler's `scheduled()`, or
     /// under Service Workers syntax dispatches the event to its `scheduled` listeners, and makes
     /// the handler's promise a waitUntil task. The task fails with the
@@ -315,7 +315,7 @@ impl Running {
     /// Returns its result: whether the event should be retried, and its outcome.
     ///
     /// The request finishes in the returned future: dropping the future cancels it. An exception
-    /// that `finishScheduled()` throws fails the future, where C++ throws it from
+    /// that `finishScheduled()` throws fails the future rather than being thrown from
     /// `runScheduled()`: cxx can't carry a synchronous throw out of an async function. It asserts
     /// that the request has no actor and is the only one, so only a runtime bug reaches it.
     pub fn finish_scheduled(

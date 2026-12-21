@@ -1,18 +1,15 @@
 'use strict';
 
-// URL and URLSearchParams, under the TS_URL autogate. They replace both C++
-// implementations: api/url-standard.h (url_standard) and api/url.h
-// (url_original). The parser and every attribute's semantics stay those of
-// the backend the url_standard flag selects (url/backend.ts); everything
-// else follows WHATWG URL and WebIDL for both backends, honoring the dated
-// flags urlsearchparams_delete_has_value_arg,
+// URL and URLSearchParams. The parser and every attribute's semantics are
+// those of the backend the url_standard flag selects (url/backend.ts);
+// everything else follows WHATWG URL and WebIDL for both backends, honoring
+// the dated flags urlsearchparams_delete_has_value_arg,
 // workers_api_getters_setters_on_prototype and set_tostring_tag, whose tags
-// main-post.ts removes without it. Where that departs from the C++ is listed
-// in src/tests/url/AGENTS.md, whose suite runs against both
-// implementations.
+// main-post.ts removes without it. src/tests/url/AGENTS.md describes the
+// behavior, and its suite runs against both backends.
 //
 // Instances are marked uncloneable, so serializing one throws
-// DataCloneError, as it does for the C++ classes.
+// DataCloneError.
 
 import type {
   SearchParamsEntry,
@@ -22,8 +19,13 @@ import type {
   UrlBackend,
 } from './backend';
 import type { InternalArrayHelpers } from './internal-array';
+import type { IsObjectHelpers } from '../is-object';
 import type { RuntimeClassHelpers } from '../runtime-class';
 import type { SerializationHelpers } from '../serialization';
+import type {
+  IterableMessages,
+  WebIdlIterableHelpers,
+} from '../webidl-iterable';
 
 const {
   BlobPrototypeSlice,
@@ -58,23 +60,34 @@ const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
 const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
+const { isObject } = require('is-object') as IsObjectHelpers;
+const { forEachOfIterable } =
+  require('webidl-iterable') as WebIdlIterableHelpers;
 
-const compatFlags = utils.getCompatFlags();
+const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
 // Only the selected backend is loaded.
 const backend = require(
   compatFlags['url_standard'] === true ? 'url/ada-backend' : 'url/kj-backend'
 ) as UrlBackend<unknown>;
 
+// Under nodejs_compat, the standard URL's parse errors carry the code Node.js
+// gives them.
+const kNodeErrorCodes =
+  compatFlags['url_standard'] === true &&
+  (compatFlags['nodejs_compat'] === true ||
+    compatFlags['nodejs_compat_v2'] === true);
+
 const kDeleteHasValueArg =
   compatFlags['urlsearchparams_delete_has_value_arg'] === true;
-// The legacy C++ URL's attributes are own properties of each instance unless
-// workers_api_getters_setters_on_prototype; the standard one's never are.
+// The legacy backend's URL attributes are own properties of each instance
+// unless workers_api_getters_setters_on_prototype; the standard one's never
+// are.
 const kInstanceProperties =
   compatFlags['url_standard'] !== true &&
   compatFlags['workers_api_getters_setters_on_prototype'] !== true;
 
-const { getPrivateSymbol } = utils;
+const { getPrivateSymbol } = nativeOps('util');
 
 // V8-private, so user code cannot read or forge them: the C++ bridge
 // (api/url-bridge.h) recognizes an instance by its brand without running
@@ -82,18 +95,45 @@ const { getPrivateSymbol } = utils;
 const kUrlBrand = getPrivateSymbol('workerd:URL');
 const kSearchParamsBrand = getPrivateSymbol('workerd:URLSearchParams');
 
+const kInvalidUrl = 'Invalid URL string.';
+
 const kInvalidHref =
   "Failed to set the 'href' property on 'URL': the provided value is not " +
   "of type 'valid URL string'.";
 
+// The descriptor Node.js's error properties have: an own enumerable data
+// property, defined without running a setter user code put on a prototype.
+// Reused, its value set just before each use.
+const kErrorProperty = {
+  __proto__: null,
+  value: undefined,
+  writable: true,
+  enumerable: true,
+  configurable: true,
+} as PropertyDescriptor;
+
+function defineErrorProperty(error: Error, key: string, value: string): void {
+  kErrorProperty.value = value;
+  ObjectDefineProperty(error, key, kErrorProperty);
+  kErrorProperty.value = undefined;
+}
+
+// What Node.js throws for an input that doesn't parse: code ERR_INVALID_URL,
+// and which input (and base) failed.
+function nodeInvalidUrlError(
+  message: string,
+  input: string,
+  base: string | undefined
+): TypeError {
+  const error = new TypeError(message);
+  defineErrorProperty(error, 'code', 'ERR_INVALID_URL');
+  defineErrorProperty(error, 'input', input);
+  if (base !== undefined) defineErrorProperty(error, 'base', base);
+  return error;
+}
+
 // ---------------------------------------------------------------------------
 // WebIDL conversions
-
-function isObject(value: unknown): value is object {
-  return (
-    (typeof value === 'object' && value !== null) || typeof value === 'function'
-  );
-}
 
 // ToString, which throws for a Symbol, then lone surrogates to U+FFFD.
 function toUSVString(value: unknown): string {
@@ -115,39 +155,14 @@ function requireArguments(count: number, required: number, what: string): void {
 
 const kConstructSearchParams = "Failed to construct 'URLSearchParams'";
 
-// Iterates `iterable` with `method`, its @@iterator, as WebIDL creates a
-// sequence: without closing the iterator if a conversion throws.
-function forEachOfIterable(
-  iterable: object,
-  method: unknown,
-  each: (value: unknown) => void
-): void {
-  const iterator = FunctionPrototypeCall(
-    method as (this: object) => unknown,
-    iterable
-  );
-  if (!isObject(iterator)) {
-    throw new TypeError(
-      `${kConstructSearchParams}: the iterator is not an object.`
-    );
-  }
-  const next = (iterator as { next: unknown }).next;
-  for (;;) {
-    const result = FunctionPrototypeCall(
-      next as (this: object) => unknown,
-      iterator
-    );
-    if (!isObject(result)) {
-      throw new TypeError(
-        `${kConstructSearchParams}: the iterator result is not an object.`
-      );
-    }
-    if ((result as IteratorResult<unknown>).done) return;
-    each((result as IteratorResult<unknown>).value);
-  }
-}
+const kSearchParamsMessages: IterableMessages = {
+  iteratorNotObject: `${kConstructSearchParams}: the iterator is not an object.`,
+  resultNotObject: `${kConstructSearchParams}: the iterator result is not an object.`,
+};
 
-function getIteratorMethod(value: object): unknown {
+type IteratorMethod = (this: object) => unknown;
+
+function getIteratorMethod(value: object): IteratorMethod | undefined {
   const method = (value as { [SymbolIterator]?: unknown })[SymbolIterator];
   if (method === undefined || method === null) return undefined;
   if (typeof method !== 'function') {
@@ -155,19 +170,22 @@ function getIteratorMethod(value: object): unknown {
       `${kConstructSearchParams}: the value's Symbol.iterator is not a function.`
     );
   }
-  return method;
+  return method as IteratorMethod;
 }
 
 // sequence<sequence<USVString>>, then each inner sequence must be a pair.
-function sequenceInit(init: object, method: unknown): SearchParamsEntry[] {
+function sequenceInit(
+  init: object,
+  method: IteratorMethod
+): SearchParamsEntry[] {
   const sequences = internalArray<string[]>();
-  forEachOfIterable(init, method, (element) => {
+  forEachOfIterable(init, method, kSearchParamsMessages, (element) => {
     const notASequence = `${kConstructSearchParams}: the value cannot be converted to a sequence.`;
     if (!isObject(element)) throw new TypeError(notASequence);
     const inner = getIteratorMethod(element);
     if (inner === undefined) throw new TypeError(notASequence);
     const strings = internalArray<string>();
-    forEachOfIterable(element, inner, (item) => {
+    forEachOfIterable(element, inner, kSearchParamsMessages, (item) => {
       strings[strings.length] = toUSVString(item);
     });
     sequences[sequences.length] = strings;
@@ -176,9 +194,13 @@ function sequenceInit(init: object, method: unknown): SearchParamsEntry[] {
   for (let i = 0; i < sequences.length; i++) {
     const pair = sequences[i] as string[];
     if (pair.length !== 2) {
-      throw new TypeError(
+      const error = new TypeError(
         `${kConstructSearchParams}: each sequence must be a name-value pair.`
       );
+      if (kNodeErrorCodes) {
+        defineErrorProperty(error, 'code', 'ERR_INVALID_TUPLE');
+      }
+      throw error;
     }
     entries[entries.length] = [pair[0] as string, pair[1] as string];
   }
@@ -250,7 +272,15 @@ class URL {
     } else {
       requireArguments(arguments.length, 1, "Failed to construct 'URL'");
       const urlString = toUSVString(url);
-      state = backend.parse(urlString, toOptionalUSVString(base));
+      const baseString = toOptionalUSVString(base);
+      if (kNodeErrorCodes) {
+        state = backend.tryParse(urlString, baseString);
+        if (state === undefined) {
+          throw nodeInvalidUrlError(kInvalidUrl, urlString, baseString);
+        }
+      } else {
+        state = backend.parse(urlString, baseString);
+      }
     }
     this.#state = state;
     this.#searchParams = undefined;
@@ -275,8 +305,11 @@ class URL {
   }
   set href(value: string) {
     const state = urlState(this);
-    if (!backend.set(state, HREF, toUSVString(value))) {
-      throw new TypeError(kInvalidHref);
+    const href = toUSVString(value);
+    if (!backend.set(state, HREF, href)) {
+      throw kNodeErrorCodes
+        ? nodeInvalidUrlError(kInvalidHref, href, undefined)
+        : new TypeError(kInvalidHref);
     }
   }
 
@@ -668,9 +701,9 @@ setNameAndLength(URL.parse, 'parse', 1);
 markAsRuntimeClass(URL.prototype, 'URL');
 
 // The legacy instance layout: the prototype's accessors, again as own
-// properties of each instance, in the order JSG defines them (the reverse
-// of the WebIDL order). JSG's are native data properties, which JavaScript
-// cannot make.
+// properties of each instance, in the reverse of the WebIDL order. That is
+// the order in which the original C++ implementation defined them, as native
+// data properties, which JavaScript cannot make.
 const kInstanceDescriptors = {
   __proto__: null,
 } as unknown as PropertyDescriptorMap;

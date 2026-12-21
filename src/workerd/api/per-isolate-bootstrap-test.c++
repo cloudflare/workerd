@@ -13,8 +13,8 @@ namespace workerd {
 namespace {
 
 // Calls runtime-class's removeToStringTagUnlessFlagged() on `proto`, returning the message of the
-// error it throws, if any. The function calls utils.getCompatFlags() each time it runs. Loading
-// the module, if nothing has yet, reads no flags.
+// error it throws, if any. The function calls nativeOps('bootstrap').getCompatFlags() each time it
+// runs. Loading the module, if nothing has yet, reads no flags.
 kj::Maybe<kj::String> tryRemoveToStringTag(jsg::Lock& js, jsg::JsObject proto) {
   auto exports =
       KJ_ASSERT_NONNULL(requireBootstrapExport(js, "runtime-class").tryCast<jsg::JsObject>());
@@ -26,7 +26,7 @@ kj::Maybe<kj::String> tryRemoveToStringTag(jsg::Lock& js, jsg::JsObject proto) {
   return message;
 }
 
-KJ_TEST("utils.getCompatFlags() throws until the post-snapshot phase starts") {
+KJ_TEST("nativeOps('bootstrap').getCompatFlags() throws until the post-snapshot phase starts") {
   TestFixture fixture;
   fixture.enterWorkerLockSynchronously([](Worker::Lock& lock) {
     auto& js = jsg::Lock::from(lock.getIsolate());
@@ -42,7 +42,7 @@ KJ_TEST("utils.getCompatFlags() throws until the post-snapshot phase starts") {
         proto.set(js, js.symbolToStringTag(), js.str("Tagged"_kj));
 
         auto message = KJ_ASSERT_NONNULL(tryRemoveToStringTag(js, proto),
-            "utils.getCompatFlags() should throw in the main phase");
+            "nativeOps('bootstrap').getCompatFlags() should throw in the main phase");
         KJ_EXPECT(message.contains("cannot be called in the main phase"), message);
         KJ_EXPECT(proto.has(js, js.symbolToStringTag()));
 

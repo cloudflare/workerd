@@ -51,6 +51,11 @@ export type and reachable definitions without invoking the callback, using the s
 context for every module. Registration-time compatibility gates also govern RTTI
 discovery.
 
+A type that no module exports, such as the type of an argument the runtime passes to a
+handler, is registered with `jsg::modules::add_type::<T>(registry)`, which only the RTTI
+encoder acts on. `T` must be a resource, and is declared in ambient TypeScript only if it is a
+TypeScript root (`ts_root`): a type that a root reaches is described without registration.
+
 Definitions are emitted into ambient TypeScript only when reachable from a
 TypeScript root. Use `#[jsg_resource(ts_root)]` or `#[jsg_struct(ts_root)]` on a
 struct to mark such a root, analogous to C++ `JSG_TS_ROOT`. Internal module
@@ -113,6 +118,15 @@ that flag, just as `None` does for an `Option<T>` field.
 type mismatch is absent rather than an error, while `null` goes through `T`. See its rustdoc
 in `lenient.rs`.
 
+### `Function<S>`
+
+C++ `jsg::Function<Ret(Args...)>`: a JavaScript function whose signature `S` is a function
+pointer type, such as `fn(f64, String) -> TracedPromise<()>`. `call()` converts the arguments
+and the result as C++ does, and passes the function's receiver as `this`: the object it was
+read from, for a `#[jsg_struct]` field or a `Dict` value, and otherwise the global object.
+`call_with_receiver()` passes another. It is traced, so a resource can keep one in a field.
+`function.rs` lists the types a signature can name.
+
 ## Safety rules
 
 Every change to Rust JSG, and to the C++ shims under it, must follow these five rules. Each rule
@@ -128,8 +142,7 @@ JavaScript cannot catch. It must reach the C++ code that started the script.
 Two things break this:
 
 - Calling a V8 API that takes a `v8::Local<v8::Context>` while an exception or a termination is
-  pending: a call, a property read or write, a coercion, `Array::Iterate`,
-  `ObjectTemplate::NewInstance`, `Function::New`, `FunctionTemplate::GetFunction`, `Date::New`,
+  pending: a call, a property read or write, a coercion, `ObjectTemplate::NewInstance`, `Function::New`, `FunctionTemplate::GetFunction`, `Date::New`,
   `ArrayBuffer::Detach` (which uses the current context itself) and the promise APIs. Some of
   these APIs clear the pending exception on entry, a termination included, so it is lost and
   JavaScript runs on as if nothing had happened. Others fail a V8 debug check, and in a release
@@ -244,8 +257,8 @@ Tested by: the `global-is-not-traced` compile test, for a `Global` field in a re
 std cell, and the `resource-with-gc-references-has-no-drop`, `jsg-struct-has-no-drop` and
 `jsg-oneof-has-no-drop` compile tests, for a `Drop` impl on a type the macros generate code for.
 No test checks a hand-written `impl Traced` that shares traced state some other way or reaches it
-through another kind of cell, a std cell included, a hand-written `impl HoldsNoGcReferences` on a
-type whose `trace` visits something, or a `Drop` impl of a hand-written type that holds GC
+through another kind of cell, a std cell included, a hand-written `impl NoGcReferences` on a
+type that holds a GC reference, or a `Drop` impl of a hand-written type that holds GC
 references; reviewers check those.
 
 ### 3. Don't build on C++ JSG
@@ -585,9 +598,13 @@ impl Scheduler {
 
 `std::cell::Cell` and `std::cell::RefCell` are `Traced` only for types that hold no GC
 references, which the marker trait `jsg::HoldsNoGcReferences` marks; a `jsg::Rc` or a
-`TracedGlobal` in one is a compile error. Wrappers and collections have the marker when their
-contents do, and `#[jsg_struct]` and `#[jsg_oneof]` derive it when every field or variant has it,
-so for them it can't be claimed by hand. `Traced::holds_gc_references()` gives the same answer
+`TracedGlobal` in one is a compile error. It is exactly `Traced` + `jsg::NoGcReferences`, which
+says the same of a type GC never traces, and can't be implemented by hand. Wrappers and
+collections have `NoGcReferences` when their contents do, and `#[jsg_traced]`, `#[jsg_struct]`
+and `#[jsg_oneof]` derive it when every field or variant has it, so for them it can't be claimed
+by hand. `#[jsg_no_gc_references]` derives it for a struct or enum that is not `Traced`, such as
+the value of an `IoContext`'s `IoOwned`, which nothing traces and which may hold something GC must
+not drop, such as a `kj_rs::LoopChecked`. `Traced::holds_gc_references()` gives the same answer
 where generic code can't ask for the bound. So a `jsg::Rc` or `TracedGlobal` that leaves a traced
 field of a live resource is strong, unless a hand-written `impl Traced` reaches it through a std
 cell; see [Safety rules](#safety-rules), rule 2, for the exceptions.
@@ -1213,7 +1230,7 @@ error, as C++ JSG fails with a `KJ_ASSERT`.
 
 ## Errors from JavaScript
 
-When a function that `Local<Function>::call` calls throws, the exception stays pending in V8, as with C++ JSG's `JsExceptionThrown`, and `call` returns an error for which `Error::is_pending()` is true. The same goes for these other operations that run JavaScript: converting a value to a string or a number (its `toString`, `valueOf` or `Symbol.toPrimitive`, or a Proxy trap), including with `Utf8Value::new`; `Object::get` and `Object::has` (a getter or Proxy trap), `Object::set` (a setter, also one on the prototype chain, or a Proxy trap) and `Array::set` (a setter, also one on the prototype chain), `Array::iterate` and so converting to a `Vec` (an element's getter), `ser::serialize` (a getter or Proxy trap, or a `DataCloneError`), and `json::parse` and `json::stringify` (a `SyntaxError`; a getter, `toJSON()` or Proxy trap). Building the array when converting a `Vec` to JavaScript runs no JavaScript: like C++ JSG, it defines the elements as data properties (`Array::with_elements`), so no setter on `Array.prototype` runs. Nor does converting a `jsg::Dict` to JavaScript, which defines its entries as data properties. A `#[jsg_struct]` follows C++ JSG's `fast_jsg_struct` flag: with it, the object is created from a `v8::DictionaryTemplate` cached for the struct type, as C++ JSG creates it, so the fields are data properties, an absent optional field is `undefined`, and no JavaScript runs; without it, they are set one by one with `Object::set`, an absent optional field is omitted, so a setter on `Object.prototype` runs, and what it throws is passed on. `Error`'s own `FromJS`, which reads `name` and `message`, passes such an error on too. `Lock::throw_exception` throws nothing for that error, so a callback that returns it propagates the original exception to its JavaScript caller. V8 keeps reporting the exception where it was thrown, and DevTools' "pause on uncaught exceptions" still sees whether JavaScript further up catches it. A termination is handled the same way.
+When a function that `Local<Function>::call` calls throws, the exception stays pending in V8, as with C++ JSG's `JsExceptionThrown`, and `call` returns an error for which `Error::is_pending()` is true. The same goes for these other operations that run JavaScript: converting a value to a string or a number (its `toString`, `valueOf` or `Symbol.toPrimitive`, or a Proxy trap), including with `Utf8Value::new`; `Object::get` and `Object::has` (a getter or Proxy trap), `Object::set` (a setter, also one on the prototype chain, or a Proxy trap) and `Array::set` (a setter, also one on the prototype chain), `Array::get` and so converting to a `Vec` (an element's getter, also one on the prototype chain for a hole), `ser::serialize` (a getter or Proxy trap, or a `DataCloneError`), and `json::parse` and `json::stringify` (a `SyntaxError`; a getter, `toJSON()` or Proxy trap). Building the array when converting a `Vec` to JavaScript runs no JavaScript: like C++ JSG, it defines the elements as data properties (`Array::with_elements`), so no setter on `Array.prototype` runs. Nor does converting a `jsg::Dict` to JavaScript, which defines its entries as data properties. A `#[jsg_struct]` follows C++ JSG's `fast_jsg_struct` flag: with it, the object is created from a `v8::DictionaryTemplate` cached for the struct type, as C++ JSG creates it, so the fields are data properties, an absent optional field is `undefined`, and no JavaScript runs; without it, they are set one by one with `Object::set`, an absent optional field is omitted, so a setter on `Object.prototype` runs, and what it throws is passed on. `Error`'s own `FromJS`, which reads `name` and `message`, passes such an error on too. `Lock::throw_exception` throws nothing for that error, so a callback that returns it propagates the original exception to its JavaScript caller. V8 keeps reporting the exception where it was thrown, and DevTools' "pause on uncaught exceptions" still sees whether JavaScript further up catches it. A termination is handled the same way.
 
 A `#[jsg_method]`, property getter or wildcard property that returns `()`, `bool` or one of the numeric types a Fast API callback returns, directly or as the `Ok` type of a `Result`, sets its result directly in V8: a `bool` with `set_return_boolean`, a number with `set_return_number`, and `()` leaves V8's default `undefined`. Any other return value converts with `ToJS::to_js_with_creator`. Instance members pass the resource's wrapper as the creator, and static members pass `None`. As in C++ JSG's `wrap()`, a `jsg::Promise` keeps its creator resource alive until it settles. Containers pass the creator on; a `ToJS` impl that holds such values should forward it too.
 
@@ -1259,16 +1276,17 @@ callback never throws a `DOMException`, since only a method that returns no `Res
 of C++ JSG's `jsg::Serializer` and `jsg::Deserializer`, with their default options: the bytes are
 the same, and each reads what the other writes, so the two can share stored data. Native errors
 are written as host objects when the `enhanced_error_serialization` flag is on, workerd API
-objects such as `Blob` and `Headers` through their C++ serializers, and a `DOMException`,
-whichever implementation made it, as C++ JSG writes it: V8's, and its `QuotaExceededError`, with
-their other own properties if the `enhanced_error_serialization` flag is on. Rust resources can't
-be serialized. Instances of the runtime's classes implemented in JavaScript are written through
-the per-isolate bootstrap's protocol for them, as C++ JSG writes them: the data
-that the class's `clone` function returns follows the value. Reading one makes the copy from the
+objects such as `Blob` and `Headers` through their C++ serializers, and a `DOMException` or a
+`QuotaExceededError` as C++ JSG writes it, with its other own properties if the
+`enhanced_error_serialization` flag is on. Rust resources are written if their type is
+serializable (below), and otherwise throw the `DataCloneError` that a C++ type that isn't
+serializable throws. Instances of the runtime's classes implemented in JavaScript
+are written through the per-isolate bootstrap's protocol for them, as C++ JSG writes them: the
+data that the class's `clone` function returns follows the value. Reading one makes the copy from the
 class's prototype, which it finds among the bootstrap's loaded modules, and passes it the data
 with the class's `deserialize` function once the whole value is read. That function, and the work
-that a workerd API object's deserializer leaves until then, are the only JavaScript
-deserialization runs, and where C++ code has disallowed JavaScript execution, reading such an
+that a workerd API object's deserializer or a Rust resource's reader (below) leaves until then, are
+the only JavaScript deserialization runs, and where C++ code has disallowed JavaScript execution, reading such an
 instance or API object throws `DataCloneError`. A reader that tries to run JavaScript while the
 value is read fails the read with `DataCloneError`, as in C++ JSG. A `SharedArrayBuffer` is written as a reference to a
 buffer that is not part of the bytes, which neither `ser::deserialize` nor a `jsg::Deserializer`
@@ -1280,6 +1298,41 @@ Two options of C++ JSG's are supported as well. `jsg::ser::serialize_with_option
 `jsg::ser::deserialize_with` takes `DeserializeOptions::preserve_stack_in_errors`, as
 `jsg::Deserializer::Options::preserveStackInErrors` does. Transfer lists, externals and the other
 options are not supported. The C++ side is `src/rust/jsg/ser.c++`.
+
+### Serializable resources
+
+A resource type implements `jsg::ser::Serializable` to be serializable, as a C++ type declares
+`JSG_SERIALIZABLE`: `const TAG: u32` and `serialize`, which writes the resource to a
+`jsg::ser::Serializer` (`write_u32`, `write_u64`, `write_raw_bytes`, `write_length_delimited`,
+and `write_value` for a JavaScript value nested in it). `#[jsg_resource]` finds the
+implementation, so every serializer writes such a resource: C++ JSG's `jsg::Serializer`, through
+`jsg::Wrappable::serializeForeign()`, and `jsg::ser::serialize`. So `structuredClone()`, Durable
+Object storage and RPC take it as they take a serializable C++ type, except that V8 refuses a
+callable resource as a function before it asks a serializer, as it does a callable C++ type, unless
+an `ExternalHandler` that takes functions is set, as RPC's is. Writing the resource writes its tag
+first.
+
+A type that also implements `jsg::ser::Deserializable` (`deserialize`, and `OLD_TAGS`, the tags of
+older formats it still reads) is read back once `jsg::ser::register_deserializable::<T>()` has
+registered it. The registration is per process, made at startup before the first isolate, since
+a value can reach a Worker that never made the resource; a tag registered for two types panics,
+as a duplicate tag is fatal in C++ JSG. Creating the first Realm freezes the table, so that
+readers are looked up without a lock; registering a type after that panics, unless it is
+registered already. Each Realm installs the `IsolateBase::DeserializeHook` through which C++
+JSG's `Deserializer::readApiObject()` finds the registered readers, before the C++ types', and
+creating one panics if a C++ type reads a registered tag. A type ported to Rust behind an
+autogate registers its reader with `register_deserializable_replacing_cpp::<T>()` instead, only
+while the gate is on, to read its tags in place of the C++ type. A tag that C++ JSG reads
+itself, such as a native error's, fails to compile. A type that implements only `Serializable` is
+written but not read, as `JSG_ONEWAY_SERIALIZABLE`: another type registered for its tag reads it.
+
+`deserialize` runs while V8 reads the value, with JavaScript disallowed, as a C++ type's does: it
+reads with `jsg::ser::Deserializer` (the reads above, `read_value`, `version`) and creates its
+resource, and puts work that can run JavaScript in a callback that it gives
+`Deserializer::after_read`, which runs once the whole value is read. The tags share one space with
+the C++ types' (`rpc::SerializationTag` in `worker-interface.capnp`), and a tag's format never
+changes once data has been written with it. Externals (the RPC and capability-table handlers)
+are not supported yet.
 
 ## JSON
 
@@ -1344,9 +1397,12 @@ that stays on the V8 heap is a `v8::Local<'s, v8::Number>`, which accepts only a
 `USVString`: each lone UTF-16 surrogate becomes one U+FFFD. C++ JSG's `kj::String` differs here: it
 keeps a lone surrogate as its three WTF-8 bytes, which read back in JavaScript as three U+FFFD, so
 `'\ud800x'` returns from C++ as `'\ufffd\ufffd\ufffdx'` and from Rust as `'\ufffdx'`. A
-`jsg::JsString<'s>` parameter performs the same coercion without copying or decoding the string,
-like C++ JSG's `jsg::JsString`. It preserves lone UTF-16 surrogates and returns to JavaScript
-unchanged. It dereferences to `v8::Local<'s, v8::String>` for string operations, and converts to
+`jsg::Wtf8String` converts as C++ JSG's `kj::String` does, keeping a lone surrogate as its three
+WTF-8 bytes, for a port that must match C++ there; `to_string_lossy()` reads it as a `str`. It
+can be wrapped in `NonCoercible<T>`, as C++ JSG's `NonCoercible<kj::String>` is, and a wildcard
+property can take its name as one, as C++ JSG's takes a `kj::String`. A `jsg::JsString<'s>`
+parameter performs the same coercion without copying or decoding the string, like C++ JSG's
+`jsg::JsString`. It preserves lone UTF-16 surrogates and returns to JavaScript unchanged. It dereferences to `v8::Local<'s, v8::String>` for string operations, and converts to
 and from that handle with `From`/`Into`. Like the handle, it cannot outlive its scope. For an
 explicit coercion of a `v8::Local<'s, v8::Value>`, call `to_js_string(lock)`.
 
@@ -1364,16 +1420,18 @@ JavaScript's `ToInt32`, `ToUint32` and `ToInteger`, as the V8 methods of those n
 Like C++ JSG's `kj::Date`, `SystemTime` converts to a `Date` of the milliseconds since the epoch,
 truncated toward zero, and from a `Date` or a number of milliseconds within the range of `kj::Date`.
 
-`jsg::Dict<V>` is C++ JSG's `jsg::Dict<V>`, Web IDL's `record<DOMString, V>`: a plain object used
-as a map from strings to values. It holds its entries in order, in a `Vec<(String, V)>`. From
-JavaScript, it takes any object other than an array, and reads its own enumerable properties
-that are not symbols, as `Object.keys()` lists them; a value that is not a `V` is a `TypeError`
-naming its key. To JavaScript, it is a new plain object with each entry as an own data property
-(`Object::with_data_properties`), as Web IDL defines a record. C++ JSG's `DictWrapper` sets the
-entries instead, so with it a setter on `Object.prototype` runs and a `__proto__` entry replaces
-the prototype or is dropped; with Rust JSG, no JavaScript runs and `__proto__` is an own property,
-as with `Object.fromEntries()`. `Local<Object>::keys()` and
-`get_by_name()` list and read properties the same way.
+`jsg::Dict<V>` is C++ JSG's `jsg::Dict<V>`, Web IDL's `record<DOMString, V>`: a plain object used as
+a map from strings to values. It holds its entries in order, in a `Vec<(K, V)>`. The key type `K` is
+`String` unless given; `jsg::Dict<V, jsg::Wtf8String>` keeps lone surrogates in its keys, as C++
+JSG's `kj::String` keys do. Its `find()` takes a key's bytes, and `iter()` yields the keys as
+`Wtf8String`s. From JavaScript, it takes any object other than an array, and reads its own
+enumerable properties that are not symbols, as `Object.keys()` lists them; a value that is not a `V`
+is a `TypeError` naming its key. To JavaScript, it is a new plain object with each entry as an own
+data property (`Object::with_data_properties`), as Web IDL defines a record. C++ JSG's `DictWrapper`
+sets the entries instead, so with it a setter on `Object.prototype` runs and a `__proto__` entry
+replaces the prototype or is dropped; with Rust JSG, no JavaScript runs and `__proto__` is an own
+property, as with `Object.fromEntries()`. `Local<Object>::keys()` and `get_by_name()` list and read
+properties the same way.
 
 ### Rest parameters
 
@@ -1398,12 +1456,15 @@ pub fn exec(&self, query: String, bindings: jsg::Arguments<Binding>) -> Cursor {
 
 ### Arrays, typed arrays and `ArrayBuffer`s
 
-From JavaScript, a `Vec<T>` takes an `Array`, and a hole reads as `undefined`. An element that is
-not a `T` is a `TypeError` naming its index, and a `#[jsg_struct]` field that is not of its type is
-one naming the field, with the messages C++ JSG gives. Script that runs during the conversion,
-such as an element's getter or `valueOf`, can change the array's length. C++ JSG reads the length
-once, and Rust JSG follows the current length: when script shortens the array, C++ JSG pads the
-result with `undefined` and Rust JSG stops at the new length.
+From JavaScript, a `Vec<T>` takes an `Array`. Each element is read as C++ JSG reads it, through
+the prototype chain, so a hole reads as `undefined` unless the prototype has a property at its
+index. An element that is not a `T` is a `TypeError` naming its index, and a `#[jsg_struct]` field
+that is not of its type is one naming the field, with the messages C++ JSG gives. As C++ JSG does,
+the conversion reads the array's length once and then reads each element only after the one
+before it converts, so script that runs during it, such as an element's getter or `valueOf`, sees
+the elements before it converted and none after it read: an element it removes reads as a hole
+does, one it appends is not converted, and when an element fails to convert, no later element's
+getter has run.
 
 A `Vec<T>` converts to a JavaScript `Array` of the converted elements, numbers included:
 `vec![1u8, 2, 3].to_js(lock)` makes `[1, 2, 3]`, and a `Vec<i64>` makes an `Array` of `BigInt`s.
@@ -1447,9 +1508,9 @@ To port a C++ JSG signature:
 
 | C++ JSG | Rust JSG |
 | --- | --- |
-| `kj::Array<kj::byte>` returned | `v8::Local<'s, v8::ArrayBuffer>`, from `to_js_array_buffer` |
-| `kj::Array<kj::byte>` parameter | `v8::Local<'s, v8::ArrayBufferView>`; C++ JSG also accepts a bare `ArrayBuffer`, for which take a `v8::Local<'s, v8::Value>` and `try_into()` each |
-| `jsg::BufferSource` | `v8::Local<'s, v8::Value>`; check `is_array_buffer()` / `is_array_buffer_view()` and `try_into()` each |
+| `kj::Array<kj::byte>` returned | `jsg::Bytes`, or `v8::Local<'s, v8::ArrayBuffer>` from `to_js_array_buffer` |
+| `kj::Array<kj::byte>` or `kj::Array<const kj::byte>` parameter | `jsg::Bytes`: it takes what C++ JSG takes, and reads the bytes when Rust reads them, under the lock, as `asBytes()` views them; a resizable or immutable buffer's bytes are copied at conversion |
+| `jsg::BufferSource` | `jsg::BufferSource`: an `ArrayBuffer` or a view of one, borrowed; `with_bytes()` reads it, copying shared memory first |
 | `v8::Local<v8::Uint8Array>` returned | `v8::Local<'s, v8::Uint8Array>`, from `to_js_typed_array` |
 | `kj::Array<T>` of other numbers returned | `Vec<T>`, an `Array` |
 | `kj::Array<T>` of integers parameter | `Vec<T>` |
@@ -1458,8 +1519,8 @@ To port a C++ JSG signature:
 | `kj::Array<T>` of anything else | `Vec<T>` |
 
 A `#[jsg_struct]` field converts with its `ToJS` impl like any other value, so a `Vec<u8>` field
-becomes an `Array` of numbers. A field has no way to choose a typed array or an `ArrayBuffer`, so
-a `JSG_STRUCT` with a `kj::Array<kj::byte>` field has no direct port.
+becomes an `Array` of numbers. A `JSG_STRUCT` field of type `kj::Array<kj::byte>` or
+`kj::Array<const kj::byte>` ports to a `jsg::Bytes` field.
 
 ## Union Types
 
@@ -1501,8 +1562,8 @@ So a value is coerced only when no variant takes it as it is, and coerced to a s
 in preference to a number or boolean: `StringOrNumber` takes `true` as `"true"`, and
 `null` as `"null"`. An error from a variant's conversion, such as a `Symbol` that
 cannot become a string, or an exception thrown by `toString()`, is thrown rather than
-trying another variant. A `NonCoercible<T>` variant, where `T` is `String`, `bool`
-or `f64`, takes part in `T`'s passes but converts only a value of
+trying another variant. A `NonCoercible<T>` variant, where `T` is `String`,
+`jsg::Wtf8String`, `bool` or `f64`, takes part in `T`'s passes but converts only a value of
 exactly that type. A variant that is itself a union takes part
 in each pass with its own variants, as a nested `kj::OneOf` does.
 
@@ -1713,9 +1774,11 @@ impl Headers {
 
 A wildcard property behaves as in C++ JSG:
 
-- The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String` or
-  `&str`, and returns `Option<T>` or `Result<Option<T>, E>`, or an alias of either. A type
-  has at most one, though `custom_members` may choose between several by compatibility flag.
+- The method takes `&self`, optionally `lock: &mut jsg::Lock`, and the name as a `String`,
+  `&str`, `jsg::Wtf8String` or `&jsg::Wtf8String`. As in C++ JSG, which copies the name out of
+  V8 as a C string, the name ends at its first NUL, so `obj['a\0b']` is looked up as `a`. It
+  returns `Option<T>` or `Result<Option<T>, E>`, or an alias of either. A type has at most one,
+  though `custom_members` may choose between several by compatibility flag.
 - Properties of the object and its prototypes, such as methods and `toString`, take precedence;
   the method is called only for names that neither has.
 - Only string names reach it. A symbol, or an integer key such as `obj[1]`, is looked up as

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <workerd/api/service-stub.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/url.h>
@@ -16,8 +17,6 @@
 #endif
 
 namespace workerd::api {
-
-class Fetcher;
 
 // A special binding object that allows for dynamic evaluation.
 class UnsafeEval final: public jsg::Object {
@@ -124,8 +123,7 @@ class UnsafeModule final: public jsg::Object {
   // the DO rebuilds (rerunning its constructor) on its next request. Hibernatable WebSockets are
   // hibernated by default, or closed if options.webSockets is "close". Rejects if `stub` is not a
   // Durable Object stub, or if the target DO is not currently running.
-  jsg::Promise<void> evict(
-      jsg::Lock& js, jsg::Ref<Fetcher> stub, jsg::Optional<EvictOptions> options);
+  jsg::Promise<void> evict(jsg::Lock& js, ServiceStub stub, jsg::Optional<EvictOptions> options);
 
   // Test-only: gracefully evict every currently-running Durable Object that this worker can
   // address (in evictable namespaces). Unlike abortAllDurableObjects(), this preserves durable

@@ -10,7 +10,7 @@
 //                  props = (json = "{\"namespace\": \"<id>\"}"))
 //
 // The config that runs this module (`bundled = "/workerd/kv.js"`) is an
-// interface: cli/wrangler.rs, Miniflare and hand-written configs write it,
+// interface: cli/project.rs, Miniflare and hand-written configs write it,
 // each for the workerd it ships with or runs on. Anything added to it later
 // must be optional, so that configs written before keep working. It is:
 //
@@ -53,6 +53,7 @@
 // that a test sees blobs deleted only when it asks.
 
 import { DurableObject } from 'cloudflare:workers';
+import bundled from 'workerd:bundled';
 
 const INLINE = 64 * 1024;
 const MAX_VALUE = 25 * 1024 * 1024;
@@ -87,8 +88,7 @@ const fail = (status, text) =>
 
 let clustered;
 let hasRpc = false;
-let skew = 0;
-const clock = () => Date.now() + skew;
+const clock = () => Date.now() + bundled.clockSkew;
 
 export default {
   async fetch(request, env, ctx) {
@@ -139,7 +139,7 @@ async function serve(request, env, ns) {
         if (!Number.isFinite(advance)) {
           return fail(400, 'advance must be a number of milliseconds.');
         }
-        skew += advance;
+        bundled.advanceClock(advance);
         return new Response(null);
       }
       if (path === '/gc' && env.TEST_CLOCK) {

@@ -960,8 +960,10 @@ class AbortSignal final: public EventTarget {
   // The box through which a serialized abort reason arrives. The abort reason is required in
   // asynchronous event handlers as well as synchronous methods like getReason(), so both sync
   // and async paths check this value. It is written by the receiving request's RPC machinery
-  // but readable — under its mutex — from any context, so a deserialized signal that has
-  // crossed request boundaries still reports getAborted()/getReason() correctly everywhere.
+  // and readable — under its mutex — from any context, except while an awaitIo() delivery is
+  // armed on an unaborted signal (`PendingReason::deliveryPending`), during which synchronous
+  // reads wait for the delivery callback to run triggerAbort() (or clear automatically on
+  // IoContext teardown).
   kj::Maybe<kj::Arc<PendingReason>> pendingReason;
 
   // Synchronously check if an abort reason was sent over RPC
@@ -1061,6 +1063,11 @@ class AbortController final: public jsg::Object {
 // a subset of the API that is being defined.
 class Scheduler final: public jsg::Object {
  public:
+  // Stateless object, safe to recreate for a worker started from a snapshot.
+  static constexpr bool jsgSnapshotStateless = true;
+
+  Scheduler(jsg::Lock&) {}
+
   struct WaitOptions {
     jsg::Optional<jsg::Ref<AbortSignal>> signal;
     JSG_STRUCT(signal);
@@ -1069,13 +1076,21 @@ class Scheduler final: public jsg::Object {
   // Returns a promise that resolves after the `delay` milliseconds.
   // Essentially an awaitable alternative to setTimeout(). The wait
   // can be canceled using an AbortSignal.
-  kj::Promise<void> wait(jsg::Lock& js, double delay, jsg::Optional<WaitOptions> maybeOptions);
+  jsg::Promise<void> wait(jsg::Lock& js, double delay, jsg::Optional<WaitOptions> maybeOptions);
+
+  // wait() for a signal already taken out of the options. Also what the TypeScript
+  // scheduler.wait() calls (scheduler-bootstrap.h).
+  static jsg::Promise<void> waitImpl(
+      jsg::Lock& js, double delay, kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal);
 
   JSG_RESOURCE_TYPE(Scheduler) {
     JSG_METHOD(wait);
-  }
 
- private:
+    // The per-isolate bootstrap installs the `scheduler` global (src/per_isolate/main.ts), which
+    // the global scope's TypeScript override declares. Nothing in RTTI refers to Scheduler, so
+    // this keeps its declaration in the generated types.
+    JSG_TS_ROOT();
+  }
 };
 
 #define EW_BASICS_ISOLATE_TYPES                                                                    \

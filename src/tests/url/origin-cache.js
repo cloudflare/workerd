@@ -2,9 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// `origin` after construction and after every setter. The TypeScript
-// implementation caches the ada backend's origin and clears it in the
-// setters that can change it; these tests read `origin` before each set,
+// `origin` after construction and after every setter. URL caches the ada
+// backend's origin and clears it in the setters that can change it; these tests read `origin` before each set,
 // so a stale cache would show as a mismatch with a freshly parsed URL.
 
 import { strictEqual, deepStrictEqual } from 'node:assert';

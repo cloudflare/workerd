@@ -2,9 +2,10 @@
 
 The Cache API consuming and producing stream bodies under both stream
 implementations. **The tests are the normative artifact.** The general
-Cache API surface (headers, vary, purge, instrumentation) is owned by
-`src/workerd/api/tests/cache-*`; this suite owns the STREAMS
-interaction only.
+Cache API surface (the requests it sends, headers, vary, purge, errors,
+class shapes, spans) is owned by `src/tests/cache/`, which pins it
+across cells, and by `src/workerd/api/tests/cache-*`; this suite owns the
+STREAMS interaction only.
 
 ## Infrastructure
 
@@ -33,13 +34,14 @@ the record back through its MOCK service binding (/last-put).
 
 ## Compatibility flags
 
-The main C++ cell pins `streams_enable_constructors` and
-`transformstream_enable_standard_constructor`. `cache-cpp-legacy` runs
-`concurrentClonePuts` with only `nodejs_compat`, retaining coverage of the
-original TransformStream alias. Its `@all-compat-flags` variant is disabled
-because that variant would enable `streams_enable_constructors`, allowing the
-modern path selected by `transformstream_enable_standard_constructor` and
-duplicating the main C++ cell.
+Both main cells pin `streams_enable_constructors` and
+`transformstream_enable_standard_constructor`, which the TypeScript
+implementation consults as C++ does. `cache-cpp-legacy` and
+`cache-ts-legacy` run `concurrentClonePuts` with only `nodejs_compat`,
+retaining coverage of the original TransformStream alias. Their
+`@all-compat-flags` variants are disabled because that variant would turn
+the omitted flags on, selecting the standard TransformStream and duplicating
+the main cells.
 
 The backend worker takes no compatibilityDate — wd_test injects
 `--compat-date`, and a worker-level date conflicts with it.

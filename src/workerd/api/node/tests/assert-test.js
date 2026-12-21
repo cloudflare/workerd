@@ -55,6 +55,21 @@ import { default as strictAssert } from 'node:assert/strict';
 const _strictEqualMessageStart = 'Expected values to be strictly equal:\n';
 const start = 'Expected values to be strictly deep-equal:';
 const actExp = '+ actual - expected';
+const looseEquality =
+  Cloudflare.compatibilityFlags['node_assert_loose_equality'];
+
+// The trimmed message deepEqual() gives for a mismatch: the
+// deepStrictEqual() one, or under node_assert_loose_equality the loose one
+// built from its `+ actual` and `- expected` lines.
+function deepEqualMessage(strictMessage) {
+  if (!looseEquality) return strictMessage;
+  return [
+    'Expected values to be loosely deep-equal:',
+    strictMessage[2].slice(2),
+    'should loosely deep-equal',
+    strictMessage[3].slice(2),
+  ];
+}
 
 export const test_ok = {
   test(ctrl, env, ctx) {
@@ -79,12 +94,13 @@ export const test_ok = {
 
 export const test_equal = {
   test(ctrl, env, ctx) {
+    const sameObject = { a: 1 };
     [
       { a: 1, b: 1 },
-      { a: 1, b: '1', fails: true },
-      { a: 1, b: '1', fails: true, message: 'boom' },
+      { a: 1, b: 2, fails: true },
+      { a: 1, b: 2, fails: true, message: 'boom' },
       { a: 'a', b: 'a' },
-      { a: ctx, b: ctx },
+      { a: sameObject, b: sameObject },
     ].forEach(({ a, b, fails, message }) => {
       if (!fails) {
         equal(a, b);
@@ -165,6 +181,39 @@ export const test_deep_equal = {
   },
 };
 
+export const test_deep_equal_null_prototype = {
+  test(ctrl, env, ctx) {
+    const nullProto = (props) => Object.assign(Object.create(null), props);
+    const sym = Symbol('s');
+    deepStrictEqual(nullProto({ a: 1 }), nullProto({ a: 1 }));
+    deepEqual(nullProto({ a: 1 }), nullProto({ a: 1 }));
+    deepStrictEqual(nullProto({ [sym]: 1 }), nullProto({ [sym]: 1 }));
+    notDeepStrictEqual(nullProto({ a: 1 }), nullProto({ a: 2 }));
+    notDeepEqual(nullProto({ a: 1 }), nullProto({ a: 2 }));
+    throws(
+      () => deepStrictEqual(nullProto({ a: 1 }), nullProto({ a: 2 })),
+      AssertionError
+    );
+    throws(
+      () => notDeepStrictEqual(nullProto({ a: 1 }), nullProto({ a: 1 })),
+      AssertionError
+    );
+
+    partialDeepStrictEqual(
+      nullProto({ a: 1, [sym]: 1 }),
+      nullProto({ [sym]: 1 })
+    );
+    throws(
+      () =>
+        partialDeepStrictEqual(
+          nullProto({ [sym]: 1 }),
+          nullProto({ [sym]: 2 })
+        ),
+      AssertionError
+    );
+  },
+};
+
 export const test_deep_equal_errors = {
   test(ctrl, env, ctx) {
     const a = {
@@ -197,7 +246,10 @@ export const test_deep_equal_errors = {
         () => deepEqual(a, b),
         (err) => {
           assert(err instanceof AssertionError);
-          deepEqual(trimMessage(err.message), expectedError);
+          deepStrictEqual(
+            trimMessage(err.message),
+            deepEqualMessage(expectedError)
+          );
           return true;
         }
       );
@@ -225,7 +277,10 @@ export const test_deep_equal_errors = {
         () => deepEqual(a, b),
         (err) => {
           assert(err instanceof AssertionError);
-          deepEqual(trimMessage(err.message), expectedError);
+          deepStrictEqual(
+            trimMessage(err.message),
+            deepEqualMessage(expectedError)
+          );
           return true;
         }
       );
@@ -390,6 +445,219 @@ export const test_partial_deep_strict_equal = {
     };
 
     partialDeepStrictEqual(complexActual, complexExpected);
+  },
+};
+
+export const partialDeepStrictEqualInheritedBuiltins = {
+  test() {
+    // Objects that only inherit from a Set, Map, Date or RegExp have none of
+    // their internal slots, and are compared as plain objects.
+    const shapes = [
+      () => new Set([1]),
+      () => new Map([[1, 2]]),
+      () => new Date(0),
+      () => /a/g,
+    ];
+    for (const make of shapes) {
+      const proto = make();
+      partialDeepStrictEqual(
+        { __proto__: proto, a: 1, b: 2 },
+        { __proto__: proto, a: 1 }
+      );
+      throws(
+        () =>
+          partialDeepStrictEqual(
+            { __proto__: proto, a: 1 },
+            { __proto__: proto, a: 2 }
+          ),
+        { code: 'ERR_ASSERTION' }
+      );
+    }
+
+    // Type tags are compared, not prototypes.
+    partialDeepStrictEqual(
+      { __proto__: new Set([1]), a: 1 },
+      { __proto__: new Set([2]), a: 1 }
+    );
+    partialDeepStrictEqual({ __proto__: [], a: 1 }, { __proto__: [], a: 1 });
+    class Point {
+      constructor() {
+        this.x = 1;
+        this.y = 2;
+      }
+    }
+    partialDeepStrictEqual(new Point(), { x: 1 });
+    partialDeepStrictEqual({ x: 1 }, { __proto__: null, x: 1 });
+    throws(
+      () => partialDeepStrictEqual({ a: 1 }, { __proto__: new Set(), a: 1 }),
+      { code: 'ERR_ASSERTION' }
+    );
+    throws(
+      () => partialDeepStrictEqual({ __proto__: new Map(), a: 1 }, { a: 1 }),
+      { code: 'ERR_ASSERTION' }
+    );
+    // The same prototype is not enough when the tags or brands differ.
+    throws(
+      () =>
+        partialDeepStrictEqual({ a: 1, [Symbol.toStringTag]: 'X' }, { a: 1 }),
+      { code: 'ERR_ASSERTION' }
+    );
+    throws(
+      () =>
+        partialDeepStrictEqual(
+          (function () {
+            return arguments;
+          })(1),
+          { 0: 1 }
+        ),
+      { code: 'ERR_ASSERTION' }
+    );
+    throws(() => partialDeepStrictEqual([1], { __proto__: Array.prototype }), {
+      code: 'ERR_ASSERTION',
+    });
+
+    // A real Set, Map or ArrayBuffer does not match an object that inherits
+    // from one, although their type tags are the same.
+    for (const real of [new Set([1]), new Map([[1, 2]]), new ArrayBuffer(1)]) {
+      throws(() => partialDeepStrictEqual({ __proto__: real }, real), {
+        code: 'ERR_ASSERTION',
+      });
+      throws(() => partialDeepStrictEqual(real, { __proto__: real }), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+  },
+};
+
+export const partialDeepStrictEqualTypedArrays = {
+  test() {
+    // Buffer and Uint8Array have different prototypes but the same type tag.
+    partialDeepStrictEqual(new Uint8Array(0), Buffer.alloc(0));
+    partialDeepStrictEqual(Buffer.alloc(0), new Uint8Array(0));
+    partialDeepStrictEqual(new Uint8Array([1, 2]), Buffer.from([1, 2]));
+    partialDeepStrictEqual(Buffer.from([1, 2]), new Uint8Array([1, 2]));
+
+    // The expected bytes must appear in the actual ones in the same order.
+    partialDeepStrictEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 3]));
+    partialDeepStrictEqual(new Uint8Array([1, 2, 3]), new Uint8Array([2]));
+    partialDeepStrictEqual(
+      new Uint8Array([9, 1, 2, 3]).subarray(1),
+      new Uint8Array([9, 2]).subarray(1)
+    );
+    for (const [actual, expected] of [
+      [new Uint8Array([1, 2, 3]), new Uint8Array([3, 1])],
+      [new Uint8Array([1, 2]), new Uint8Array([1, 2, 3])],
+      [new Uint8Array([1, 2]), new Uint8Array([1, 3])],
+      [new Uint8Array([1, 2]), new Uint16Array([1, 2])],
+      [new Uint8Array([1, 2]), [1, 2]],
+      [{ 0: 1, 1: 2 }, new Uint8Array([1, 2])],
+    ]) {
+      throws(() => partialDeepStrictEqual(actual, expected), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+
+    // Non-index properties of the expected value are still compared.
+    const actual = new Uint8Array([1, 2]);
+    actual.extra = { a: 1, b: 2 };
+    const expected = new Uint8Array([2]);
+    expected.extra = { a: 1 };
+    partialDeepStrictEqual(actual, expected);
+    expected.extra = { a: 2 };
+    throws(() => partialDeepStrictEqual(actual, expected), {
+      code: 'ERR_ASSERTION',
+    });
+
+    // The intrinsic tag is compared, so an own Symbol.toStringTag neither
+    // makes views of different types match nor stops a subclass matching.
+    const tagged = new Uint8Array([1, 2]);
+    Object.defineProperty(tagged, Symbol.toStringTag, { value: 'Uint16Array' });
+    throws(() => partialDeepStrictEqual(tagged, new Uint16Array([0x201])), {
+      code: 'ERR_ASSERTION',
+    });
+    throws(() => partialDeepStrictEqual(new Uint16Array([0x201]), tagged), {
+      code: 'ERR_ASSERTION',
+    });
+    class Custom extends Uint8Array {
+      get [Symbol.toStringTag]() {
+        return 'Custom';
+      }
+    }
+    partialDeepStrictEqual(new Custom([1]), new Uint8Array([1]));
+    partialDeepStrictEqual(new Uint8Array([1]), new Custom([1]));
+
+    // DataViews only match DataViews.
+    const view = (...bytes) => new DataView(new Uint8Array(bytes).buffer);
+    partialDeepStrictEqual(view(1, 2, 3), view(1, 3));
+    throws(() => partialDeepStrictEqual(view(1, 2), view(3)), {
+      code: 'ERR_ASSERTION',
+    });
+    throws(() => partialDeepStrictEqual(view(1), new Uint8Array([1])), {
+      code: 'ERR_ASSERTION',
+    });
+    throws(() => partialDeepStrictEqual(new Uint8Array([1]), view(1)), {
+      code: 'ERR_ASSERTION',
+    });
+
+    // Multi-byte views are compared by their bytes, not their elements.
+    partialDeepStrictEqual(new Uint16Array([1, 2, 3]), new Uint16Array([1, 3]));
+    partialDeepStrictEqual(
+      new Uint16Array([0x0102, 0x0304]),
+      new Uint16Array([0x0401])
+    );
+    partialDeepStrictEqual(new Float64Array([-0]), new Float64Array([-0]));
+    partialDeepStrictEqual(new Float64Array([NaN]), new Float64Array([NaN]));
+    partialDeepStrictEqual(new Float32Array([-0, 1]), new Float32Array([0]));
+    partialDeepStrictEqual(new Float32Array([1, NaN]), new Float32Array([NaN]));
+    partialDeepStrictEqual(
+      new BigInt64Array([1n, 2n]),
+      new BigInt64Array([2n])
+    );
+    for (const [actual, expected] of [
+      [new Float64Array([-0]), new Float64Array([0])],
+      [new BigInt64Array([1n, 2n]), new BigInt64Array([3n])],
+      [new Uint32Array([1]), new Uint32Array([1, 2])],
+    ]) {
+      throws(() => partialDeepStrictEqual(actual, expected), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+  },
+};
+
+export const partialDeepStrictEqualArrayBuffers = {
+  test() {
+    const buffer = (...bytes) => new Uint8Array(bytes).buffer;
+    partialDeepStrictEqual(buffer(1), buffer(1));
+    partialDeepStrictEqual(buffer(1, 2, 3), buffer(1, 3));
+    for (const [actual, expected] of [
+      [buffer(1), buffer(2)],
+      [buffer(1, 2, 3), buffer(3, 1)],
+      [buffer(1), buffer(1, 2)],
+      [new SharedArrayBuffer(1), new ArrayBuffer(1)],
+    ]) {
+      throws(() => partialDeepStrictEqual(actual, expected), {
+        code: 'ERR_ASSERTION',
+      });
+    }
+
+    // Their own properties are compared too.
+    const actual = buffer(1);
+    actual.x = 1;
+    const expected = buffer(1);
+    expected.x = 2;
+    throws(() => partialDeepStrictEqual(actual, expected), {
+      code: 'ERR_ASSERTION',
+    });
+  },
+};
+
+export const partialDeepStrictEqualInvalidDates = {
+  test() {
+    partialDeepStrictEqual(new Date(NaN), new Date(NaN));
+    throws(() => partialDeepStrictEqual(new Date(NaN), new Date(0)), {
+      code: 'ERR_ASSERTION',
+    });
   },
 };
 
@@ -2010,5 +2278,126 @@ export const assertClass = {
       match('hello world', /world/);
       doesNotMatch('hello world', /xyz/);
     }
+  },
+};
+
+export const assertionErrorDiff = {
+  async test() {
+    // Errors carry the Assert instance's diff mode, 'simple' by default.
+    for (const diff of ['full', 'simple']) {
+      for (const strict of [true, false]) {
+        const a = new Assert({ diff, strict });
+        throws(() => a.fail('message'), { diff });
+        throws(() => a.equal(1, 2), { diff });
+        throws(() => a.notEqual(1, 1), { diff });
+        throws(() => a.deepEqual({ a: 1 }, { a: 2 }), { diff });
+        throws(() => a.notDeepEqual({ a: 1 }, { a: 1 }), { diff });
+        throws(() => a.strictEqual(1, 2), { diff });
+        throws(() => a.notStrictEqual(1, 1), { diff });
+        throws(() => a.deepStrictEqual({ a: 1 }, { a: 2 }), { diff });
+        throws(() => a.notDeepStrictEqual({ a: 1 }, { a: 1 }), { diff });
+        throws(() => a.partialDeepStrictEqual({ a: 1 }, { a: 2 }), { diff });
+        throws(() => a.ifError(new Error('boom')), { diff });
+      }
+    }
+
+    // As in Node.js, the other assertions don't pass the instance's diff
+    // mode on, so their errors use the default.
+    const full = new Assert({ diff: 'full' });
+    throws(() => full.ok(false), { diff: 'simple' });
+    throws(() => full.match('abc', /x/), { diff: 'simple' });
+    throws(() => full.doesNotMatch('abc', /a/), { diff: 'simple' });
+    throws(() => full.throws(() => {}), { diff: 'simple' });
+    throws(
+      () =>
+        full.doesNotThrow(() => {
+          throw new Error('boom');
+        }),
+      { diff: 'simple' }
+    );
+    await rejects(full.rejects(Promise.resolve()), { diff: 'simple' });
+    await rejects(full.doesNotReject(Promise.reject(new Error('boom'))), {
+      diff: 'simple',
+    });
+
+    // Methods destructured from an instance have no options to read.
+    const { strictEqual: strictEqualFull, equal: equalFull } = full;
+    throws(() => strictEqualFull({ a: 1 }, { a: 2 }), { diff: 'simple' });
+    throws(() => equalFull({ a: 1 }, { a: 2 }), { diff: 'simple' });
+
+    // Errors from the module's own functions and from the constructor.
+    throws(() => new Assert().strictEqual(1, 2), { diff: 'simple' });
+    throws(() => assert.strictEqual(1, 2), { diff: 'simple' });
+    throws(() => strictAssert.deepEqual({ a: 1 }, { a: 2 }), {
+      diff: 'simple',
+    });
+    strictEqual(new AssertionError({ message: 'x' }).diff, 'simple');
+    strictEqual(
+      new AssertionError({ message: 'x', diff: 'full' }).diff,
+      'full'
+    );
+    throws(
+      () => full.strictEqual(1, 2),
+      (err) => {
+        ok(Object.keys(err).includes('diff'));
+        ok(util.inspect(err).includes("diff: 'full'"));
+        return true;
+      }
+    );
+  },
+};
+
+// With node_assert_loose_equality, the module-level equal, notEqual,
+// deepEqual and notDeepEqual are the loose assertions, as in Node.
+// node:assert/strict keeps the strict ones either way.
+export const test_module_loose_assertions = {
+  test() {
+    const sym = Symbol('k');
+
+    // The named exports are the default export's functions.
+    strictEqual(deepEqual, assert.deepEqual);
+    strictEqual(equal, assert.equal);
+
+    // node:assert/strict doesn't depend on the flag.
+    strictEqual(strictAssert.deepEqual, strictAssert.deepStrictEqual);
+    strictEqual(strictAssert.equal, strictAssert.strictEqual);
+    strictEqual(assert.strict.deepEqual, assert.deepStrictEqual);
+    throws(() => strictAssert.deepEqual(1, '1'), AssertionError);
+    throws(() => strictAssert.equal(1, '1'), AssertionError);
+
+    if (!looseEquality) {
+      throws(() => assert.equal(1, '1'), { operator: 'strictEqual' });
+      assert.notEqual(1, '1');
+      throws(() => assert.deepEqual({ a: 1 }, { a: '1' }), {
+        operator: 'deepStrictEqual',
+      });
+      assert.notDeepEqual({ a: 1 }, { a: '1' });
+      return;
+    }
+
+    assert.equal(1, '1');
+    assert.equal(null, undefined);
+    assert.equal(NaN, NaN);
+    throws(() => assert.notEqual(1, '1'), {
+      code: 'ERR_ASSERTION',
+      operator: '!=',
+    });
+    throws(() => assert.equal(1), { code: 'ERR_MISSING_ARGS' });
+
+    assert.deepEqual(1, '1');
+    assert.deepEqual({ a: 1 }, { a: '1' });
+    assert.deepEqual({ [sym]: 1 }, { [sym]: 2 });
+    assert.deepEqual(Object.create({ x: 1 }), {});
+    throws(() => assert.deepEqual({ a: 1 }, { a: 2 }), {
+      code: 'ERR_ASSERTION',
+      operator: 'deepEqual',
+      message: /^Expected values to be loosely deep-equal:/,
+    });
+    throws(() => assert.notDeepEqual({ a: 1 }, { a: '1' }), {
+      code: 'ERR_ASSERTION',
+      operator: 'notDeepEqual',
+      message: /^Expected values not to be loosely deep-equal:/,
+    });
+    throws(() => assert.deepEqual(1), { code: 'ERR_MISSING_ARGS' });
   },
 };

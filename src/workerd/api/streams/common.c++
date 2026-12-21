@@ -54,18 +54,52 @@ namespace {
 // deferred proxying, the IoContext could complete and V8 GC could free the memory while
 // the deferred pump is still running, causing a use-after-free.
 class MemoryInputStream final: public ReadableStreamSource {
+  struct SharedBacking {
+    kj::Own<const void> owner;
+  };
+
  public:
-  MemoryInputStream(kj::ArrayPtr<const kj::byte> bytes, kj::Maybe<kj::Own<const void>> backing)
+  MemoryInputStream(kj::ArrayPtr<const kj::byte> bytes, kj::Own<const void> backing)
+      : backing(kj::mv(backing)),
+        unread(bytes) {}
+
+  MemoryInputStream(kj::ArrayPtr<const kj::byte> bytes, kj::Arc<SharedBacking> backing)
       : backing(kj::mv(backing)),
         unread(bytes) {}
 
   kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
-    size_t amount = kj::min(maxBytes, unread.size());
-    if (amount > 0) {
-      memcpy(buffer, unread.begin(), amount);
-      unread = unread.slice(amount, unread.size());
+    syncBytes = 0;
+    return read(kj::arrayPtr(static_cast<kj::byte*>(buffer), maxBytes));
+  }
+
+  kj::Maybe<size_t> tryReadSync(kj::ArrayPtr<kj::byte> buffer, size_t minBytes) override {
+    // Reader loops can chain microtasks without yielding. Fall back to tryRead() before
+    // exceeding the budget, but always allow a zero-byte EOF read.
+    if (pumpStarted || kj::min(buffer.size(), unread.size()) > kMaxSyncBytes - syncBytes) {
+      return kj::none;
     }
+    auto amount = read(buffer);
+    syncBytes += amount;
     return amount;
+  }
+
+  kj::Maybe<kj::ArrayPtr<const kj::byte>> tryGetBufferedBody() const override {
+    // Bound the work done under the isolate lock, as in AllReader.
+    if (pumpStarted || unread.size() > kMaxSyncBytes) return kj::none;
+    return unread;
+  }
+
+  kj::Maybe<Tee> tryTee(uint64_t) override {
+    if (pumpStarted) return kj::none;
+
+    // Sharing immutable bytes needs no tee buffer, so its limit doesn't apply. Share the owner
+    // on the first split only, so repeated tee()s don't build a chain of owners.
+    KJ_IF_SOME(owner, backing.tryGet<kj::Own<const void>>()) {
+      backing = kj::arc<SharedBacking>(SharedBacking{kj::mv(owner)});
+    }
+    auto& shared = backing.get<kj::Arc<SharedBacking>>();
+    return Tee{.branches = {kj::heap<MemoryInputStream>(unread, shared.addRef()),
+                 kj::heap<MemoryInputStream>(unread, shared.addRef())}};
   }
 
   kj::Maybe<uint64_t> tryGetLength(StreamEncoding encoding) override {
@@ -79,6 +113,7 @@ class MemoryInputStream final: public ReadableStreamSource {
     // Explicitly NOT using KJ_CO_MAGIC BEGIN_DEFERRED_PROXYING here!
     // The backing memory may be tied to V8 heap (e.g., ArrayBuffer, Blob data),
     // so we must complete all I/O before the IoContext can be released.
+    pumpStarted = true;
     if (unread.size() > 0) {
       auto data = unread;
       unread = nullptr;
@@ -96,8 +131,19 @@ class MemoryInputStream final: public ReadableStreamSource {
   }
 
  private:
-  kj::Maybe<kj::Own<const void>> backing;
+  size_t read(kj::ArrayPtr<kj::byte> buffer) {
+    auto amount = kj::min(buffer.size(), unread.size());
+    if (amount > 0) {
+      buffer.write(unread.first(amount));
+      unread = unread.slice(amount);
+    }
+    return amount;
+  }
+
+  kj::OneOf<kj::Own<const void>, kj::Arc<SharedBacking>> backing;
   kj::ArrayPtr<const kj::byte> unread;
+  size_t syncBytes = 0;
+  bool pumpStarted = false;
 };
 
 // An AsyncInputStream wrapper that translates tee-related kj::Exceptions from read

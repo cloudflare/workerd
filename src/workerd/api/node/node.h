@@ -16,6 +16,7 @@
 #include <workerd/jsg/url.h>
 #include <workerd/rust/api/lib.rs.h>
 #include <workerd/rust/jsg/jsg.h>
+#include <workerd/util/autogate.h>
 
 #include <node/node.capnp.h>
 
@@ -29,13 +30,18 @@ namespace workerd::api::node {
   V(ProcessModule, "node-internal:process")                                                        \
   V(UtilModule, "node-internal:util")                                                              \
   V(DiagnosticsChannelModule, "node-internal:diagnostics_channel")                                 \
-  V(ZlibUtil, "node-internal:zlib")                                                                \
   V(TimersUtil, "node-internal:timers")
 
 // Add to the NODEJS_MODULES_EXPERIMENTAL list any currently in-development
 // node.js compat C++ modules that should be guarded by the experimental compat
 // flag. Once they are ready to ship, move them up to the NODEJS_MODULES list.
 #define NODEJS_MODULES_EXPERIMENTAL(V)
+
+// node-internal:zlib is registered apart from NODEJS_MODULES: it is the Rust module
+// (src/rust/api/zlib.rs) while the NODE_ZLIB_RUST autogate is on, and the C++ ZlibUtil otherwise.
+inline bool isRustZlibEnabled() {
+  return util::Autogate::isEnabled(util::AutogateKey::NODE_ZLIB_RUST);
+}
 
 bool isNodeJsCompatEnabled(auto featureFlags) {
   return featureFlags.getNodeJsCompat() || featureFlags.getNodeJsCompatV2();
@@ -86,6 +92,9 @@ void registerNodeJsCompatModules(
   registry.template addBuiltinModule<T>(N, workerd::jsg::ModuleRegistry::Type::INTERNAL);
 
   NODEJS_MODULES(V)
+  if (!isRustZlibEnabled()) {
+    V(ZlibUtil, "node-internal:zlib")
+  }
 
   if (featureFlags.getWorkerdExperimental()) {
     NODEJS_MODULES_EXPERIMENTAL(V)
@@ -217,6 +226,9 @@ void registerNodeJsCompatModules(
 
   ::workerd::rust::jsg::RustModuleRegistry<Registry, SuppressIoContextScope> r(registry);
   ::workerd::rust::api::register_nodejs_modules(r);
+  if (isRustZlibEnabled()) {
+    ::workerd::rust::api::register_nodejs_zlib_module(r);
+  }
 }
 
 template <class TypeWrapper>
@@ -228,6 +240,9 @@ kj::Own<jsg::modules::ModuleBundle> getInternalNodeJsCompatModuleBundle(
   static const auto k##M##Specifier = N##_url;                                                     \
   builder.addObject<M, TypeWrapper>(k##M##Specifier);
   NODEJS_MODULES(V)
+  if (!isRustZlibEnabled()) {
+    V(ZlibUtil, "node-internal:zlib")
+  }
   if (featureFlags.getWorkerdExperimental()) {
     NODEJS_MODULES_EXPERIMENTAL(V)
   }
@@ -243,6 +258,9 @@ kj::Own<jsg::modules::ModuleBundle> getInternalNodeJsCompatModuleBundle(
   {
     ::workerd::rust::jsg::RustBuiltinModuleAdapter<SuppressIoContextScope> adapter(builder);
     ::workerd::rust::api::register_nodejs_modules(adapter);
+    if (isRustZlibEnabled()) {
+      ::workerd::rust::api::register_nodejs_zlib_module(adapter);
+    }
   }
 
   return builder.finish();

@@ -14,7 +14,8 @@ EventTarget plumbing for the bootstrap. Parent directory conventions
 
 - A bootstrap EventTarget subclass extends `EventTarget` from
   `events/event-target-internals` and reaches EventTarget internals only
-  through that module, never through `utils` or the `EventTarget` primordial
+  through that module, never through `nativeOps('events')` or the
+  `EventTarget` primordial
   directly. EventTarget itself is still C++; when it moves to the bootstrap,
   the module is reimplemented over it and subclasses are untouched.
 - Listener-count hooks run synchronously inside `addEventListener()`,

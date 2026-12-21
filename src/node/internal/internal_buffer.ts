@@ -17,6 +17,7 @@ import {
   ERR_INVALID_ARG_VALUE,
   ERR_INVALID_BUFFER_SIZE,
   ERR_UNKNOWN_ENCODING,
+  NodeRangeError,
   TranscodeException,
 } from 'node-internal:internal_errors';
 
@@ -26,6 +27,7 @@ import type { Encoding } from 'node-internal:buffer';
 import {
   isAnyArrayBuffer,
   isArrayBufferView,
+  isTypedArray,
   isUint8Array,
 } from 'node-internal:internal_types';
 
@@ -869,181 +871,106 @@ Buffer.prototype.lastIndexOf = function lastIndexOf(
   return bidirectionalIndexOf(this, val, byteOffset, encoding, false);
 };
 
-Buffer.prototype.asciiSlice = function asciiSlice(start: number, end: number) {
-  validateOffset(start, 'start', 0, this.length);
-  validateOffset(end, 'end', 0, this.length);
-  return bufferUtil.toString(this, start, end, ASCII);
+Buffer.prototype.asciiSlice = function asciiSlice(
+  start?: unknown,
+  end?: unknown
+) {
+  return sliceString(this, start, end, ASCII);
 };
 
 Buffer.prototype.base64Slice = function base64Slice(
-  start: number,
-  end: number
+  start?: unknown,
+  end?: unknown
 ) {
-  validateOffset(start, 'start', 0, this.length);
-  validateOffset(end, 'end', 0, this.length);
-  return bufferUtil.toString(this, start, end, BASE64);
+  return sliceString(this, start, end, BASE64);
 };
 
 Buffer.prototype.base64urlSlice = function base64urlSlice(
-  start: number,
-  end: number
+  start?: unknown,
+  end?: unknown
 ) {
-  validateOffset(start, 'start', 0, this.length);
-  validateOffset(end, 'end', 0, this.length);
-  return bufferUtil.toString(this, start, end, BASE64URL);
+  return sliceString(this, start, end, BASE64URL);
 };
 
-Buffer.prototype.hexSlice = function hexSlice(start: number, end: number) {
-  validateOffset(start, 'start', 0, this.length);
-  validateOffset(end, 'end', 0, this.length);
-  return bufferUtil.toString(this, start, end, HEX);
+Buffer.prototype.hexSlice = function hexSlice(start?: unknown, end?: unknown) {
+  return sliceString(this, start, end, HEX);
 };
 
 Buffer.prototype.latin1Slice = function latin1Slice(
-  start: number,
-  end: number
+  start?: unknown,
+  end?: unknown
 ) {
-  validateOffset(start, 'start', 0, this.length);
-  validateOffset(end, 'end', 0, this.length);
-  return bufferUtil.toString(this, start, end, LATIN1);
+  return sliceString(this, start, end, LATIN1);
 };
 
-Buffer.prototype.ucs2Slice = function ucs2Slice(start: number, end: number) {
-  validateOffset(start, 'start', 0, this.length);
-  validateOffset(end, 'end', 0, this.length);
-  return bufferUtil.toString(this, start, end, UTF16LE);
+Buffer.prototype.ucs2Slice = function ucs2Slice(
+  start?: unknown,
+  end?: unknown
+) {
+  return sliceString(this, start, end, UTF16LE);
 };
 
-Buffer.prototype.utf8Slice = function utf8Slice(start: number, end: number) {
-  validateOffset(start, 'start', 0, this.length);
-  validateOffset(end, 'end', 0, this.length);
-  return bufferUtil.toString(this, start, end, UTF8);
+Buffer.prototype.utf8Slice = function utf8Slice(
+  start?: unknown,
+  end?: unknown
+) {
+  return sliceString(this, start, end, UTF8);
 };
 
 Buffer.prototype.asciiWrite = function asciiWrite(
   string: StringLike,
-  offset?: number,
-  length?: number
+  offset?: unknown,
+  length?: unknown
 ) {
-  offset ??= 0;
-  length ??= this.length;
-  validateOffset(offset as number, 'offset', 0, this.length);
-  validateOffset(length as number, 'length', 0, this.length - offset);
-  return bufferUtil.write(
-    this,
-    `${string}`,
-    offset as number,
-    length as number,
-    ASCII
-  );
+  return writeStringChecked(this, string, offset, length, ASCII);
 };
 
 Buffer.prototype.base64Write = function base64Write(
   string: StringLike,
-  offset?: number,
-  length?: number
+  offset?: unknown,
+  length?: unknown
 ) {
-  offset ??= 0;
-  length ??= this.length;
-  validateOffset(offset as number, 'offset', 0, this.length);
-  validateOffset(length as number, 'length', 0, this.length - offset);
-  return bufferUtil.write(
-    this,
-    `${string}`,
-    offset as number,
-    length as number,
-    BASE64
-  );
+  return writeStringClamped(this, string, offset, length, BASE64);
 };
 
 Buffer.prototype.base64urlWrite = function base64urlWrite(
   string: StringLike,
-  offset?: number,
-  length?: number
+  offset?: unknown,
+  length?: unknown
 ) {
-  offset ??= 0;
-  length ??= this.length;
-  validateOffset(offset as number, 'offset', 0, this.length);
-  validateOffset(length as number, 'length', 0, this.length - offset);
-  return bufferUtil.write(
-    this,
-    `${string}`,
-    offset as number,
-    length as number,
-    BASE64URL
-  );
+  return writeStringClamped(this, string, offset, length, BASE64URL);
 };
 
 Buffer.prototype.hexWrite = function hexWrite(
   string: StringLike,
-  offset: number,
-  length: number
+  offset?: unknown,
+  length?: unknown
 ) {
-  offset ??= 0;
-  length ??= this.length;
-  validateOffset(offset as number, 'offset', 0, this.length);
-  validateOffset(length as number, 'length', 0, this.length - offset);
-  return bufferUtil.write(
-    this,
-    `${string}`,
-    offset as number,
-    length as number,
-    HEX
-  );
+  return writeStringClamped(this, string, offset, length, HEX);
 };
 
 Buffer.prototype.latin1Write = function latin1Write(
   string: StringLike,
-  offset: number,
-  length: number
+  offset?: unknown,
+  length?: unknown
 ) {
-  offset ??= 0;
-  length ??= this.length;
-  validateOffset(offset as number, 'offset', 0, this.length);
-  validateOffset(length as number, 'length', 0, this.length - offset);
-  return bufferUtil.write(
-    this,
-    `${string}`,
-    offset as number,
-    length as number,
-    LATIN1
-  );
+  return writeStringChecked(this, string, offset, length, LATIN1);
 };
 
 Buffer.prototype.ucs2Write = function ucs2Write(
   string: StringLike,
-  offset: number,
-  length: number
+  offset?: unknown,
+  length?: unknown
 ) {
-  offset ??= 0;
-  length ??= this.length;
-  validateOffset(offset as number, 'offset', 0, this.length);
-  validateOffset(length as number, 'length', 0, this.length - offset);
-  return bufferUtil.write(
-    this,
-    `${string}`,
-    offset as number,
-    length as number,
-    UTF16LE
-  );
+  return writeStringClamped(this, string, offset, length, UTF16LE);
 };
 
 Buffer.prototype.utf8Write = function utf8Write(
   string: StringLike,
-  offset: number,
-  length: number
+  offset?: unknown,
+  length?: unknown
 ) {
-  offset ??= 0;
-  length ??= this.length;
-  validateOffset(offset as number, 'offset', 0, this.length);
-  validateOffset(length as number, 'length', 0, this.length - offset);
-  return bufferUtil.write(
-    this,
-    `${string}`,
-    offset as number,
-    length as number,
-    UTF8
-  );
+  return writeStringChecked(this, string, offset, length, UTF8);
 };
 
 Buffer.prototype.write = function write(
@@ -1113,34 +1040,8 @@ Buffer.prototype.toJSON = function toJSON() {
   };
 };
 
-Buffer.prototype.slice = function slice(start: number, end?: number) {
-  const len = this.length;
-  start = ~~start;
-  end = end === void 0 ? len : ~~end;
-  if (start < 0) {
-    start += len;
-    if (start < 0) {
-      start = 0;
-    }
-  } else if (start > len) {
-    start = len;
-  }
-  if (end === undefined) {
-    end = this.byteLength;
-  } else if (end < 0) {
-    end += len;
-    if (end < 0) {
-      end = 0;
-    }
-  } else if (end > len) {
-    end = len;
-  }
-  if ((end as number) < start) {
-    end = start;
-  }
-  const newBuf = this.subarray(start, end);
-  Object.setPrototypeOf(newBuf, Buffer.prototype);
-  return newBuf;
+Buffer.prototype.slice = function slice(start?: number, end?: number) {
+  return this.subarray(start, end);
 };
 
 Buffer.prototype.readUintLE = Buffer.prototype.readUIntLE = function readUIntLE(
@@ -1797,13 +1698,7 @@ Buffer.prototype.copy = function copy(
     return 0;
   }
 
-  if (
-    (sourceEnd as number) > 0 &&
-    (sourceEnd as number) < (sourceStart as number)
-  ) {
-    sourceEnd = sourceStart;
-  }
-  if (sourceEnd === sourceStart) {
+  if ((sourceStart as number) >= (sourceEnd as number)) {
     return 0;
   }
   if (target.length === 0 || this.length === 0) {
@@ -2561,6 +2456,95 @@ function writeU_Int24BE(
   return offset + 3;
 }
 
+// Converts a slice or write index the way Node's C++ ParseArrayIndex does:
+// undefined becomes `def`, and anything else goes through ToNumber and is
+// truncated toward zero, with NaN becoming 0. A negative index is out of range.
+function parseArrayIndex(value: unknown, def: number): number {
+  if (value === undefined) return def;
+  // The cast is only for TypeScript. Unary + is ToNumber, which throws a
+  // TypeError for a BigInt or Symbol as Node.js does; Number() would not.
+  const index = Math.trunc(+(value as number)) || 0;
+  if (index < 0) throw indexOutOfRange();
+  return index;
+}
+
+function indexOutOfRange(): RangeError {
+  return new NodeRangeError('ERR_OUT_OF_RANGE', 'Index out of range');
+}
+
+// The *Slice methods. Like Node, an empty buffer ignores its arguments, an
+// end at or before start gives '', and an end past the buffer throws.
+function sliceString(
+  buf: Buffer,
+  start: unknown,
+  end: unknown,
+  encoding: Encoding
+): string {
+  if (buf.length === 0) return '';
+  const first = parseArrayIndex(start, 0);
+  const last = parseArrayIndex(end, buf.length);
+  if (last <= first) return '';
+  if (last > buf.length) throw indexOutOfRange();
+  return bufferUtil.toString(buf, first, last, encoding);
+}
+
+// asciiWrite(), latin1Write() and utf8Write(). Node.js checks their
+// arguments in JavaScript: offset and length go through Number(), and a
+// length longer than the space after offset throws.
+function writeStringChecked(
+  buf: Buffer,
+  string: StringLike,
+  offset: unknown,
+  length: unknown,
+  encoding: Encoding
+): number {
+  const start = offset === undefined ? 0 : Number(offset);
+  if (start < 0 || start > buf.length) {
+    throw new ERR_BUFFER_OUT_OF_BOUNDS('offset');
+  }
+  // Unlike Node.js, a null length means the rest of the buffer, for
+  // compatibility with existing Workers.
+  const max = length == null ? buf.length - start : Number(length);
+  if (max < 0 || max > buf.length - start) {
+    throw new ERR_BUFFER_OUT_OF_BOUNDS('length');
+  }
+  // A NaN offset or length passes the checks above, and then counts as 0. With
+  // a NaN offset the length can be Infinity, so it is clamped here too.
+  const index = Math.trunc(start) || 0;
+  return bufferUtil.write(
+    buf,
+    `${string}`,
+    index,
+    Math.min(Math.trunc(max) || 0, buf.length - index),
+    encoding
+  );
+}
+
+// base64Write(), base64urlWrite(), hexWrite() and ucs2Write(). Node.js
+// parses their offset and length like slice indices, and cuts a length longer
+// than the space after offset down to fit.
+function writeStringClamped(
+  buf: Buffer,
+  string: StringLike,
+  offset: unknown,
+  length: unknown,
+  encoding: Encoding
+): number {
+  const start = parseArrayIndex(offset, 0);
+  if (start > buf.length) throw new ERR_BUFFER_OUT_OF_BOUNDS('offset');
+  const space = buf.length - start;
+  // Unlike Node.js, a null length means the rest of the buffer, for
+  // compatibility with existing Workers.
+  const max = length === null ? space : parseArrayIndex(length, space);
+  return bufferUtil.write(
+    buf,
+    `${string}`,
+    start,
+    Math.min(max, space),
+    encoding
+  );
+}
+
 function validateOffset(
   value: number,
   name: string,
@@ -2665,22 +2649,34 @@ function writeU_Int24LE(
   return offset;
 }
 
-export function isAscii(value: ArrayBufferView) {
+type BufferInput = ArrayBufferView | ArrayBuffer | SharedArrayBuffer;
+
+// Like Node.js, isAscii() and isUtf8() take any ArrayBuffer, SharedArrayBuffer
+// or TypedArray, and check only the bytes the value covers.
+function bytesToValidate(value: unknown, encodingName: string): Uint8Array {
   if ((value as any)?.detached || (value as any)?.buffer?.detached) {
     throw new Error(
-      'Unable to determine if buffer is ASCII when it is detached'
+      `Unable to determine if buffer is ${encodingName} when it is detached`
     );
   }
-  return bufferUtil.isAscii(value);
+  if (isUint8Array(value)) return value;
+  if (isAnyArrayBuffer(value)) return new Uint8Array(value);
+  if (isTypedArray(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  throw new ERR_INVALID_ARG_TYPE(
+    'input',
+    ['ArrayBuffer', 'Buffer', 'TypedArray'],
+    value
+  );
 }
 
-export function isUtf8(value: ArrayBufferView) {
-  if ((value as any)?.detached || (value as any)?.buffer?.detached) {
-    throw new Error(
-      'Unable to determine if buffer is UTF8 when it is detached'
-    );
-  }
-  return bufferUtil.isUtf8(value);
+export function isAscii(value: BufferInput) {
+  return bufferUtil.isAscii(bytesToValidate(value, 'ASCII'));
+}
+
+export function isUtf8(value: BufferInput) {
+  return bufferUtil.isUtf8(bytesToValidate(value, 'UTF8'));
 }
 
 // The message of the native transcode's error for malformed input

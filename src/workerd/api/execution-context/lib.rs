@@ -98,8 +98,8 @@ impl ExecutionContext {
         ffi::restore_current_entrypoint(lock, params)
     }
 
-    /// The embedder's `CacheContext` for the current request, if it provides one, of either
-    /// implementation (`api::currentCacheContext()`).
+    /// The embedder's `CacheContext` for the current request, if it provides one
+    /// (`api::currentCacheContext()`).
     #[jsg_property(lazy_instance)]
     pub fn get_cache<'s>(&self, lock: &mut jsg::Lock<'s>) -> jsg::Result<v8::Local<'s, v8::Value>> {
         ffi::current_cache_context(lock)

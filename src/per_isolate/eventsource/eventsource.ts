@@ -28,16 +28,16 @@
 // The EventSource extends the C++ EventTarget through
 // events/event-target-internals. An 'open' or 'message' listener exception
 // errors the EventSource out (fail fast) and an 'error' listener's is only
-// reported. Its I/O goes through a RequestIo (utils), bound to the request
-// that created it: every continuation first checks that it runs in that
+// reported. Its I/O goes through a RequestIo (nativeOps('io')), bound to the
+// request that created it: every continuation first checks that it runs in that
 // request, and throws if not. The stream is read with a reader of whichever
 // streams implementation is installed, captured below, and decoded with a
 // streaming TextDecoder before it is parsed. Messages are dispatched from the
-// reaction to the read that produced them, each only while the EventSource
-// is not closed, so closing it from a listener drops the rest of the messages
-// read with that one. A Durable Object's input gate holds them back: a native
-// body's read resumes through IoContext::run(), which takes the input lock,
-// and a JavaScript stream's chunks are enqueued under it already.
+// reaction to the read that produced them, each only while the EventSource is
+// not closed, so closing it from a listener drops the rest of the messages read
+// with that one. A Durable Object's input gate holds them back: a native body's
+// read resumes through IoContext::run(), which takes the input lock, and a
+// JavaScript stream's chunks are enqueued under it already.
 
 import type { EventTargetInternals } from '../events/event-target-internals';
 import type { MimeTypeModule } from '../mime/mime-type';
@@ -76,10 +76,6 @@ const {
   StringPrototypeSlice,
   Symbol,
   SymbolDispose,
-  TextDecoder,
-  TextDecoderDecode,
-  TextEncoder,
-  TextEncoderEncode,
   TypeError,
   TypedArrayPrototypeGetBuffer,
   TypedArrayPrototypeGetByteLength,
@@ -88,16 +84,12 @@ const {
   uncurryThis,
 } = primordials;
 
-const {
-  createRequestIo,
-  isAnyArrayBuffer,
-  isArrayBufferView,
-  isDataView,
-  isFetcher,
-  markPromiseHandled,
-  parseUrl,
-  readableStreamState,
-} = utils;
+const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
+const { createRequestIo, isFetcher } = nativeOps('io');
+const { isAnyArrayBuffer, isArrayBufferView, isDataView } = nativeOps('types');
+const { markPromiseHandled } = nativeOps('util');
+const { parseUrl } = nativeOps('url');
+const { readableStreamState } = nativeOps('streams');
 
 const {
   EventTarget,
@@ -133,6 +125,13 @@ const HeadersGet = uncurryThis(globalThis.Headers.prototype.get) as (
   name: string
 ) => string | null;
 
+const TextDecoder = globalThis.TextDecoder;
+const TextDecoderDecode: (
+  decoder: TextDecoder,
+  input?: AllowSharedBufferSource,
+  options?: TextDecodeOptions
+) => string = uncurryThis(TextDecoder.prototype.decode);
+
 const kNoRequest =
   'An EventSource can only be created within the context of a worker request.';
 
@@ -159,7 +158,8 @@ const kEventStreamMimeType = 'text/event-stream';
 // that is not bytes; a non-byte chunk fails the EventSource with it.
 const kNotBytes =
   autogates['ts-web-streams'] === true ||
-  utils.getCompatFlags()['typescript_implemented_streams'] === true
+  nativeOps('bootstrap').getCompatFlags()['typescript_implemented_streams'] ===
+    true
     ? 'This ReadableStream did not return bytes.'
     : 'Draining read encountered a value that cannot be converted to bytes';
 
@@ -305,12 +305,10 @@ class EventStreamParser {
   }
 }
 
-const encoder = new TextEncoder();
-
 // A chunk as bytes, as a draining read converts it: a string as its UTF-8,
 // any buffer or view as its bytes. Undefined for anything else.
 function chunkBytes(chunk: unknown): Uint8Array | undefined {
-  if (typeof chunk === 'string') return TextEncoderEncode(encoder, chunk);
+  if (typeof chunk === 'string') return encodeUtf8(chunk);
   if (isAnyArrayBuffer(chunk)) return new Uint8Array(chunk);
   if (isArrayBufferView(chunk)) {
     if (isDataView(chunk)) {
@@ -798,7 +796,9 @@ class EventSource extends EventTarget {
 // The rest makes the class look as JSG's does.
 
 const kSpecCompliantPropertyAttributes =
-  utils.getCompatFlags()['spec_compliant_property_attributes'] === true;
+  nativeOps('bootstrap').getCompatFlags()[
+    'spec_compliant_property_attributes'
+  ] === true;
 
 const proto = EventSource.prototype;
 

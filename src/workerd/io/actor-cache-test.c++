@@ -66,9 +66,6 @@ struct KeyValuePtr {
   kj::StringPtr key;
   kj::StringPtr value;
 
-  inline bool operator==(const KeyValuePtr& other) const {
-    return key == other.key && value == other.value;
-  }
   inline kj::String toString() const {
     return kj::str(key, ": ", value);
   }
@@ -79,9 +76,6 @@ struct KeyValue {
   kj::String value;
 
   inline bool operator==(const KeyValuePtr& other) const {
-    return key == other.key && value == other.value;
-  }
-  inline bool operator==(const KeyValue& other) const {
     return key == other.key && value == other.value;
   }
   inline kj::String toString() const {

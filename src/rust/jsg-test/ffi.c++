@@ -7,11 +7,12 @@
 #include "cpp-interop.h"
 
 #include <workerd/io/features.h>
+#include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/async-context.h>
-#include <workerd/jsg/dom-exception.h>
 #include <workerd/jsg/ser.h>
 #include <workerd/jsg/setup.h>
 #include <workerd/jsg/snapshot.h>
+#include <workerd/jsg/util.h>
 #include <workerd/rust/jsg-test/lib.rs.h>
 #include <workerd/rust/jsg/ffi-inl.h>
 #include <workerd/rust/jsg/ffi.h>
@@ -60,8 +61,9 @@ namespace {
 // protection key that it allocates as the platform is created. Only the allocating thread gets
 // access to the key, and threads inherit their access from the thread that creates them, so V8
 // must start before any thread that will use it. `--allow-natives-syntax` lets tests optimize
-// functions on demand to reach fast callbacks.
-::workerd::jsg::V8System v8System({"--allow-natives-syntax"});
+// functions on demand to reach fast callbacks, and `--js-immutable-arraybuffer`, which V8 stages
+// and workerd does not set, lets tests make immutable buffers, which C++ JSG handles.
+::workerd::jsg::V8System v8System({"--allow-natives-syntax", "--js-immutable-arraybuffer"});
 }  // namespace
 
 TestHarness::TestHarness(
@@ -243,6 +245,33 @@ EvalResult EvalContext::call_builtin_module(
     .success = success,
     .value = ::workerd::rust::jsg::maybe_local_to_ffi(value),
   };
+}
+
+namespace {
+// Describes the types Rust registers, as the RTTI encoder does.
+struct DescribingModuleRegistry final: public ::workerd::rust::jsg::ModuleRegistry {
+  explicit DescribingModuleRegistry(::rust::Box<::workerd::rust::jsg::RttiContext> types)
+      : types(kj::mv(types)) {}
+  ~DescribingModuleRegistry() noexcept override = default;
+
+  void addBuiltinModule(::rust::Str,
+      ::workerd::rust::jsg::ModuleCallback,
+      ::workerd::rust::jsg::ModuleDescribeCallback,
+      ::workerd::rust::jsg::ModuleType) override {}
+
+  void addType(::workerd::rust::jsg::TypeDescribeCallback describe) override {
+    describe(*types);
+  }
+
+  ::rust::Box<::workerd::rust::jsg::RttiContext> types;
+};
+}  // namespace
+
+::rust::Vec<uint8_t> describe_registered_types(::rust::Slice<const uint8_t> flags,
+    ::rust::Fn<void(::workerd::rust::jsg::ModuleRegistry&)> registerTypes) {
+  DescribingModuleRegistry registry(::workerd::rust::jsg::new_rtti_context(flags));
+  registerTypes(registry);
+  return registry.types->encode("test");
 }
 
 void TestHarness::run_in_context(
@@ -428,6 +457,54 @@ void fail_with_kj_exception(::rust::Str description) {
       kj::heapString(description.data(), description.size())));
 }
 
+namespace {
+
+// `description` as a kj::String, which the jsg functions take: a kj::StringPtr needs a NUL
+// terminator.
+kj::String descriptionString(::rust::Slice<const uint8_t> description) {
+  return kj::str(kj::arrayPtr(description.data(), description.size()).asChars());
+}
+
+}  // namespace
+
+bool cpp_is_tunneled_exception(::rust::Slice<const uint8_t> description) {
+  return ::workerd::jsg::isTunneledException(descriptionString(description));
+}
+
+::rust::Vec<uint8_t> cpp_strip_remote_exception_prefix(::rust::Slice<const uint8_t> description) {
+  auto string = descriptionString(description);
+  ::rust::Vec<uint8_t> stripped;
+  for (auto byte: ::workerd::jsg::stripRemoteExceptionPrefix(string).asBytes()) {
+    stripped.push_back(byte);
+  }
+  return stripped;
+}
+
+bool cpp_is_exception_from_input_gate_broken(::rust::Slice<const uint8_t> description) {
+  return ::workerd::jsg::isExceptionFromInputGateBroken(descriptionString(description));
+}
+
+kj::Exception cpp_add_remote_exception_prefix_if_tunneled(kj::Exception exception) {
+  ::workerd::jsg::addRemoteExceptionPrefixIfTunneled(exception);
+  return exception;
+}
+
+kj::Exception cpp_maybe_add_durable_object_id(
+    kj::Exception exception, bool hasId, ::rust::Str durableObjectId) {
+  auto idString = kj::str(kj::arrayPtr(durableObjectId.data(), durableObjectId.size()));
+  kj::Maybe<kj::StringPtr> id;
+  if (hasId) id = idString.asPtr();
+  ::workerd::jsg::maybeAddDurableObjectId(exception, id);
+  return exception;
+}
+
+::rust::String cpp_durable_object_id(kj::Exception exception) {
+  KJ_IF_SOME(id, ::workerd::jsg::getDurableObjectId(exception)) {
+    return ::rust::String(id.cStr(), id.size());
+  }
+  return ::rust::String();
+}
+
 size_t used_global_handles_size(Isolate* isolate) {
   v8::HeapStatistics stats;
   isolate->GetHeapStatistics(&stats);
@@ -470,11 +547,9 @@ size_t rust_wrappable_size() {
   return sizeof(::workerd::rust::jsg::Wrappable);
 }
 
-::workerd::rust::jsg::Local create_unwrapped_jsg_shaped_object(Isolate* isolate) {
-  auto tmpl = v8::ObjectTemplate::New(isolate);
-  tmpl->SetInternalFieldCount(::workerd::jsg::Wrappable::INTERNAL_FIELD_COUNT);
-  auto obj = ::workerd::jsg::check(tmpl->NewInstance(isolate->GetCurrentContext()));
-  return ::workerd::rust::jsg::to_ffi(v8::Local<v8::Value>::Cast(obj));
+::workerd::rust::jsg::Local create_cpp_wrapped_object(Isolate* isolate) {
+  return ::workerd::rust::jsg::to_ffi(
+      ::workerd::jsg::wrapOpaque(isolate->GetCurrentContext(), kj::str("a C++ value")));
 }
 
 bool cpp_wrapped_function_data_is_rust_wrappable(Isolate* isolate) {
@@ -514,6 +589,59 @@ bool cpp_serialize(
   } catch (::workerd::jsg::JsExceptionThrown&) {
     return false;
   }
+}
+
+namespace {
+// Writes a marker for every function and Proxy, as an RPC ExternalHandler writes a stub for one.
+class AcceptingExternalHandler final: public ::workerd::jsg::Serializer::ExternalHandler {
+ public:
+  void serializeFunction(::workerd::jsg::Lock& js,
+      ::workerd::jsg::Serializer& serializer,
+      v8::Local<v8::Function> func) override {
+    serializer.writeRawUint32(MARKER);
+  }
+  void serializeProxy(::workerd::jsg::Lock& js,
+      ::workerd::jsg::Serializer& serializer,
+      v8::Local<v8::Proxy> proxy) override {
+    serializer.writeRawUint32(MARKER);
+  }
+
+ private:
+  static constexpr uint32_t MARKER = 0xe7e7;
+};
+}  // namespace
+
+bool cpp_serialize_with_external_handler(
+    Isolate* isolate, ::workerd::rust::jsg::Local value, ::rust::Vec<uint8_t>& result) {
+  auto& js = ::workerd::jsg::Lock::from(isolate);
+  try {
+    AcceptingExternalHandler handler;
+    ::workerd::jsg::Serializer serializer(js, {.externalHandler = handler});
+    serializer.write(js,
+        ::workerd::jsg::JsValue(::workerd::rust::jsg::local_from_ffi<v8::Value>(kj::mv(value))));
+    for (auto byte: serializer.release().data) {
+      result.push_back(byte);
+    }
+    return true;
+  } catch (::workerd::jsg::JsExceptionThrown&) {
+    return false;
+  }
+}
+
+::rust::Vec<uint32_t> cpp_reserved_serialization_tags() {
+  using Tag = ::workerd::rpc::SerializationTag;
+  static_assert(::workerd::jsg::SERIALIZATION_TAG_JS_SERIALIZABLE ==
+      static_cast<uint32_t>(Tag::JS_SERIALIZABLE));
+  static_assert(::workerd::jsg::SERIALIZATION_TAG_DOM_EXCEPTION_V3 ==
+      static_cast<uint32_t>(Tag::DOM_EXCEPTION_V3));
+  static_assert(::workerd::jsg::SERIALIZATION_TAG_QUOTA_EXCEEDED_ERROR ==
+      static_cast<uint32_t>(Tag::QUOTA_EXCEEDED_ERROR));
+  ::rust::Vec<uint32_t> tags;
+  for (auto tag: {Tag::INVALID, Tag::NATIVE_ERROR, Tag::JS_SERIALIZABLE, Tag::DOM_EXCEPTION_V3,
+         Tag::QUOTA_EXCEEDED_ERROR}) {
+    tags.push_back(static_cast<uint32_t>(tag));
+  }
+  return tags;
 }
 
 ::workerd::rust::jsg::MaybeLocal cpp_deserialize(
@@ -650,6 +778,12 @@ void run_in_async_context(Isolate* isolate,
 
 bool cpp_sees_root_frame(Isolate* isolate) {
   return ::workerd::jsg::AsyncContextFrame::current(isolate) == kj::none;
+}
+
+void set_array_buffer_detach_key(
+    ::workerd::rust::jsg::Local buffer, ::workerd::rust::jsg::Local key) {
+  ::workerd::rust::jsg::local_from_ffi<v8::ArrayBuffer>(kj::mv(buffer))
+      ->SetDetachKey(::workerd::rust::jsg::local_from_ffi<v8::Value>(kj::mv(key)));
 }
 
 }  // namespace rust::jsg_test

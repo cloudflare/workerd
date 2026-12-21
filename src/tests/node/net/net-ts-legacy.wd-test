@@ -1,0 +1,45 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# net-cpp-legacy.wd-test's modules against the TypeScript streams
+# implementation (the TS_WEB_STREAMS autogate), with the same flags
+# omitted. The TypeScript implementation consults
+# streams_byob_reader_detaches_buffer as C++ does: without it, the socket's
+# BYOB reads fill the onread fixed buffer in place. It does not consult
+# internal_stream_byob_return_view, which nothing on this surface observes.
+# The BUILD rule disables the @all-compat-flags variant — at the 2999-12-31
+# date the omitted flags turn on, contradicting this config's purpose.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "node-net-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-main.js"),
+          (name = "legacy-onread", esModule = embed "legacy-onread.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "experimental",
+        ],
+        bindings = [
+          (name = "SIDECAR_HOSTNAME", fromEnvironment = "SIDECAR_HOSTNAME"),
+          (name = "NET_ECHO_PORT", fromEnvironment = "NET_ECHO_PORT"),
+          (name = "NET_END_PORT", fromEnvironment = "NET_END_PORT"),
+          (name = "NET_GREET_PORT", fromEnvironment = "NET_GREET_PORT"),
+          (name = "NET_SINK_PORT", fromEnvironment = "NET_SINK_PORT"),
+          (name = "NET_TICKER_PORT", fromEnvironment = "NET_TICKER_PORT"),
+          (name = "NET_RESET_PORT", fromEnvironment = "NET_RESET_PORT"),
+          (name = "NET_TRICKLE_PORT", fromEnvironment = "NET_TRICKLE_PORT"),
+          (name = "NET_UTF8_SPLIT_PORT", fromEnvironment = "NET_UTF8_SPLIT_PORT"),
+          (name = "USING_TS_IMPL", json = "true"),
+        ],
+      )
+    ),
+    ( name = "internet",
+      network = (
+        allow = ["private"],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

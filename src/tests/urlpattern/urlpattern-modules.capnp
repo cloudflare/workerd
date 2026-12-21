@@ -1,7 +1,6 @@
 # Single source of truth for the URLPattern suite's module set; every
-# cell references it, so both implementations and every flag combination
-# run exactly the same embedded code. embed paths resolve relative to THIS
-# file.
+# cell references it, so every parser and flag combination runs exactly the
+# same embedded code. embed paths resolve relative to THIS file.
 
 @0xa3e81b6c4f2d9075;
 

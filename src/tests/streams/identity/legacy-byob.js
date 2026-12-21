@@ -7,10 +7,12 @@
 // internal_stream_byob_return_view (2024-05-13): the caller's buffer is NOT
 // detached — the fill happens in place and the result view aliases the very
 // same buffer — and a BYOB read at EOF resolves with value undefined rather
-// than a zero-length view. Legacy suite: C++ implementation only; see
-// identity-cpp-legacy.wd-test.
+// than a zero-length view. Run by identity-cpp-legacy.wd-test and
+// identity-ts-legacy.wd-test: the TypeScript implementation honors the
+// first flag but not the second (ledger #29).
 
 import { ok, strictEqual, deepStrictEqual } from 'node:assert';
+import { usingTsImpl } from 'which-impl';
 
 // The mid-read destination-mutation tests below exist because the
 // non-detached buffer remains in the caller's hands while the read is
@@ -129,7 +131,15 @@ export const legacyByobEofReturnsUndefined = {
     const backing = new ArrayBuffer(10);
     const result = await reader.read(new Uint8Array(backing));
     strictEqual(result.done, true);
-    strictEqual(result.value, undefined);
+    if (usingTsImpl) {
+      // DIVERGENCE (ledger #29): a zero-length view over the caller's
+      // buffer, as with internal_stream_byob_return_view.
+      ok(result.value instanceof Uint8Array);
+      strictEqual(result.value.buffer, backing);
+      strictEqual(result.value.byteLength, 0);
+    } else {
+      strictEqual(result.value, undefined);
+    }
     // The caller keeps a usable reference to the buffer either way.
     ok(backing.byteLength === 10);
   },

@@ -15,7 +15,7 @@ The `worker` crate: the requests-in side of the [Rust seam](../../../docs/refere
 | `alarm.rs`                | `AlarmFulfiller` and `ScheduleAlarmResult`, bindings of the C++ types that `Worker::Actor::scheduleAlarm()` deduplicates alarms with |
 | `cxx_worker.rs`           | `CxxWorkerInterface`, the `Cxx*` adapter: a Rust `Interface` that forwards every event to an owned C++ `WorkerInterface`                                                     |
 | `promised.rs`             | `PromisedInterface`: an `Interface` whose target is still starting, as C++ `PromisedWorkerInterface`                                                                           |
-| `failure.rs`              | The worker that `WorkerInterface::fromException()` makes, behind `RUST_FAILURE_WORKER_INTERFACE`                                                                               |
+| `failure.rs`              | The worker that `WorkerInterface::fromException()` makes                                                                                                                       |
 | `error.rs`, `ok.rs`, `kill_switch.rs` | Workers that answer every event the same way: with an error, with OK, or as killed                                                                                                                                 |
 | `test.c++`                | C++ tests of the implementations and of both adapters                                                                                                                                                    |
 

@@ -24,6 +24,7 @@ use cxx::KjError;
 use cxx::KjException;
 use cxx::KjExceptionType;
 use kj_rs::KjOwn;
+use kj_rs::KjRc;
 
 use crate::error::from_kj;
 use crate::error::to_kj;
@@ -43,11 +44,11 @@ fn kj_brand(client: *const ()) -> usize {
 
 /// A Rust `ClientHook` over a C++ capability.
 pub struct KjClient {
-    hook: KjOwn<bridge::ClientHook>,
+    hook: KjRc<bridge::ClientHook>,
 }
 
 impl KjClient {
-    pub fn new(hook: KjOwn<bridge::ClientHook>) -> Self {
+    pub fn new(hook: KjRc<bridge::ClientHook>) -> Self {
         Self { hook }
     }
 
@@ -67,7 +68,7 @@ impl KjClient {
     /// that client's address, which is its own only if the `KjClient` is its first field, and
     /// then it passes only if it also has `KjClient`'s size and alignment, so that its
     /// `KjClient` is all of it.
-    pub fn into_kj(hook: Box<dyn ClientHook>) -> KjOwn<bridge::ClientHook> {
+    pub fn into_kj(hook: Box<dyn ClientHook>) -> KjRc<bridge::ClientHook> {
         let address = std::ptr::from_ref::<dyn ClientHook>(&*hook).cast::<()>();
         if hook.get_brand() != kj_brand(address)
             || std::mem::size_of_val(&*hook) != std::mem::size_of::<Self>()
@@ -99,15 +100,11 @@ impl KjClient {
         let client = unsafe { Box::from_raw(raw) };
         client.hook
     }
-
-    fn add_ref_kj(&self) -> KjOwn<bridge::ClientHook> {
-        bridge::client_add_ref(&self.hook)
-    }
 }
 
 impl ClientHook for KjClient {
     fn add_ref(&self) -> Box<dyn ClientHook> {
-        Box::new(Self::new(self.add_ref_kj()))
+        Box::new(Self::new(self.hook.clone()))
     }
 
     fn new_call(
@@ -117,7 +114,7 @@ impl ClientHook for KjClient {
         size_hint: Option<capnp::MessageSize>,
     ) -> Request<any_pointer::Owned, any_pointer::Owned> {
         Request::new(Box::new(KjRequest::new(
-            self.add_ref_kj(),
+            self.hook.clone(),
             interface_id,
             method_id,
             size_hint,
@@ -131,7 +128,7 @@ impl ClientHook for KjClient {
         params: Box<dyn ParamsHook>,
         mut results: Box<dyn ResultsHook>,
     ) -> Promise<(), Error> {
-        let mut request = KjRequest::new(self.add_ref_kj(), interface_id, method_id, None);
+        let mut request = KjRequest::new(self.hook.clone(), interface_id, method_id, None);
         if let Err(e) = params.get().and_then(|p| request.get().set_as(p)) {
             return Promise::err(e);
         }
@@ -153,7 +150,7 @@ impl ClientHook for KjClient {
     }
 
     fn get_resolved(&self) -> Option<Box<dyn ClientHook>> {
-        Option::<KjOwn<bridge::ClientHook>>::from(bridge::client_get_resolved(&self.hook))
+        Option::<KjRc<bridge::ClientHook>>::from(bridge::client_get_resolved(&self.hook))
             .map(|hook| Box::new(Self::new(hook)) as Box<dyn ClientHook>)
     }
 
@@ -170,7 +167,7 @@ impl ClientHook for KjClient {
     }
 
     fn when_resolved(&self) -> Promise<(), Error> {
-        let hook = self.add_ref_kj();
+        let hook = self.hook.clone();
         Promise::from_future(async move {
             bridge::client_when_resolved(hook)
                 .await
@@ -181,7 +178,7 @@ impl ClientHook for KjClient {
 
 /// A call being built in Rust, to a C++ capability.
 struct KjRequest {
-    client: KjOwn<bridge::ClientHook>,
+    client: KjRc<bridge::ClientHook>,
     interface_id: u64,
     method_id: u16,
     params: RustMessage,
@@ -189,7 +186,7 @@ struct KjRequest {
 
 impl KjRequest {
     fn new(
-        client: KjOwn<bridge::ClientHook>,
+        client: KjRc<bridge::ClientHook>,
         interface_id: u64,
         method_id: u16,
         size_hint: Option<capnp::MessageSize>,
@@ -225,9 +222,12 @@ impl RequestHook for KjRequest {
         } = *self;
         match bridge::client_send(&client, interface_id, method_id, &params) {
             Ok(call) => {
-                let pipeline = Box::new(KjPipeline {
-                    hook: call.pipeline,
-                });
+                let pipeline: Box<dyn PipelineHook> = match Option::from(call.pipeline) {
+                    Some(hook) => Box::new(KjPipeline { hook }),
+                    None => Box::new(broken_pipeline(Error::failed(
+                        "call did not return a pipeline".to_owned(),
+                    ))),
+                };
                 let response = bridge::call_response(call.call);
                 RemotePromise {
                     promise: Promise::from_future(async move {
@@ -279,13 +279,13 @@ impl ResponseHook for KjResponse {
 
 /// The pipeline of a call from Rust to C++.
 struct KjPipeline {
-    hook: KjOwn<bridge::PipelineHook>,
+    hook: KjRc<bridge::PipelineHook>,
 }
 
 impl PipelineHook for KjPipeline {
     fn add_ref(&self) -> Box<dyn PipelineHook> {
         Box::new(Self {
-            hook: bridge::pipeline_add_ref(&self.hook),
+            hook: self.hook.clone(),
         })
     }
 

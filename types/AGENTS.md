@@ -52,8 +52,8 @@ Types in this project come from four layers. Changes must be made in the correct
 | ------------------------ | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | **C++ RTTI**             | `src/workerd/api/*.h` (JSG macros)                 | Types derived from C++ classes — the generator extracts these automatically                                |
 | **`JSG_TS_OVERRIDE`**    | Same `.h` files, inside `JSG_RESOURCE_TYPE` blocks | When the auto-generated TS signature needs adjustment (e.g., conditional properties, union narrowing)      |
-| **Per-isolate bootstrap** | `src/per_isolate/**/*.ts`, listed in `src/per_isolate/public-types.d.ts` | APIs the per-isolate bootstrap implements in TypeScript and publishes in its manifest (`URL`, `URLSearchParams`, `URLPattern`, `EventSource`, `MessageChannel`, `MessagePort`), and `DOMException`, which V8 implements, from a hand-written declaration; their C++ counterparts, if any, declare `JSG_TS_OVERRIDE(type X = never)`. See "Per-isolate declarations" below |
-| **Hand-written defines** | `types/defines/*.d.ts`                             | Types for APIs not expressible via C++ RTTI (Cloudflare product bindings like AI, D1, R2, Vectorize, etc.), and for `structuredClone()` (`structured-clone.d.ts`) and `atob()` and `btoa()` (`atob-btoa.d.ts`), global scope methods the bootstrap implements, which the manifest cannot publish; the C++ counterparts of `atob()` and `btoa()` are `never` members in the global scope's override |
+| **Per-isolate bootstrap** | `src/per_isolate/**/*.ts`, listed in `src/per_isolate/public-types.d.ts` | APIs the per-isolate bootstrap implements in TypeScript and publishes in its manifest (`TextEncoder`, `URL`, `URLSearchParams`, `URLPattern`, `EventSource`, `MessageChannel`, `MessagePort`), and `DOMException`, which V8 implements, from a hand-written declaration; their C++ counterparts, if any, declare `JSG_TS_OVERRIDE(type X = never)`. See "Per-isolate declarations" below |
+| **Hand-written defines** | `types/defines/*.d.ts`                             | Types for APIs not expressible via C++ RTTI (Cloudflare product bindings like AI, D1, R2, Vectorize, etc.), and for `structuredClone()` (`structured-clone.d.ts`), `reportError()` (`report-error.d.ts`), `atob()` and `btoa()` (`atob-btoa.d.ts`), and the timers (`timers.d.ts`), global scope methods the bootstrap implements, which the manifest cannot publish; the timers' C++ counterparts are `never` members in the global scope's override |
 
 Do **not** edit files in `generated-snapshot/` directly — they are overwritten by `just generate-types`. If the generated output looks wrong, fix the source layer (C++ RTTI, `JSG_TS_OVERRIDE`, the per-isolate implementation, or `defines/`).
 
@@ -128,7 +128,7 @@ class (see `src/per_isolate/AGENTS.md` for the bootstrap's conventions):
    `JSG_TS_OVERRIDE(type Name = never);` to its `JSG_RESOURCE_TYPE` block, and
    `JSG_STRUCT_TS_OVERRIDE(type Name = never);` after each `JSG_STRUCT` the
    manifest now publishes, each with a comment naming the file that declares
-   it (see `src/workerd/api/urlpattern-standard.h`). The generator rejects a
+   it (see `src/workerd/jsg/dom-exception.h`). The generator rejects a
    name that both RTTI and the manifest declare.
 3. Delete the API's file in `defines/`, if it has one. The generator rejects
    a name that both a define and the manifest declare.
@@ -145,13 +145,12 @@ The declaration must also hold across:
 - **Autogates.** The types do not vary by autogate, and a port usually sits
   behind one, with the C++ class as the fallback. The declaration must then
   be true of both classes. What only the TypeScript class provides stays
-  unpublished until the autogate is removed, as `QuotaExceededError`, which
-  only the `V8_DOM_EXCEPTION` autogate provides, does.
+  unpublished until the autogate is removed.
 - **Compatibility dates.** RTTI generates the C++ class's declaration at each
   Worker's compatibility date, from the members its `JSG_RESOURCE_TYPE`
   block registers under that date's flags, and the global scope
   (`src/workerd/api/global-scope.h`) may pick a different C++ class by
-  flag, as it does for `URL` and `URLPattern`. A per-isolate declaration is
+  flag. A per-isolate declaration is
   the same at every date, and the snapshot shows only the latest date and
   experimental. Where the C++ declaration varies, publish the latest date's
   shape, and say beside it what older dates lack or ignore, as
@@ -162,8 +161,9 @@ The declaration must also hold across:
 `self.Name` is declared by `ServiceWorkerGlobalScope`'s `Name: typeof Name`,
 which RTTI generates from the C++ class's nested type in the global scope.
 An API without one, because it has no C++ class or the port deletes it, has
-no `self.Name` until the port declares it some other way; the type test's
-`self.Name` check fails until it does.
+no `self.Name` until the port declares it some other way, as the global
+scope's `JSG_TS_OVERRIDE` does for `URL`, `URLPattern` and `EventSource`;
+the type test's `self.Name` check fails until it does.
 
 ### Naming conventions
 

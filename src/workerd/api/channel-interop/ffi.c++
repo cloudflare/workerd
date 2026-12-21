@@ -57,6 +57,24 @@ bool fetcher_new_for_channel_number(v8::Isolate* isolate,
   });
 }
 
+bool fetcher_call_rpc_method(v8::Isolate* isolate,
+    const Fetcher& fetcher,
+    ::rust::Str name,
+    ::rust::Slice<const jsg_cpp::Local> args,
+    jsg_cpp::MaybeLocal& result) {
+  return jsg_cpp::callCpp(isolate, [&](jsg::Lock& js) {
+    auto values = KJ_MAP(arg, args) {
+      return ::workerd::rust::jsg::local_as_ref_from_ffi<v8::Value>(arg);
+    };
+    auto promise = const_cast<Fetcher&>(fetcher).callRpcMethodInternal(
+        js, kj::ArrayPtr<const char>(name.data(), name.size()), values);
+    auto& handler = KJ_REQUIRE_NONNULL(js.tryGetTypeHandler<jsg::Ref<JsRpcPromise>>(),
+        "JsRpcPromise is not registered with this isolate");
+    result = ::workerd::rust::jsg::maybe_local_to_ffi(
+        v8::MaybeLocal<v8::Value>(handler.wrap(js, kj::mv(promise))));
+  });
+}
+
 bool fetcher_map_virtual_host(
     v8::Isolate* isolate, const Fetcher& fetcher, uint16_t port, ::rust::String& result) {
   return jsg_cpp::callCpp(isolate, [&](jsg::Lock& js) {

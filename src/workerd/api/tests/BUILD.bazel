@@ -38,13 +38,6 @@ wd_test(
 )
 
 wd_test(
-    src = "streams-pending-gc-gate-off-test.wd-test",
-    data = ["streams-pending-gc-test.js"],
-    # Every gate is on in that variant.
-    generate_all_autogates_variant = False,
-)
-
-wd_test(
     src = "streams-byob-progress-test.wd-test",
     # Runs the C++ streams, which the ts-web-streams autogate would replace.
     all_autogates_variant_excludes = ["ts-web-streams"],
@@ -287,6 +280,10 @@ CONNECT_HANDLER_PORT_BINDINGS = {
 }
 
 wd_test(
+    # Eight worker services build startup snapshots before any case runs, compiling the
+    # per-isolate bootstrap from source under --predictable; in arm64 debug builds with
+    # @all-autogates that can exceed the 15s medium timeout.
+    size = "large",
     src = "connect-handler-test.wd-test",
     args = ["--experimental"],
     data = [
@@ -340,9 +337,29 @@ wd_test(
 )
 
 wd_test(
+    src = "socket-pending-open-gc-test.wd-test",
+    args = ["--experimental"],
+    data = ["socket-pending-open-gc-test.js"],
+)
+
+wd_test(
+    src = "socket-pending-open-gc-gate-off-test.wd-test",
+    args = ["--experimental"],
+    data = ["socket-pending-open-gc-test.js"],
+    # Every gate is on in that variant.
+    generate_all_autogates_variant = False,
+)
+
+wd_test(
     src = "socket-disconnect-gc-test.wd-test",
     args = ["--experimental"],
     data = ["socket-disconnect-gc-test.js"],
+)
+
+wd_test(
+    src = "socket-close-pending-read-test.wd-test",
+    args = ["--experimental"],
+    data = ["socket-close-pending-read-test.js"],
 )
 
 wd_test(
@@ -580,15 +597,6 @@ wd_test(
     src = "analytics-engine-test.wd-test",
     args = ["--experimental"],
     data = ["analytics-engine-test.js"],
-)
-
-wd_test(
-    src = "analytics-engine-rust-test.wd-test",
-    args = ["--experimental"],
-    data = [
-        "analytics-engine-test.js",
-        "analytics-engine-test.wd-test",
-    ],
 )
 
 wd_test(
@@ -856,14 +864,6 @@ wd_test(
 )
 
 wd_test(
-    src = "sql-cursor-gc-gate-off-test.wd-test",
-    args = ["--experimental"],
-    data = ["sql-cursor-gc-test.js"],
-    # Every gate is on in that variant.
-    generate_all_autogates_variant = False,
-)
-
-wd_test(
     src = "kv-resizable-arraybuffer-test.wd-test",
     args = [
         "--experimental",
@@ -1050,19 +1050,33 @@ wd_test(
 wd_test(
     src = "encoding-test.wd-test",
     args = ["--experimental"],
-    data = ["encoding-test.js"],
+    data = [
+        "encoding-test.js",
+        "text-decoder-compat-test.js",
+        "text-decoder-utf16-stream-test.js",
+    ],
 )
 
 wd_test(
-    src = "encoding-ts-text-encoder-test.wd-test",
+    src = "encoding-ts-text-decoder-test.wd-test",
     args = ["--experimental"],
-    data = ["encoding-test.js"],
+    data = [
+        "encoding-test.js",
+        "text-decoder-compat-test.js",
+        "text-decoder-utf16-stream-test.js",
+    ],
 )
 
 wd_test(
     src = "text-encoder-global-test.wd-test",
     args = ["--experimental"],
     data = ["text-encoder-global-test.js"],
+)
+
+wd_test(
+    src = "event-target-global-test.wd-test",
+    args = ["--experimental"],
+    data = ["event-target-global-test.js"],
 )
 
 wd_test(
@@ -1112,6 +1126,7 @@ wd_test(
     data = [
         "warnings-tail.js",
         "warnings-test.js",
+        "warnings-test-ts-streams.js",
     ],
 )
 
@@ -1360,18 +1375,6 @@ wd_test(
 )
 
 wd_test(
-    src = "navigator-beacon-test.wd-test",
-    args = ["--experimental"],
-    data = ["navigator-beacon-test.js"],
-)
-
-wd_test(
-    src = "navigator-test.wd-test",
-    args = ["--experimental"],
-    data = ["navigator-test.js"],
-)
-
-wd_test(
     src = "reporterror-test.wd-test",
     args = ["--experimental"],
     data = ["reporterror-test.js"],
@@ -1590,6 +1593,10 @@ wd_test(
 # its snapshot, start in parallel. The @all-compat-flags variant would turn the temporal flag
 # on, which the cases without that flag expect to be off.
 [wd_test(
+    # Each group starts 6-13 worker services before any case runs, compiling the per-isolate
+    # bootstrap from source under --predictable; in arm64 debug builds with @all-autogates that
+    # can exceed the 15s medium timeout.
+    size = "large",
     src = "startup-snapshot-globals-%s-test.wd-test" % group,
     args = ["--experimental"],
     data = [
@@ -1655,7 +1662,35 @@ wd_test(
 wd_test(
     src = "startup-snapshot-bindings-test.wd-test",
     args = ["--experimental"],
-    data = ["startup-snapshot-bindings-test.js"],
+    data = [
+        "startup-snapshot-bindings-extension.capnp",
+        "startup-snapshot-bindings-test.js",
+        "startup-snapshot-bindings-wrapper.js",
+    ],
+)
+
+# The `Cloudflare` global across a startup snapshot, kept by the top level or first read by a
+# request. Only the @all-autogates variant runs the pipeline, and with it the TypeScript object
+# (TS_CLOUDFLARE_GLOBAL).
+wd_test(
+    src = "startup-snapshot-cloudflare-global-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "startup-snapshot-cloudflare-global-case-test.js",
+        "startup-snapshot-cloudflare-global-test.js",
+    ],
+)
+
+# The `scheduler` global across a startup snapshot, kept by the top level or first read by a
+# request. Only the @all-autogates variant runs the pipeline, and with it the TypeScript object
+# (TS_SCHEDULER).
+wd_test(
+    src = "startup-snapshot-scheduler-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "startup-snapshot-scheduler-case-test.js",
+        "startup-snapshot-scheduler-test.js",
+    ],
 )
 
 # Functions implemented in C++ across a startup snapshot. Only the @all-autogates variant runs the
@@ -1669,6 +1704,18 @@ wd_test(
         "startup-snapshot-functions-test.js",
     ],
     generate_all_compat_flags_variant = False,
+)
+
+# The `navigator` global across a startup snapshot, kept by the top level or first read by a
+# request. Only the @all-autogates variant runs the pipeline, and with it the TypeScript
+# Navigator (TS_NAVIGATOR).
+wd_test(
+    src = "startup-snapshot-navigator-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "startup-snapshot-navigator-case-test.js",
+        "startup-snapshot-navigator-test.js",
+    ],
 )
 
 # Module identity and import.meta across a startup snapshot with the new module registry. Only
@@ -1961,6 +2008,11 @@ wd_test(
 )
 
 wd_test(
+    src = "per-isolate-require-exports-test.wd-test",
+    data = ["per-isolate-require-exports-test.js"],
+)
+
+wd_test(
     src = "new-module-registry-startup-eval-test.wd-test",
     args = ["--experimental"],
     data = [
@@ -2080,6 +2132,18 @@ wd_test(
 )
 
 wd_test(
+    src = "webfs-untagged-test.wd-test",
+    args = ["--experimental"],
+    data = ["webfs-untagged-test.js"],
+)
+
+wd_test(
+    src = "webfs-untagged-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["webfs-untagged-test.js"],
+)
+
+wd_test(
     src = "worker-test.wd-test",
     args = ["--experimental"],
     data = ["worker-test.js"],
@@ -2109,10 +2173,14 @@ wd_test(
     data = ["request-signal-passthrough.js"],
 )
 
+# The 28 cases start ~35 dynamic worker isolates; under @all-autogates in debug builds,
+# per-isolate bootstrap compilation makes a single process exceed the 15s medium timeout.
 wd_test(
     src = "worker-loader-test.wd-test",
     args = ["--experimental"],
     data = ["worker-loader-test.js"],
+    shard_count = 4,
+    supports_sharding = True,
 )
 
 # Each case starts Pyodide from scratch in a new isolate, which takes several seconds in debug and
@@ -2351,8 +2419,21 @@ wd_bench(
 )
 
 wd_bench(
-    src = "text-encoder-ts-bench.wd-bench",
-    data = ["text-encoder-bench.js"],
+    src = "text-decoder-bench.wd-bench",
+    # Keep the baseline benchmark on the C++ TextDecoder under @all-autogates.
+    all_autogates_variant_excludes = ["ts-text-decoder"],
+    data = [
+        "text-decoder-bench.js",
+        "text-decoder-legacy-cjk-bench.js",
+    ],
+)
+
+wd_bench(
+    src = "text-decoder-ts-bench.wd-bench",
+    data = [
+        "text-decoder-bench.js",
+        "text-decoder-legacy-cjk-bench.js",
+    ],
 )
 
 # wd_bench() always passes --compat-date, so this runs `workerd bench` without it, to check that

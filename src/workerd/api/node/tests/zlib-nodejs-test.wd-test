@@ -7,7 +7,7 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker", esModule = embed "zlib-nodejs-test.js")
         ],
-        compatibilityFlags = ["experimental", "nodejs_compat", "nodejs_compat_v2", "nodejs_zlib"],
+        compatibilityFlags = ["experimental", "nodejs_compat", "nodejs_compat_v2", "nodejs_zlib", "zlib_string_utf8_standard"],
         bindings = [
           ( name = "compat", service = "compat" ),
           ( name = "compatv2", service = "compatv2" ),

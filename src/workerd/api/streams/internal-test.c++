@@ -146,6 +146,73 @@ KJ_TEST("IdentityTransformStream releases a partially-consumed write buffer on c
   buffer = nullptr;
 }
 
+KJ_TEST("memory reads share the unread suffix across synchronous and asynchronous consumers") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+  auto source = newMemorySource("abcdef"_kj.asBytes());
+  kj::byte buf[3]{};
+  KJ_EXPECT(KJ_ASSERT_NONNULL(source->tryReadSync(kj::arrayPtr(buf), 1)) == 3);
+  KJ_EXPECT(kj::arrayPtr(buf).asChars() == "abc"_kj.asArray());
+  KJ_EXPECT(KJ_ASSERT_NONNULL(source->tryGetBufferedBody()).asChars() == "def"_kj.asArray());
+  KJ_EXPECT(source->tryRead(buf, 1, 1).wait(ws) == 1);
+  KJ_EXPECT(buf[0] == 'd');
+  KJ_EXPECT(KJ_ASSERT_NONNULL(source->tryReadSync(kj::arrayPtr(buf), 3)) == 2);
+  KJ_EXPECT(kj::arrayPtr(buf).first(2).asChars() == "ef"_kj.asArray());
+  KJ_EXPECT(KJ_ASSERT_NONNULL(source->tryReadSync(kj::arrayPtr(buf), 1)) == 0);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(source->tryGetBufferedBody()).size() == 0);
+}
+
+KJ_TEST("memory tees share the unread bytes but have independent positions and lifetimes") {
+  auto source = newMemorySource("abcdef"_kj.asBytes());
+  kj::byte buf[2]{};
+  KJ_REQUIRE(KJ_ASSERT_NONNULL(source->tryReadSync(kj::arrayPtr(buf), 1)) == 2);
+  auto tee = KJ_ASSERT_NONNULL(source->tryTee(0));
+  source = nullptr;
+
+  auto& left = tee.branches[0];
+  auto& right = tee.branches[1];
+  KJ_EXPECT(KJ_ASSERT_NONNULL(left->tryGetBufferedBody()).begin() ==
+      KJ_ASSERT_NONNULL(right->tryGetBufferedBody()).begin());
+  KJ_REQUIRE(KJ_ASSERT_NONNULL(left->tryReadSync(kj::arrayPtr(buf), 1)) == 2);
+  KJ_EXPECT(kj::arrayPtr(buf).asChars() == "cd"_kj.asArray());
+  KJ_EXPECT(KJ_ASSERT_NONNULL(right->tryGetBufferedBody()).asChars() == "cdef"_kj.asArray());
+
+  auto nested = KJ_ASSERT_NONNULL(left->tryTee(5));
+  left = nullptr;
+  right->cancel(KJ_EXCEPTION(FAILED, "cancel sibling"));
+  right = nullptr;
+  nested.branches[0] = nullptr;
+  KJ_EXPECT(
+      KJ_ASSERT_NONNULL(nested.branches[1]->tryGetBufferedBody()).asChars() == "ef"_kj.asArray());
+}
+
+KJ_TEST("declining a large buffered body leaves the source intact") {
+  auto data = kj::heapArray<kj::byte>(kMaxSyncBytes + 1);
+  data.asPtr().fill(42);
+  auto source = newMemorySource(data);
+  KJ_EXPECT(source->tryGetBufferedBody() == kj::none);
+  kj::byte first;
+  KJ_EXPECT(KJ_ASSERT_NONNULL(source->tryReadSync(kj::arrayPtr(first), 1)) == 1);
+  KJ_EXPECT(first == 42);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(source->tryGetBufferedBody()) == data.slice(1));
+}
+
+KJ_TEST("memory reads yield between sync budgets but not before EOF") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+  auto data = kj::heapArray<kj::byte>(2 * kMaxSyncBytes + 1);
+  data.asPtr().fill(42);
+  data[kMaxSyncBytes] = 17;
+  auto source = newMemorySource(data);
+  auto buf = kj::heapArray<kj::byte>(kMaxSyncBytes);
+  KJ_REQUIRE(KJ_ASSERT_NONNULL(source->tryReadSync(buf, 1)) == kMaxSyncBytes);
+  KJ_EXPECT(source->tryReadSync(buf, 1) == kj::none);
+  KJ_REQUIRE(source->tryRead(buf.begin(), 1, 1).wait(ws) == 1);
+  KJ_EXPECT(buf[0] == 17);
+  KJ_REQUIRE(KJ_ASSERT_NONNULL(source->tryReadSync(buf, 1)) == kMaxSyncBytes);
+  KJ_EXPECT(KJ_ASSERT_NONNULL(source->tryReadSync(buf, 1)) == 0);
+}
+
 KJ_TEST("IdentityTransformStream declines tryReadSync/tryWriteSync") {
   // IdentityTransformStreamImpl deliberately does not implement the synchronous fast paths:
   // serving the read/write rendezvous synchronously would make the result observable to

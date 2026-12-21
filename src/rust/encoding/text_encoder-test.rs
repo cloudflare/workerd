@@ -306,6 +306,40 @@ fn encode_into_requires_a_uint8_array() {
     });
 }
 
+#[test]
+fn encode_into_rejects_immutable_buffers() {
+    with_text_encoder(|lock, ctx| {
+        assert!(
+            ctx.eval::<bool>(
+                lock,
+                "(() => { \
+                    const dest = new Uint8Array(new ArrayBuffer(4).transferToImmutable()); \
+                    const counts = new Uint32Array(2); \
+                    let threw = false; \
+                    try { TextEncoderUtil.encodeInto('abc', dest, counts); } \
+                    catch (e) { threw = e instanceof TypeError; } \
+                    return threw && dest[0] === 0 && counts[0] === 0 && counts[1] === 0; \
+                })()"
+            )
+            .unwrap()
+        );
+        assert!(
+            ctx.eval::<bool>(
+                lock,
+                "(() => { \
+                    const dest = new Uint8Array(4); \
+                    const counts = new Uint32Array(new ArrayBuffer(8).transferToImmutable()); \
+                    let threw = false; \
+                    try { TextEncoderUtil.encodeInto('abc', dest, counts); } \
+                    catch (e) { threw = e instanceof TypeError; } \
+                    return threw && dest[0] === 0 && counts[0] === 0 && counts[1] === 0; \
+                })()"
+            )
+            .unwrap()
+        );
+    });
+}
+
 /// What `encodeInto()` must return for `units` into `capacity` bytes: each code point in turn,
 /// with each lone surrogate as U+FFFD, while it fits.
 fn expected_prefix(units: &[u16], capacity: usize) -> (usize, Vec<u8>) {

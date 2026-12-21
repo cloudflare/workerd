@@ -140,6 +140,97 @@ export const thenGetterCancelsBranchDuringClose = {
   },
 };
 
+// The getter errors the source while close() settles A's read: the close is
+// complete by then, so the source has closed, the error() does nothing, and
+// both branches stay closed (parity).
+export const thenGetterErrorsSourceDuringClose = {
+  async test() {
+    const { controller, readerA, readerB, readA, readB } =
+      teedWithPendingReads();
+    let fired = 0;
+    let desiredSize;
+    await withThenGetter(
+      (result) => {
+        if (result.done === true && fired++ === 0) {
+          desiredSize = controller.desiredSize;
+          controller.error(new Error('nested'));
+        }
+      },
+      async () => {
+        controller.close();
+        for (const read of [readA, readB]) {
+          const result = await settled(read);
+          strictEqual(result.done, true);
+          strictEqual(result.value, undefined);
+        }
+      }
+    );
+    strictEqual(desiredSize, 0);
+    strictEqual(await settled(readerA.closed), undefined);
+    strictEqual(await settled(readerB.closed), undefined);
+  },
+};
+
+// The same with a third branch, C, holding a queued chunk. A and B have
+// closed: B's read, which the close had yet to settle when the getter ran,
+// still resolves done. C has chunks to drain, so the error() errors it in
+// TypeScript (ledger #18); C++ ignores it, and C drains to a close.
+export const thenGetterErrorsSourceDuringPartialClose = {
+  async test() {
+    let controller;
+    const rs = new ReadableStream(
+      {
+        start(c) {
+          controller = c;
+        },
+      },
+      { highWaterMark: 2 }
+    );
+    const [a, rest] = rs.tee();
+    const [b, c] = rest.tee();
+    const readerA = a.getReader();
+    const readerB = b.getReader();
+    controller.enqueue('x');
+    for (const reader of [readerA, readerB]) {
+      deepStrictEqual(await settled(reader.read()), {
+        value: 'x',
+        done: false,
+      });
+    }
+    const readA = readerA.read();
+    const readB = readerB.read();
+    const nested = new Error('nested');
+    let fired = 0;
+    await withThenGetter(
+      (result) => {
+        if (result.done === true && fired++ === 0) controller.error(nested);
+      },
+      async () => {
+        controller.close();
+        for (const read of [readA, readB]) {
+          const result = await settled(read);
+          strictEqual(result.done, true);
+          strictEqual(result.value, undefined);
+        }
+      }
+    );
+    strictEqual(await settled(readerA.closed), undefined);
+    strictEqual(await settled(readerB.closed), undefined);
+    const readerC = c.getReader();
+    if (usingTsImpl) {
+      await rejects(settled(readerC.read()), (error) => error === nested);
+    } else {
+      deepStrictEqual(await settled(readerC.read()), {
+        value: 'x',
+        done: false,
+      });
+      const end = await settled(readerC.read());
+      strictEqual(end.done, true);
+      strictEqual(end.value, undefined);
+    }
+  },
+};
+
 // Three consumers (B re-teed into C and D): the getter lets A's result pass,
 // then cancels both A and C while C's settles, leaving D as the only
 // consumer that has not yet been served. D's read still resolves.

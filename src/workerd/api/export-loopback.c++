@@ -9,7 +9,7 @@
 
 namespace workerd::api {
 
-jsg::Ref<Fetcher> LoopbackServiceStub::callImpl(jsg::Lock& js,
+ServiceStub LoopbackServiceStub::callImpl(jsg::Lock& js,
     jsg::Optional<jsg::JsRef<jsg::JsObject>> propsMaybe,
     jsg::Optional<OptionsWithVersion::Version> versionMaybe) {
   Frankenvalue props;
@@ -26,7 +26,7 @@ jsg::Ref<Fetcher> LoopbackServiceStub::callImpl(jsg::Lock& js,
   IoContext& ioctx = IoContext::current();
   auto channelObj = ioctx.getIoChannelFactory().getSubrequestChannel(channel, kj::mv(props),
       kj::mv(versionRequest), Persistent(FeatureFlags::get(js).getAllowIrrevocableStubStorage()));
-  return js.alloc<Fetcher>(ioctx.addObject(kj::mv(channelObj)));
+  return newServiceStub(js, ServiceTarget(ioctx.addObject(kj::mv(channelObj))));
 }
 
 jsg::Ref<DurableObjectClass> LoopbackDurableObjectClass::call(jsg::Lock& js, Options options) {

@@ -7,7 +7,9 @@ using DigestModules = import "digest-modules.capnp";
 # The flags pinned in digest-cpp.wd-test are deliberately absent: the
 # TypeScript implementation hard-codes the modern behaviors, and the `@` /
 # `@all-compat-flags` variants verify that indifference with the flags all
-# off and all on.
+# off and all on. The exceptions are the flags the TypeScript implementation
+# consults as C++ does, pinned here: ../AGENTS.md lists them with the cells
+# that run their unflagged sides.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -16,6 +18,9 @@ const unitTests :Workerd.Config = (
         modules = DigestModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
           "experimental",
         ],
         bindings = [(name = "USING_TS_IMPL", json = "true")],

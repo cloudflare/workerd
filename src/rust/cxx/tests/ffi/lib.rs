@@ -514,6 +514,7 @@ pub mod ffi {
         fn r_drop_kj_exception(exception: KjException);
         fn r_fail_with_kj_exception(exception: KjException) -> Result<()>;
         fn r_set_detail_kj_exception(exception: KjException) -> KjException;
+        fn r_set_description_kj_exception(exception: KjException) -> KjException;
         fn r_clone_kj_exception(exception: KjException) -> KjException;
 
         unsafe fn r_try_return_sliceu8<'a>(s: &'a [u8]) -> Result<&'a [u8]>;
@@ -994,6 +995,12 @@ fn r_fail_with_kj_exception(exception: cxx::KjException) -> Result<(), cxx::KjEx
 
 fn r_set_detail_kj_exception(mut exception: cxx::KjException) -> cxx::KjException {
     exception.set_detail(77, b"set");
+    exception
+}
+
+fn r_set_description_kj_exception(mut exception: cxx::KjException) -> cxx::KjException {
+    let description = [&b"remote."[..], exception.description_bytes()].concat();
+    exception.set_description(description);
     exception
 }
 
