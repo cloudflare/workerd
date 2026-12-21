@@ -197,6 +197,24 @@ KJ_TEST("initial alarm value is unset") {
   KJ_ASSERT(expectSync(test.getAlarm()) == kj::none);
 }
 
+KJ_TEST("destroying the storage rolls back an implicit transaction that is still open") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+  OutputGate gate;
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+  db.run("CREATE TABLE t (v)");
+  {
+    ActorSqlite actor(
+        kj::attachRef(db), gate, [](SpanParent) -> kj::Promise<void> { return kj::READY_NOW; });
+    // Nothing runs the event loop, so this isn't committed, and shutdown() isn't called.
+    db.run("INSERT INTO t VALUES (1)");
+    KJ_ASSERT(actor.isCommitScheduled());
+  }
+  KJ_EXPECT(db.run("SELECT count(*) FROM t").getInt(0) == 0);
+}
+
 KJ_TEST("can set and get alarm") {
   ActorSqliteTest test;
 
@@ -1434,7 +1452,7 @@ KJ_TEST("armAlarmHandler with coalesced pending alarms schedules reschedule exac
 KJ_TEST("coalesced move-later followed by move-earlier does not race") {
   // Regression test for a race condition where a coalesced pendingLaterAlarmTime could
   // be drained concurrently with a move-earlier scheduleRun. The fix is that
-  // startPrecommitAlarmScheduling() clears pendingLaterAlarmTime when setting up a
+  // ActorCommitter::startPrecommit() clears pendingLaterAlarmTime when setting up a
   // move-earlier, so the completion handler finds nothing to drain.
   //
   // Scenario: alarm at 1ms -> move to 5ms (later, in-flight) -> move to 10ms (coalesced)
@@ -1506,7 +1524,7 @@ KJ_TEST("coalesced move-later followed by move-earlier does not race") {
   drainCalls({"commit"})[0]->fulfill();
   drainCalls({});  // No scheduleRun -- coalesced into pending.
 
-  // 4. Move alarm earlier to 2ms. startPrecommitAlarmScheduling() clears
+  // 4. Move alarm earlier to 2ms. ActorCommitter::startPrecommit() clears
   //    pendingLaterAlarmTime and calls requestScheduledAlarm(2ms, FORK_5.addBranch()).
   //    The priorTask-respecting handler blocks until FORK_5 resolves.
   test.setAlarm(twoMs);
@@ -1865,7 +1883,7 @@ KJ_TEST("deleteAll with deleteAlarm during alarm handler cancels deferred delete
     // cleared haveDeferredDelete, this should NOT write to the metadata table.
   }
 
-  // The deleteAll commit should go through commitImpl(), which detects the alarm moved to none
+  // The deleteAll commit should go through ActorCommitter::commit(), which detects the alarm moved to none
   // and schedules the cancellation.
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   test.pollAndExpectCalls({"scheduleRun(none)"})[0]->fulfill();
