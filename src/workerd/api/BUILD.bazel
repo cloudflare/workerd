@@ -919,6 +919,10 @@ kj_test(
 
 kj_test(
     src = "streams/internal-test.c++",
+    # 32 of the 49 cases each start a fresh TestFixture isolate; compiling the per-isolate
+    # bootstrap from source on a loaded ARM64 debug executor with all autogates on can exceed the
+    # 15s medium timeout when run unsharded.
+    shard_count = 8,
     deps = [
         "//src/workerd/io",
         "//src/workerd/tests:test-fixture",
