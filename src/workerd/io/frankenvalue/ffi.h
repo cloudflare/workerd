@@ -11,6 +11,8 @@
 // isolate of the caller's lock, locked by this thread with a context entered and a HandleScope
 // open, and handles in that scope. It runs its C++ in jsg_cpp::callCpp(), and fails, with an
 // exception pending, if the C++ threw.
+//
+// TODO(cleanup): remove once Frankenvalue is ported to Rust.
 
 #include <workerd/io/frankenvalue.h>
 #include <workerd/rust/jsg-cpp/jsg-cpp.h>

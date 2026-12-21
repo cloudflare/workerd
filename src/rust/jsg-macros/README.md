@@ -111,7 +111,8 @@ Generates a V8 `FunctionCallback` for a method on a `#[jsg_resource]` type.
   and make the contents strong (see "Cells" in `src/rust/jsg/resources.md`). Prefer `Cell`: a
   `RefCell` borrow held across a call that can run JavaScript makes a re-entrant call panic.
 - **Static methods** (no receiver) are placed on the constructor. See "Static member names"
-  below for the names they cannot take.
+  below for the names they cannot take. Any other receiver, such as `&mut self`, is a compile
+  error.
 - **`this: jsg::Rc<Self>`** as the first parameter, instead of `&self`, also makes an instance
   method. `this` is a `jsg::Rc` of the resource the method was called on, like `JSG_THIS` in
   C++ JSG. Use it when the method gives the resource to something that runs after the call,
@@ -153,7 +154,8 @@ Generates a V8 `FunctionCallback` for a method on a `#[jsg_resource]` type.
 - When `spec_compliant_property_attributes` is enabled, the function's `.length` is the
   Web IDL count of leading required arguments: `this`, the lock and a `jsg::Arguments` are not
   counted, and counting stops at the first type whose `FromJS::is_optional()` returns true (such
-  as `Option<T>` or `jsg::LenientOption<T>`). Otherwise `.length` is `0`.
+  as `Option<T>` or `jsg::LenientOption<T>`), so put optional parameters last. Otherwise
+  `.length` is `0`.
 
 ```rust
 #[jsg_resource]
@@ -306,7 +308,8 @@ handling apply in both modes. Getter and setter annotations must agree on placem
 Inspect properties remain symbol-keyed and do not take a placement argument.
 `LazyInstance` keeps the getter's `readonly` (see `lazy_instance` below); asking for it for a
 property with a setter panics when the template is created.
-Properties are registered in the order they are added to `registry`. V8 enumerates instance native
+Properties are registered in the order they are added to `registry`, which automatic registration
+does in declaration order. V8 enumerates instance native
 data properties in reverse registration order, as it does for C++ JSG.
 `nested_types(...)` cannot be combined with `custom_members`; a custom `members` registers nested
 types itself, as `jsg::nested_type::<Foo>(name)`. Neither can `inherit_intrinsic`; a custom
@@ -712,6 +715,8 @@ make it `jsg::HoldsNoGcReferences`, bounding each field's type (in every variant
 `HoldsNoGcReferences`, so a field that holds a `jsg::Rc` or a `TracedGlobal` fails to compile.
 `jsg::jsg_traced_unchecked!(Foo)` makes the same claim without checking it; it is for a type whose
 fields can't implement the marker, such as a wrapper of a type from outside JSG.
+`jsg::jsg_traced_unchecked!(<T> Foo<T>)` does so for a generic type that holds a `T`, and requires
+`T: jsg::HoldsNoGcReferences`.
 
 `#[jsg_no_gc_references]` implements only `jsg::NoGcReferences`, bounding each field's type by it,
 for a type GC never reaches, such as the value of an `IoContext`'s `IoOwned`. Not being `Traced`,
@@ -733,7 +738,7 @@ checked, and the type stays out of places GC drops.
 | `std::rc::Rc<T>` | **Not allowed** — no `Traced` impl, since a clone could reach the resource's state without the isolate lock; share a resource through `jsg::Rc` or `jsg::Weak`, and plain data with a future through `Arc<T: Send + Sync>` |
 | `std::cell::Cell<T>` / `std::cell::RefCell<T>` | Only for `T: jsg::HoldsNoGcReferences`: a `jsg::Rc` or a `TracedGlobal` inside is a compile error |
 | `jsg::Cell<T>` / `jsg::RefCell<T>` | Delegates to `T`, for any `T: Traced` (a `Cell` through an `as_ptr()` read, safe because visits change nothing other than through the visitor and `replace` moves the value out before detaching it; a `RefCell` through `try_borrow()`, skipping a mutably borrowed cell, whose contents are strong); `take`, `replace` and `borrow_mut` make strong what leaves the cell (see "Cells" in `src/rust/jsg/resources.md`) |
-| Plain data / primitives | No-op `Traced` |
+| Plain data / primitives / atomics | No-op `Traced` |
 | `#[jsg_struct]` types | Delegates to each field, like a resource; implements `jsg::HoldsNoGcReferences` when every field does |
 | Any other `T: Traced` | Uses `T`'s implementation |
 
@@ -911,25 +916,31 @@ jsg::jsg_memory_retainer!(Cache);
 A retainer held as a field of a resource without `custom_trace` is traced too, so it also needs a
 `Traced` impl: `#[jsg_traced]` on `Cache` for one that holds no GC references.
 
-A retainer's node counts its own bytes, so a collection of retainers counts only its spare
-capacity. A retainer reached twice is one node, and so is an allocation that several
-`std::sync::Arc`s share, which also ends a cycle through them. Nodes nest at most
-`jsg::MemoryTracker::MAX_DEPTH` deep: a node that would be that deep is a leaf with nothing inside
-it, or an edge to a resource's JavaScript wrapper, which bounds any long chain, and which is not
-deduplicated, so that a shorter path to the same value still reports it in full. A retainer type
-is `'static`.
+A retainer's node counts its own bytes, so a collection of retainers counts only its spare capacity:
+when a collection or a pointer holds retainers inline (directly or in an `Option`, a `jsg::Cell` or
+another inline wrapper), `MemoryInfo::self_bytes_reported` leaves their bytes to their own nodes,
+and a hand-written impl for an inline wrapper must forward it. `Box` and `Arc` report what they hold
+the same way: a retainer as its node, plain data as a node of its size, and anything else as a node
+of its uncounted bytes. A retainer reached twice is one node, and so is an allocation that several
+`std::sync::Arc`s share (deduplicated by its address and the pointer's kind), which keeps a snapshot
+linear and ends a cycle through them. Nodes nest at most `jsg::MemoryTracker::MAX_DEPTH` deep (C++
+`MemoryTracker::depth()`): a node that would be that deep is a leaf with nothing inside it, or an
+edge to a resource's JavaScript wrapper, which bounds any long chain, and which is not deduplicated,
+so that a shorter path to the same value still reports it in full. A retainer type is `'static`.
 
 The reporting code (`visit_for_memory_info`, `memory_info` and any `MemoryInfo` impl) follows the
 rules in `jsg::MemoryInfo`'s docs:
 
 - It must not panic. It runs in a callback from C++, where a panic aborts the process.
-- It must not write into anything it can reach. A `jsg::Cell<T>` is reported in place, and the
-  `set`, `replace` and `take` of any `jsg::Cell` on the thread panic while it is; a `RefCell` is
-  borrowed while its value is reported, so a `borrow_mut` panics; either aborts the process.
+- It must not write into anything it can reach. A `jsg::Cell<T>` is reported in place, so that a
+  retainer in it keeps its address, and the `set`, `replace` and `take` of any `jsg::Cell` on the
+  thread panic while it is (one thread-local flag, no per-cell state); a `RefCell` is borrowed
+  while its value is reported, so a `borrow_mut` panics; either aborts the process.
   `MemoryInfo for std::cell::Cell<T>` exists only for `T: Copy` and reports nothing, as plain
-  data does; hold a retainer in a `jsg::Cell` instead.
+  data does; hold a retainer in a `jsg::Cell` instead. Keep any new `MemoryInfo` impl for an
+  interior-mutable type sound in the same way.
 - It must not call into JavaScript.
 
 `memory_info` or `custom_memory_info` (not both) can be combined with `name`, `custom_trace`,
-`ts_root`, `ts_override` and `ts_define`. Any other flag on the struct, or one given twice, is a compile error, so a misspelled
-`memory_info` is not silently off.
+`snapshot_stateless`, `ts_root`, `ts_override` and `ts_define`. Any other flag on the struct, or one
+given twice, is a compile error, so a misspelled `memory_info` is not silently off.

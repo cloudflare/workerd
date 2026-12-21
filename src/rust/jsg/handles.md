@@ -24,7 +24,9 @@ scope. There is no public constructor; locks come from:
 - `jsg::callback_scope!(unsafe let lock, isolate)` for other Rust code that C++ calls with a
   scope already open; the caller vouches for the isolate's state, hence `unsafe`. A panic
   that reaches C++ aborts, so entry points instead pin a `jsg::CallbackScope` and open it
-  with `jsg::catch_panic`, which turns a panic into a JS internal error,
+  with `jsg::catch_panic`, which turns a panic into a JS internal error, or, when they return a
+  handle to C++, go through `jsg::v8::run_ffi_callback` (see
+  [Creating resources from C++](resources.md#creating-resources-from-c)),
 - `jsg_test::Harness::run_in_context`.
 
 Code that only needs the isolate to be locked, with no context or scope, takes
@@ -140,7 +142,8 @@ Dropping a `Global` or a `TracedGlobal` resets its V8 handle, which needs the is
 the drop does depends on the state of the isolate, which the `Realm` shares with every persistent
 handle of it:
 
-- Under the isolate lock, the handle is reset at once.
+- Under the isolate lock, the handle is reset at once. Hand-written FFI that resets a V8 handle
+  directly must hold the lock.
 - Without the lock, on any thread, the handle is queued and reset the next time the isolate is
   locked, as C++ JSG's deferred destruction queue does. Until then it keeps its value alive. A
   `Global`'s handle is boxed to be queued.
@@ -165,20 +168,21 @@ thread that does not hold its isolate lock.
 A `TracedGlobal` in traced mode also holds a `v8::TracedReference`, which Rust never resets. A
 `TracedGlobal` taken out of its resource is traced by nothing, so the next full GC may free its
 node, and nothing tells the `TracedGlobal` that it moved, the way C++ JSG's `jsg::Data` move
-constructor re-strengthens its handle. So each GC visit lets go of the old node and makes the
-strong handle strong again before C++ decides afresh whether to install a new node, and a drop
-just lets go of it. A detaching visit, which `jsg::Cell::take` and the other ways out of a
-`jsg::` cell run, does the same, so a `TracedGlobal` leaves its resource strong. V8 frees nodes
-that nothing traces at the next full GC; see `GcVisitor::visit_traced_global` for the cost of
-this and how to avoid it.
+constructor re-strengthens its handle. So each GC visit lets go of the old node and makes the strong
+handle strong again (`ClearWeak`) before C++ decides afresh whether to install a new node, and a
+drop just lets go of it. A detaching visit, which `jsg::Cell::take` and the other ways out of a
+`jsg::` cell run, does the same, so a `TracedGlobal` leaves its resource strong. V8 frees nodes that
+nothing traces at the next full GC; see `GcVisitor::visit_traced_global` for the cost of this and
+how to avoid it.
 
-Bitwise moves are also why a `TracedGlobal` keeps its handles in a box. In traced mode the strong
-handle is weak, and V8 keeps the address of its slot to null it when the value dies; the box keeps
-that address valid however the `TracedGlobal` itself moves. A `TracedGlobal` leaves a `jsg::` cell
-strong, and a `std::cell::Cell` or `RefCell` cannot hold one, so a weak `TracedGlobal` moves only on
-its way to being dropped (`jsg::Cell::set`) or in the `Drop` impl of a hand-written type that
-holds it, which has `&mut self`. The box lives until the strong handle has been reset. GC can still run after the `Realm` is dropped,
-so the box of a `TracedGlobal` dropped then is kept until the isolate is disposed.
+Bitwise moves are also why a `TracedGlobal` keeps its handles in a box (`Box<GlobalSlot>`). In
+traced mode the strong handle is weak, and V8 keeps the address of its slot to null it when the
+value dies; the box keeps that address valid however the `TracedGlobal` itself moves. A
+`TracedGlobal` leaves a `jsg::` cell strong, and a `std::cell::Cell` or `RefCell` cannot hold one,
+so a weak `TracedGlobal` moves only on its way to being dropped (`jsg::Cell::set`) or in the `Drop`
+impl of a hand-written type that holds it, which has `&mut self`. The box lives until the strong
+handle has been reset. GC can still run after the `Realm` is dropped, so the box of a `TracedGlobal`
+dropped then is kept until the isolate is disposed.
 
 A `TracedGlobal` taken out of a `jsg::Cell` with `take(lock)` or `replace(lock, ..)`, or moved
 out of a mutably borrowed `jsg::RefCell`, is strong and keeps its value; see [Cells](resources.md#cells).
@@ -289,6 +293,15 @@ JavaScript value is the job of `FromJS` and `ToJS`, not of a `v8` method.
 - Naming: `as_*` is free and borrows (`as_slice`, `as_local`); `to_*` costs a copy or an
   allocation (`to_vec`, `to_string`, `to_global`); `value` and `*_value` read a scalar under
   the name V8 gives it (`Local<Number>::value`, `int64_value`, `int32_value`).
+- FFI naming: a bridge function that calls a method on an existing handle is named
+  `local_<type>_<method>` (`local_array_buffer_byte_length`). One that creates a new value has no
+  `local_` prefix: `<type>_<method>` (`array_buffer_new_with_mode`, `backing_store_new_resizable`).
+  Some constructors break this (`local_new_number`, `local_new_object`); don't copy them.
+- FFI groups: the bridge in `v8.rs` (`mod ffi`), `ffi.h` and `ffi.c++` use matching comment groups
+  (`// Local<T>`, `// Local<Array>`, `// Local<TypedArray>`, `// Local<ArrayBufferView>`,
+  `// Local<SharedArrayBuffer>`, `// BackingStore`, `// Global<T>`, `// Unwrappers`,
+  `// FunctionCallbackInfo`, ...). Put a new FFI function in the right group in all three files,
+  and keep related functions in one group.
 
 ### Async context
 

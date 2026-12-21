@@ -10,6 +10,8 @@ Rust bindings for the JSG (JavaScript Glue) layer, enabling Rust code to integra
 | [`resources.md`](resources.md) | Resources: lifecycle, reaching the resource from a callback, cells, GC behavior, dropping references, external memory, creating resources from C++, startup snapshots, constructors, properties, wildcard properties, explicit resource management, callable and iterable resources, static constants, nested types |
 | [`handles.md`](handles.md) | V8 handle types: `Lock<'s>` and handle scopes, `Local`, `Global`, `TracedGlobal`, functions from Rust closures, conventions of the `v8` module, async context |
 | [`conversions.md`](conversions.md) | Type conversions, rest parameters, arrays, typed arrays and `ArrayBuffer`s, union types |
+| [`crate-map.md`](crate-map.md) | Where each topic lives in this crate, and the helpers that already exist |
+| [`cpp-to-rust.md`](cpp-to-rust.md) | C++ JSG to Rust JSG: resource types and members, value types, GC and memory, lock, errors and exceptions, serialization and async context, `IoContext` |
 
 ## Safety rules
 
@@ -96,7 +98,7 @@ Provides access to V8 operations within an isolate lock. Passed to resource meth
 
 ### `Rc<R>`
 
-Strong reference to a Rust resource managed by GC. Cloning and dropping a `Rc` tracks strong references for the garbage collector. `Rc::new` takes a `Lock`: the resource belongs to that lock's isolate, and wrapping it in another panics. Every other operation that reaches the resource or its counts takes a `Lock` of that isolate too, and panics for another's: `get(lock)` borrows the resource for no longer than the lock's scope, and `clone(lock)` and `downgrade(lock)` change the counts. Dropping needs no lock, and neither do equality, ordering, hashing and `Debug`, which use only the address or the type. See [Safety rules](safety.md), rule 5, and [Dropping references](resources.md#dropping-references) for drops without the isolate lock.
+Strong reference to a Rust resource managed by GC. Cloning and dropping a `Rc` tracks strong references for the garbage collector. `Rc::new` takes a `Lock`: the resource belongs to that lock's isolate, and wrapping it in another panics. Every other operation that reaches the resource or its counts takes a `Lock` of that isolate too, and panics for another's: `get(lock)` borrows the resource for no longer than the lock's scope, and `clone(lock)` and `downgrade(lock)` change the counts; so `Rc` implements neither `Deref` nor `Clone`. Dropping needs no lock, and neither do equality, ordering, hashing and `Debug`, which use only the address or the type. See [Safety rules](safety.md), rule 5, and [Dropping references](resources.md#dropping-references) for drops without the isolate lock.
 
 ### `Weak<R>`
 
@@ -443,7 +445,7 @@ for the factory naming conventions and a complete example.
 | `realm_create()` FFI | `src/rust/jsg/lib.rs` (CXX bridge) |
 | C++ call site | `src/workerd/io/worker.c++` (`initIsolate`) |
 | Cap'n Proto schema | `src/workerd/io/compatibility-date.capnp` |
-| Generated Rust bindings | `//src/workerd/io:compatibility-date_capnp_rust` (Bazel target) |
+| Generated Rust bindings | `compatibility_date_capnp` crate, Bazel target `//src/workerd/io:compatibility-date_capnp_rust` |
 
 ## Fast API
 

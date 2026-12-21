@@ -99,7 +99,7 @@ The legacy `js.tryCatch(fn)` is deprecated and will be eventually removed.
   `patches/v8/2026-11-23-Implement-DOMException-and-QuotaExceededError.patch`, so look for them,
   and change them, there (see `docs/v8-updates.md`). Outside `jsg`, create and recognize
   DOMExceptions with `js.domException()` and `js.tryGetDomExceptionInfo()`
-- Rust JSG bindings: see `src/rust/jsg/` and `src/rust/jsg-macros/`; full macro reference in `src/rust/AGENTS.md`; GC tracing (`Traced` + `GarbageCollected`) documented in `src/rust/jsg-macros/README.md`. The Rust `Realm` sets `IsolateBase::setDeferredActionHook()`, which `applyDeferredActions()` calls whenever an `IsolateBase::Lock` is taken, to release the handles of Rust `Global`s dropped without the lock, and, when it is dropped, `setDisposeHook()`, which `~IsolateBase()` calls after `Dispose()` to free the handle slots of Rust `Global`s dropped after the Realm, which V8 may write into until then
+- Rust JSG bindings: see `src/rust/jsg/AGENTS.md` (and `src/rust/jsg/cpp-to-rust.md` for each C++ construct's Rust counterpart) and `src/rust/jsg-macros/`; full macro reference, including GC tracing (`Traced` + `GarbageCollected`), in `src/rust/jsg-macros/README.md`. The Rust `Realm` sets `IsolateBase::setDeferredActionHook()`, which `applyDeferredActions()` calls whenever an `IsolateBase::Lock` is taken, to release the handles of Rust `Global`s dropped without the lock, and, when it is dropped, `setDisposeHook()`, which `~IsolateBase()` calls after `Dispose()` to free the handle slots of Rust `Global`s dropped after the Realm, which V8 may write into until then
 
 ## INVARIANTS
 

@@ -80,8 +80,6 @@ Unsafe code is concentrated at FFI boundaries. Review every `unsafe` block and `
 
 Rust types exposed to JavaScript via the JSG bindings follow these patterns:
 
-- **`_state: jsg::ResourceState`** is a required field on all resource types. It holds the opaque
-  pointers used by the C++ JSG layer to wrap/unwrap the Rust object.
 - **`#[jsg_resource]`** on the impl block registers the type as a JS-visible resource.
 - **`#[jsg_method]`** auto-converts Rust `snake_case` method names to JavaScript `camelCase`.
   Methods with a `&self` receiver are registered as instance methods on the prototype; methods
@@ -197,7 +195,8 @@ violations, and that file says which. Reviewers flag these:
   context via `run_in_context(|lock, ctx| { ... })`. Used for testing JSG resources.
 - **C++ KJ tests for Rust crates**: some crates have companion `.c++` test files using `kj_test()`.
   These test the C++ side of the FFI bridge.
-- **Inline `#[cfg(test)]` modules**: standard Rust unit tests for pure-Rust logic.
+- **`<module>-test.rs` files**: standard Rust unit tests for pure-Rust logic, beside the module
+  they test, never in an inline `#[cfg(test)]` module (see "UNIT TEST FILES" in `src/rust/AGENTS.md`).
 - All test targets run with `RUST_BACKTRACE=1` and `RUST_TEST_THREADS=1` (serial execution).
   A crate whose tests together take long splits them between Bazel test shards with
   `test_shard_count` (`wd_rust_crate`) or `shard_count` (`wd_rust_test`), each a process of its

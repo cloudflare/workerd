@@ -13,6 +13,9 @@
 // shim runs its C++ in jsg_cpp::callCpp() and returns false, with an exception pending, if it
 // threw. A shim that takes an `ioContextId` finds the IoContext with io_context::currentWithId(),
 // so it fails unless that IoContext is the current one.
+//
+// TODO(cleanup): remove once Fetcher, DurableObjectClass, SubrequestChannel and
+// ActorClassChannel are ported to Rust.
 
 #include <workerd/api/actor.h>
 #include <workerd/api/http.h>

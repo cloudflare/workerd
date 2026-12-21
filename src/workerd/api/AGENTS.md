@@ -45,5 +45,5 @@ tests/               # JS integration tests (238 entries); each test = .js + .wd
 - Node.js compat: add C++ class + register in `NODEJS_MODULES(V)` macro in `node/node.h`; experimental modules go in `NODEJS_MODULES_EXPERIMENTAL(V)`
 - URL is TypeScript (`src/per_isolate/url/`) over two backends: ada (`url_standard`) or the legacy kj::Url one (`url.h`'s `LegacyUrlHandle`)
 - Streams has dual impl: internal (`streams/internal.h`) vs standard (`streams/standard.h`)
-- A Rust crate for one API lives beside its C++, in `src/workerd/api/<crate>/`, not in `src/rust/`; read CRATE PLACEMENT in `src/rust/AGENTS.md` before adding one
+- A Rust crate for one API lives beside its C++, in `src/workerd/api/<crate>/`, not in `src/rust/`; read CRATE PLACEMENT in `src/rust/AGENTS.md` before adding one, and `src/rust/jsg/AGENTS.md` before porting a C++ API's JSG code
 - Test naming: `tests/<feature>-test.js` + `tests/<feature>-test.wd-test`; C++ unit tests: `<feature>-test.c++`
