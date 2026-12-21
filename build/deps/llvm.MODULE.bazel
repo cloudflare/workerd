@@ -1,6 +1,10 @@
-# The Linux C/C++ toolchain: LLVM's release build of clang, lld and libc++, over Chromium's Debian
-# bullseye sysroot (glibc 2.31), so Linux builds take no compiler, linker, headers or libraries from
-# the host. macOS builds keep Xcode's toolchain (apple_support).
+# The C/C++ LLVM toolchains:
+# - Linux: LLVM's release build of clang, lld and libc++, over Chromium's Debian bullseye sysroot
+#   (glibc 2.31), so Linux builds take no compiler, linker, headers or libraries from the host.
+# - Windows: hermetic-llvm's minimal Windows x64 MSVC build of clang-cl, lld-link and llvm-lib
+#   over the host's Visual Studio / Windows SDK headers and libraries.
+# - macOS: Xcode's toolchain (apple_support), plus an optional Bazel-fetched ld64.lld from
+#   hermetic-llvm's minimal macOS archive for --config=macos_lld / --config=macos_lld_icf.
 bazel_dep(name = "toolchains_llvm", version = "1.13.0")
 single_version_override(
     module_name = "toolchains_llvm",
@@ -100,6 +104,46 @@ llvm.sysroot(
 # boring-sys needs libclang from each distribution. The x64 distribution also supplies
 # llvm-profdata for PGO training (build/pgo).
 use_repo(llvm, "llvm_linux_aarch64", "llvm_linux_aarch64_llvm", "llvm_linux_x86_64", "llvm_linux_x86_64_llvm")
+
+# Minimal single-binary LLVM archives from hermeticbuild/hermetic-llvm (~36 MiB macOS, ~46 MiB
+# Windows vs. 831 MiB / 264 MiB for full LLVM releases). Linux stays on the full LLVM archive above
+# because it needs libc++, sanitizer runtimes, and libclang.so.
+HERMETIC_LLVM_VERSION = "23.1.8"
+
+HERMETIC_LLVM_RELEASE = "llvm-" + HERMETIC_LLVM_VERSION + "-1"
+
+HERMETIC_LLVM_URL_PREFIX = "https://github.com/hermeticbuild/hermetic-llvm/releases/download/" + HERMETIC_LLVM_RELEASE + "/llvm-toolchain-minimal-" + HERMETIC_LLVM_VERSION + "-"
+
+# Optional macOS ld64.lld for --config=macos_lld / --config=macos_lld_icf. Fetched lazily only when
+# enabled on macOS.
+macos_lld = use_repo_rule("//:build/macos_lld.bzl", "macos_lld")
+
+macos_lld(
+    name = "llvm_macos_lld",
+    amd64_sha256 = "a652c0de6cae0c3f1f0d3eb4391d8a3feb649f1170850fddc47f3fb5a31a7cbd",
+    amd64_urls = [HERMETIC_LLVM_URL_PREFIX + "darwin-amd64.tar.zst"],
+    arm64_sha256 = "b071009385657dd67899763ad68bca913ac42dcdf2ee68554e84e4466c997780",
+    arm64_urls = [HERMETIC_LLVM_URL_PREFIX + "darwin-arm64.tar.zst"],
+)
+
+# Windows x64 LLVM toolchain (clang-cl, lld-link, llvm-lib) paired with the host's Visual Studio /
+# Windows SDK. Fetched lazily only on Windows builds.
+windows_llvm_archive = use_repo_rule("//:build/windows_llvm.bzl", "windows_llvm_archive")
+
+windows_llvm_toolchain = use_repo_rule("//:build/windows_llvm.bzl", "windows_llvm_toolchain")
+
+windows_llvm_archive(
+    name = "llvm_windows_x86_64_llvm",
+    llvm_version = HERMETIC_LLVM_VERSION,
+    sha256 = "25cecc5d6cc51f5ad168157b32a5eb5a61e4e546100c260a132b63c2250284c6",
+    urls = [HERMETIC_LLVM_URL_PREFIX + "windows-amd64-msvc.tar.zst"],
+)
+
+windows_llvm_toolchain(
+    name = "llvm_windows_x86_64",
+    llvm_repo = "@llvm_windows_x86_64_llvm//:BUILD.bazel",
+    llvm_version = HERMETIC_LLVM_VERSION,
+)
 
 # The PGO profile that the Linux release builds are optimized with (build/pgo/README.md).
 pgo_profile = use_extension("//build/pgo:profile.bzl", "pgo_profile")

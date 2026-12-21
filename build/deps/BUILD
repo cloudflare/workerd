@@ -7,6 +7,10 @@ load("@rules_python//python:defs.bzl", "py_library")
 
 cc_library(
     name = "linkopts_common",
+    additional_linker_inputs = select({
+        "//build/config:macos_lld_enabled": ["//build/config:macos_lld_binary"],
+        "//conditions:default": [],
+    }),
     # -dead_strip is the macOS equivalent of -ffunction-sections, -Wl,--gc-sections.
     # -no_exported_symbols is used to not include the exports trie, which significantly reduces
     # binary sizes. Unfortunately, the flag and the exports trie are poorly documented. Based
@@ -24,6 +28,17 @@ cc_library(
             "-Wl,-no_exported_symbols",
         ],
         "//conditions:default": [""],
+    }) + select({
+        "//build/config:macos_lld_enabled": [
+            "-fuse-ld=lld",
+            "--ld-path=$(execpath //build/config:macos_lld_binary)",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "//build/config:macos_lld_icf_enabled": [
+            "-Wl,--icf=safe",
+        ],
+        "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
 )

@@ -499,9 +499,10 @@ build:windows --enable_runfiles
 # `#pragma once` when using symlinked virtual includes, `__atomic_*` functions,
 # a standards-compliant preprocessor, support for GNU statement expressions
 # used by some KJ macros, and understands the `.c++` extension by default.
-# As of bazel 7, toolchain resolution is enabled by default, so we need to define a platform for
-# the clang-cl build.
-build:windows --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows-clang-cl
+# Use the Bazel-managed LLVM toolchain (clang-cl, lld-link, llvm-lib) over the host's Visual
+# Studio / Windows SDK headers and libraries, and skip rules_cc's local toolchain auto-detection.
+build:windows --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+build:windows --extra_toolchains=@llvm_windows_x86_64//:cc-toolchain-x64_windows-clang-cl
 build:windows --extra_execution_platforms=//:x64_windows-clang-cl
 
 # Mitigate the large size impact of Windows debug binaries somewhat by applying string merging and
@@ -615,16 +616,14 @@ build:release_macos_x64 --config=release_macos --config=x64-release
 build:release_macos_cross_x86_64 --config=release_macos --config=x64-cross-release
 build:release_macos_cross_x86_64 --config=macos-cross-x86_64
 
-# On macOS, optionally compile using LLD (19 or higher is compatible with the default flags added by
-# apple_support). Requires Homebrew's lld package to be installed and symlinked into /usr/local/bin.
-# This is less CPU intensive than the system linker, but also slightly slower in terms of wall time
-# since it is less parallel. More importantly, it allows us to enable LLD's ICF pass, which
-# significantly decreases binary sizes. We could use Xcode 16's -Wl,-deduplicate option instead, but
-# LLD's ICF appears to be superior. We also want to enable ICF for Linux, but there it causes
-# warnings when dynamically linking with libc++.
-build:macos_lld --linkopt=-fuse-ld=lld --linkopt=--ld-path=/usr/local/bin/ld64.lld
-build:macos_lld_icf --config=macos_lld
-build:macos_lld_icf --linkopt="-Wl,--icf=safe"
+# On macOS, optionally link using a Bazel-managed ld64.lld (fetched lazily from hermetic-llvm's
+# minimal archive via @llvm_macos_lld). This is less CPU intensive than the system linker, though slightly
+# slower in wall time since it is less parallel. More importantly, it allows us to enable LLD's ICF
+# pass, which significantly decreases binary sizes. We could use Xcode 16's -Wl,-deduplicate option
+# instead, but LLD's ICF appears to be superior. We also want to enable ICF for Linux, but there it
+# causes warnings when dynamically linking with libc++.
+build:macos_lld --//build/config:macos_lld=True --//build/config:macos_lld_binary=@llvm_macos_lld//:bin/ld64.lld
+build:macos_lld_icf --config=macos_lld --//build/config:macos_lld_icf=True
 
 build:release_windows --config=release
 # Windows uses /O2 as its preferred optimization setting and enabled by bazel in the opt

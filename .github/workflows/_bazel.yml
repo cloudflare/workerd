@@ -140,6 +140,7 @@ jobs:
         env:
           WANTS_BAZELFLARE: ${{ inputs.bazelflare }}
           USE_DISK_CACHE: ${{ inputs.use_disk_cache }}
+          MACOS_USE_LLD: ${{ inputs.macos_use_lld }}
           DEVELOPER_FLAGS: ${{ inputs.developer_flags }}
           EXTRA_BAZEL_ARGS: ${{ inputs.extra_bazel_args }}
           RUNNER_DEVELOPER_FLAGS: ${{ inputs.runner_developer_flags }}
@@ -170,6 +171,10 @@ jobs:
             # entries that will neither be restored nor uploaded.
             echo "build:ci --disk_cache=" >> .local/bazelrc
           fi
+          if [ "$MACOS_USE_LLD" = true ] && [ "${{ runner.os }}" = "macOS" ]; then
+            # Enable Bazel-managed ld64.lld with identical code folding to reduce binary size.
+            echo "build:macos --config=macos_lld_icf" >> .local/bazelrc
+          fi
           {
             echo "BAZELFLARE=$BAZELFLARE"
             echo "BAZEL_REMOTE_ARGS=$BAZEL_REMOTE_ARGS"
@@ -195,16 +200,6 @@ jobs:
         uses: ./.github/actions/setup-runner
         with:
           GOOGLESOURCE_COOKIE: ${{ secrets.GOOGLESOURCE_COOKIE }}
-      - name: Setup lld on macOS
-        if: runner.os == 'macOS' && inputs.macos_use_lld
-        run: |
-          # Install lld and link it to /usr/local/bin. We overwrite any existing link, which may
-          # exist from an older pre-installed LLVM version on the runner image.
-          brew update
-          brew install lld@23
-          sudo ln -s -f $(brew --prefix lld@23)/bin/ld64.lld /usr/local/bin/ld64.lld
-          # Enable lld identical code folding to significantly reduce binary size.
-          echo "build:macos --config=macos_lld_icf" >> .bazelrc
       - name: Configure download mirrors
         shell: bash
         run: |

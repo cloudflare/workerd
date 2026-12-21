@@ -107,3 +107,44 @@ config_setting(
     name = "link_on_rbe_ci",
     flag_values = {":link_executor": "internal-rbe"},
 )
+
+# Optional Bazel-managed ld64.lld linker for macOS (--config=macos_lld / --config=macos_lld_icf).
+# The binary is supplied through a label_flag defaulting to an empty filegroup so that
+# //build/deps:linkopts_common has no direct reference to @llvm_macos_lld and stays usable from
+# workspaces that do not evaluate workerd's MODULE.bazel.
+bool_flag(
+    name = "macos_lld",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "macos_lld_enabled",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":macos_lld": "true"},
+    visibility = ["//visibility:public"],
+)
+
+bool_flag(
+    name = "macos_lld_icf",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "macos_lld_icf_enabled",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":macos_lld_icf": "true"},
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "empty_macos_lld",
+    srcs = [],
+)
+
+label_flag(
+    name = "macos_lld_binary",
+    build_setting_default = ":empty_macos_lld",
+    visibility = ["//visibility:public"],
+)
