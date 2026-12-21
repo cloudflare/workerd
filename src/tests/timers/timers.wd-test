@@ -1,8 +1,7 @@
 using Workerd = import "/workerd/workerd.capnp";
 using TimersModules = import "timers-modules.capnp";
 
-# Runs the timers suite against the TypeScript implementation
-# (src/per_isolate/timers.ts, under TS_TIMERS).
+# Runs the timers suite (src/per_isolate/timers.ts).
 # nodejs_compat_v2 makes setImmediate() and clearImmediate() globals.
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
@@ -11,18 +10,14 @@ using TimersModules = import "timers-modules.capnp";
 
 const unitTests :Workerd.Config = (
   services = [
-    ( name = "timers-ts",
+    ( name = "timers",
       worker = (
         modules = TimersModules.modules,
         compatibilityFlags = [
           "nodejs_compat_v2",
           "no_nodejs_global_timers",
         ],
-        bindings = [
-          (name = "USING_TS_IMPL", json = "true"),
-        ],
       )
     ),
   ],
-  autogates = ["workerd-autogate-ts-timers"],
 );

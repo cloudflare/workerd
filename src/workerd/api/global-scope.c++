@@ -1372,10 +1372,6 @@ TimeoutId::NumberType ServiceWorkerGlobalScope::setInterval(jsg::Lock& js,
   return timeoutId.toNumber();
 }
 
-void ServiceWorkerGlobalScope::clearInterval(jsg::Lock& js, kj::Maybe<jsg::JsNumber> timeoutId) {
-  clearTimeout(js, kj::mv(timeoutId));
-}
-
 jsg::Promise<jsg::Ref<Response>> ServiceWorkerGlobalScope::fetch(jsg::Lock& js,
     kj::OneOf<jsg::Ref<Request>, kj::String> requestOrUrl,
     jsg::Optional<Request::Initializer> requestInit) {

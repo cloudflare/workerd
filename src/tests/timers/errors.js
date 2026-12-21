@@ -6,7 +6,7 @@
 
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { attributesOf, catching, noop } from 'helpers';
-import { nodeJsCompatV2, usingTsImpl } from 'which-impl';
+import { nodeJsCompatV2 } from 'flags';
 
 // At the top level, outside of a request, setting a timer is disallowed;
 // queueMicrotask() is not.
@@ -148,7 +148,8 @@ export const quotaExceeded = {
 
 export const stackFramesDuringConversion = {
   test() {
-    // Ledger #2: code that the conversion of an argument runs.
+    // Code that the conversion of an argument runs sees frames of
+    // workerd:per-isolate/timers between it and the caller.
     function thrower() {
       setTimeout(noop, {
         valueOf() {
@@ -160,13 +161,9 @@ export const stackFramesDuringConversion = {
     ok(lines[1].includes('valueOf'), lines.join('\n'));
     const callerAt = lines.findIndex((line) => line.includes('at thrower '));
     const between = lines.slice(2, callerAt);
-    if (usingTsImpl) {
-      ok(between.length > 0, lines.join('\n'));
-      for (const line of between) {
-        ok(line.includes('workerd:per-isolate/timers'), lines.join('\n'));
-      }
-    } else {
-      deepStrictEqual(between, []);
+    ok(between.length > 0, lines.join('\n'));
+    for (const line of between) {
+      ok(line.includes('workerd:per-isolate/timers'), lines.join('\n'));
     }
   },
 };

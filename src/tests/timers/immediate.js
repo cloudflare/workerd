@@ -8,7 +8,7 @@
 import { ok, strictEqual } from 'node:assert';
 import timers from 'node:timers';
 import { afterTimer, noop, recorder } from 'helpers';
-import { nodeJsCompatV2 } from 'which-impl';
+import { nodeJsCompatV2 } from 'flags';
 
 export const returnsAnImmediate = {
   test() {

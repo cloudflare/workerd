@@ -485,12 +485,10 @@ static void LogWarningOnce(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
-// The timer globals of the per-isolate bootstrap (src/per_isolate/timers.ts), which replace
-// ServiceWorkerGlobalScope's methods under the TS_TIMERS autogate. Each op calls the method of the
-// current context's ServiceWorkerGlobalScope that it stands for, with its arguments made into the
-// jsg::Function and jsg::Arguments that JSG would make of them, so that a timer behaves the same
-// whichever global set it, and both draw ids from the same generator. The bootstrap checks the
-// receiver and converts the arguments, with JSG's messages, before it calls an op, which still
+// The timer globals of the per-isolate bootstrap (src/per_isolate/timers.ts). Each op calls the
+// method of the current context's ServiceWorkerGlobalScope that it stands for, with its arguments
+// made into the jsg::Function and jsg::Arguments that JSG would make of them. The bootstrap checks
+// the receiver and converts the arguments, with JSG's messages, before it calls an op, which still
 // checks what it uses. Plain methods: they allocate and can throw.
 
 static jsg::JsFunction requireFunction(jsg::JsValue value, kj::StringPtr op) {

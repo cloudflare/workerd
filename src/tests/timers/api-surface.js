@@ -11,11 +11,7 @@ import {
   kInstalledNames,
   kNames,
 } from 'helpers';
-import {
-  nodeJsCompatV2,
-  specCompliantPropertyAttributes,
-  usingTsImpl,
-} from 'which-impl';
+import { nodeJsCompatV2, specCompliantPropertyAttributes } from 'flags';
 
 export const globalPlacement = {
   test() {
@@ -56,13 +52,10 @@ export const order = {
       const setImmediateAt = keys.indexOf('setImmediate');
       strictEqual(keys[setImmediateAt + 1], 'clearImmediate');
     }
-    // Ledger #3: where among the prototype's properties, which is the
-    // order `for...in` over the global visits them in.
-    if (usingTsImpl) {
-      ok(first > keys.indexOf('fetch'));
-    } else {
-      strictEqual(keys[first + kNames.length], 'fetch');
-    }
+    // Where among the prototype's properties, which is the order
+    // `for...in` over the global visits them in: after the properties JSG
+    // registers.
+    ok(first > keys.indexOf('fetch'));
   },
 };
 
@@ -106,15 +99,11 @@ export const notConstructors = {
 
 export const sourceText = {
   test() {
-    // Ledger #1.
+    // The function's source, not that of a native function.
     for (const name of kInstalledNames) {
       const source = Function.prototype.toString.call(globalThis[name]);
-      if (usingTsImpl) {
-        ok(source.startsWith(`${name}(`), source);
-        ok(!source.includes('[native code]'));
-      } else {
-        strictEqual(source, `function ${name}() { [native code] }`);
-      }
+      ok(source.startsWith(`${name}(`), source);
+      ok(!source.includes('[native code]'));
     }
   },
 };

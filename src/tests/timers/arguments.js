@@ -15,7 +15,7 @@ import {
   notOfType,
   recorder,
 } from 'helpers';
-import { nodeJsCompatV2 } from 'which-impl';
+import { nodeJsCompatV2 } from 'flags';
 
 // The globals taking a callback first.
 const kSchedulers = [

@@ -168,13 +168,6 @@ namespace workerd::util {
      TextDecoderStream (TypeScript streams), EventSource, and urlencoded parsing also use it;      \
      only the legacy C++ TextDecoderStream keeps the C++ decoder. */                               \
   V(TS_TEXT_DECODER)                                                                               \
-  /* The globals setTimeout(), clearTimeout(), setInterval(), clearInterval() and                  \
-     queueMicrotask(), and under nodejs_compat_v2 setImmediate() and clearImmediate(), are the     \
-     TypeScript functions from the per-isolate bootstrap (src/per_isolate/timers.ts) rather than   \
-     the C++ methods in api/global-scope.h. They schedule through those methods, so timer ids      \
-     stay unique across both, and setImmediate() returns the C++ Immediate, which node:timers'     \
-     clearImmediate() also accepts. */                                                             \
-  V(TS_TIMERS)                                                                                     \
   /* The continuations that record a Socket's `opened` outcome hold the Socket weakly, so a        \
      Socket whose request ended before `opened` settled can be collected. When disabled, they      \
      hold it strongly and keep it, with its streams, alive until its isolate is torn down. See     \

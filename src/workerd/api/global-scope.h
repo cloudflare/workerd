@@ -21,7 +21,6 @@
 #include <workerd/io/observer.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/jsg.h>
-#include <workerd/util/autogate.h>
 
 namespace workerd::jsg {
 class DOMException;
@@ -699,8 +698,8 @@ class Immediate final: public jsg::Object {
     JSG_METHOD(hasRef);
     JSG_DISPOSE(dispose);
 
-    // The global scope's nodejs_compat_v2 override names Immediate, but under the TS_TIMERS
-    // autogate no registered method returns one, so it is then a root of the generated types.
+    // The global scope's nodejs_compat_v2 override names Immediate, which none of its registered
+    // methods returns, so it is a root of the generated types.
     if (flags.getNodeJsCompatV2()) {
       JSG_TS_ROOT();
     }
@@ -883,7 +882,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       jsg::Function<void(jsg::Arguments<jsg::Value>)> function,
       jsg::Optional<double> msDelay,
       jsg::Arguments<jsg::Value> args);
-  void clearInterval(jsg::Lock& js, kj::Maybe<jsg::JsNumber> timeoutId);
 
   jsg::Promise<jsg::Ref<Response>> fetch(jsg::Lock& js,
       kj::OneOf<jsg::Ref<Request>, kj::String> request,
@@ -932,17 +930,13 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // atob() and btoa() are the per-isolate bootstrap's (src/per_isolate/atob-btoa.ts), which
     // main-post.ts installs here, on the prototype. types/defines/atob-btoa.d.ts declares them.
 
-    // Under the TS_TIMERS autogate, the per-isolate bootstrap (src/per_isolate/main.ts) installs
-    // the TypeScript timers instead, which schedule through these methods (nativeOps('timers') in
-    // per-isolate-native-ops.c++). Their types come from the JSG_TS_OVERRIDE below, not from
-    // these methods.
-    if (!util::Autogate::isEnabled(util::AutogateKey::TS_TIMERS)) {
-      JSG_METHOD(setTimeout);
-      JSG_METHOD(clearTimeout);
-      JSG_METHOD(setInterval);
-      JSG_METHOD(clearInterval);
-      JSG_METHOD(queueMicrotask);
-    }
+    // setTimeout(), clearTimeout(), setInterval(), clearInterval() and queueMicrotask() are the
+    // per-isolate bootstrap's (src/per_isolate/timers.ts), which main.ts installs here, on the
+    // prototype, and so are setImmediate() and clearImmediate(), which main-post.ts installs here
+    // under nodejs_compat_v2. They schedule through the methods above (nativeOps('timers') in
+    // per-isolate-native-ops.c++). The comment above the JSG_TS_OVERRIDE below says where their
+    // types are declared.
+
     // structuredClone() is the per-isolate bootstrap's (src/per_isolate/structured-clone.ts),
     // which main.ts installs here, on the prototype. types/defines/structured-clone.d.ts declares
     // it. So is reportError(), which main.ts installs here too, and which calls the reportError()
@@ -959,11 +953,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     if (flags.getNodeJsCompatV2()) {
       JSG_INSTANCE_PROPERTY(Buffer, getBuffer, setBuffer);
       JSG_INSTANCE_PROPERTY(process, getProcess, setProcess);
-      // Under the TS_TIMERS autogate, src/per_isolate/main-post.ts installs the TypeScript ones.
-      if (!util::Autogate::isEnabled(util::AutogateKey::TS_TIMERS)) {
-        JSG_METHOD(setImmediate);
-        JSG_METHOD(clearImmediate);
-      }
     }
 
     JSG_TS_ROOT();
@@ -1089,8 +1078,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
     // setTimeout(), clearTimeout(), setInterval(), clearInterval() and queueMicrotask() are
     // declared in types/defines/timers.d.ts. setImmediate() and clearImmediate(), which only
-    // nodejs_compat_v2 installs, are declared by its override, which a define cannot be. These hold
-    // whether or not the methods are registered, which they are not under the TS_TIMERS autogate.
+    // nodejs_compat_v2 installs, are declared by its override, which a define cannot be.
     //
     // V8 installs DOMException and QuotaExceededError, so no class of this type declares them; the
     // override declares them.
@@ -1118,12 +1106,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // separate override string.
 #define WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(NAVIGATOR, NODEJS_COMPAT_V2)                              \
   JSG_TS_OVERRIDE({                                                                                \
-    setTimeout: never;                                                                             \
-    clearTimeout: never;                                                                           \
-    setInterval: never;                                                                            \
-    clearInterval: never;                                                                          \
-    queueMicrotask: never;                                                                         \
-                                                                                                   \
     fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>; \
                                                                                                    \
     WorkerGlobalScope: typeof WorkerGlobalScope;                                                   \

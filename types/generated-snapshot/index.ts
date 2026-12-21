@@ -238,8 +238,6 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   ): Promise<Response>;
   Buffer: any;
   process: any;
-  setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
-  clearImmediate(immediate: Immediate | null): void;
   WorkerGlobalScope: typeof WorkerGlobalScope;
   Event: typeof Event;
   ExtendableEvent: typeof ExtendableEvent;
@@ -320,6 +318,8 @@ export interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   EventSource: typeof EventSource;
   readonly origin: string;
   self: ServiceWorkerGlobalScope;
+  setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
+  clearImmediate(immediate: Immediate | null): void;
   global: ServiceWorkerGlobalScope;
 }
 export declare function addEventListener<
@@ -351,11 +351,6 @@ export declare function fetch(
 ): Promise<Response>;
 export declare var Buffer: any;
 export declare var process: any;
-export declare function setImmediate(
-  callback: (...args: any[]) => void,
-  ...args: any[]
-): Immediate;
-export declare function clearImmediate(immediate: Immediate | null): void;
 /**
  * The Web Crypto API provides a set of low-level functions for common cryptographic tasks.
  * The Workers runtime implements the full surface of this API, but with some differences in
@@ -384,6 +379,11 @@ export declare const Cloudflare: Cloudflare;
 export declare const navigator: Navigator;
 export declare const origin: string;
 export declare const self: ServiceWorkerGlobalScope;
+export declare function setImmediate(
+  callback: (...args: any[]) => void,
+  ...args: any[]
+): Immediate;
+export declare function clearImmediate(immediate: Immediate | null): void;
 export declare var global: ServiceWorkerGlobalScope;
 export interface TestController {}
 export interface ExecutionContext<Props = unknown> {

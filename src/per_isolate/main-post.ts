@@ -399,12 +399,12 @@ if (autogates['ts-text-decoder']) {
   });
 }
 
-// main.ts installed the TypeScript timers, which take on here what JSG does
-// under the flags, such as the functions' lengths. Under nodejs_compat_v2,
-// setImmediate() and clearImmediate() replace the C++ methods, which
-// global-scope.h then leaves out, installed as JSG_METHOD installs those: on
-// the global scope's prototype, with all three attributes true.
-if (autogates['ts-timers']) {
+// main.ts installed the timers, which take on here what JSG does under the
+// flags, such as the functions' lengths. Under nodejs_compat_v2,
+// setImmediate() and clearImmediate(), installed as JSG_METHOD installed the
+// C++ methods they replaced: on the global scope's prototype, with all three
+// attributes true.
+{
   const {
     setImmediate,
     clearImmediate,

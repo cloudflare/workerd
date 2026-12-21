@@ -11,7 +11,7 @@
 
 import { ok, strictEqual } from 'node:assert';
 import { afterTimer, kIllegalInvocation, notOfType } from 'helpers';
-import { nodeJsCompatV2 } from 'which-impl';
+import { nodeJsCompatV2 } from 'flags';
 
 const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Object;
 const { deleteProperty } = Reflect;

@@ -122,13 +122,12 @@ at context creation, before any user code. C++ entry point:
 - `main-post.ts` installs `atob()` and `btoa()` (`atob-btoa.ts`) on the
   global scope's prototype; see `src/tests/atob-btoa/AGENTS.md`. Their types
   are in `types/defines/atob-btoa.d.ts`.
-- Under the `TS_TIMERS` autogate, `main.ts` installs the TypeScript
-  `setTimeout()`, `clearTimeout()`, `setInterval()`, `clearInterval()` and
-  `queueMicrotask()` (`timers.ts`), and `main-post.ts`, under
-  `nodejs_compat_v2`, `setImmediate()` and `clearImmediate()`, which replace
-  the C++ methods of the global scope and schedule through them
-  (`nativeOps('timers')`); see `src/tests/timers/AGENTS.md`. Their types are
-  in `types/defines/timers.d.ts`, but for `setImmediate()` and
+- `main.ts` installs `setTimeout()`, `clearTimeout()`, `setInterval()`,
+  `clearInterval()` and `queueMicrotask()` (`timers.ts`), and `main-post.ts`,
+  under `nodejs_compat_v2`, `setImmediate()` and `clearImmediate()`, on the
+  global scope's prototype. They schedule through the global scope's C++
+  methods (`nativeOps('timers')`); see `src/tests/timers/AGENTS.md`. Their
+  types are in `types/defines/timers.d.ts`, but for `setImmediate()` and
   `clearImmediate()`, which the global scope's `nodejs_compat_v2` override
   declares.
 - Under `global_navigator`, `main-post.ts` installs the `navigator` global.
