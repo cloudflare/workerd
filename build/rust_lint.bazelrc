@@ -6,6 +6,7 @@ build:lint --@rules_rust//:extra_rustc_flag=-Dwarnings
 
 # enable clippy checks during build
 build:rust-enable-clippy-checks --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
+build:rust-enable-clippy-checks --aspects=//:build/wd_rust_test.bzl%sharded_rust_clippy_aspect
 build:rust-enable-clippy-checks --output_groups=+clippy_checks
 
 # configure clippy
@@ -30,6 +31,7 @@ build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
 
 # enable rustfmt checks
 build:rust-enable-rustfmt-checks --aspects=@rules_rust//rust:defs.bzl%rustfmt_aspect
+build:rust-enable-rustfmt-checks --aspects=//:build/wd_rust_test.bzl%sharded_rust_rustfmt_aspect
 build:rust-enable-rustfmt-checks --output_groups=+rustfmt_checks
 # configure rustfmt
 build --@rules_rust//:rustfmt.toml=//:rustfmt.toml

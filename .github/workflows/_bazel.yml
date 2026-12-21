@@ -241,13 +241,13 @@ jobs:
           bazel build --config=parse_headers ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} \
             --output_groups=parsed_headers //src/...
       - name: Upload test logs
-        if: always() && inputs.upload_test_logs
+        if: ${{ !cancelled() && inputs.upload_test_logs }}
         uses: actions/upload-artifact@v7
         with:
           name: test-logs-${{ inputs.os_name }}-${{ inputs.arch_name }}${{ inputs.suffix }}.zip
           path: bazel-testlogs/**/test.xml
       - name: Report disk usage (in MB)
-        if: always() && runner.os != 'Windows'
+        if: ${{ !cancelled() && inputs.use_disk_cache && runner.os != 'Windows' }}
         shell: bash
         run: |
           BAZEL_OUTPUT_BASE=$(bazel info output_base)
@@ -260,7 +260,7 @@ jobs:
           echo "Workspace usage statistics"
           du -ms -t 1 $GITHUB_WORKSPACE
       - name: Report disk usage (in MB)
-        if: always() && runner.os == 'Windows'
+        if: ${{ !cancelled() && inputs.use_disk_cache && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           function Get-SizeMB($path) {
@@ -288,14 +288,14 @@ jobs:
           path: bazel-bin/src/workerd/server/workerd${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
       - name: Upload build statistics
-        if: always() && inputs.run_tests
+        if: ${{ !cancelled() && inputs.run_tests }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.os_name }}${{ inputs.arch_name }}${{ inputs.suffix }}-bazel-profile
           path: '*.bazel-profile.gz'
 
       - name: Drop large Bazel cache files
-        if: always()
+        if: ${{ !cancelled() }}
         # Github has a nominal 10GB of storage for all cached builds associated with a project.
         # Drop large files (>100MB) in our cache to improve shared build cache efficiency. This is
         # particularly helpful for asan and debug builds that produce larger executables. Also
@@ -312,14 +312,14 @@ jobs:
           fi
 
       - name: Bazel shutdown
-        if: always()
+        if: ${{ !cancelled() }}
         # Check that there are no .bazelrc issues that prevent shutdown.
         run: bazel shutdown
       - name: Drop unused bazelflare cache entries
         # Bazel refreshes the mtime of every disk and repository cache entry it stores or reads, and
         # the cache keeps mtimes, so an entry more than a week old is one that no job saving the
         # cache has used in that time.
-        if: always() && env.BAZELFLARE == 'true'
+        if: ${{ !cancelled() && env.BAZELFLARE == 'true' }}
         shell: bash
         run: |
           find ~/bazel-disk-cache ~/bazel-repository-cache/content_addressable -type f -mtime +7 -delete 2>/dev/null || true

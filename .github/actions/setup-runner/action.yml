@@ -23,6 +23,15 @@ runs:
         git config --show-scope --show-origin core.symlinks
         git config --system core.longpaths true
         [System.IO.File]::WriteAllLines((Join-Path -Path $env:USERPROFILE -ChildPath '.bazelrc'), 'startup --output_user_root=\\\\?\\C:\\tmp')
+        # Exclude build and cache directories from Windows Defender real-time scanning before
+        # installing LLVM or running Bazel.
+        Add-MpPreference -ExclusionPath @(
+          'C:\tmp',
+          'C:\Program Files\LLVM',
+          "$env:USERPROFILE\bazel-disk-cache",
+          $env:GITHUB_WORKSPACE,
+          $env:RUNNER_TEMP
+        ) -ErrorAction SilentlyContinue
         # Use LLVM 22 to work around https://github.com/actions/runner-images/issues/15367 - the
         # runner defaults to LLVM 20 which is incompatible with latest MSVC.
         # choco exits 0 when its feed is unreachable, so check the installed version, and install
