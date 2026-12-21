@@ -1155,7 +1155,8 @@ interface WorkerdBootstrap {
   # Bootstrap interface exposed by workerd when serving Cap'n Proto RPC.
 
   startEvent @0 (cfBlobJson :Text, fromPersistentStub :Bool, fromHandoff :Bool,
-                 forwardedBy :Text, causedBy :List(Text), userSpanContext :SpanContext)
+                 forwardedBy :Text, causedBy :List(Text), userSpanContext :SpanContext,
+                 actorRetryWithinNs :UInt64)
       -> (dispatcher :EventDispatcher);
   # Start a new event. Exactly one event should be delivered to the returned EventDispatcher.
   #
@@ -1177,6 +1178,11 @@ interface WorkerdBootstrap {
   # `SubrequestMetadata::userSpanParent`: the target's spans continue its trace. Only accepted
   # from trusted internal peers (cluster peers and intra-process multithreaded loop sessions);
   # other bootstraps ignore it.
+  #
+  # `actorRetryWithinNs`, if not zero, is the time in nanoseconds from when the request is sent
+  # within which its caller sends it again if it fails before it reaches the actor, as
+  # `SubrequestMetadata::actorRetryBy`. It is a duration rather than a point in time because the
+  # two ends' clocks differ. Zero means the caller does not send it again.
 }
 
 interface WorkerdDebugPort {

@@ -35,11 +35,13 @@
 //  12. A node stopping under load hands its DOs to its peers, two at once
 //      too: requests that arrive meanwhile wait for a DO's handoff and follow
 //      it, JS RPC calls and other DOs' calls included, a draining node serves
-//      requests sent to it for its DOs, a peer's request released late is
-//      answered moved rather than sent on, the calls of a handoff's work are
-//      not held, and a DO whose handoff outlasts its deadline moves once the
-//      node left. A rolling restart of the cluster, paced by the nodes'
-//      readiness, fails, loses and replays no request.
+//      requests sent to it for its DOs, and a peer's request that its caller
+//      sends again for longer than a relay would have is answered moved, so it
+//      follows the DO also where taking it over outlasts the stopping node;
+//      any other is sent on, unless released late. The calls of a handoff's
+//      work are not held, and a DO whose handoff outlasts its deadline moves
+//      once the node left. A rolling restart of the cluster, paced by the
+//      nodes' readiness, fails, loses and replays no request.
 //  13. KV: a namespace is seen from every node, its large values are in the
 //      bucket and cached on each node's disk, and it survives its leader.
 //  13a. R2: a bucket is seen from every node, each object is an object in
@@ -141,6 +143,10 @@ const COSTS = new Map([
     'cluster: a node serves its DOs through its shutdown delay, then hands them off',
     8,
   ],
+  [
+    "cluster: a peer's request that waited for a handoff is sent on when its caller retries too briefly",
+    8,
+  ],
   ["cluster: a killed leader's alarm runs once on a survivor", 7],
   ['cluster: a node without a namespace does not adopt its alarms', 6],
   ['cluster: a node stopping under load hands its DOs to its peers', 7],
@@ -169,6 +175,10 @@ const COSTS = new Map([
   ],
   [
     "cluster: a peer's request a DO's late handoff releases is answered moved",
+    5,
+  ],
+  [
+    "cluster: a peer's request that waited for a handoff follows the DO to a slow new owner",
     5,
   ],
   ['cluster: a held stub follows its DO once the leader drains', 5],
@@ -254,6 +264,10 @@ const MULTITHREADED_ARGS = MULTITHREADED ? ['--multithreaded'] : [];
 const SIGTERM_DRAINS = {
   skip: process.platform === 'win32' && 'SIGTERM does not drain on Windows',
 };
+// What a stopping node logs as it answers moved to a peer's request that
+// waited for a DO's handoff.
+const MOVED_AFTER_HANDOFF =
+  /a peer's request that waited for its handoff is answered moved/;
 
 // cluster-test.wd-test divides the times that takeovers and stops wait out by
 // this (`unsafeTimeDivisor`).
@@ -656,6 +670,12 @@ class FakeS3 {
 
   get port() {
     return this.#server.port;
+  }
+
+  // The endpoint of a node whose requests faults armed with `via` match
+  // (fake-s3.mjs).
+  endpointVia(via) {
+    return `http://127.0.0.1:${this.port}/_via/${via}`;
   }
 
   // The keys under `prefix` in the cluster's bucket, whose layout is under
@@ -3431,23 +3451,53 @@ test(
 test(
   'cluster: requests to a DO of a stopping node wait for its handoff and follow it',
   SIGTERM_DRAINS,
-  async () => {
+  async (t) => {
     await withCluster(2, async ({ nodes }) => {
-      await fetchJson(nodes[0].httpPort, '/increment?name=waited');
+      const init = await fetchJson(nodes[0].httpPort, '/increment?name=waited');
+      assert.strictEqual(init.body.nodeId, nodes[0].nodeId);
+      // Node 1 learns the route and opens its peer session before the hold starts.
+      const routed = await fetchJson(
+        nodes[1].httpPort,
+        '/increment?name=waited'
+      );
+      assert.strictEqual(routed.body.nodeId, nodes[0].nodeId);
+      // Held some 3 s into the 10 s stop, before its handoff's time for
+      // requests in flight runs out, 5 s in.
       const held = fetchJson(
         nodes[0].httpPort,
-        '/hold-increment?name=waited&ms=2500',
+        '/hold-increment?name=waited&ms=3000',
         { timeoutMs: 20_000 }
       );
-      await sleep(500);
+      await until(
+        async () => {
+          const { body } = await fetchJson(
+            nodes[0].httpPort,
+            '/holding?name=waited'
+          );
+          return body.holding === 1;
+        },
+        10_000,
+        'the held request never ran on node 0'
+      );
       const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-      await sleep(300);
-      // One from a client of the stopping node, one through its peer: each
+      await waitForHandoff(nodes[0], 1);
+      // One from a client of the stopping node, four through its peer: each
       // waits for the request in flight, longer than a retry would, and then
-      // runs where the DO went.
-      const [local, peer] = await Promise.all(
-        [0, 1].map((i) =>
-          fetchJson(nodes[i].httpPort, '/increment?name=waited', {
+      // runs where the DO went. The stopping node sends its client's on there.
+      // It answers the peer's moved, which the peer's stub sends again there,
+      // but for those the stub does not send again, or not for as long as a
+      // relay has until the node exits, 9 s in: one with a streamed body, one
+      // with retries off, and one whose retry timeout ends some 2.5 s after
+      // the wait, 6 s before the node exits. It sends those on too.
+      const responses = await Promise.all(
+        [
+          [0, ''],
+          [1, '&retryTimeoutMs=20000'],
+          [1, '&stream&retryTimeoutMs=20000'],
+          [1, '&maxRetries=0&retryTimeoutMs=20000'],
+          [1, '&retryTimeoutMs=6000'],
+        ].map(([i, query]) =>
+          fetchJson(nodes[i].httpPort, `/increment?name=waited${query}`, {
             timeoutMs: 20_000,
           })
         )
@@ -3456,16 +3506,25 @@ test(
       assert.strictEqual(first.status, 200, JSON.stringify(first.body));
       assert.deepStrictEqual(
         [first.body.nodeId, first.body.count],
-        [nodes[0].nodeId, 2]
+        [nodes[0].nodeId, 3]
       );
-      for (const response of [local, peer]) {
+      for (const response of responses) {
         assert.strictEqual(response.status, 200, JSON.stringify(response.body));
         assert.strictEqual(response.body.nodeId, nodes[1].nodeId);
       }
       assert.deepStrictEqual(
-        [local.body.count, peer.body.count].sort(),
-        [3, 4]
+        responses.map(({ body }) => body.count).sort((a, b) => a - b),
+        [4, 5, 6, 7, 8]
       );
+      const moved =
+        nodes[0].stderr.match(new RegExp(MOVED_AFTER_HANDOFF, 'g'))?.length ??
+        0;
+      assert.ok(moved <= 1, nodes[0].stderr);
+      if (moved === 0) {
+        t.diagnostic(
+          'the retried peer request reached node 0 after the handoff ended'
+        );
+      }
       assert.deepStrictEqual(await exit, { code: 0, signal: null });
     });
   }
@@ -3520,9 +3579,7 @@ test(
         // answered moved without waiting or logging, as when the machine
         // stalls; either way it runs on node 1, which the assertions below
         // check.
-        const waited =
-          /a peer's request that waited for its handoff is answered moved/;
-        if (!waited.test(nodes[0].stderr)) {
+        if (!MOVED_AFTER_HANDOFF.test(nodes[0].stderr)) {
           t.diagnostic(
             `the peer's request, sent ${sentAfter} ms into the stop, did not ` +
               'wait on node 0 for its handoff'
@@ -3538,6 +3595,153 @@ test(
         assert.deepStrictEqual(await exit, { code: 0, signal: null });
       },
       { configName: 'shortStop' }
+    );
+  }
+);
+
+// Runs a 2-node cluster where `name` lives on node 0, node 1 has learned the
+// route to it, an in-flight request holds `name` on node 0 for `holdMs`, node
+// 1's log read during takeover is delayed by `delayMs`, and node 0 is draining.
+// Calls `runPeer` once node 0 begins handing off, then checks that the held
+// request finished on node 0, node 0 exited cleanly, and node 1 hit the delay.
+async function withSlowTakeoverHandoff(
+  { name, holdMs, delayMs, configName },
+  runPeer
+) {
+  await withCluster(
+    2,
+    async ({ nodes, bucket }) => {
+      const first = await fetchJson(
+        nodes[0].httpPort,
+        `/increment?name=${name}`
+      );
+      assert.strictEqual(first.body.nodeId, nodes[0].nodeId);
+      // Node 1 learns the route to node 0.
+      const routed = await fetchJson(
+        nodes[1].httpPort,
+        `/increment?name=${name}`
+      );
+      assert.strictEqual(routed.body.nodeId, nodes[0].nodeId);
+      const held = fetchJson(
+        nodes[0].httpPort,
+        `/hold-increment?name=${name}&ms=${holdMs}`,
+        { timeoutMs: 20_000 }
+      );
+      let heldAt;
+      held.then(
+        () => (heldAt = performance.now()),
+        () => {}
+      );
+      await until(
+        async () => {
+          const { body } = await fetchJson(
+            nodes[0].httpPort,
+            `/holding?name=${name}`
+          );
+          return body.holding === 1;
+        },
+        10_000,
+        'the held request never ran on node 0'
+      );
+      // Only node 1's reads are slow: node 0 may read the log too, to compact
+      // it, and its handoff waits for that.
+      await bucket.setFaults([
+        {
+          method: 'GET',
+          via: 'node1',
+          prefix: `${objectPrefix(first.body.id)}/`,
+          except: '/leader.json',
+          delayMs,
+          times: 1,
+        },
+      ]);
+      const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 30_000 });
+      await waitForHandoff(nodes[0], 1);
+      await runPeer({ nodes, heldAt: () => heldAt });
+      const done = await held;
+      assert.strictEqual(done.status, 200, JSON.stringify(done.body));
+      assert.deepStrictEqual(
+        [done.body.nodeId, done.body.count],
+        [nodes[0].nodeId, 3]
+      );
+      assert.deepStrictEqual(await exit, { code: 0, signal: null });
+      assert.deepStrictEqual(
+        await bucket.faultHits(),
+        [1],
+        'node 1 read nothing of the DO back'
+      );
+    },
+    {
+      ...(configName !== undefined ? { configName } : {}),
+      nodeEnv: (i, _root, bucket) =>
+        i === 1 ? { AWS_ENDPOINT_URL: bucket.endpointVia('node1') } : {},
+    }
+  );
+}
+
+test(
+  "cluster: a peer's request that waited for a handoff follows the DO to a slow new owner",
+  SIGTERM_DRAINS,
+  async (t) => {
+    // Node 1's 3 s log read takes longer than node 0 has from the DO's handoff
+    // (1.5 s into the 4 s stop) to its exit (3.6 s in). Sent on to node 1 then,
+    // a relayed request would still be in flight when node 0 exits, so node 0
+    // answers it moved, and node 1's stub sends it again there.
+    await withSlowTakeoverHandoff(
+      {
+        name: 'slow-takeover',
+        holdMs: 1500,
+        delayMs: 3000,
+        configName: 'shortStop',
+      },
+      async ({ nodes }) => {
+        const peer = await fetchJson(
+          nodes[1].httpPort,
+          '/increment?name=slow-takeover',
+          { timeoutMs: 30_000 }
+        );
+        assert.strictEqual(peer.status, 200, JSON.stringify(peer.body));
+        assert.deepStrictEqual(
+          [peer.body.nodeId, peer.body.count],
+          [nodes[1].nodeId, 4]
+        );
+        if (!MOVED_AFTER_HANDOFF.test(nodes[0].stderr)) {
+          t.diagnostic('the request reached node 0 after the handoff ended');
+        }
+      }
+    );
+  }
+);
+
+test(
+  "cluster: a peer's request that waited for a handoff is sent on when its caller retries too briefly",
+  SIGTERM_DRAINS,
+  async (t) => {
+    // Node 1's 4 s log read starts 3 s into the 10 s stop (2 s before the
+    // in-flight deadline, done 2 s before node 0 exits at 9 s). With a 6.5 s
+    // retry timeout, the caller retries for ~3 s after waiting for the handoff,
+    // which the takeover outlasts while node 0 still has 6 s left; so node 0
+    // relays it instead of answering moved.
+    await withSlowTakeoverHandoff(
+      { name: 'brief-retry', holdMs: 3000, delayMs: 4000 },
+      async ({ nodes, heldAt }) => {
+        const sentAt = performance.now();
+        const peer = await fetchJson(
+          nodes[1].httpPort,
+          '/increment?name=brief-retry&retryTimeoutMs=6500',
+          { timeoutMs: 30_000 }
+        );
+        assert.strictEqual(peer.status, 200, JSON.stringify(peer.body));
+        assert.deepStrictEqual(
+          [peer.body.nodeId, peer.body.count],
+          [nodes[1].nodeId, 4]
+        );
+        if (heldAt() !== undefined && heldAt() < sentAt) {
+          t.diagnostic('the request was sent after the handoff ended');
+        } else {
+          assert.doesNotMatch(nodes[0].stderr, MOVED_AFTER_HANDOFF);
+        }
+      }
     );
   }
 );
