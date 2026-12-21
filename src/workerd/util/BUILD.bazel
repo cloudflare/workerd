@@ -288,12 +288,16 @@ wd_cc_library(
     ],
 )
 
+# For other builds of SQLite, which compile it as C.
+exports_files(["sqlite-policy.h"])
+
 wd_cc_library(
     name = "sqlite",
     srcs = [
         "sqlite.c++",
         "sqlite-kv.c++",
         "sqlite-metadata.c++",
+        "sqlite-policy.h",
     ],
     hdrs = [
         "sqlite.h",

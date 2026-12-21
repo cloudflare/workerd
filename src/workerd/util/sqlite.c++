@@ -4,6 +4,7 @@
 
 #include "sqlite.h"
 
+#include "sqlite-policy.h"
 #include "strings.h"
 
 #include <workerd/jsg/exception.h>
@@ -385,225 +386,6 @@ kj::Maybe<kj::StringPtr> toMaybeString(const char* cstr) {
     return kj::StringPtr(cstr);
   }
 }
-
-// We allowlist these SQLite functions.
-static constexpr kj::StringPtr ALLOWED_SQLITE_FUNCTIONS[] = {
-  // https://www.sqlite.org/lang_corefunc.html
-  "abs"_kj,
-  "changes"_kj,
-  "char"_kj,
-  "coalesce"_kj,
-  "concat"_kj,
-  "concat_ws"_kj,
-  "format"_kj,
-  "glob"_kj,
-  "hex"_kj,
-  "ifnull"_kj,
-  "iif"_kj,
-  "instr"_kj,
-  "last_insert_rowid"_kj,
-  "length"_kj,
-  "like"_kj,
-  "likelihood"_kj,
-  "likely"_kj,
-  "load_extension"_kj,
-  "lower"_kj,
-  "ltrim"_kj,
-  "max_scalar"_kj,
-  "min_scalar"_kj,
-  "nullif"_kj,
-  "octet_length"_kj,
-  "printf"_kj,
-  "quote"_kj,
-  "random"_kj,
-  "randomblob"_kj,
-  "replace"_kj,
-  "round"_kj,
-  "rtrim"_kj,
-  "sign"_kj,
-  "soundex"_kj,
-  // These functions query SQLite internals and build details in a way we'd prefer not to reveal.
-  // "sqlite_compileoption_get"_kj,
-  // "sqlite_compileoption_used"_kj,
-  // "sqlite_offset"_kj,
-  // "sqlite_source_id"_kj,
-  // "sqlite_version"_kj,
-  "substr"_kj,
-  "substring"_kj,
-  "total_changes"_kj,
-  "trim"_kj,
-  "typeof"_kj,
-  "unhex"_kj,
-  "unicode"_kj,
-  "unlikely"_kj,
-  "upper"_kj,
-  "zeroblob"_kj,
-
-  // https://www.sqlite.org/lang_datefunc.html
-  "date"_kj,
-  "time"_kj,
-  "datetime"_kj,
-  "julianday"_kj,
-  "unixepoch"_kj,
-  "strftime"_kj,
-  "timediff"_kj,
-  "current_date"_kj,
-  "current_time"_kj,
-  "current_timestamp"_kj,
-
-  // https://www.sqlite.org/lang_aggfunc.html
-  "avg"_kj,
-  "count"_kj,
-  "group_concat"_kj,
-  "max"_kj,
-  "min"_kj,
-  "string_agg"_kj,
-  "sum"_kj,
-  "total"_kj,
-
-  // https://www.sqlite.org/windowfunctions.html#biwinfunc
-  "row_number"_kj,
-  "rank"_kj,
-  "dense_rank"_kj,
-  "percent_rank"_kj,
-  "cume_dist"_kj,
-  "ntile"_kj,
-  "lag"_kj,
-  "lead"_kj,
-  "first_value"_kj,
-  "last_value"_kj,
-  "nth_value"_kj,
-
-  // https://www.sqlite.org/lang_mathfunc.html
-  "acos"_kj,
-  "acosh"_kj,
-  "asin"_kj,
-  "asinh"_kj,
-  "atan"_kj,
-  "atan2"_kj,
-  "atanh"_kj,
-  "ceil"_kj,
-  "cos"_kj,
-  "cosh"_kj,
-  "degrees"_kj,
-  "exp"_kj,
-  "floor"_kj,
-  "ln"_kj,
-  "log"_kj,
-  "log2"_kj,
-  "mod"_kj,
-  "pi"_kj,
-  "pow"_kj,
-  "radians"_kj,
-  "sin"_kj,
-  "sinh"_kj,
-  "sqrt"_kj,
-  "tan"_kj,
-  "tanh"_kj,
-  "trunc"_kj,
-
-  // https://www.sqlite.org/json1.html
-  "json"_kj,
-  "jsonb"_kj,
-  "json_array"_kj,
-  "jsonb_array"_kj,
-  "json_array_length"_kj,
-  "json_extract"_kj,
-  "jsonb_extract"_kj,
-  "->"_kj,
-  "->>"_kj,
-  "json_insert"_kj,
-  "jsonb_insert"_kj,
-  "json_object"_kj,
-  "jsonb_object"_kj,
-  "json_patch"_kj,
-  "jsonb_patch"_kj,
-  "json_remove"_kj,
-  "jsonb_remove"_kj,
-  "json_replace"_kj,
-  "jsonb_replace"_kj,
-  "json_set"_kj,
-  "jsonb_set"_kj,
-  "json_type"_kj,
-  "json_valid"_kj,
-  "json_quote"_kj,
-  "json_group_array"_kj,
-  "jsonb_group_array"_kj,
-  "json_group_object"_kj,
-  "jsonb_group_object"_kj,
-  "json_each"_kj,
-  "json_tree"_kj,
-
-  // https://www.sqlite.org/fts5.html
-  "match"_kj,
-  "highlight"_kj,
-  "bm25"_kj,
-  "snippet"_kj,
-
-  // https://www.sqlite.org/rtree.html
-  "rtreecheck"_kj,
-
-  // https://www.sqlite.org/lang_altertable.html
-  // Functions declared in https://sqlite.org/src/file?name=src/alter.c&ci=trunk
-  "sqlite_rename_column"_kj,
-  "sqlite_rename_table"_kj,
-  "sqlite_rename_test"_kj,
-  "sqlite_drop_column"_kj,
-  "sqlite_rename_quotefix"_kj,
-  // ADD COLUMN uses these to validate existing rows against the new column's constraints.
-  "sqlite_check_type"_kj,
-  "sqlite_fail"_kj,
-};
-
-enum class PragmaSignature {
-  NO_ARG,
-  BOOLEAN,
-  OBJECT_NAME,
-  OPTIONAL_OBJECT_NAME,
-  NULL_OR_NUMBER,
-  NULL_NUMBER_OR_OBJECT_NAME
-};
-struct PragmaInfo {
-  kj::StringPtr name;
-  PragmaSignature signature;
-};
-
-// We allowlist these SQLite pragmas (for read only, never with arguments).
-// https://www.sqlite.org/pragma.html
-static constexpr PragmaInfo ALLOWED_PRAGMAS[] = {{"data_version"_kj, PragmaSignature::NO_ARG},
-
-  // The R*Tree module issues `PRAGMA page_size` (with no argument) internally to read the current
-  // page size. `PRAGMA page_size=N`, which would attempt to change the page size, is still
-  // rejected.
-  {"page_size"_kj, PragmaSignature::NO_ARG},
-
-  // The fts5vocab module issues `PRAGMA encoding` (with no argument) internally to confirm UTF-8
-  // encoding before enabling index range scans and ORDER BY pass-through on the term column.
-  // `PRAGMA encoding=...`, which would attempt to change the encoding, is still rejected.
-  {"encoding"_kj, PragmaSignature::NO_ARG},
-
-  // We allowlist some SQLite pragmas for changing internal state
-
-  // Toggle constraints on/off
-  {"case_sensitive_like"_kj, PragmaSignature::BOOLEAN},
-  {"foreign_keys"_kj, PragmaSignature::BOOLEAN},
-  {"defer_foreign_keys"_kj, PragmaSignature::BOOLEAN},
-  {"ignore_check_constraints"_kj, PragmaSignature::BOOLEAN},
-  {"legacy_alter_table"_kj, PragmaSignature::BOOLEAN},
-  {"recursive_triggers"_kj, PragmaSignature::BOOLEAN},
-  {"reverse_unordered_selects"_kj, PragmaSignature::BOOLEAN},
-
-  // Takes an argument of table name or index name, returns info about it.
-  {"foreign_key_check"_kj, PragmaSignature::OPTIONAL_OBJECT_NAME},
-  {"foreign_key_list"_kj, PragmaSignature::OBJECT_NAME},
-  {"index_info"_kj, PragmaSignature::OBJECT_NAME}, {"index_list"_kj, PragmaSignature::OBJECT_NAME},
-  {"index_xinfo"_kj, PragmaSignature::OBJECT_NAME},
-
-  // Takes an argument of table name/index name OR a max number of results, or nothing
-  {"quick_check"_kj, PragmaSignature::NULL_NUMBER_OR_OBJECT_NAME},
-
-  // Takes a number representing a bit mask or nothing to use the default mask.
-  {"optimize"_kj, PragmaSignature::NULL_OR_NUMBER}};
 
 }  // namespace
 
@@ -1310,39 +1092,25 @@ bool SqliteDatabase::isAuthorized(int actionCode,
         kj::StringPtr pragma = KJ_ASSERT_NONNULL(param1);
 
         if (sqlite3_stricmp(pragma.cStr(), "table_list") == 0) {
-          // Annoyingly, this will list internal tables. However, the existence of these tables
-          // isn't really a secret, we just don't want people to access them.
           return true;
           // TODO function_list & pragma_list should be authorized but return
-          // ALLOWED_SQLITE_FUNCTIONS & ALLOWED_[READ|WRITE]_PRAGMAS
-          // respectively
-        } else if (sqlite3_stricmp(pragma.cStr(), "table_info") == 0 ||
-            sqlite3_stricmp(pragma.cStr(), "table_xinfo") == 0) {
-          // Allow if the specific named table is not protected.
-          KJ_IF_SOME(name, param2) {
-            return regulator->isAllowedName(name);
-          } else {
-            return false;  // shouldn't happen?
-          }
+          // SQLITE_POLICY_FUNCTIONS & SQLITE_POLICY_PRAGMAS respectively
         }
 
-        kj::Maybe<PragmaSignature> maybeSignature;
-        for (auto& [name, signature]: ALLOWED_PRAGMAS) {
-          if (sqlite3_stricmp(pragma.cStr(), name.cStr()) == 0) {
+        kj::Maybe<SqlitePolicyPragmaSignature> maybeSignature;
+        for (auto& [name, signature]: SQLITE_POLICY_PRAGMAS) {
+          if (sqlite3_stricmp(pragma.cStr(), name) == 0) {
             maybeSignature = signature;
             break;
           }
         }
 
-        PragmaSignature sig = KJ_UNWRAP_OR(maybeSignature, return false);
-        switch (sig) {
-          case PragmaSignature::NO_ARG:
+        switch (KJ_UNWRAP_OR(maybeSignature, return false)) {
+          case SQLITE_POLICY_PRAGMA_NO_ARG:
             return param2 == kj::none;
-          case PragmaSignature::BOOLEAN: {
+          case SQLITE_POLICY_PRAGMA_BOOLEAN: {
             // We allow omitting the argument in order to read back the current value.
             auto val = KJ_UNWRAP_OR(param2, return true).asArray();
-
-            // SQLite offers many different ways to express booleans...
 
             // They can be quoted. Remove quotes if present.
             if (val.size() >= 2 && (val.front() == '\'' || val.front() == '\"') &&
@@ -1350,32 +1118,27 @@ bool SqliteDatabase::isAuthorized(int actionCode,
               val = val.slice(1, val.size() - 1);
             }
 
-            // Compare against every possible representation. Case-insensitive!
-            return sqlite3_strnicmp(val.begin(), "true", 4) == 0 ||
-                sqlite3_strnicmp(val.begin(), "false", 5) == 0 ||
-                sqlite3_strnicmp(val.begin(), "yes", 3) == 0 ||
-                sqlite3_strnicmp(val.begin(), "no", 2) == 0 ||
-                sqlite3_strnicmp(val.begin(), "on", 2) == 0 ||
-                sqlite3_strnicmp(val.begin(), "off", 3) == 0 ||
-                sqlite3_strnicmp(val.begin(), "1", 1) == 0 ||
-                sqlite3_strnicmp(val.begin(), "0", 1) == 0;
+            for (kj::StringPtr boolean: SQLITE_POLICY_BOOLEANS) {
+              if (sqlite3_strnicmp(val.begin(), boolean.cStr(), boolean.size()) == 0) return true;
+            }
+            return false;
           }
-          case PragmaSignature::OBJECT_NAME: {
+          case SQLITE_POLICY_PRAGMA_OBJECT_NAME: {
             // Argument is required.
             auto val = KJ_UNWRAP_OR(param2, return false);
             return regulator->isAllowedName(val);
           }
-          case PragmaSignature::OPTIONAL_OBJECT_NAME: {
+          case SQLITE_POLICY_PRAGMA_OPTIONAL_OBJECT_NAME: {
             auto val = KJ_UNWRAP_OR(param2, return true);
             return regulator->isAllowedName(val);
           }
-          case PragmaSignature::NULL_OR_NUMBER: {
+          case SQLITE_POLICY_PRAGMA_NULL_OR_NUMBER: {
             // Argument is not required
             auto val = KJ_UNWRAP_OR(param2, return true);
             // val is allowed if it parses to an integer
             return val.tryParseAs<int32_t>() != kj::none;
           }
-          case PragmaSignature::NULL_NUMBER_OR_OBJECT_NAME: {
+          case SQLITE_POLICY_PRAGMA_NULL_NUMBER_OR_OBJECT_NAME: {
             // Argument is not required
             auto val = KJ_UNWRAP_OR(param2, return true);
             // val is allowed if it parses to an integer
@@ -1397,7 +1160,7 @@ bool SqliteDatabase::isAuthorized(int actionCode,
       // lower case strings.
       static const kj::HashSet<kj::StringPtr> allowSet = []() {
         kj::HashSet<kj::StringPtr> result;
-        for (const kj::StringPtr& func: ALLOWED_SQLITE_FUNCTIONS) {
+        for (kj::StringPtr func: SQLITE_POLICY_FUNCTIONS) {
           result.insert(func);
         }
         return result;
@@ -1411,23 +1174,16 @@ bool SqliteDatabase::isAuthorized(int actionCode,
 
     case SQLITE_CREATE_VTABLE: /* Table Name      Module Name     */
     case SQLITE_DROP_VTABLE:   /* Table Name      Module Name     */
-      // Virtual tables are tables backed by some native-code callbacks.
-      // We don't support these except for:
-      // - FTS5 (Full Text Search) https://www.sqlite.org/fts5.html
-      //   (Which also includes fts5vocab: "[fts5vocab] is available whenever FTS5 is")
-      // - RTREE (spatial index) https://www.sqlite.org/rtree.html
-      //   (Which also includes rtree_i32, the 32-bit-integer-coordinate variant)
-      {
-        KJ_IF_SOME(moduleName, param2) {
-          if (sqlite3_stricmp(moduleName.cStr(), "fts5") == 0 ||
-              sqlite3_stricmp(moduleName.cStr(), "fts5vocab") == 0 ||
-              sqlite3_stricmp(moduleName.cStr(), "rtree") == 0 ||
-              sqlite3_stricmp(moduleName.cStr(), "rtree_i32") == 0) {
+    {
+      KJ_IF_SOME(moduleName, param2) {
+        for (auto* allowed: SQLITE_POLICY_MODULES) {
+          if (sqlite3_stricmp(moduleName.cStr(), allowed) == 0) {
             return regulator->isAllowedName(KJ_ASSERT_NONNULL(param1));
           }
         }
-        return false;
       }
+      return false;
+    }
 
     case SQLITE_ATTACH: /* Filename        NULL            */
     case SQLITE_DETACH: /* Table Name      NULL (modified) */
@@ -1483,24 +1239,9 @@ void SqliteDatabase::setupSecurity(sqlite3* db) {
   SQLITE_CALL_NODB(sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr));
 
   // 2. Reduce limits
-  // We use most of the suggested limits from sqlite.org/security.html. Note that sqlite3_limit()
-  // does NOT return an error code; it returns the old limit.
-  sqlite3_limit(db, SQLITE_LIMIT_LENGTH, MAX_ROW_LENGTH);
-  sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, 100000);
-  sqlite3_limit(db, SQLITE_LIMIT_COLUMN, 100);
-  sqlite3_limit(db, SQLITE_LIMIT_EXPR_DEPTH, 100);
-  // Enforces limits on UNION/UNION ALL/INTERSECT/etc
-  // https://www.sqlite.org/limits.html#max_compound_select
-  sqlite3_limit(db, SQLITE_LIMIT_COMPOUND_SELECT, 5);
-  sqlite3_limit(db, SQLITE_LIMIT_VDBE_OP, 250000);
-  // For SQLITE_LIMIT_FUNCTION_ARG we use the default instead of the "security" recommendation
-  // because there are too many valid use cases for large argument lists, especially json_object.
-  sqlite3_limit(db, SQLITE_LIMIT_FUNCTION_ARG, 127);
-  sqlite3_limit(db, SQLITE_LIMIT_ATTACHED, 0);
-  sqlite3_limit(db, SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 50);
-  sqlite3_limit(db, SQLITE_LIMIT_VARIABLE_NUMBER, 100);
-  sqlite3_limit(db, SQLITE_LIMIT_TRIGGER_DEPTH, 10);
-  sqlite3_limit(db, SQLITE_LIMIT_WORKER_THREADS, 0);
+  // Note that sqlite3_limit() does NOT return an error code; it returns the old limit.
+  static_assert(MAX_ROW_LENGTH == SQLITE_POLICY_MAX_LENGTH);
+  for (auto& [id, limit]: SQLITE_POLICY_LIMITS) sqlite3_limit(db, id, limit);
 
   // 3. Setup authorizer.
   SQLITE_CALL_NODB(sqlite3_set_authorizer(db,
