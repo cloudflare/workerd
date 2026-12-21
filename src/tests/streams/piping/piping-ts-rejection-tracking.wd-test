@@ -1,0 +1,29 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# The TypeScript counterpart of piping-cpp-rejection-tracking: the main
+# TypeScript cell's flags plus
+# no_unhandled_rejection_after_microtask_checkpoint, which is an isolate
+# setting rather than a streams behavior, so the TypeScript implementation
+# is subject to it too.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-piping-ts-rejection-tracking",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "rejection-tracking-main.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+          (name = "unhandled-rejection", esModule = embed "unhandled-rejection.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
+          "no_unhandled_rejection_after_microtask_checkpoint",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

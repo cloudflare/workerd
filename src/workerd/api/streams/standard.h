@@ -296,7 +296,7 @@ class WritableImpl {
 
   void advanceQueueIfNeeded(jsg::Lock& js, jsg::Ref<Self> self);
 
-  jsg::Promise<void> close(jsg::Lock& js, jsg::Ref<Self> self);
+  jsg::Promise<void> close(jsg::Lock& js, jsg::Ref<Self> self, bool markAsHandled);
 
   void dealWithRejection(jsg::Lock& js, jsg::Ref<Self> self, jsg::JsValue reason);
 
@@ -654,7 +654,7 @@ class WritableStreamDefaultController: public jsg::Object {
 
   jsg::Promise<void> abort(jsg::Lock& js, jsg::JsValue reason);
 
-  jsg::Promise<void> close(jsg::Lock& js);
+  jsg::Promise<void> close(jsg::Lock& js, bool markAsHandled);
 
   void error(jsg::Lock& js, jsg::Optional<jsg::JsValue> reason);
 

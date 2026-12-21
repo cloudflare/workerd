@@ -59,3 +59,18 @@ wd_test(
     data = piping_suite_srcs,
     generate_all_compat_flags_variant = False,
 )
+
+# unhandled-rejection.js under the unhandled-rejection tracker that
+# predates unhandled_rejection_after_microtask_checkpoint, against both
+# implementations. The cells pin the disable flag, so the
+# @all-compat-flags variant keeps the old tracker.
+wd_test(
+    src = "piping-cpp-rejection-tracking.wd-test",
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    data = piping_suite_srcs,
+)
+
+wd_test(
+    src = "piping-ts-rejection-tracking.wd-test",
+    data = piping_suite_srcs,
+)

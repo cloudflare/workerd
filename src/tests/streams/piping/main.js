@@ -133,6 +133,19 @@ export {
 
 export { pipeCycleWarnings } from 'cycles';
 
+export {
+  byteSourceIntoDigestStream,
+  defaultSourceIntoDigestStream,
+  byteSourceIntoIdentityTransformStream,
+  teedByteSourceIntoDigestStreams,
+  nativeSourceIntoDigestStream,
+  nativeSourceIntoDigestStreamPreventAbort,
+  closedSourceIntoAbortingWritableStream,
+  unhandledPipeIntoDigestStreamIsReported,
+  unhandledPipeIntoIdentityTransformStreamIsReported,
+  unhandledReadOfAbortedIdentityReadableIsReported,
+} from 'unhandled-rejection';
+
 // Serves cycles.js at /cycles.
 export default {
   async fetch(request) {

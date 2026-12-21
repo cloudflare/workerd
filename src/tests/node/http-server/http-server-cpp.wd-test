@@ -20,10 +20,10 @@ using HttpServerModules = import "http-server-modules.capnp";
 #   `new TransformStream({ transform })`.
 # - unhandled_rejection_after_microtask_checkpoint: accurate unhandled-
 #   rejection reporting, which the suite's collectUncaught assertions rely
-#   on. The C++ implementation settles a read pending at cancel() through a
-#   rejected promise adopted a tick later; the earlier tracker reported that
-#   promise as unhandled before its handler ran (legacy-rejection-tracking.js
-#   pins that misfire).
+#   on. The earlier tracker reports a rejected promise before a handler
+#   attached later in the same checkpoint runs; legacy-rejection-tracking.js
+#   checks that a read pending at cancel(), which the C++ implementation
+#   settles through such a promise, is not reported under it.
 # The TypeScript implementation hard-codes these modern behaviors, so the
 # flags also keep the two cells comparable at the oldest compat date.
 

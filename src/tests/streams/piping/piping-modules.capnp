@@ -18,4 +18,5 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "data-volumes", esModule = embed "data-volumes.js"),
   (name = "special-buffers", esModule = embed "special-buffers.js"),
   (name = "cycles", esModule = embed "cycles.js"),
+  (name = "unhandled-rejection", esModule = embed "unhandled-rejection.js"),
 ];

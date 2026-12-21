@@ -1,0 +1,34 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# The main C++ cell's flags plus
+# no_unhandled_rejection_after_microtask_checkpoint, running
+# unhandled-rejection.js only. That tracker processes unhandled rejections
+# in a microtask, which races with the adoption of a promise a continuation
+# returns, so it reports intermediate pipe promises the newer tracker
+# never sees.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-piping-cpp-rejection-tracking",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "rejection-tracking-main.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+          (name = "unhandled-rejection", esModule = embed "unhandled-rejection.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "capture_async_api_throws",
+          "workers_api_getters_setters_on_prototype",
+          "set_tostring_tag",
+          "fixup-transform-stream-backpressure",
+          "writable_stream_spec_compliant_writer",
+          "pipe_to_backward_propagation",
+          "no_unhandled_rejection_after_microtask_checkpoint",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "false")],
+      )
+    ),
+  ],
+);

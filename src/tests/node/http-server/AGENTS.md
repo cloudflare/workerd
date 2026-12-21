@@ -156,7 +156,7 @@ Tests run sequentially, one server (`withServer`) at a time.
 | `streams_enable_constructors` (2022-11-30) | the `ServerResponse` can build its body stream (and the tests their web streams) | `legacyFirstBodyWriteHitsConstructorGate`, `legacyUncaughtGateErrorFailsFetch` |
 | `transformstream_enable_standard_constructor` (2022-11-30) | `new TransformStream({ transform })` in the pipeline tests (gate pinned in `src/tests/node/stream`) | — |
 | `enable_nodejs_http_modules`, `enable_nodejs_http_server_modules` (2025-08-15 / 2025-09-01) | the server classes; pinned in every cell | — |
-| `unhandled_rejection_after_microtask_checkpoint` (2026-03-03) | accurate `unhandledrejection` reporting, which `collectUncaught` relies on: the C++ implementation settles a read pending at `cancel()` through a rejected promise adopted a tick later, which the earlier tracker reported before its handler ran (ledger #1) | `legacyPendingReadCancelMisfiresAsUnhandledRejection` |
+| `unhandled_rejection_after_microtask_checkpoint` (2026-03-03) | accurate `unhandledrejection` reporting, which `collectUncaught` relies on: the earlier tracker reports a rejected promise before a handler attached later in the same checkpoint runs. The C++ implementation settles a read pending at `cancel()` through a rejected promise adopted a tick later, marked as handled so that the earlier tracker does not report it (ledger #1) | `legacyPendingReadCancelIsNotAnUnhandledRejection` |
 
 `nodejs_compat_v2` is deliberately absent from every cell: the http layer
 must not depend on its globals. `http-server-ts.wd-test` pins
@@ -166,17 +166,17 @@ implementation consults as C++ does, and omits
 `unhandled_rejection_after_microtask_checkpoint`, which it does not consult;
 its variants prove the implementation is indifferent to it (its cancel
 resolves a pending read `done`, so no rejected promise exists for the
-earlier tracker to misreport).
+earlier tracker to report).
 
 ## Divergence ledger (C++ vs TypeScript)
 
 Every assertion holds unchanged under both implementations; the one
-divergence underneath is swallowed by the message and is observable only
-through the isolate's rejection bookkeeping.
+divergence underneath is swallowed by the message, and no assertion here
+observes it.
 
 | # | Area | C++ | TypeScript | Pinned in |
 | --- | --- | --- | --- | --- |
-| 1 | The body pump's read pending when `destroy()` cancels the runtime's body stream (across the binding) | the read rejects with the cancel reason ("Stream was cancelled." for a bare `destroy()`); `#tryRead` swallows it (the message is already destroyed). Without `unhandled_rejection_after_microtask_checkpoint` the tracker reports the rejected promise before that handler runs: a spurious `unhandledrejection` | the read resolves `done` (spec); nothing to report at any compat date | `destroyWithPendingReadAcrossBinding` (identical events, nothing escapes, under both — the cpp cell pins the flag), `legacyPendingReadCancelMisfiresAsUnhandledRejection` (the misfire, unflagged C++); the pure-streams behavior is `src/tests/streams/identity` ledger #20 |
+| 1 | The body pump's read pending when `destroy()` cancels the runtime's body stream (across the binding) | the read rejects with the cancel reason ("Stream was cancelled." for a bare `destroy()`); `#tryRead` swallows it (the message is already destroyed). The rejected promise the read adopts a tick later is marked as handled, so nothing is reported, with or without `unhandled_rejection_after_microtask_checkpoint` | the read resolves `done` (spec); nothing to report at any compat date | `destroyWithPendingReadAcrossBinding` (identical events, nothing escapes, under both — the cpp cell pins the flag), `legacyPendingReadCancelIsNotAnUnhandledRejection` (nothing escapes under the earlier tracker either, unflagged C++); the pure-streams behavior is `src/tests/streams/identity` ledger #20 |
 
 (A second divergence would surface if the response fed its controller after
 closing it: with a chunk still queued, the TypeScript implementation honors
@@ -212,4 +212,4 @@ runs every row but the last against the TypeScript implementation:
 | The gate `Error` left uncaught fails the fetch with that `Error` | `legacyUncaughtGateErrorFailsFetch` |
 | 204, 304 and the reply to a HEAD construct no stream: status and headers delivered, body null, writes dropped | `legacyBodilessResponsesWork` |
 | The request body (a runtime stream) is pumped as usual | `legacyRequestBodyIsPumped` |
-| Without `unhandled_rejection_after_microtask_checkpoint`, `req.destroy()` with the pump's read pending on the runtime's stream surfaces a spurious `unhandledrejection` ('Stream was cancelled.') — the message still aborts and the response is sent (ledger #1) | `legacyPendingReadCancelMisfiresAsUnhandledRejection` |
+| Without `unhandled_rejection_after_microtask_checkpoint`, `req.destroy()` with the pump's read pending on the runtime's stream surfaces no `unhandledrejection` — the message aborts and the response is sent (ledger #1) | `legacyPendingReadCancelIsNotAnUnhandledRejection` |

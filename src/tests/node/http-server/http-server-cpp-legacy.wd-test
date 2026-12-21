@@ -10,10 +10,11 @@ using Workerd = import "/workerd/workerd.capnp";
 #   carry no body. Bodiless responses and the request body (a stream the
 #   runtime provides) keep working.
 # - unhandled_rejection_after_microtask_checkpoint OFF: the earlier tracker
-#   reports the rejected promise through which the C++ implementation
-#   settles a read pending at cancel() before its handler runs, so a
-#   req.destroy() with a read pending on the runtime's body stream surfaces
-#   a spurious 'unhandledrejection'.
+#   reports a rejected promise before a handler attached later in the same
+#   checkpoint runs. The C++ implementation settles a read pending at
+#   cancel() through such a promise, marked as handled so that this tracker
+#   does not report it: a req.destroy() with a read pending on the runtime's
+#   body stream surfaces no 'unhandledrejection'.
 # The http module flags are pinned as in the flagged cells; nodejs_compat_v2
 # is again deliberately absent.
 #

@@ -17,6 +17,9 @@ using PipingModules = import "piping-modules.capnp";
 # - pipe_to_backward_propagation: the destination's errors and closure
 #   reject the pipe (ledger #4, #7); unflagged side guarded by
 #   piping-cpp-legacy-backward.wd-test.
+# - unhandled_rejection_after_microtask_checkpoint: rejection-event
+#   timing (unhandled-rejection.js); the older tracker runs in the
+#   rejection-tracking cells.
 const unitTests :Workerd.Config = (
   services = [
     ( name = "streams-piping-cpp",
@@ -32,6 +35,7 @@ const unitTests :Workerd.Config = (
           "fixup-transform-stream-backpressure",
           "writable_stream_spec_compliant_writer",
           "pipe_to_backward_propagation",
+          "unhandled_rejection_after_microtask_checkpoint",
         ],
         bindings = [
           (name = "USING_TS_IMPL", json = "false"),

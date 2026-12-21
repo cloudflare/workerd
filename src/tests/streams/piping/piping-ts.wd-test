@@ -5,8 +5,10 @@ using PipingModules = import "piping-modules.capnp";
 # TypeScript implementation hard-codes the modern behaviors, so the C++
 # cell's semantic flags are deliberately omitted: their absence asserts the
 # TS implementation does not consult them. The exceptions are the flags the
-# TypeScript implementation consults as C++ does, pinned here: ../AGENTS.md
-# lists them with the cells that run their unflagged sides.
+# TypeScript implementation consults as C++ does (../AGENTS.md lists them
+# with the cells that run their unflagged sides) and
+# unhandled_rejection_after_microtask_checkpoint, an isolate setting
+# rather than a streams behavior (unhandled-rejection.js).
 const unitTests :Workerd.Config = (
   services = [
     ( name = "streams-piping-ts",
@@ -17,6 +19,7 @@ const unitTests :Workerd.Config = (
           "streams_enable_constructors",
           "transformstream_enable_standard_constructor",
           "set_tostring_tag",
+          "unhandled_rejection_after_microtask_checkpoint",
           "experimental",
         ],
         bindings = [
