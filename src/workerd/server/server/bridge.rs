@@ -1599,6 +1599,7 @@ pub mod ffi {
         /// The next datagram, or `ended`. One call at a time.
         async unsafe fn receive<'a>(self: &'a UdpFlow) -> Result<UdpDatagram>;
         async unsafe fn send<'a>(self: &'a UdpFlow, datagram: &'a [u8]) -> Result<()>;
+        fn close(self: &UdpFlow);
 
         type UdpEgress;
         async unsafe fn udp_receive<'a>(self: &'a UdpEgress) -> Result<UdpDatagram>;

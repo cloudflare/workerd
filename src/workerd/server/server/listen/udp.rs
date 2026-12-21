@@ -131,6 +131,12 @@ impl UdpFlow {
             .map_err(|e| kj::failed!("UDP send failed: {e}"))
     }
 
+    /// Stops routing the peer's datagrams here and ends the flow immediately.
+    pub fn close(&self) {
+        self.ended.set(true);
+        self.unregister();
+    }
+
     /// Stops routing the peer's datagrams here (unless a newer flow for the peer took over).
     fn unregister(&self) {
         let mut flows = self.flows.borrow_mut();

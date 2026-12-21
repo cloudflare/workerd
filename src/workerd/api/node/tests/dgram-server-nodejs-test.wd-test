@@ -24,6 +24,7 @@ const unitTests :Workerd.Config = (
           (name = "STATELESS_REUSE", service = (name = "dgram-server-nodejs-test", entrypoint = "StatelessReuse")),
           (name = "NO_V2", service = "dgram-no-v2-worker"),
           (name = "SELF_CONNECT", service = "dgram-self-connect-worker"),
+          (name = "SINK", service = "dgram-sink-worker"),
           (name = "PEERS", durableObjectNamespace = "UdpPeer"),
         ],
       )
@@ -58,6 +59,21 @@ const unitTests :Workerd.Config = (
         ],
       )
     ),
+    ( name = "dgram-sink-worker",
+      worker = (
+        modules = [
+          (name = "worker", esModule = "import dgram from 'node:dgram'; let port = 0; export default { async connect(socket) { await socket.close(); }, async fetch() { if (port === 0) { const s = dgram.createSocket('udp4'); port = s.bindSync({ port: 0 }).port; await new Promise((r) => s.close(r)); } return new Response(String(port)); } };")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "nodejs_compat_v2",
+          "enable_nodejs_dgram_module",
+          "udp_egress",
+          "udp_ingress",
+          "experimental",
+        ],
+      )
+    ),
     ( name = "internet", network = ( allow = ["private"] ) ),
   ],
   # Port 0 so concurrent test variants never collide; the worker learns the
@@ -67,5 +83,6 @@ const unitTests :Workerd.Config = (
     (name = "udp-a", address = "127.0.0.1:0", udp = (), service = "dgram-server-nodejs-test"),
     (name = "udp-b", address = "*:0", udp = (), service = "dgram-server-nodejs-test"),
     (name = "udp-self", address = "127.0.0.1:0", udp = (), service = "dgram-self-connect-worker"),
+    (name = "udp-sink", address = "*:0", udp = (), service = "dgram-sink-worker"),
   ],
 );

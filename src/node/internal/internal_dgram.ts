@@ -192,7 +192,6 @@ interface InboundFlow {
   peerAddress: string;
   peerFamily: 'IPv4' | 'IPv6';
   peerPort: number;
-  signalClose: () => void;
   closed: boolean;
 }
 
@@ -1817,7 +1816,6 @@ export class Socket extends EventEmitter {
     const writer = handle.writable.getWriter();
     const reader = handle.readable.getReader();
 
-    let wakeReader: (() => void) | null = null;
     const flow: InboundFlow = {
       key,
       handle,
@@ -1825,57 +1823,25 @@ export class Socket extends EventEmitter {
       peerAddress,
       peerFamily,
       peerPort,
-      signalClose: (): void => {
-        flow.closed = true;
-        const wake = wakeReader;
-        wakeReader = null;
-        wake?.();
-      },
       closed: false,
     };
 
     this.#activeInboundFlows.add(flow);
     this.#inboundFlows.set(key, flow);
 
-    const kClosedSentinel: unique symbol = Symbol('closed');
     try {
       for (;;) {
-        let result:
-          ReadableStreamReadResult<Uint8Array> | typeof kClosedSentinel;
+        if (this.#isSocketClosed()) {
+          break;
+        }
+        let result: ReadableStreamReadResult<Uint8Array>;
         try {
-          result = await new Promise<
-            ReadableStreamReadResult<Uint8Array> | typeof kClosedSentinel
-          >((resolve, reject) => {
-            if (flow.closed || this.#isSocketClosed()) {
-              resolve(kClosedSentinel);
-              return;
-            }
-            wakeReader = (): void => {
-              resolve(kClosedSentinel);
-            };
-            reader.read().then(
-              (r) => {
-                wakeReader = null;
-                resolve(r);
-              },
-              (e: unknown) => {
-                wakeReader = null;
-                reject(e instanceof Error ? e : new Error(String(e)));
-              }
-            );
-          });
+          result = await reader.read();
         } catch {
           // Flow closed or aborted.
           break;
         }
-        if (
-          result === kClosedSentinel ||
-          flow.closed ||
-          this.#isSocketClosed()
-        ) {
-          break;
-        }
-        if (result.done) {
+        if (result.done || this.#isSocketClosed()) {
           break;
         }
         let effectivePort = peerPort;
@@ -1910,7 +1876,6 @@ export class Socket extends EventEmitter {
         this.#dispatchMessage(msg, rinfo);
       }
     } finally {
-      wakeReader = null;
       flow.closed = true;
       this.#activeInboundFlows.delete(flow);
       if (this.#inboundFlows.get(key) === flow) {
@@ -1998,18 +1963,17 @@ export class Socket extends EventEmitter {
     this.#activeInboundFlows.clear();
     this.#inboundFlows.clear();
 
+    for (const flow of inboundFlows) {
+      flow.closed = true;
+      closePromises.push(inner.closeDatagramFlow(flow.handle).catch(() => {}));
+    }
+
     if (closePromises.length === 0) {
-      for (const flow of inboundFlows) {
-        flow.signalClose();
-      }
       nextTick(() => {
         this.emit('close');
       });
     } else {
       void Promise.allSettled(closePromises).then(() => {
-        for (const flow of inboundFlows) {
-          flow.signalClose();
-        }
         this.emit('close');
       });
     }

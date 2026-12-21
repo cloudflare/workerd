@@ -204,6 +204,10 @@ class UdpFlowChannel final: public DatagramChannel {
     co_await flow->send(datagram.as<Rust>());
   }
 
+  void close() override {
+    flow->close();
+  }
+
  private:
   ::rust::Box<UdpFlow> flow;
 };

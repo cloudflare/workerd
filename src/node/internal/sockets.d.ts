@@ -68,5 +68,7 @@ declare namespace sockets {
   function getWriteFailureCode(socket: unknown): string | undefined;
 
   function isOwnedByCurrentIoContext(socket: unknown): boolean;
+
+  function closeDatagramFlow(socket: unknown): Promise<void>;
 }
 export default sockets;

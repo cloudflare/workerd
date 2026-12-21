@@ -23,7 +23,6 @@
 
 #include <capnp/compat/byte-stream.h>
 #include <kj/async-queue.h>
-#include <kj/sticky-flag.h>
 
 #include <cerrno>
 
@@ -435,26 +434,32 @@ DisconnectWatcher watchForDisconnect(kj::AsyncIoStream& connection) {
 }
 
 struct DatagramReadState {
-  explicit DatagramReadState(kj::Rc<DatagramChannel> channel): channel(kj::mv(channel)) {}
+  DatagramReadState(kj::Rc<DatagramChannel> channel, kj::Arc<DatagramSocketLifecycle> lifecycle)
+      : channel(kj::mv(channel)),
+        lifecycle(kj::mv(lifecycle)),
+        canceled(this->lifecycle->readCanceled.addWaiter().fork()) {}
 
   kj::Rc<DatagramChannel> channel;
-  kj::StickyFlag cancelSignal;
-  bool canceled = false;
+  kj::Arc<DatagramSocketLifecycle> lifecycle;
+  // One cross-thread waiter on lifecycle->readCanceled, forked so each pull takes a branch.
+  kj::ForkedPromise<void> canceled;
 };
 
 // Each pull receives exactly one packet value, preserving datagram boundaries in either stream
 // implementation. Read EOF does not close the independent writable direction.
-JsReadableStream newDatagramReadableStream(
-    jsg::Lock& js, kj::Rc<DatagramChannel> channel, jsg::Promise<void>::Resolver closed) {
+JsReadableStream newDatagramReadableStream(jsg::Lock& js,
+    kj::Rc<DatagramChannel> channel,
+    kj::Arc<DatagramSocketLifecycle> lifecycle,
+    jsg::Promise<void>::Resolver closed) {
   auto& ioContext = IoContext::current();
-  auto readState = kj::rc<DatagramReadState>(kj::mv(channel));
+  auto readState = kj::rc<DatagramReadState>(kj::mv(channel), kj::mv(lifecycle));
   auto cancelState = ioContext.addObject(kj::heap(readState.addRef()));
   return JsReadableStream::fromPull(js,
       JSG_VISITABLE_LAMBDA(
           (readState = ioContext.addObject(kj::heap(kj::mv(readState))), closed = kj::mv(closed)),
           (closed),
           (jsg::Lock & js) mutable->jsg::Promise<kj::Maybe<jsg::Value>> {
-            if ((*readState)->canceled) {
+            if ((*readState)->lifecycle->readCanceled.isDone()) {
             return js.resolvedPromise(kj::Maybe<jsg::Value>(kj::none));
             }
             auto& ioContext = IoContext::current();
@@ -466,7 +471,7 @@ JsReadableStream newDatagramReadableStream(
                     ->channel->receive()
                     .exclusiveJoin(
                         (*readState)
-                            ->cancelSignal.whenSignaled()
+                            ->canceled.addBranch()
                             .then([]() -> kj::Maybe<kj::Array<kj::byte>> { return kj::none; }));
             return ioContext.awaitIo(js, kj::mv(receive))
                 .then(js,
@@ -484,14 +489,15 @@ JsReadableStream newDatagramReadableStream(
                             readState = ioContext.addObject(kj::heap(readState->addRef()))),
                         (closed),
                         (jsg::Lock & js, jsg::Value error)->jsg::Promise<kj::Maybe<jsg::Value>> {
-                          if (!(*readState)->canceled) closed.reject(js, error.getHandle(js));
+                          if (!(*readState)->lifecycle->readCanceled.isDone()) {
+                          closed.reject(js, error.getHandle(js));
+                          }
                           return js.rejectedPromise<kj::Maybe<jsg::Value>>(error.getHandle(js));
                         }));
           }),
       [readState = kj::mv(cancelState)](jsg::Lock& js) mutable {
     // Cancel only receive I/O: the writable side remains usable after reader.cancel().
-    (*readState)->canceled = true;
-    (*readState)->cancelSignal.signal();
+    (*readState)->lifecycle->readCanceled.fulfill();
     return js.resolvedPromise();
   });
 }
@@ -979,7 +985,9 @@ jsg::Ref<Socket> setupDatagramSocket(jsg::Lock& js,
   auto writable = newDatagramWritableStream(
       js, ioContext.addObject(kj::heap<kj::Rc<DatagramChannel>>(channel.addRef())));
 
-  auto readable = newDatagramReadableStream(js, channel.addRef(), closedPrPair.resolver.addRef(js));
+  auto lifecycle = kj::arc<DatagramSocketLifecycle>();
+  auto readable = newDatagramReadableStream(
+      js, channel.addRef(), lifecycle.addRef(), closedPrPair.resolver.addRef(js));
 
   auto result = js.alloc<Socket>(js, ioContext, kj::mv(channel), kj::mv(remoteAddress),
       kj::mv(localAddress), kj::none, kj::mv(readable), kj::mv(writable), kj::mv(closedPrPair),
@@ -988,6 +996,7 @@ jsg::Ref<Socket> setupDatagramSocket(jsg::Lock& js,
       kj::none /* options */, kj::heap<kj::TlsStarterCallback>() /* no TLS for UDP */,
       SecureTransportKind::OFF, SocketProtocol::UDP, kj::none /* domain */,
       false /* isDefaultFetchPort */, kj::mv(openedPrPair));
+  result->setDatagramLifecycle(kj::mv(lifecycle));
 
   // Ingress flows are already open. Outbound flows resolve only after routing and policy setup.
   result->handleProxyStatus(js, kj::mv(status));
@@ -2610,11 +2619,28 @@ bool Socket::isOwnedByCurrentIoContext() {
   return false;
 }
 
+jsg::Promise<void> Socket::closeDatagramFlow(jsg::Lock& js) {
+  KJ_IF_SOME(lifecycle, datagramLifecycle) {
+    lifecycle->readCanceled.fulfill();
+    if (!isOwnedByCurrentIoContext() && IoContext::hasCurrent()) {
+      return IoContext::current().awaitIo(js, lifecycle->closed.addWaiter());
+    }
+  }
+  return js.resolvedPromise();
+}
+
 bool SocketsModule::isOwnedByCurrentIoContext(jsg::Lock& js, jsg::JsValue socket) {
   KJ_IF_SOME(s, tryUnwrapSocket(js, socket)) {
     return s->isOwnedByCurrentIoContext();
   }
   return false;
+}
+
+jsg::Promise<void> SocketsModule::closeDatagramFlow(jsg::Lock& js, jsg::JsValue socket) {
+  KJ_IF_SOME(s, tryUnwrapSocket(js, socket)) {
+    return s->closeDatagramFlow(js);
+  }
+  return js.resolvedPromise();
 }
 
 kj::Array<SocketsModule::InboundListener> SocketsModule::getInboundListeners(jsg::Lock& js) {
@@ -2792,7 +2818,9 @@ class NeuterableDatagramChannelImpl final: public NeuterableDatagramChannel {
   NeuterableDatagramChannelImpl(DatagramChannel& inner): inner(&inner) {}
 
   void close() override {
-    // End this socket's access without closing the listener's borrowed transport.
+    KJ_IF_SOME(channel, inner.tryGet<DatagramChannel*>()) {
+      channel->close();
+    }
     neuter(JSG_KJ_EXCEPTION(DISCONNECTED, Error, "This socket has been closed."));
   }
 

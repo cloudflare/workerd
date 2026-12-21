@@ -861,7 +861,7 @@ export const testSequentialStatelessRequestsPastFlowCap = {
           ).text();
           serverB.send('reply:second', rinfo.port, rinfo.address);
         })();
-      } else if (text !== 'fill') {
+      } else {
         serverB.send(`b:${text}`, rinfo.port, rinfo.address);
       }
     });
@@ -872,12 +872,18 @@ export const testSequentialStatelessRequestsPastFlowCap = {
     const portB = serverB.address().port;
 
     try {
+      const sinkPort = Number(
+        await (await env.SINK.fetch('http://sink/')).text()
+      );
       // Run 130 sequential stateless requests to distinct loopback destinations
       // (exceeding MAX_OUTBOUND_FLOWS = 128) on the shared module-scope socket.
+      // Send to the dedicated sink listener so loopback does not reply with
+      // ICMP port-unreachable (which would prune each flow before eviction runs)
+      // and unacknowledged fill packets cannot race with later tests on udp-b.
       for (let i = 1; i <= 130; i++) {
         const host = `127.0.0.${i}`;
         const res = await env.STATELESS_REUSE.fetch(
-          `http://stateless/?port=${portB}&host=${host}&msg=fill&fire=1`
+          `http://stateless/?port=${sinkPort}&host=${host}&msg=fill&fire=1`
         );
         strictEqual(res.status, 200);
         strictEqual(await res.text(), 'sent');
@@ -926,6 +932,54 @@ export const testBindSyncConnectSyncInboundServer = {
     } finally {
       await waitForClose(client);
       await waitForClose(server);
+    }
+  },
+};
+
+// Closing a bound inbound UDP server from a different IoContext tears down its
+// active inbound flow and unregisters the peer before 'close' fires, so a new
+// server bound to the same port immediately receives subsequent datagrams from
+// the exact same client source port.
+export const testInboundCloseRebindsSameClientPort = {
+  async test() {
+    let server1 = dgram.createSocket('udp4');
+    server1.on('message', (msg, rinfo) => {
+      server1.send(`s1:${msg.toString()}`, rinfo.port, rinfo.address);
+    });
+    await new Promise((resolve) => server1.bind(0, '127.0.0.1', resolve));
+    const port = server1.address().port;
+
+    const client = dgram.createSocket('udp4');
+    let server2 = null;
+    try {
+      const r1 = once(client, 'message');
+      await sendAsync(client, 'first', port, '127.0.0.1');
+      const [d1] = await r1;
+      strictEqual(d1.toString(), 's1:first');
+
+      // Keep `client` open so its next send reuses the same OS source port.
+      const toClose = server1;
+      server1 = null;
+      await waitForClose(toClose);
+
+      server2 = dgram.createSocket('udp4');
+      server2.on('message', (msg, rinfo) => {
+        server2.send(`s2:${msg.toString()}`, rinfo.port, rinfo.address);
+      });
+      server2.bindSync({ port, address: '127.0.0.1' });
+
+      const r2 = once(client, 'message');
+      await sendAsync(client, 'second', port, '127.0.0.1');
+      const [d2] = await r2;
+      strictEqual(d2.toString(), 's2:second');
+    } finally {
+      await waitForClose(client);
+      if (server1 !== null) {
+        await waitForClose(server1);
+      }
+      if (server2 !== null) {
+        await waitForClose(server2);
+      }
     }
   },
 };
