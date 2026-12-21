@@ -77,6 +77,16 @@ export default {
     comment: 'BroadcastChannel is not implemented in workerd',
     disabledTests: true,
   },
+  'broadcastchannel/cross-origin-redirect.window.js': {
+    comment:
+      'Requires document and iframes; BroadcastChannel is not implemented',
+    omittedTests: true,
+  },
+  'broadcastchannel/inherited-origin.window.js': {
+    comment:
+      'Requires document and iframes; BroadcastChannel is not implemented',
+    omittedTests: true,
+  },
   'broadcastchannel/interface.any.js': {
     comment: 'BroadcastChannel is not implemented in workerd',
     disabledTests: true,
@@ -95,6 +105,10 @@ export default {
       'Message sent to closed port from transferred port should not arrive.',
       'close() detaches a MessagePort (but not the one its entangled with)',
     ],
+  },
+  'message-channels/detach-iframe-during-serialization.window.js': {
+    comment: 'Requires iframes and service worker helpers',
+    omittedTests: true,
   },
   'message-channels/detached-iframe.window.js': {
     comment: 'Requires iframes and service worker helpers',
@@ -117,6 +131,25 @@ export default {
       'addEventListener(); per spec the port stays disabled until start() is called. ' +
       'See src/per_isolate/messagechannel/messagechannel.ts.',
     expectedFailures: [''],
+  },
+  'message-channels/transfer-from-closed-port.any.js': {
+    comment:
+      'MessagePort.postMessage() does not support transferring MessagePort objects (src/per_isolate/messagechannel/messagechannel.ts)',
+    expectedFailures: [
+      'Transferring a port from a closed port detaches it (transfer sequence)',
+      'Transferring a port from a closed port detaches it (StructuredSerializeOptions)',
+      'Transferring both ports of a channel from a closed port detaches both',
+      'Transferring a port and an ArrayBuffer from a closed port detaches both',
+      'Transferring the formerly entangled port from a closed port detaches it',
+    ],
+  },
+  'message-channels/transfer-source-port-during-serialization.any.js': {
+    comment:
+      'MessagePort.postMessage() and structuredClone() do not support transferring MessagePort objects',
+    expectedFailures: [
+      'A getter can transfer the sending port during postMessage()',
+      'A getter can transfer the sending port with structuredClone() during postMessage()',
+    ],
   },
   'message-channels/worker-post-after-close.any.js': {
     comment:

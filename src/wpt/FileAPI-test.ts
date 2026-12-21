@@ -130,6 +130,10 @@ export default {
     comment: 'FileReader is not implemented',
     omittedTests: true,
   },
+  'reading-data-section/filereader_detach_in_event.window.js': {
+    comment: 'FileReader and document/iframes are not implemented',
+    omittedTests: true,
+  },
   'reading-data-section/filereader_error.any.js': {
     comment: 'FileReader is not implemented',
     omittedTests: true,

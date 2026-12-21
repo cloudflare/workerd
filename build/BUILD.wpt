@@ -2,35 +2,6 @@
 # Licensed under the Apache 2.0 license found in the LICENSE file or at:
 #     https://opensource.org/licenses/Apache-2.0
 
-load("@workerd//:build/wpt_get_directories.bzl", "wpt_module_inputs")
-load("@workerd//:build/wpt_test.bzl", "wpt_module", "wpt_server_entrypoint")
+load("@workerd//:build/wpt_test.bzl", "wpt_repository_targets")
 
-[wpt_module(
-    name = directory,
-    srcs = srcs,
-) for directory, srcs in wpt_module_inputs()]
-
-wpt_server_entrypoint(
-    name = "entrypoint",
-    # The server reads these, besides its Python, from the runfiles tree.
-    srcs = ["wpt"] + glob([
-        "**/*.py",
-        "**/commands.json",
-        "tools/certs/**",
-        "tools/wpt/paths",
-    ]),
-    visibility = ["//visibility:public"],
-)
-
-exports_files([
-    "media/test-av-384k-44100Hz-1ch-320x240-30fps-10kfr.webm",
-    "tools/certs/cacert.pem",
-    "wasm/incrementer.wasm",
-    "xhr/resources/header-content-length.asis",
-    "xhr/resources/header-content-length-twice.asis",
-    "xhr/resources/headers-basic.asis",
-    "xhr/resources/headers-double-empty.asis",
-    "xhr/resources/headers-some-are-empty.asis",
-    "xhr/resources/headers-www-authenticate.asis",
-    "xhr/resources/utf16-bom.json",
-])
+wpt_repository_targets()

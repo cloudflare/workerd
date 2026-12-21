@@ -79,6 +79,7 @@ export default {
     comment: 'Needs a window or worker global',
     omittedTests: true,
   },
+  'content-type/formdata.any.js': {},
   'content-type/multipart-malformed.any.js': {},
   'content-type/multipart.window.js': {
     comment: 'Needs a window or worker global',
@@ -175,6 +176,11 @@ export default {
     comment: 'Needs a window or worker global',
     omittedTests: true,
   },
+  'fetch-later/policies/csp-redirect-to-blocked-should-report-document-url.https.window.js':
+    {
+      comment: 'Needs a window or worker global',
+      omittedTests: true,
+    },
   'fetch-later/policies/csp-redirect-to-blocked.https.window.js': {
     comment: 'Needs a window or worker global',
     omittedTests: true,

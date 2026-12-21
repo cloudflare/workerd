@@ -5,6 +5,7 @@
 import { type TestRunnerConfig } from 'harness/harness';
 
 export default {
+  'clear-due-timeout.any.js': {},
   'clearinterval-from-callback.any.js': {},
   'cleartimeout-clearinterval.any.js': {},
   'evil-spec-example.any.js': {

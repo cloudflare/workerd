@@ -36,6 +36,7 @@ export default {
       'text/html;charset=gbk( (Blob/File)',
       'text/html;x=(;charset=gbk (Blob/File)',
       'text/html;charset=gbk;charset=windows-1255 (Blob/File)',
+      'text/html;charset=gbk;CHARSET=windows-1255 (Blob/File)',
       'text/html;charset=();charset=GBK (Blob/File)',
       'text/html;charset =gbk (Blob/File)',
       'text/html ;charset=gbk (Blob/File)',
@@ -71,7 +72,9 @@ export default {
       'x/x;test (Blob/File)',
       'x/x;test="\\ (Blob/File)',
       'x/x;x=  (Blob/File)',
+      'x/x;x= ;x=x (Blob/File)',
       'x/x;x=\t (Blob/File)',
+      'x/x;x=\t;x=x (Blob/File)',
       'x/x\n\r\t ;x=x (Blob/File)',
       '\n\r\t x/x;x=x\n\r\t  (Blob/File)',
       'x/x;\n\r\t x=x\n\r\t ;x=y (Blob/File)',
@@ -101,11 +104,6 @@ export default {
       // the next ';' instead of first collecting the quoted-string value, so a ';' inside the
       // quotes starts a new parameter (src/workerd/util/mimetype.c++, MimeType::tryParse).
       'text/html;in]valid=";asd=foo";foo=bar (Request/Response)',
-      // Request/Response: Body.blob() uses Fetch's "extract a MIME type", which splits the
-      // Content-Type value on commas outside quoted strings. The test expects the whole value
-      // to be parsed as one MIME type. workerd follows Fetch here.
-      'x/x;,=x;bonus=x (Request/Response)',
-      'x/x;x=,;bonus=x (Request/Response)',
       // Request/Response: workerd deliberately accepts header values with code points above
       // U+00FF (encoding them as UTF-8 and logging a warning) instead of throwing a TypeError
       // (src/workerd/api/headers.c++, maybeWarnIfBadHeaderString).

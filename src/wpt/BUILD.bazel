@@ -26,7 +26,7 @@ wd_ts_project(
 wpt_test(
     name = "url",
     config = "url-test.ts",
-    wpt_directory = "@wpt//:url@module",
+    wpt_directory = "url",
 )
 
 wpt_test(
@@ -35,13 +35,13 @@ wpt_test(
     # will be the default one on a later date.
     compat_date = "2025-04-09",
     config = "urlpattern-test.ts",
-    wpt_directory = "@wpt//:urlpattern@module",
+    wpt_directory = "urlpattern",
 )
 
 wpt_test(
     name = "urlpattern-standard",
     config = "urlpattern-standard-test.ts",
-    wpt_directory = "@wpt//:urlpattern@module",
+    wpt_directory = "urlpattern",
 )
 
 wpt_test(
@@ -60,32 +60,46 @@ wpt_test(
         "ranges",
         "traversal",
     ],
-    wpt_directory = "@wpt//:dom@module",
+    wpt_directory = "dom",
 )
 
 wpt_test(
     name = "dom/abort",
     config = "dom/abort-test.ts",
-    wpt_directory = "@wpt//:dom/abort@module",
+    wpt_directory = "dom/abort",
 )
 
 wpt_test(
     name = "webmessaging",
     config = "webmessaging-test.ts",
-    wpt_directory = "@wpt//:webmessaging@module",
+    wpt_directory = "webmessaging",
 )
 
 wpt_test(
     name = "dom/events",
     config = "dom/events-test.ts",
-    wpt_directory = "@wpt//:dom/events@module",
+    wpt_directory = "dom/events",
 )
 
 wpt_test(
     name = "html/webappapis/microtask-queuing",
     config = "html/webappapis/microtask-queuing-test.ts",
-    wpt_directory = "@wpt//:html/webappapis/microtask-queuing@module",
+    wpt_directory = "html/webappapis/microtask-queuing",
 )
+
+_FETCH_API_SERVED_WPT_FILES = [
+    "fetch/connection-pool/resources/network-partition-key.py",
+    "xhr/resources/content-in-chunks.py",
+    "xhr/resources/echo-headers.py",
+    "xhr/resources/header-content-length.asis",
+    "xhr/resources/header-content-length-twice.asis",
+    "xhr/resources/headers-basic.asis",
+    "xhr/resources/headers-double-empty.asis",
+    "xhr/resources/headers-some-are-empty.asis",
+    "xhr/resources/headers-www-authenticate.asis",
+    "xhr/resources/parse-headers.py",
+    "xhr/resources/utf16-bom.json",
+]
 
 wpt_test(
     name = "fetch/api",
@@ -99,15 +113,10 @@ wpt_test(
         "strip_bom_in_read_all_text",
     ],
     config = "fetch/api-test.ts",
-    served_wpt_files = [
-        "@wpt//:xhr/resources/header-content-length.asis",
-        "@wpt//:xhr/resources/header-content-length-twice.asis",
-        "@wpt//:xhr/resources/headers-basic.asis",
-        "@wpt//:xhr/resources/headers-double-empty.asis",
-        "@wpt//:xhr/resources/headers-some-are-empty.asis",
-        "@wpt//:xhr/resources/headers-www-authenticate.asis",
-        "@wpt//:xhr/resources/utf16-bom.json",
-    ],
+    served_wpt_files = _FETCH_API_SERVED_WPT_FILES,
+    # Unsharded, the 157 test files plus wptserve startup take ~24 s on arm64 debug
+    # builds and can exceed the 60 s timeout on a loaded executor.
+    shard_count = 4,
     start_server = True,
     target_compatible_with = select({
         # TODO(later): Provide a Windows version of the sidecar script we wrote to invoke wptserve.
@@ -115,7 +124,7 @@ wpt_test(
         "@platforms//os:windows": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    wpt_directory = "@wpt//:fetch/api@module",
+    wpt_directory = "fetch/api",
 )
 
 wpt_test(
@@ -128,15 +137,10 @@ wpt_test(
         "strip_bom_in_read_all_text",
     ],
     config = "fetch/api-test-ts.ts",
-    served_wpt_files = [
-        "@wpt//:xhr/resources/header-content-length.asis",
-        "@wpt//:xhr/resources/header-content-length-twice.asis",
-        "@wpt//:xhr/resources/headers-basic.asis",
-        "@wpt//:xhr/resources/headers-double-empty.asis",
-        "@wpt//:xhr/resources/headers-some-are-empty.asis",
-        "@wpt//:xhr/resources/headers-www-authenticate.asis",
-        "@wpt//:xhr/resources/utf16-bom.json",
-    ],
+    served_wpt_files = _FETCH_API_SERVED_WPT_FILES,
+    # Unsharded, the 157 test files plus wptserve startup take ~24 s on arm64 debug
+    # builds and can exceed the 60 s timeout on a loaded executor.
+    shard_count = 4,
     start_server = True,
     target_compatible_with = select({
         # TODO(later): Provide a Windows version of the sidecar script we wrote to invoke wptserve.
@@ -144,7 +148,7 @@ wpt_test(
         "@platforms//os:windows": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    wpt_directory = "@wpt//:fetch/api@module",
+    wpt_directory = "fetch/api",
 )
 
 wpt_test(
@@ -171,7 +175,7 @@ wpt_test(
         "@platforms//os:windows": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    wpt_directory = "@wpt//:fetch@module",
+    wpt_directory = "fetch",
 )
 
 wpt_test(
@@ -190,7 +194,7 @@ wpt_test(
     # The shards divide the test files. Unsharded, the suite took 25 s under TSan, and 50-80 s on a
     # slow executor.
     shard_count = 4,
-    wpt_directory = "@wpt//:encoding@module",
+    wpt_directory = "encoding",
 )
 
 wpt_test(
@@ -200,13 +204,13 @@ wpt_test(
     # target runs against its own expectations.
     all_autogates_variant_excludes = ["ts-web-streams"],
     config = "compression-test.ts",
-    served_wpt_files = ["@wpt//:media/test-av-384k-44100Hz-1ch-320x240-30fps-10kfr.webm"],
+    served_wpt_files = ["media/test-av-384k-44100Hz-1ch-320x240-30fps-10kfr.webm"],
     start_server = True,
     target_compatible_with = select({
         "@platforms//os:windows": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    wpt_directory = "@wpt//:compression@module",
+    wpt_directory = "compression",
 )
 
 wpt_test(
@@ -227,7 +231,7 @@ wpt_test(
         "@platforms//os:windows": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    wpt_directory = "@wpt//:WebCryptoAPI@module",
+    wpt_directory = "WebCryptoAPI",
 )
 
 wpt_test(
@@ -238,7 +242,7 @@ wpt_test(
     all_autogates_variant_excludes = ["ts-web-streams"],
     compat_flags = ["writable_stream_spec_compliant_writer"],
     config = "streams-test.ts",
-    wpt_directory = "@wpt//:streams@module",
+    wpt_directory = "streams",
 )
 
 wpt_test(
@@ -246,13 +250,13 @@ wpt_test(
     size = "large",
     autogates = ["workerd-autogate-ts-web-streams"],
     config = "compression-test-ts.ts",
-    served_wpt_files = ["@wpt//:media/test-av-384k-44100Hz-1ch-320x240-30fps-10kfr.webm"],
+    served_wpt_files = ["media/test-av-384k-44100Hz-1ch-320x240-30fps-10kfr.webm"],
     start_server = True,
     target_compatible_with = select({
         "@platforms//os:windows": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    wpt_directory = "@wpt//:compression@module",
+    wpt_directory = "compression",
 )
 
 wpt_test(
@@ -260,7 +264,7 @@ wpt_test(
     size = "large",
     autogates = ["workerd-autogate-ts-web-streams"],
     config = "streams-test-ts.ts",
-    wpt_directory = "@wpt//:streams@module",
+    wpt_directory = "streams",
 )
 
 wpt_test(
@@ -272,7 +276,7 @@ wpt_test(
     # The shards divide the test files. Unsharded, the suite took 25 s under TSan, and 50-80 s on a
     # slow executor.
     shard_count = 4,
-    wpt_directory = "@wpt//:encoding@module",
+    wpt_directory = "encoding",
 )
 
 wpt_test(
@@ -280,31 +284,31 @@ wpt_test(
     size = "large",
     compat_flags = ["enable_web_file_system"],
     config = "fs-test.ts",
-    wpt_directory = "@wpt//:fs@module",
+    wpt_directory = "fs",
 )
 
 wpt_test(
     name = "hr-time",
     config = "hr-time-test.ts",
-    wpt_directory = "@wpt//:hr-time@module",
+    wpt_directory = "hr-time",
 )
 
 wpt_test(
     name = "performance-timeline",
     config = "performance-timeline-test.ts",
-    wpt_directory = "@wpt//:performance-timeline@module",
+    wpt_directory = "performance-timeline",
 )
 
 wpt_test(
     name = "user-timing",
     config = "user-timing-test.ts",
-    wpt_directory = "@wpt//:user-timing@module",
+    wpt_directory = "user-timing",
 )
 
 wpt_test(
     name = "timing-entrytypes-registry",
     config = "timing-entrytypes-registry-test.ts",
-    wpt_directory = "@wpt//:timing-entrytypes-registry@module",
+    wpt_directory = "timing-entrytypes-registry",
 )
 
 wpt_test(
@@ -323,13 +327,14 @@ wpt_test(
         "@platforms//os:windows": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    wpt_directory = "@wpt//:websockets@module",
+    wpt_directory = "websockets",
 )
 
 wpt_test(
     name = "eventsource",
     size = "large",
     config = "eventsource-test.ts",
+    served_wpt_files = ["xhr/resources/content-in-chunks.py"],
     start_server = True,
     target_compatible_with = select({
         # TODO(later): Provide a Windows version of the sidecar script we wrote to invoke wptserve.
@@ -337,13 +342,13 @@ wpt_test(
         "@platforms//os:windows": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    wpt_directory = "@wpt//:eventsource@module",
+    wpt_directory = "eventsource",
 )
 
 wpt_test(
     name = "webidl",
     config = "webidl-test.ts",
-    wpt_directory = "@wpt//:webidl@module",
+    wpt_directory = "webidl",
 )
 
 wpt_test(
@@ -351,60 +356,60 @@ wpt_test(
     size = "large",
     config = "wasm/jsapi-test.ts",
     extra_wpt_directories = [
-        "@wpt//:wasm/jsapi@module",
-        "@wpt//:wasm/resources@module",
+        "wasm/jsapi",
+        "wasm/resources",
     ],
-    extra_wpt_files = ["@wpt//:wasm/incrementer.wasm"],
+    extra_wpt_files = ["wasm/incrementer.wasm"],
     include_tentative = True,
     # Uses 1.6-2.3 cores on average, and up to 3.4.
     tags = ["cpu:2"],
-    wpt_directory = "@wpt//:wasm/jsapi@module",
+    wpt_directory = "wasm/jsapi",
 )
 
 wpt_test(
     name = "wasm/serialization",
     config = "wasm/serialization-test.ts",
     include_tentative = True,
-    wpt_directory = "@wpt//:wasm/serialization@module",
+    wpt_directory = "wasm/serialization",
 )
 
 wpt_test(
     name = "js/builtins/weakrefs",
     config = "js/builtins/weakrefs-test.ts",
-    wpt_directory = "@wpt//:js/builtins/weakrefs@module",
+    wpt_directory = "js/builtins/weakrefs",
 )
 
 wpt_test(
     name = "FileAPI",
     compat_flags = ["blob_string_parts_usvstring"],
     config = "FileAPI-test.ts",
-    wpt_directory = "@wpt//:FileAPI@module",
+    wpt_directory = "FileAPI",
 )
 
 wpt_test(
     name = "console",
     config = "console-test.ts",
-    wpt_directory = "@wpt//:console@module",
+    wpt_directory = "console",
 )
 
 wpt_test(
     name = "mimesniff/mime-types",
     config = "mimesniff/mime-types-test.ts",
-    wpt_directory = "@wpt//:mimesniff/mime-types@module",
+    wpt_directory = "mimesniff/mime-types",
 )
 
 wpt_test(
     name = "html/webappapis/atob",
     config = "html/webappapis/atob-test.ts",
     # base64.any.js fetches ../../../fetch/data-urls/resources/base64.json
-    extra_wpt_directories = ["@wpt//:fetch/data-urls@module"],
-    wpt_directory = "@wpt//:html/webappapis/atob@module",
+    extra_wpt_directories = ["fetch/data-urls"],
+    wpt_directory = "html/webappapis/atob",
 )
 
 wpt_test(
     name = "html/webappapis/timers",
     config = "html/webappapis/timers-test.ts",
-    wpt_directory = "@wpt//:html/webappapis/timers@module",
+    wpt_directory = "html/webappapis/timers",
 )
 
 wpt_test(
@@ -416,13 +421,13 @@ wpt_test(
         "events",
         "processing-model-2",
     ],
-    wpt_directory = "@wpt//:html/webappapis/scripting@module",
+    wpt_directory = "html/webappapis/scripting",
 )
 
 wpt_test(
     name = "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism",
     config = "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism-test.ts",
-    wpt_directory = "@wpt//:html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism@module",
+    wpt_directory = "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-agent-formalism",
 )
 
 wpt_test(
@@ -430,18 +435,18 @@ wpt_test(
     config = "html/webappapis/structured-clone-test.ts",
     # META scripts name the battery helpers by absolute path, e.g.
     # /html/webappapis/structured-clone/structured-clone-battery-of-tests.js
-    extra_wpt_directories = ["@wpt//:html/webappapis/structured-clone@module"],
-    wpt_directory = "@wpt//:html/webappapis/structured-clone@module",
+    extra_wpt_directories = ["html/webappapis/structured-clone"],
+    wpt_directory = "html/webappapis/structured-clone",
 )
 
 wpt_test(
     name = "xhr/formdata",
     config = "xhr/formdata-test.ts",
-    wpt_directory = "@wpt//:xhr/formdata@module",
+    wpt_directory = "xhr/formdata",
 )
 
 wpt_test(
     name = "html/webappapis/system-state-and-capabilities/the-navigator-object",
     config = "html/webappapis/system-state-and-capabilities/the-navigator-object-test.ts",
-    wpt_directory = "@wpt//:html/webappapis/system-state-and-capabilities/the-navigator-object@module",
+    wpt_directory = "html/webappapis/system-state-and-capabilities/the-navigator-object",
 )

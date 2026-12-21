@@ -142,9 +142,9 @@ http.archive(
         "@workerd//:patches/wpt/0002-make-stash-take-atomic.patch",
         "@workerd//:patches/wpt/0003-close-connections-wptserve-cannot-frame.patch",
     ],
-    sha256 = "6357537fa2c19a3c00b9504810d0b466e991ae4a6b8523e14fae6365fef18fa6",
-    strip_prefix = "wpt-8ae17e423",
+    sha256 = "ab7d5fd2a34f86338a2f4ab7ef516ac1f3620dfb8264b16c4204181020e90725",
+    strip_prefix = "wpt-c906cf5f8",
     type = "tgz",
-    url = "https://github.com/cloudflare/workerd-tools/releases/download/wpt-8ae17e423/wpt-8ae17e423.tar.gz",
+    url = "https://github.com/cloudflare/workerd-tools/releases/download/wpt-c906cf5f8/wpt-c906cf5f8.tar.gz",
 )
 use_repo(http, "wpt")

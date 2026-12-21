@@ -122,11 +122,26 @@ export default {
   'textdecoder-copy.any.js': {},
   'textdecoder-eof.any.js': {},
   'textdecoder-fatal-single-byte.any.js': {},
-  'textdecoder-fatal-streaming.any.js': {},
+  'textdecoder-fatal-streaming.any.js': {
+    comment:
+      'TextDecoder does not reset BOM handling state after a fatal streaming decode error',
+    expectedFailures: [
+      'Fatal flag, streaming error resets BOM handling: utf-8',
+      'Fatal flag, streaming error resets BOM handling: utf-16le',
+      'Fatal flag, streaming error resets BOM handling: utf-16be',
+    ],
+  },
   'textdecoder-fatal.any.js': {},
   'textdecoder-ignorebom.any.js': {},
   'textdecoder-labels.any.js': {},
-  'textdecoder-mistakes.any.js': {},
+  'textdecoder-mistakes.any.js': {
+    comment:
+      'TextDecoder does not reset decoder state after a fatal streaming decode error for EUC-JP and ISO-2022-JP',
+    expectedFailures: [
+      'EUC-JP JIS0212 state after a fatal streaming error',
+      'fatal stream: iso-2022-jp',
+    ],
+  },
   'textdecoder-streaming.any.js': {},
   'textdecoder-utf16-surrogates.any.js': {},
   'textencoder-constructor-non-utf.any.js': {},

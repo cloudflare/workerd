@@ -37,9 +37,8 @@ export default {
   },
   'idlharness.any.js': {
     comment:
-      'PerformanceObserver never calls its callback, so the setup does not wait for it and there is no entryList. PerformanceEntry has no id or navigationId.',
+      'PerformanceObserver never calls its callback, so the setup does not wait for it and there is no entryList. PerformanceEntry has no navigationId.',
     expectedFailures: [
-      'PerformanceEntry interface: attribute id',
       'PerformanceEntry interface: attribute navigationId',
       'PerformanceObserverEntryList must be primary interface of entryList',
       'Stringification of entryList',

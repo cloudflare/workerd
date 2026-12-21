@@ -113,7 +113,7 @@
       "repo": "workerd-tools",
       "file_regex": "wpt-.*.tar.gz",
       "build_file": "@workerd//:build/BUILD.wpt",
-      "freeze_version": "wpt-8ae17e423",
+      "freeze_version": "wpt-c906cf5f8",
       "patches": [
         "@workerd//:patches/wpt/0001-disable-virtualenv-for-serve-command.patch",
         "@workerd//:patches/wpt/0002-make-stash-take-atomic.patch",

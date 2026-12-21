@@ -120,7 +120,7 @@ new-wpt-test test_name:
   git add src/wpt/{{test_name}}-test.ts
 
   echo >> src/wpt/BUILD.bazel
-  echo 'wpt_test(name = "{{test_name}}", config = "{{test_name}}-test.ts", wpt_directory = "@wpt//:{{test_name}}@module")' >> src/wpt/BUILD.bazel
+  echo 'wpt_test(name = "{{test_name}}", config = "{{test_name}}-test.ts", wpt_directory = "{{test_name}}")' >> src/wpt/BUILD.bazel
 
   ./tools/cross/format.py
   bazel test //src/wpt:{{test_name}}@ --test_env=GEN_TEST_CONFIG=1 --test_output=streamed

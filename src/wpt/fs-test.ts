@@ -148,6 +148,10 @@ export default {
       'FileSystemFileHandles are references, not paths',
     ],
   },
+  'FileSystemSyncAccessHandle-buckets.https.worker.js': {
+    comment: 'We currently do not implement sync access handles',
+    disabledTests: true,
+  },
   'FileSystemSyncAccessHandle-close.https.worker.js': {
     comment: 'We currently do not implement sync access handles',
     disabledTests: true,
@@ -184,13 +188,7 @@ export default {
       'write() with an invalid blob to an empty file should reject',
     ],
   },
-  'FileSystemWritableFileStream.https.any.js': {
-    comment:
-      'There is currently a bug in the web platform tests that causes this to fail',
-    expectedFailures: [
-      'createWritable() can be called on two handles representing the same file',
-    ],
-  },
+  'FileSystemWritableFileStream.https.any.js': {},
   'idlharness.https.any.js': {
     comment:
       'Remaining IDL failures: prototype chain issues, operation .length mismatches',
