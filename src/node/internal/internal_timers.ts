@@ -36,6 +36,7 @@ function validateCallback(
   value: unknown
 ): asserts value is (...args: unknown[]) => unknown {
   if (typeof value !== 'function') {
+    // Allowed specifiers are allowlisted in src/workerd/api/node/process.c++.
     validators ??= processImpl.getInternalModule(
       'node-internal:validators'
     ) as typeof Validators;
@@ -52,6 +53,7 @@ function emitTimeoutOverflowWarning(after: number): void {
   // Only the newer process version compat adds process.emitWarning support. The module is
   // loaded here rather than imported for the same reason as validators above.
   if (!Cloudflare.compatibilityFlags['enable_nodejs_process_v2']) return;
+  // Allowed specifiers are allowlisted in src/workerd/api/node/process.c++.
   internalProcess ??= processImpl.getInternalModule(
     'node-internal:internal_process'
   ) as typeof InternalProcess;

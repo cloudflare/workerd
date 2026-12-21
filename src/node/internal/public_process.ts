@@ -368,6 +368,7 @@ export function execve(
 // are loaded on first access and exposed as accessors on `process` (as Node.js does).
 let stdio: typeof Stdio | undefined;
 function getStdio(): typeof Stdio {
+  // Allowed specifiers are allowlisted in src/workerd/api/node/process.c++.
   stdio ??= processImpl.getInternalModule(
     'node-internal:internal_process_stdio'
   ) as typeof Stdio;

@@ -91,7 +91,17 @@ jsg::JsValue ProcessModule::getBuiltinModule(jsg::Lock& js, kj::String specifier
   return js.undefined();
 }
 
+namespace {
+constexpr bool isAllowedInternalProcessModule(kj::StringPtr specifier) {
+  return specifier == "node-internal:internal_process"_kj ||
+      specifier == "node-internal:internal_process_stdio"_kj ||
+      specifier == "node-internal:validators"_kj;
+}
+}  // namespace
+
 jsg::JsObject ProcessModule::getInternalModule(jsg::Lock& js, kj::String specifier) {
+  JSG_REQUIRE(isAllowedInternalProcessModule(specifier), TypeError,
+      "Disallowed internal module: ", specifier);
   return JSG_REQUIRE_NONNULL(js.resolveInternalModule(specifier), Error,
       kj::str("Failed to resolve internal module ", specifier));
 }

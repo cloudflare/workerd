@@ -186,8 +186,10 @@ void registerUnsafeModule(Registry& registry) {
 
 template <class Registry>
 void registerUnsafeModules(Registry& registry, auto featureFlags) {
-  registry.template addBuiltinModule<UnsafeEval>(
-      "internal:unsafe-eval", workerd::jsg::ModuleRegistry::Type::INTERNAL);
+  if (featureFlags.getPythonWorkers()) {
+    registry.template addBuiltinModule<UnsafeEval>(
+        "internal:unsafe-eval", workerd::jsg::ModuleRegistry::Type::INTERNAL);
+  }
 #ifdef WORKERD_FUZZILLI
   registry.template addBuiltinModule<Stdin>(
       "workerd:stdin", workerd::jsg::ModuleRegistry::Type::BUILTIN);
@@ -203,8 +205,10 @@ template <typename TypeWrapper>
 kj::Own<jsg::modules::ModuleBundle> getInternalUnsafeModuleBundle(auto featureFlags) {
   jsg::modules::ModuleBundle::BuiltinBuilder builder(
       jsg::modules::ModuleBundle::BuiltinBuilder::Type::BUILTIN_ONLY);
-  static const auto kSpecifier = "internal:unsafe-eval"_url;
-  builder.addObject<UnsafeEval, TypeWrapper>(kSpecifier);
+  if (featureFlags.getPythonWorkers()) {
+    static const auto kSpecifier = "internal:unsafe-eval"_url;
+    builder.addObject<UnsafeEval, TypeWrapper>(kSpecifier);
+  }
   return builder.finish();
 }
 

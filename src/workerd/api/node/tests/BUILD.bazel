@@ -366,6 +366,16 @@ wd_test(
 )
 
 wd_test(
+    src = "process-internal-module-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "process-internal-module-extension.capnp",
+        "process-internal-module-extension.js",
+        "process-internal-module-test.js",
+    ],
+)
+
+wd_test(
     src = "node-proto-descriptor-pollution-test.wd-test",
     args = ["--experimental"],
     data = ["node-proto-descriptor-pollution-test.js"],
