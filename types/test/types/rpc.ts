@@ -1192,6 +1192,13 @@ workflowStep.do(
   }
 );
 
+workflowStep.do('g5: concurrency key', {concurrency: 'payments-api'}, async (): Promise<string> => 'ok');
+workflowStep.do(
+  'g5: concurrency keys',
+  {concurrency: ['warehouse-db', {key: 'tenant-llm', group: 'acme', maxWait: '30 seconds'}]},
+  async (): Promise<string> => 'ok'
+);
+
 // G6: rollback combinations.
 workflowStep.do(
   'g6: config + rollbackConfig delay function',
@@ -1234,6 +1241,10 @@ workflowStep.do<string, WorkflowStepConfig>('g7: too many type args', {retries: 
 workflowStep.do('g7: callback not async', {retries: {limit: 1, delay: 0}}, () => 'ok');
 // @ts-expect-error the step name must be a string
 workflowStep.do(123, async (): Promise<string> => 'ok');
+// @ts-expect-error concurrency takes a key name, not a limit
+workflowStep.do('g7: concurrency number', {concurrency: 10}, async () => 'ok');
+// @ts-expect-error maxWait must be a duration
+workflowStep.do('g7: maxWait not a duration', {concurrency: {key: 'k', maxWait: 'soon'}}, async () => 'ok');
 // @ts-expect-error unknown config keys are rejected
 workflowStep.do('g7: excess config key', {retries: {limit: 1, delay: 0}, bogus: 1}, async () => 'ok');
 
