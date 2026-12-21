@@ -4,9 +4,6 @@
 // Copyright Joyent and Node contributors. All rights reserved. MIT license.
 
 //! node:zlib's zstd contexts, as Node.js' `ZstdCompressContext` and `ZstdDecompressContext`.
-//!
-//! zstd allocates with malloc, so these contexts report no external memory; `context_size()`
-//! gives their size for heap snapshots.
 
 use crate::node::CompressionError;
 use crate::node::Context;
@@ -134,12 +131,6 @@ impl ZstdEncoderContext {
         }
         Ok(())
     }
-
-    /// The zstd context's size, for heap snapshots.
-    #[must_use]
-    pub fn context_size(&self) -> usize {
-        self.cctx.as_ref().map_or(0, ZstdCompressor::size)
-    }
 }
 
 // SAFETY: avail_out() is the space left by the engine, which reports what it wrote.
@@ -225,7 +216,7 @@ unsafe impl Context for ZstdEncoderContext {
     }
 
     fn live_bytes(&self) -> usize {
-        0
+        self.cctx.as_ref().map_or(0, ZstdCompressor::live_bytes)
     }
 }
 
@@ -309,12 +300,6 @@ impl ZstdDecoderContext {
             return Err(param_set_failed(result));
         }
         Ok(())
-    }
-
-    /// The zstd context's size, for heap snapshots.
-    #[must_use]
-    pub fn context_size(&self) -> usize {
-        self.dctx.as_ref().map_or(0, ZstdDecompressor::size)
     }
 
     /// Checks the next bytes of input against the frame magic numbers. Returns false once they
@@ -478,7 +463,7 @@ unsafe impl Context for ZstdDecoderContext {
     }
 
     fn live_bytes(&self) -> usize {
-        0
+        self.dctx.as_ref().map_or(0, ZstdDecompressor::live_bytes)
     }
 }
 

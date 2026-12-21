@@ -79,7 +79,9 @@ type WriteCallback = jsg::Function<fn()>;
 
 /// How a context reports its memory in heap snapshots.
 pub trait StreamContext: Context {
-    fn track_memory(&self, tracker: &mut jsg::MemoryTracker<'_>);
+    fn track_memory(&self, tracker: &mut jsg::MemoryTracker<'_>) {
+        tracker.track_field_with_size(Some(c"allocations"), self.live_bytes(), None);
+    }
 }
 
 impl StreamContext for ZlibContext {
@@ -89,30 +91,10 @@ impl StreamContext for ZlibContext {
     }
 }
 
-impl StreamContext for BrotliEncoderContext {
-    fn track_memory(&self, tracker: &mut jsg::MemoryTracker<'_>) {
-        tracker.track_field_with_size(Some(c"allocations"), self.live_bytes(), None);
-    }
-}
-
-impl StreamContext for BrotliDecoderContext {
-    fn track_memory(&self, tracker: &mut jsg::MemoryTracker<'_>) {
-        tracker.track_field_with_size(Some(c"allocations"), self.live_bytes(), None);
-    }
-}
-
-// zstd allocates with malloc, so V8 is not told about its memory; heap snapshots still see it.
-impl StreamContext for ZstdEncoderContext {
-    fn track_memory(&self, tracker: &mut jsg::MemoryTracker<'_>) {
-        tracker.track_field_with_size(Some(c"cctx"), self.context_size(), None);
-    }
-}
-
-impl StreamContext for ZstdDecoderContext {
-    fn track_memory(&self, tracker: &mut jsg::MemoryTracker<'_>) {
-        tracker.track_field_with_size(Some(c"dctx"), self.context_size(), None);
-    }
-}
+impl StreamContext for BrotliEncoderContext {}
+impl StreamContext for BrotliDecoderContext {}
+impl StreamContext for ZstdEncoderContext {}
+impl StreamContext for ZstdDecoderContext {}
 
 /// The state every handle has: C++ `ZlibUtil::CompressionStream`.
 pub struct StreamCore<C> {
@@ -141,7 +123,7 @@ impl<C: Send> jsg::Traced for StreamCore<C> {
 
 impl<C: StreamContext> StreamCore<C> {
     fn new(lock: &mut jsg::Lock<'_>, context: C) -> Self {
-        // A brotli context has already allocated its instance.
+        // A brotli or zstd context has already allocated its instance.
         let external_memory = lock.external_memory_adjustment(context.live_bytes());
         Self {
             context: RefCell::new(context),
@@ -650,6 +632,7 @@ macro_rules! zstd_handle {
                         return Ok(false);
                     }
                 }
+                self.core.sync_external_memory();
                 Ok(true)
             }
 

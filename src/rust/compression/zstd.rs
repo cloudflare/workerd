@@ -2,8 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! zstd's streaming compression and decompression contexts, from the C library (`@zstd`). zstd
-//! allocates them with malloc.
+//! zstd's streaming compression and decompression contexts, from the C library (`@zstd`),
+//! allocating through an [`alloc::Allocator`].
 
 #![allow(unsafe_code, reason = "zstd's C API")]
 
@@ -12,8 +12,9 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_uint;
 use std::ffi::c_void;
-use std::ptr::NonNull;
 
+use crate::alloc;
+use crate::alloc::AllocatedHandle;
 use crate::output::Output;
 
 pub const ZSTD_E_CONTINUE: c_int = 0;
@@ -73,8 +74,26 @@ struct OutBuffer {
     pos: usize,
 }
 
+type AllocFunc = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
+type FreeFunc = unsafe extern "C" fn(*mut c_void, *mut c_void);
+
+#[repr(C)]
+struct CustomMem {
+    custom_alloc: AllocFunc,
+    custom_free: FreeFunc,
+    opaque: *mut c_void,
+}
+
+fn custom_mem(opaque: *mut c_void) -> CustomMem {
+    CustomMem {
+        custom_alloc: alloc::c_alloc,
+        custom_free: alloc::c_free,
+        opaque,
+    }
+}
+
 unsafe extern "C" {
-    fn ZSTD_createCCtx() -> *mut ZstdCCtx;
+    fn ZSTD_createCCtx_advanced(custom_mem: CustomMem) -> *mut ZstdCCtx;
     fn ZSTD_freeCCtx(cctx: *mut ZstdCCtx) -> usize;
     fn ZSTD_CCtx_setPledgedSrcSize(cctx: *mut ZstdCCtx, pledged_src_size: u64) -> usize;
     fn ZSTD_CCtx_setParameter(cctx: *mut ZstdCCtx, param: c_int, value: c_int) -> usize;
@@ -87,9 +106,8 @@ unsafe extern "C" {
         input: *mut InBuffer,
         end_op: c_int,
     ) -> usize;
-    fn ZSTD_sizeof_CCtx(cctx: *const ZstdCCtx) -> usize;
 
-    fn ZSTD_createDCtx() -> *mut ZstdDCtx;
+    fn ZSTD_createDCtx_advanced(custom_mem: CustomMem) -> *mut ZstdDCtx;
     fn ZSTD_freeDCtx(dctx: *mut ZstdDCtx) -> usize;
     fn ZSTD_DCtx_setParameter(dctx: *mut ZstdDCtx, param: c_int, value: c_int) -> usize;
     fn ZSTD_DCtx_reset(dctx: *mut ZstdDCtx, reset: c_int) -> usize;
@@ -98,7 +116,6 @@ unsafe extern "C" {
         output: *mut OutBuffer,
         input: *mut InBuffer,
     ) -> usize;
-    fn ZSTD_sizeof_DCtx(dctx: *const ZstdDCtx) -> usize;
 
     fn ZSTD_isError(result: usize) -> c_uint;
     fn ZSTD_getErrorCode(result: usize) -> c_int;
@@ -184,9 +201,19 @@ fn stream(
     }
 }
 
+unsafe fn free_cctx(cctx: *mut ZstdCCtx) {
+    // SAFETY: `AllocatedHandle::drop` passes the live context once.
+    unsafe { ZSTD_freeCCtx(cctx) };
+}
+
+unsafe fn free_dctx(dctx: *mut ZstdDCtx) {
+    // SAFETY: `AllocatedHandle::drop` passes the live context once.
+    unsafe { ZSTD_freeDCtx(dctx) };
+}
+
 /// A `ZSTD_CCtx`.
 pub struct ZstdCompressor {
-    cctx: NonNull<ZstdCCtx>,
+    cctx: AllocatedHandle<ZstdCCtx>,
 }
 
 // SAFETY: the context is reachable only through this value; zstd keeps no thread-local state for
@@ -197,11 +224,15 @@ impl ZstdCompressor {
     /// A new context, or `None` if zstd could not allocate it.
     #[must_use]
     pub fn new() -> Option<Self> {
-        // SAFETY: no preconditions.
-        let cctx = unsafe { ZSTD_createCCtx() };
-        Some(Self {
-            cctx: NonNull::new(cctx)?,
-        })
+        // SAFETY: `ZSTD_createCCtx_advanced` allocates through `opaque`, and `free_cctx` releases
+        // all of those allocations before returning.
+        let cctx = unsafe {
+            AllocatedHandle::try_new(
+                |opaque| ZSTD_createCCtx_advanced(custom_mem(opaque)),
+                free_cctx,
+            )?
+        };
+        Some(Self { cctx })
     }
 
     pub fn set_pledged_src_size(&mut self, size: u64) -> ZstdResult {
@@ -245,24 +276,15 @@ impl ZstdCompressor {
         })
     }
 
-    /// `ZSTD_sizeof_CCtx()`.
     #[must_use]
-    pub fn size(&self) -> usize {
-        // SAFETY: the context is live.
-        unsafe { ZSTD_sizeof_CCtx(self.cctx.as_ptr()) }
-    }
-}
-
-impl Drop for ZstdCompressor {
-    fn drop(&mut self) {
-        // SAFETY: the context is live, and is not used again.
-        unsafe { ZSTD_freeCCtx(self.cctx.as_ptr()) };
+    pub fn live_bytes(&self) -> usize {
+        self.cctx.live_bytes()
     }
 }
 
 /// A `ZSTD_DCtx`.
 pub struct ZstdDecompressor {
-    dctx: NonNull<ZstdDCtx>,
+    dctx: AllocatedHandle<ZstdDCtx>,
 }
 
 // SAFETY: as for ZstdCompressor.
@@ -272,11 +294,15 @@ impl ZstdDecompressor {
     /// A new context, or `None` if zstd could not allocate it.
     #[must_use]
     pub fn new() -> Option<Self> {
-        // SAFETY: no preconditions.
-        let dctx = unsafe { ZSTD_createDCtx() };
-        Some(Self {
-            dctx: NonNull::new(dctx)?,
-        })
+        // SAFETY: `ZSTD_createDCtx_advanced` allocates through `opaque`, and `free_dctx` releases
+        // all of those allocations before returning.
+        let dctx = unsafe {
+            AllocatedHandle::try_new(
+                |opaque| ZSTD_createDCtx_advanced(custom_mem(opaque)),
+                free_dctx,
+            )?
+        };
+        Some(Self { dctx })
     }
 
     pub fn set_parameter(&mut self, param: c_int, value: c_int) -> ZstdResult {
@@ -299,18 +325,9 @@ impl ZstdDecompressor {
         })
     }
 
-    /// `ZSTD_sizeof_DCtx()`.
     #[must_use]
-    pub fn size(&self) -> usize {
-        // SAFETY: the context is live.
-        unsafe { ZSTD_sizeof_DCtx(self.dctx.as_ptr()) }
-    }
-}
-
-impl Drop for ZstdDecompressor {
-    fn drop(&mut self) {
-        // SAFETY: the context is live, and is not used again.
-        unsafe { ZSTD_freeDCtx(self.dctx.as_ptr()) };
+    pub fn live_bytes(&self) -> usize {
+        self.dctx.live_bytes()
     }
 }
 

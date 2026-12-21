@@ -49,10 +49,45 @@ fn parameters() {
     assert!(cctx.set_parameter(ZSTD_C_WINDOW_LOG, 1000).is_error());
     assert!(!cctx.set_pledged_src_size(5).is_error());
     assert!(!cctx.reset_session().is_error());
-    assert!(cctx.size() > 0);
+    assert!(cctx.live_bytes() > 0);
 
     let mut dctx = ZstdDecompressor::new().unwrap();
     assert!(!dctx.set_parameter(ZSTD_D_WINDOW_LOG_MAX, 20).is_error());
     assert!(!dctx.reset_session().is_error());
-    assert!(dctx.size() > 0);
+    assert!(dctx.live_bytes() > 0);
+}
+
+#[test]
+fn allocates_through_the_allocator() {
+    let mut cctx = ZstdCompressor::new().unwrap();
+    let before = cctx.live_bytes();
+    assert!(before > 0);
+    assert!(!cctx.set_parameter(ZSTD_C_WINDOW_LOG, 20).is_error());
+    let input = b"zstd workspace allocation".repeat(4096);
+    let mut compressed = vec![0; input.len() + 64];
+    let step = cctx.compress(&input, (&mut compressed[..]).into(), ZSTD_E_END);
+    assert!(!step.result.is_error());
+    assert_eq!(step.result.value(), 0);
+    compressed.truncate(step.produced);
+    assert!(cctx.live_bytes() > before);
+    assert!(cctx.live_bytes() > 1024 * 1024);
+
+    let mut dctx = ZstdDecompressor::new().unwrap();
+    let dctx_before = dctx.live_bytes();
+    assert!(dctx_before > 0);
+    // Decompress with a small output buffer so zstd allocates its streaming window buffer.
+    let mut out = Vec::new();
+    let mut chunk = [0; 1024];
+    let mut pos = 0;
+    loop {
+        let step = dctx.decompress(&compressed[pos..], (&mut chunk[..]).into());
+        assert!(!step.result.is_error());
+        pos += step.consumed;
+        out.extend_from_slice(&chunk[..step.produced]);
+        if step.result.value() == 0 {
+            break;
+        }
+    }
+    assert_eq!(out, input);
+    assert!(dctx.live_bytes() > dctx_before);
 }

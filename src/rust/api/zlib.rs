@@ -286,11 +286,17 @@ fn set_finish_flush(
 /// Runs `ctx` over `data` to the end, as the C++ `syncProcessBuffer()`.
 fn process<'s>(
     lock: &mut jsg::Lock<'s>,
-    ctx: &mut impl Context,
+    ctx: impl Context,
     data: &InputSource<'s>,
     max_output: usize,
 ) -> jsg::Result<Vec<u8>> {
-    let result = data.with_bytes(lock, |input| oneshot::process(ctx, input, max_output))?;
+    let mut external_memory = lock.external_memory_adjustment(ctx.live_bytes());
+    // Rebind after `external_memory` so `ctx` drops first even on early `?` return.
+    let mut ctx = ctx;
+    let result = data.with_bytes(lock, |input| oneshot::process(&mut ctx, input, max_output))?;
+    external_memory.set(ctx.live_bytes());
+    drop(ctx);
+    drop(external_memory);
     result.map_err(|error| match error {
         OneShotError::Compression(error) => compression_error(lock, &error),
         OneShotError::TooLarge(max) => {
@@ -356,7 +362,7 @@ fn zlib_sync<'s>(
         (options.finish_flush, zlib::Z_FINISH),
         zlib::Z_TREES,
     )?;
-    process(lock, &mut ctx, data, max_output)
+    process(lock, ctx, data, max_output)
 }
 
 /// A brotli context of either direction, for the one-shot functions.
@@ -409,7 +415,7 @@ fn brotli_sync<'s, C: BrotliOneShot>(
         (options.finish_flush, brotli::BROTLI_OPERATION_FINISH),
         brotli::BROTLI_OPERATION_EMIT_METADATA,
     )?;
-    process(lock, &mut ctx, data, max_output)
+    process(lock, ctx, data, max_output)
 }
 
 /// A zstd context of either direction, for the one-shot functions.
@@ -469,7 +475,7 @@ fn zstd_sync<'s, C: ZstdOneShot>(
         (options.finish_flush, zstd::ZSTD_E_END),
         zstd::ZSTD_E_END,
     )?;
-    process(lock, &mut ctx, data, max_output)
+    process(lock, ctx, data, max_output)
 }
 
 /// Calls `callback` once, with the result of `f` or what it threw, as the C++ `*WithCallback()`

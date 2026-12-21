@@ -2,17 +2,18 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! The allocator zlib and brotli allocate their state through, which counts the live bytes so
-//! that the owner can report them to V8 as external memory.
+//! The allocator zlib, brotli and zstd allocate their state through, which counts the live bytes
+//! so that the owner can report them to V8 as external memory.
 
 #![allow(
     unsafe_code,
-    reason = "the C allocation callbacks that zlib and brotli call through their opaque pointer"
+    reason = "the C allocation callbacks that zlib, brotli and zstd call through their opaque pointer"
 )]
 
 use std::alloc::Layout;
 use std::ffi::c_uint;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 
 /// Bytes in front of each allocation that hold its total size. 16 keeps the returned pointer
 /// aligned as malloc's is; zlib-rs aligns its own state further where it needs to.
@@ -78,6 +79,80 @@ impl Allocator {
     }
 }
 
+/// A C library handle paired with the [`Allocator`] it allocates through.
+///
+/// The allocator lives behind a raw pointer for the handle's lifetime so moving the handle never
+/// retags the pointer held by C, and `Drop` destroys the handle before reclaiming the allocator.
+pub struct AllocatedHandle<T> {
+    handle: NonNull<T>,
+    allocator: NonNull<Allocator>,
+    free: unsafe fn(*mut T),
+}
+
+impl<T> AllocatedHandle<T> {
+    /// Allocates an [`Allocator`], passes its opaque pointer to `create`, and pairs the resulting
+    /// handle with `free`. Returns `None` and reclaims the allocator if `create` returns null.
+    ///
+    /// # Safety
+    ///
+    /// - `create` must only allocate through the given `opaque` pointer using this module's
+    ///   callbacks, and must not retain or use `opaque` after returning null or after `free`
+    ///   returns.
+    /// - If `create` returns a non-null pointer `ptr`, `free(ptr)` must be valid to call once on
+    ///   drop and must release all allocations made through `opaque` before returning.
+    /// - Nothing else may access the `Allocator` concurrently with `live_bytes()` or `Drop`.
+    #[must_use]
+    pub unsafe fn try_new(
+        create: impl FnOnce(*mut c_void) -> *mut T,
+        free: unsafe fn(*mut T),
+    ) -> Option<Self> {
+        struct Guard(NonNull<Allocator>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` came from `Box::into_non_null` below and is not aliased once
+                // `create` has returned null or unwound.
+                unsafe { drop(Box::from_raw(self.0.as_ptr())) };
+            }
+        }
+
+        let allocator = Box::into_non_null(Box::<Allocator>::default());
+        let guard = Guard(allocator);
+        let handle = NonNull::new(create(allocator.as_ptr().cast()))?;
+        std::mem::forget(guard);
+        Some(Self {
+            handle,
+            allocator,
+            free,
+        })
+    }
+
+    /// The raw handle pointer.
+    #[must_use]
+    pub const fn as_ptr(&self) -> *mut T {
+        self.handle.as_ptr()
+    }
+
+    /// The bytes currently allocated through this handle's allocator, headers included.
+    #[must_use]
+    pub fn live_bytes(&self) -> usize {
+        // SAFETY: `self.allocator` stays live until `Drop` and nothing accesses it concurrently.
+        // Reading through the raw pointer avoids creating a `&Allocator` reference that would
+        // retag the pointer held by C as SharedReadOnly.
+        unsafe { (*self.allocator.as_ptr()).live }
+    }
+}
+
+impl<T> Drop for AllocatedHandle<T> {
+    fn drop(&mut self) {
+        // SAFETY: `self.handle` is live and not used again; freeing it releases every allocation
+        // made through `self.allocator` before we reclaim the allocator itself.
+        unsafe { (self.free)(self.handle.as_ptr()) };
+        // SAFETY: `self.allocator` came from `Box::into_non_null` in `try_new()` and the C
+        // handle has now released its pointer to it.
+        unsafe { drop(Box::from_raw(self.allocator.as_ptr())) };
+    }
+}
+
 /// zlib's `zalloc`.
 ///
 /// # Safety
@@ -95,7 +170,7 @@ pub unsafe extern "C" fn zlib_alloc(
     unsafe { &mut *opaque.cast::<Allocator>() }.alloc(bytes)
 }
 
-/// What brotli's `brotli_alloc_func`, `workerd_compression_brotli_alloc()`, calls.
+/// What the C libraries' allocation callback, `workerd_compression_c_alloc()`, calls.
 ///
 /// # Safety
 ///
@@ -106,8 +181,7 @@ pub unsafe extern "C" fn sized_alloc(opaque: *mut c_void, size: usize) -> *mut c
     unsafe { &mut *opaque.cast::<Allocator>() }.alloc(size)
 }
 
-/// zlib's `zfree`, and what brotli's `brotli_free_func`, `workerd_compression_brotli_free()`,
-/// calls.
+/// zlib's `zfree`, and what the C libraries' free callback, `workerd_compression_c_free()`, calls.
 ///
 /// # Safety
 ///
@@ -120,13 +194,13 @@ pub unsafe extern "C" fn free(opaque: *mut c_void, ptr: *mut c_void) {
 }
 
 unsafe extern "C" {
-    // brotli's allocator callbacks, in brotli-alloc.c++, which call `sized_alloc()` and `free()`.
-    // A release build checks brotli's calls through them with cfi-icall, which rejects a call to
-    // a Rust function, so brotli is only ever given these.
-    #[link_name = "workerd_compression_brotli_alloc"]
-    pub fn brotli_alloc(opaque: *mut c_void, size: usize) -> *mut c_void;
-    #[link_name = "workerd_compression_brotli_free"]
-    pub fn brotli_free(opaque: *mut c_void, ptr: *mut c_void);
+    // Allocator callbacks for brotli and zstd, in c-alloc.c++, which call `sized_alloc()` and
+    // `free()`. A release build checks indirect calls from those C libraries with cfi-icall, which
+    // rejects a call to a Rust function, so they are only ever given these.
+    #[link_name = "workerd_compression_c_alloc"]
+    pub fn c_alloc(opaque: *mut c_void, size: usize) -> *mut c_void;
+    #[link_name = "workerd_compression_c_free"]
+    pub fn c_free(opaque: *mut c_void, ptr: *mut c_void);
 }
 
 #[cfg(test)]
