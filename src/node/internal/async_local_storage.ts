@@ -39,9 +39,7 @@ const ObjectDefineProperty = Object.defineProperty;
 const ObjectGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
 // Called on the snapshot's own argument array, so that a patched Array.prototype changes nothing.
-const ArrayPrototypeSlice = Function.prototype.call.bind(
-  Array.prototype.slice
-) as (array: unknown[], start: number) => unknown[];
+const ArrayPrototypeSlice: (start: number) => unknown[] = Array.prototype.slice;
 
 const flags = Cloudflare.compatibilityFlags;
 const kSpecCompliantPropertyAttributes =
@@ -230,7 +228,8 @@ class AsyncLocalStorageImpl {
         if (typeof fn !== 'function') {
           throw new TypeError('The first argument must be a function');
         }
-        return ReflectApply(fn, globalThis, ArrayPrototypeSlice(args, 1));
+        const callbackArgs = ReflectApply(ArrayPrototypeSlice, args, [1]);
+        return ReflectApply(fn, globalThis, callbackArgs);
       } finally {
         restore(prior);
       }

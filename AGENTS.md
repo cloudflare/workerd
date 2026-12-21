@@ -301,6 +301,13 @@ C++ classes are exposed to JavaScript via JSG macros in `src/workerd/jsg/`. See 
   views. See `docs/reference/detail/async-patterns.md` §Continuation Captures
   for the safe-capture pattern catalog.
 
+### Built-in JavaScript modules
+
+Keep internal JSG objects and internal module namespaces out of calls to user-overridable
+functions such as `Function.prototype.bind`. Built-in modules can initialize after user code has
+run, so this applies at module scope too. Use a plain wrapper that calls the method on its
+internal receiver, or use a direct function reference when the function does not need `this`.
+
 ### Feature Management
 
 - **Compatibility flags** (`src/workerd/io/compatibility-date.capnp`) — per-worker, date-driven, permanent. Flags MUST be documented before their enable date.

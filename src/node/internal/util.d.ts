@@ -122,4 +122,5 @@ export function isAnyArrayBuffer(
 export function isBoxedPrimitive(
   value: unknown
 ): value is number | string | boolean | bigint | symbol;
+// Skips frame 0, expecting to be called through a single JS wrapper frame.
 export function getCallSites(frames?: number): Record<string, string>[];

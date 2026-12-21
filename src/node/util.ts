@@ -319,8 +319,10 @@ export function deprecate<T = unknown>(
 // API but then renamed it to `getCallSites()` soon after. We had already implemented the
 // API with the original name in a release. To avoid the possibility of breaking, we export
 // the function using both names.
-export const getCallSite = utilImpl.getCallSites.bind(utilImpl);
-export const getCallSites = utilImpl.getCallSites.bind(utilImpl);
+export function getCallSites(frames?: number): Record<string, string>[] {
+  return utilImpl.getCallSites(frames);
+}
+export const getCallSite = getCallSites;
 
 export function isDeepStrictEqual(
   a: unknown,

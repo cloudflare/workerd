@@ -35,48 +35,88 @@ export function isKeyObject(_value: unknown): boolean {
   return _value != null && typeof _value === 'object' && kHandle in _value;
 }
 
-export const isAsyncFunction = internal.isAsyncFunction.bind(internal);
-export const isGeneratorFunction = internal.isGeneratorFunction.bind(internal);
-export const isGeneratorObject = internal.isGeneratorObject.bind(internal);
-export const isAnyArrayBuffer = internal.isAnyArrayBuffer.bind(internal);
-export const isArrayBuffer = internal.isArrayBuffer.bind(internal);
-export const isArgumentsObject = internal.isArgumentsObject.bind(internal);
-export const isBoxedPrimitive = internal.isBoxedPrimitive.bind(internal);
-export const isDataView = internal.isDataView.bind(internal);
-export const isExternal = internal.isExternal.bind(internal);
-export const isMap = internal.isMap.bind(internal);
-export const isMapIterator = internal.isMapIterator.bind(internal);
-export const isModuleNamespaceObject =
-  internal.isModuleNamespaceObject.bind(internal);
-export const isNativeError = internal.isNativeError.bind(internal);
-export const isPromise = internal.isPromise.bind(internal);
-export const isProxy = internal.isProxy.bind(internal);
-export const isSet = internal.isSet.bind(internal);
-export const isSetIterator = internal.isSetIterator.bind(internal);
-export const isSharedArrayBuffer = internal.isSharedArrayBuffer.bind(internal);
-export const isWeakMap = internal.isWeakMap.bind(internal);
-export const isWeakSet = internal.isWeakSet.bind(internal);
-export const isRegExp = internal.isRegExp.bind(internal);
-export const isDate = internal.isDate.bind(internal);
-export const isStringObject = internal.isStringObject.bind(internal);
-export const isSymbolObject = internal.isSymbolObject.bind(internal);
-export const isNumberObject = internal.isNumberObject.bind(internal);
-export const isBooleanObject = internal.isBooleanObject.bind(internal);
-export const isBigIntObject = internal.isBigIntObject.bind(internal);
-export const isArrayBufferView = internal.isArrayBufferView.bind(internal);
-export const isBigInt64Array = internal.isBigInt64Array.bind(internal);
-export const isBigUint64Array = internal.isBigUint64Array.bind(internal);
-export const isFloat16Array = internal.isFloat16Array.bind(internal);
-export const isFloat32Array = internal.isFloat32Array.bind(internal);
-export const isFloat64Array = internal.isFloat64Array.bind(internal);
-export const isInt8Array = internal.isInt8Array.bind(internal);
-export const isInt16Array = internal.isInt16Array.bind(internal);
-export const isInt32Array = internal.isInt32Array.bind(internal);
-export const isTypedArray = internal.isTypedArray.bind(internal);
-export const isUint8Array = internal.isUint8Array.bind(internal);
-export const isUint8ClampedArray = internal.isUint8ClampedArray.bind(internal);
-export const isUint16Array = internal.isUint16Array.bind(internal);
-export const isUint32Array = internal.isUint32Array.bind(internal);
+export const isAsyncFunction: typeof internal.isAsyncFunction = (value) =>
+  internal.isAsyncFunction(value);
+export const isGeneratorFunction: typeof internal.isGeneratorFunction = (
+  value
+) => internal.isGeneratorFunction(value);
+export const isGeneratorObject: typeof internal.isGeneratorObject = (value) =>
+  internal.isGeneratorObject(value);
+export const isAnyArrayBuffer: typeof internal.isAnyArrayBuffer = (value) =>
+  internal.isAnyArrayBuffer(value);
+export const isArrayBuffer: typeof internal.isArrayBuffer = (value) =>
+  internal.isArrayBuffer(value);
+export const isArgumentsObject: typeof internal.isArgumentsObject = (value) =>
+  internal.isArgumentsObject(value);
+export const isBoxedPrimitive: typeof internal.isBoxedPrimitive = (value) =>
+  internal.isBoxedPrimitive(value);
+export const isDataView: typeof internal.isDataView = (value) =>
+  internal.isDataView(value);
+export const isExternal: typeof internal.isExternal = (value) =>
+  internal.isExternal(value);
+export const isMap: typeof internal.isMap = (value) => internal.isMap(value);
+export const isMapIterator: typeof internal.isMapIterator = (value) =>
+  internal.isMapIterator(value);
+export const isModuleNamespaceObject: typeof internal.isModuleNamespaceObject =
+  (value) => internal.isModuleNamespaceObject(value);
+export const isNativeError: typeof internal.isNativeError = (value) =>
+  internal.isNativeError(value);
+export const isPromise: typeof internal.isPromise = (value) =>
+  internal.isPromise(value);
+export const isProxy: typeof internal.isProxy = (value) =>
+  internal.isProxy(value);
+export const isSet: typeof internal.isSet = (value) => internal.isSet(value);
+export const isSetIterator: typeof internal.isSetIterator = (value) =>
+  internal.isSetIterator(value);
+export const isSharedArrayBuffer: typeof internal.isSharedArrayBuffer = (
+  value
+) => internal.isSharedArrayBuffer(value);
+export const isWeakMap: typeof internal.isWeakMap = (value) =>
+  internal.isWeakMap(value);
+export const isWeakSet: typeof internal.isWeakSet = (value) =>
+  internal.isWeakSet(value);
+export const isRegExp: typeof internal.isRegExp = (value) =>
+  internal.isRegExp(value);
+export const isDate: typeof internal.isDate = (value) => internal.isDate(value);
+export const isStringObject: typeof internal.isStringObject = (value) =>
+  internal.isStringObject(value);
+export const isSymbolObject: typeof internal.isSymbolObject = (value) =>
+  internal.isSymbolObject(value);
+export const isNumberObject: typeof internal.isNumberObject = (value) =>
+  internal.isNumberObject(value);
+export const isBooleanObject: typeof internal.isBooleanObject = (value) =>
+  internal.isBooleanObject(value);
+export const isBigIntObject: typeof internal.isBigIntObject = (value) =>
+  internal.isBigIntObject(value);
+export const isArrayBufferView: typeof internal.isArrayBufferView = (value) =>
+  internal.isArrayBufferView(value);
+export const isBigInt64Array: typeof internal.isBigInt64Array = (value) =>
+  internal.isBigInt64Array(value);
+export const isBigUint64Array: typeof internal.isBigUint64Array = (value) =>
+  internal.isBigUint64Array(value);
+export const isFloat16Array: typeof internal.isFloat16Array = (value) =>
+  internal.isFloat16Array(value);
+export const isFloat32Array: typeof internal.isFloat32Array = (value) =>
+  internal.isFloat32Array(value);
+export const isFloat64Array: typeof internal.isFloat64Array = (value) =>
+  internal.isFloat64Array(value);
+export const isInt8Array: typeof internal.isInt8Array = (value) =>
+  internal.isInt8Array(value);
+export const isInt16Array: typeof internal.isInt16Array = (value) =>
+  internal.isInt16Array(value);
+export const isInt32Array: typeof internal.isInt32Array = (value) =>
+  internal.isInt32Array(value);
+export const isTypedArray: typeof internal.isTypedArray = (value) =>
+  internal.isTypedArray(value);
+export const isUint8Array: typeof internal.isUint8Array = (value) =>
+  internal.isUint8Array(value);
+export const isUint8ClampedArray: typeof internal.isUint8ClampedArray = (
+  value
+) => internal.isUint8ClampedArray(value);
+export const isUint16Array: typeof internal.isUint16Array = (value) =>
+  internal.isUint16Array(value);
+export const isUint32Array: typeof internal.isUint32Array = (value) =>
+  internal.isUint32Array(value);
 
 export default {
   isCryptoKey,

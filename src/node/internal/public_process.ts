@@ -40,7 +40,9 @@ export function chdir(path: string | Buffer | URL): void {
   processImpl.setCwd(path);
 }
 
-export const cwd = processImpl.getCwd.bind(processImpl);
+export function cwd(): string {
+  return processImpl.getCwd();
+}
 
 // We do not support setting the umask as we do not have a fine-grained
 // permissions on the VFS. Instead we only support validation of input
@@ -588,7 +590,7 @@ export const _disconnect = undefined,
 export let assert: typeof internalAssert.ok | undefined = undefined;
 
 if (!Cloudflare.compatibilityFlags.remove_nodejs_compat_eol_v23) {
-  assert = internalAssert.ok.bind(internalAssert);
+  assert = internalAssert.ok;
 }
 
 const _process = {

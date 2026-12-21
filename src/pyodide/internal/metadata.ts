@@ -61,5 +61,10 @@ export const KEEP_DEDICATED_SNAPSHOT_IMPORT_CACHES =
 export const SHARED_STANDARD_LIBRARY =
   !!COMPATIBILITY_FLAGS.python_shared_standard_library;
 
-export const setCpuLimitNearlyExceededCallback =
-  MetadataReader.setCpuLimitNearlyExceededCallback.bind(MetadataReader);
+export function setCpuLimitNearlyExceededCallback(
+  buf: Uint8Array,
+  sig_clock: number,
+  sig_flag: number
+): void {
+  MetadataReader.setCpuLimitNearlyExceededCallback(buf, sig_clock, sig_flag);
+}

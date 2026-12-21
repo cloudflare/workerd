@@ -728,6 +728,12 @@ wd_test(
 )
 
 wd_test(
+    src = "bind-hijack-no-leak-test.wd-test",
+    args = ["--experimental"],
+    data = ["bind-hijack-no-leak-test.js"],
+)
+
+wd_test(
     # Runs 26 sequential HTTP server test cases; under arm64 debug @all-autogates
     # (where --predictable compiles the TypeScript bootstrap from source), total
     # runtime can exceed the 15s medium timeout.

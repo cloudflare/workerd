@@ -200,9 +200,17 @@ export function clearTimeout(
   }
 }
 
-export const setImmediate = timersUtil.setImmediate.bind(timersUtil);
+export function setImmediate(
+  ...args: Parameters<typeof timersUtil.setImmediate>
+): ReturnType<typeof timersUtil.setImmediate> {
+  return timersUtil.setImmediate(...args);
+}
 
-export const clearImmediate = timersUtil.clearImmediate.bind(timersUtil);
+export function clearImmediate(
+  ...args: Parameters<typeof timersUtil.clearImmediate>
+): void {
+  timersUtil.clearImmediate(...args);
+}
 
 export function setInterval<TArgs extends unknown[]>(
   callback: (...args: TArgs) => void,

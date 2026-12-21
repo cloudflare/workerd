@@ -9,6 +9,8 @@ import entrypoints from 'cloudflare-internal:workers';
 import innerEnv from 'cloudflare-internal:env';
 import innerTracing from 'cloudflare-internal:tracing';
 
+const reflectApply = Reflect.apply;
+
 export const WorkerEntrypoint = entrypoints.WorkerEntrypoint;
 export const DurableObject = entrypoints.DurableObject;
 export const RpcStub = entrypoints.RpcStub;
@@ -153,7 +155,9 @@ export const exports = new Proxy(
   }
 );
 
-export const waitUntil = entrypoints.waitUntil.bind(entrypoints);
+export function waitUntil(promise: Promise<unknown>): void {
+  entrypoints.waitUntil(promise);
+}
 
 // A proxy for the worker's cache context (ctx.cache). Since cache is imported as a module-level
 // reference, the object identity cannot be changed. The proxy provides indirection, delegating
@@ -166,10 +170,13 @@ export const cache = new Proxy(
       const inner = entrypoints.getCtxCache();
       if (inner) {
         const value: unknown = Reflect.get(inner, prop);
-        // Bind methods to the underlying CacheContext so that `this` is correct
+        // Wrap methods so they are invoked with the underlying CacheContext as `this`
         // when calling e.g. cache.purge() through the proxy.
         if (typeof value === 'function') {
-          return Function.prototype.bind.call(value, inner);
+          return (...args: unknown[]): unknown => {
+            const result: unknown = reflectApply(value, inner, args);
+            return result;
+          };
         }
         return value;
       }
