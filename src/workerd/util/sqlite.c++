@@ -298,9 +298,11 @@ class SqliteCallScope {
     int _ec = code;                                                                                \
     /* SQLITE_MISUSE doesn't put error info on the database object, so check it separately */      \
     KJ_ASSERT(_ec != SQLITE_MISUSE, "SQLite misused: " #code, ##__VA_ARGS__);                      \
-    handleCriticalError(_ec, dbErrorMessage(_ec, db), sqliteCallScope.getException());             \
-    if (_ec == SQLITE_IOERR) sqliteCallScope.rethrowVfsError(getErrorContext());                   \
-    SQLITE_REQUIRE(_ec == SQLITE_OK, _ec, dbErrorMessage(_ec, db), ##__VA_ARGS__);                 \
+    if (_ec != SQLITE_OK) {                                                                        \
+      handleCriticalError(dbErrorMessage(_ec, db), sqliteCallScope.getException());                \
+      if (_ec == SQLITE_IOERR) sqliteCallScope.rethrowVfsError(getErrorContext());                 \
+      SQLITE_REQUIRE(false, _ec, dbErrorMessage(_ec, db), ##__VA_ARGS__);                          \
+    }                                                                                              \
   } while (false)
 
 // Version of `SQLITE_CALL` that can be called after inspecting the error code, in case some codes
@@ -311,7 +313,7 @@ class SqliteCallScope {
 #define SQLITE_CALL_FAILED(code, error, ...)                                                       \
   do {                                                                                             \
     KJ_ASSERT(error != SQLITE_MISUSE, "SQLite misused: " code, ##__VA_ARGS__);                     \
-    handleCriticalError(error, dbErrorMessage(error, db), sqliteCallScope.getException());         \
+    handleCriticalError(dbErrorMessage(error, db), sqliteCallScope.getException());                \
     if (error == SQLITE_IOERR) sqliteCallScope.rethrowVfsError(getErrorContext());                 \
     SQLITE_REQUIRE_WITH_TAG(                                                                       \
         error != SQLITE_BUSY, error, "NOSENTRY"_kj, dbErrorMessage(error, db), ##__VA_ARGS__);     \
@@ -727,26 +729,18 @@ void SqliteDatabase::notifyWrite(bool allowUnconfirmed) {
   }
 }
 
-void SqliteDatabase::handleCriticalError(kj::Maybe<int> errorCode,
-    kj::StringPtr errorMessage,
-    kj::Maybe<const kj::Exception&> maybeException) {
-  KJ_IF_SOME(code, errorCode) {
-    // Only errors listed in https://www.sqlite.org/lang_transaction.html#response_to_errors_within_a_transaction
-    // should be considered here as SQLITE auto rollbacks the transaction when we hit these errors
-    if (code == SQLITE_FULL || code == SQLITE_IOERR || code == SQLITE_NOMEM ||
-        code == SQLITE_INTERRUPT) {
-
-      sqlite3* db = *this;
-      // We are in a transaction
-      if (inTransaction || !savepoints.empty()) {
-        // The transaction was auto-rolledback, re-enabling the auto commit mode, so we should fail
-        if (sqlite3_get_autocommit(db) != 0) {
-          criticalErrorOccurred = true;
-          KJ_IF_SOME(cb, onCriticalErrorCallback) {
-            cb(errorMessage, maybeException.map([](const kj::Exception& e) { return e.clone(); }));
-          }
-        }
-      }
+void SqliteDatabase::handleCriticalError(
+    kj::StringPtr errorMessage, kj::Maybe<const kj::Exception&> maybeException) {
+  // Whatever the error is, SQLite may have rolled back the whole transaction because of it, which
+  // turns the autocommit mode back on. Its documentation names some errors that can do that, but
+  // others do too, such as SQLITE_TOOBIG for a row that is too large.
+  // https://www.sqlite.org/lang_transaction.html#response_to_errors_within_a_transaction
+  sqlite3* db = *this;
+  bool isInTransaction = inTransaction || !savepoints.empty();
+  if (isInTransaction && sqlite3_get_autocommit(db) != 0) {
+    criticalErrorOccurred = true;
+    KJ_IF_SOME(cb, onCriticalErrorCallback) {
+      cb(errorMessage, maybeException.map([](const kj::Exception& e) { return e.clone(); }));
     }
   }
 }

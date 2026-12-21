@@ -500,9 +500,9 @@ class SqliteDatabase {
   // state.
   void applyChange(const StateChange& change);
 
-  void handleCriticalError(kj::Maybe<int> errorCode,
-      kj::StringPtr errorMessage,
-      kj::Maybe<const kj::Exception&> exception);
+  // Called for every error that SQLite returns. If it made SQLite roll back the transaction, records
+  // that and calls the onCriticalError() callback.
+  void handleCriticalError(kj::StringPtr errorMessage, kj::Maybe<const kj::Exception&> exception);
 
   kj::Maybe<kj::StringPtr> getErrorContext() {
     return errorContext;
@@ -866,10 +866,9 @@ class SqliteDatabase::Query final: private ResetListener {
   void bind(uint column, double value);
   void bind(uint column, decltype(nullptr));
 
-  void handleCriticalError(kj::Maybe<int> errorCode,
-      kj::StringPtr errorMessage,
-      kj::Maybe<const kj::Exception&> maybeException) {
-    db.handleCriticalError(errorCode, errorMessage, maybeException);
+  void handleCriticalError(
+      kj::StringPtr errorMessage, kj::Maybe<const kj::Exception&> maybeException) {
+    db.handleCriticalError(errorMessage, maybeException);
   }
 
   kj::Maybe<kj::StringPtr> getErrorContext() {

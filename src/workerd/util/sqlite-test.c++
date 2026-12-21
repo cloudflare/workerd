@@ -2141,6 +2141,18 @@ KJ_TEST("SQLite critical error handling for SQLITE_FULL") {
   });
 }
 
+KJ_TEST("SQLite critical error handling for SQLITE_TOOBIG") {
+  testCriticalError("string or blob too big", [](SqliteDatabase& db, SqliteDatabase::Vfs& vfs) {
+    db.run("BEGIN TRANSACTION");
+    db.run("CREATE TABLE test_toobig (a BLOB, b BLOB)");
+
+    // Each value may be that large, but not a row of both.
+    auto largeData = kj::heapArray<byte>(SqliteDatabase::MAX_ROW_LENGTH / 3 * 2, 'X');
+    db.run({.regulator = SqliteDatabase::TRUSTED}, "INSERT INTO test_toobig VALUES (?, ?)",
+        largeData.asPtr(), largeData.asPtr());
+  });
+}
+
 KJ_TEST("SQLite Regulator blocks RENAME TO reserved name") {
   // Regression test: ALTER TABLE ... RENAME TO must be checked against the regulator's
   // isAllowedName for the DESTINATION name, not just the source.  Without the SQLite
