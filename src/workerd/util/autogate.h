@@ -196,7 +196,16 @@ namespace workerd::util {
      src/node/internal/async_local_storage.ts rather than the C++ ones in                          \
      api/node/async-hooks.h. Both use the same jsg::AsyncContextFrame, so stores propagate         \
      through promises and I/O the same way. */                                                     \
-  V(TS_ASYNC_LOCAL_STORAGE)
+  V(TS_ASYNC_LOCAL_STORAGE)                                                                        \
+  /* Lets HTTP methods outside kj's list, such as BLOCK, into workerd. The name must be one        \
+     kj::HttpMethod::tryParse() accepts, which has no lowercase letters. workerd's own HTTP        \
+     sockets pass such requests to their services instead of answering 501; a request for "get" or \
+     "block" still gets 501. `new Request()` and `fetch()` accept such methods, after uppercasing  \
+     the name when upper_case_all_http_methods is set, except CONNECT, which the Fetch spec        \
+     forbids. A Request passed over JS RPC is rebuilt with `new Request()`, so the receiving       \
+     Worker accepts such a method only where this gate is enabled. Servers that embed workerd can  \
+     gate kj's HttpServerSettings::allowOtherMethods on it too. */                                 \
+  V(OTHER_HTTP_METHODS)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

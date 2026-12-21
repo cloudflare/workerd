@@ -36,15 +36,6 @@ kj::Own<kj::HttpHeaders> headers_from_block(const kj::HttpHeaderTable& table,
     ::rust::Slice<const uint8_t> arena,
     ::rust::Slice<const uint32_t> lens);
 
-inline bool parse_method(::rust::Slice<const uint8_t> name, kj::HttpMethod::Known& method) {
-  auto text = kj::str(kj::arrayPtr(name.data(), name.size()).asChars());
-  KJ_IF_SOME(parsed, kj::tryParseHttpMethod(text)) {
-    method = parsed.known();
-    return true;
-  }
-  return false;
-}
-
 // --- Rust objects behind kj interfaces.
 
 kj::Own<kj::AsyncIoStream> new_rust_io_stream(::rust::Box<RustIo> io);

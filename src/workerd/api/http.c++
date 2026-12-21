@@ -20,6 +20,7 @@
 #include <workerd/jsg/ser.h>
 #include <workerd/jsg/url.h>
 #include <workerd/util/abortable.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/entropy.h>
 #include <workerd/util/mimetype.h>
 #include <workerd/util/stream-utils.h>
@@ -351,6 +352,15 @@ bool isFetchNormalizedMethod(kj::HttpMethod method) {
   }
 }
 
+// Parses a method name for new Request(): a method in kj's list or, with the OTHER_HTTP_METHODS
+// autogate, any method kj::HttpMethod::tryParse() accepts.
+kj::Maybe<kj::HttpMethod> tryParseRequestMethod(kj::StringPtr name) {
+  if (util::Autogate::isEnabled(util::AutogateKey::OTHER_HTTP_METHODS)) {
+    return kj::HttpMethod::tryParse(name);
+  }
+  return kj::tryParseHttpMethod(name);
+}
+
 }  // namespace
 
 jsg::Ref<Request> Request::constructor(
@@ -441,7 +451,7 @@ jsg::Ref<Request> Request::constructor(
         }
 
         KJ_IF_SOME(m, initDict.method) {
-          auto fromUpper = kj::tryParseHttpMethod(toUpper(m));
+          auto fromUpper = tryParseRequestMethod(toUpper(m));
 
           kj::Maybe<kj::HttpMethod> parsed;
           KJ_IF_SOME(upper, fromUpper) {
@@ -459,7 +469,7 @@ jsg::Ref<Request> Request::constructor(
               parsed = fromUpper;
             } else {
               // Any other name counts as written.
-              parsed = kj::tryParseHttpMethod(m);
+              parsed = tryParseRequestMethod(m);
             }
           }
           method =

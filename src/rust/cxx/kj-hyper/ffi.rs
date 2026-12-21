@@ -32,7 +32,6 @@ pub use bridge::new_body_stream;
 pub use bridge::new_connect_response;
 pub use bridge::new_rust_io_stream;
 pub use bridge::new_tls_starter;
-pub use bridge::parse_method;
 pub use bridge::pump_tunnel;
 pub use bridge::tls_starter_set;
 pub use bridge::websocket_agreement;
@@ -128,8 +127,6 @@ mod bridge {
             arena: &[u8],
             lens: &[u32],
         ) -> Result<KjOwn<HttpHeaders>>;
-        /// kj's parse of a request method; false for one kj has no name for.
-        fn parse_method(name: &[u8], method: &mut HttpMethodId) -> bool;
 
         // --- Rust objects behind kj interfaces.
 

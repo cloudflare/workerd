@@ -8279,6 +8279,56 @@ KJ_TEST("Server: UDP RPC over HTTP connections") {
   KJ_EXPECT(response.destination == "peer:1234");
 }
 
+KJ_TEST("Server: a method outside kj's list reaches the Worker only with OTHER_HTTP_METHODS") {
+  TestServer test(R"((
+    services = [
+      ( name = "hello",
+        worker = (
+          compatibilityDate = "2024-04-03",
+          modules = [
+            ( name = "main.js",
+              esModule =
+                `export default {
+                `  async fetch(request) {
+                `    return new Response(request.method);
+                `  }
+                `}
+            )
+          ]
+        )
+      ),
+    ],
+    sockets = [
+      ( name = "main", address = "test-addr", service = "hello" ),
+    ]
+  ))"_kj);
+
+  test.start();
+
+  auto conn = test.connect("test-addr");
+  conn.send(R"(
+    BLOCK / HTTP/1.1
+    Host: foo
+
+  )"_blockquote);
+  // The config enables no autogates, so the gate is on only in the all-autogates variant.
+  if (util::Autogate::isEnabled(util::AutogateKey::OTHER_HTTP_METHODS)) {
+    conn.recvHttp200("BLOCK");
+  } else {
+    // (The connection's reader strips \r.)
+    conn.recvRegex("HTTP/1\\.1 501 Not Implemented\n[\\s\\S]*");
+  }
+
+  // A name with lowercase letters gets 501 with or without the gate.
+  auto lowercase = test.connect("test-addr");
+  lowercase.send(R"(
+    block / HTTP/1.1
+    Host: foo
+
+  )"_blockquote);
+  lowercase.recvRegex("HTTP/1\\.1 501 Not Implemented\n[\\s\\S]*");
+}
+
 KJ_TEST("Server: Entrypoint binding with props") {
   TestServer test(R"((
     services = [

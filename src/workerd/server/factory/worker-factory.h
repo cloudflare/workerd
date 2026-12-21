@@ -637,6 +637,7 @@ kj::Own<kj::HttpService::Response> new_host_response(
 kj::Own<kj::HttpService::ConnectResponse> new_host_connect_response(
     const WorkerFactory& factory, kj::HttpService::ConnectResponse& inner);
 kj::Own<kj::WebSocketErrorHandler> new_jsgify_websocket_errors();
+bool other_http_methods_enabled();
 kj::Own<WorkerInterface::CustomEvent> new_udp_connect_event(
     ::rust::Str address, ::rust::Box<UdpFlow> flow);
 bool is_udp_egress(WorkerInterface::CustomEvent& event);

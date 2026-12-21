@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import { rejects, strictEqual } from 'assert';
+import unsafe from 'workerd:unsafe';
 
 export default {
   // Answers with the method it received. The config sends this Worker's fetch() calls here.
@@ -29,7 +30,20 @@ export const sendsMethod = {
 
     // A method new Request() rejects is never sent.
     await rejected('CONNECT');
-    await rejected('BLOCK');
+
+    // A method kj doesn't list is sent only with the OTHER_HTTP_METHODS autogate. A Worker can't
+    // read an autogate; the @all-autogates variant enables every gate, so the test gate stands in
+    // for it.
+    if (unsafe.isTestAutogateEnabled()) {
+      strictEqual(await received('BLOCK'), 'BLOCK');
+      // This Worker has upper_case_all_http_methods.
+      strictEqual(await received('block'), 'BLOCK');
+      // The longest name kj::HttpMethod holds.
+      const longest = 'X'.repeat(32);
+      strictEqual(await received(longest), longest);
+    } else {
+      await rejected('BLOCK');
+    }
   },
 };
 

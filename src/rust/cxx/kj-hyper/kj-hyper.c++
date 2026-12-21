@@ -166,8 +166,9 @@ struct Refusal {
   kj::StringPtr message;
 };
 
-kj::Maybe<Refusal> websocketRefusal(kj::HttpMethod method, const kj::HttpHeaders& headers) {
-  if (method != kj::HttpMethod::GET) {
+// Takes the method's id: kj can't make a kj::HttpMethod from OTHER without the method's name.
+kj::Maybe<Refusal> websocketRefusal(kj::HttpMethod::Known method, const kj::HttpHeaders& headers) {
+  if (method != kj::HttpMethod::Known::GET) {
     return Refusal{400, "Bad Request", "WebSocket must be initiated with a GET request."};
   }
   if (headers.get(kj::HttpHeaderId::SEC_WEBSOCKET_VERSION).orDefault(nullptr) != "13") {
@@ -319,7 +320,7 @@ kj::Own<kj::HttpService::Response> new_server_response(::rust::Box<ServerRespons
   kj::Maybe<WebSocketRequest> webSocketRequest;
   if (headers.isWebSocket()) {
     webSocketRequest = WebSocketRequest{
-      .refusal = websocketRefusal(kj::HttpMethod(method), headers),
+      .refusal = websocketRefusal(method, headers),
       .offers =
           headers.get(kj::HttpHeaderId::SEC_WEBSOCKET_EXTENSIONS).map([](kj::StringPtr offers) {
       return kj::str(offers);

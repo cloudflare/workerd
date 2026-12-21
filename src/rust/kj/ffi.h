@@ -164,6 +164,9 @@ HttpMethod httpMethodToRust(const kj::HttpMethod& method);
 // Method holds any name.
 kj::HttpMethod httpMethodFromRust(const HttpMethod& method);
 
+// The method named `name`, as Rust gets it. Throws for a name kj::HttpMethod::parse() refuses.
+HttpMethod parse_method(::rust::Slice<const kj::byte> name);
+
 inline kj::Own<AsyncOutputStream> response_send(HttpServiceResponse& response,
     uint32_t statusCode,
     ::rust::Str statusText,

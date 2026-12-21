@@ -187,6 +187,9 @@ pub mod ffi {
             expected_body_size: KjMaybe<u64>,
         ) -> Result<KjOwn<AsyncOutputStream>>;
 
+        /// The method named `name`. Fails for a name `kj::HttpMethod::parse()` refuses.
+        fn parse_method(name: &[u8]) -> Result<HttpMethod>;
+
         /// Corresponds to `kj::HttpService::request`. Fails for an `OTHER` method whose name
         /// `kj::HttpMethod::parse()` refuses.
         async fn request(
@@ -432,6 +435,14 @@ impl From<Method> for ffi::HttpMethod {
             Method::Other(name) => (ffi::HttpMethodId::OTHER, name),
         };
         Self { id, other }
+    }
+}
+
+impl ffi::HttpMethod {
+    /// The method named `name`, as kj reads it: the id of a method kj lists, or `OTHER` and the
+    /// name. Fails for a name `kj::HttpMethod::parse()` refuses.
+    pub fn parse(name: &[u8]) -> Result<Self> {
+        Ok(ffi::parse_method(name)?)
     }
 }
 

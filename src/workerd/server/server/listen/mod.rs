@@ -555,11 +555,13 @@ pub struct HttpSocket {
     pub tls: Option<Arc<rustls::ServerConfig>>,
 }
 
-/// Default HTTP server settings: the application negotiates WebSocket compression itself.
+/// Default HTTP server settings: the application negotiates WebSocket compression itself, and
+/// methods outside kj's list reach it only with the `OTHER_HTTP_METHODS` autogate.
 pub(crate) fn http_server_settings() -> ServerSettings {
     ServerSettings {
         websocket_errors: Some(ffi::new_jsgify_websocket_errors()),
         websocket_compression: kj_hyper::WebSocketCompression::MANUAL,
+        allow_other_methods: ffi::other_http_methods_enabled(),
         ..ServerSettings::default()
     }
 }
