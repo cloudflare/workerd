@@ -996,8 +996,32 @@ class Data {
   // garbage collection.
   void moveFromTraced(Data& other, v8::TracedReference<v8::Data>& otherTracedRef) noexcept;
 
-  // Defers destruction of a v8::Global handle to the next time the isolate is locked.
-  // Used by Data::destroy() and WeakV8Ref::destroy().
+  // Stationary heap box for WeakV8Ref's phantom weak handle. Calling SetWeak() makes V8 store the
+  // raw C++ address of `handle`'s slot and write nullptr to it during GC, so the v8::Global itself
+  // must never move or be read outside the isolate lock. Moving or deferring destruction of a
+  // WeakV8Ref transfers only the kj::Own<WeakGlobalSlot>.
+  struct WeakGlobalSlot {
+    kj::Arc<const IsolateLiveness> isolateLiveness;
+    v8::Global<v8::Data> handle;
+
+    WeakGlobalSlot(v8::Isolate* isolate,
+        kj::Arc<const IsolateLiveness> isolateLiveness,
+        v8::Local<v8::Data> value)
+        : isolateLiveness(kj::mv(isolateLiveness)),
+          handle(isolate, value) {
+      handle.SetWeak();
+    }
+    ~WeakGlobalSlot() {
+      if (!isolateLiveness->isIsolateAlive()) {
+        // The isolate has already been torn down; abandon the slot rather than Reset()ing into
+        // freed GlobalHandles storage.
+        handle.Clear();
+      }
+    }
+    KJ_DISALLOW_COPY_AND_MOVE(WeakGlobalSlot);
+  };
+
+  // Defers destruction of a strong v8::Global handle to the next time the isolate is locked.
   static void deferGlobalDestruction(v8::Isolate* isolate, v8::Global<v8::Data> handle);
 
   // Looks up the IsolateLiveness handle for the given isolate. Captured at construction so that
@@ -1232,55 +1256,52 @@ class HashableV8Ref: public V8Ref<T> {
 //       // strong keeps the value alive
 //     }
 //
-// It is safe to destroy a WeakV8Ref outside the isolate lock (handles are deferred for later
-// cleanup, like V8Ref).
+// Moving and dropping a WeakV8Ref do not require the isolate lock. Dropping a ref (including
+// replacing it by move assignment) must not race isolate teardown. It is safe after teardown
+// completes. Reading the target requires the owning isolate's lock.
 template <typename T>
 class WeakV8Ref final {
  public:
   WeakV8Ref(decltype(nullptr)) {}
 
   WeakV8Ref(v8::Isolate* isolate, v8::Local<T> handle)
-      : isolateLiveness(Data::getIsolateLiveness(isolate)),
-        handle(isolate, handle) {
-    this->handle.SetWeak();
-  }
+      : slot(kj::heap<Data::WeakGlobalSlot>(isolate, Data::getIsolateLiveness(isolate), handle)) {}
 
   ~WeakV8Ref() noexcept(false) {
     destroy();
   }
 
-  WeakV8Ref(WeakV8Ref&& other) noexcept
-      : isolateLiveness(kj::mv(other.isolateLiveness)),
-        handle(kj::mv(other.handle)) {}
+  WeakV8Ref(WeakV8Ref&& other) noexcept = default;
 
   WeakV8Ref& operator=(WeakV8Ref&& other) {
     if (this != &other) {
-      auto tmp = kj::mv(other.handle);
-      auto tmpLiveness = kj::mv(other.isolateLiveness);
-      other.handle = kj::mv(handle);
-      other.isolateLiveness = kj::mv(isolateLiveness);
-      handle = kj::mv(tmp);
-      isolateLiveness = kj::mv(tmpLiveness);
-      other.destroy();
+      auto tmp = kj::mv(other.slot);
+      destroy();
+      slot = kj::mv(tmp);
     }
     return *this;
   }
   KJ_DISALLOW_COPY(WeakV8Ref);
 
   // Check if the referenced value is still alive (not yet garbage collected).
+  // Must be called under the isolate lock unless this WeakV8Ref is known to be empty/moved-from.
   bool isAlive() const {
-    return !handle.IsEmpty();
+    KJ_IF_SOME(s, slot) {
+      return !s->handle.IsEmpty();
+    }
+    return false;
   }
 
   // Try to get the handle. Returns kj::none if the value has been garbage collected.
   kj::Maybe<v8::Local<T>> tryGetHandle(v8::Isolate* isolate) const {
-    if (handle.IsEmpty()) return kj::none;
+    auto& s = KJ_UNWRAP_OR(slot, return kj::none);
+    if (s->handle.IsEmpty()) return kj::none;
     if constexpr (std::is_base_of_v<v8::Value, T>) {
-      auto local = handle.Get(isolate).template As<v8::Value>().template As<T>();
+      auto local = s->handle.Get(isolate).template As<v8::Value>().template As<T>();
       if (local.IsEmpty()) return kj::none;
       return local;
     } else {
-      auto local = handle.Get(isolate).template As<T>();
+      auto local = s->handle.Get(isolate).template As<T>();
       if (local.IsEmpty()) return kj::none;
       return local;
     }
@@ -1301,24 +1322,12 @@ class WeakV8Ref final {
   kj::Maybe<V8Ref<T>> tryAddRef(Lock& js) const;
 
  private:
-  // Liveness handle for the owning isolate; see jsg::Data for why we hold this rather than a raw
-  // v8::Isolate*. Null exactly when this WeakV8Ref is empty.
-  kj::Arc<const IsolateLiveness> isolateLiveness;
-  v8::Global<v8::Data> handle;
+  kj::Maybe<kj::Own<Data::WeakGlobalSlot>> slot;
 
   void destroy() {
-    if (isolateLiveness != nullptr && !handle.IsEmpty()) {
-      v8::Isolate* isolate = isolateLiveness->tryGetIsolate();
-      if (isolate == nullptr) {
-        // The isolate is already torn down; its global-handle storage is gone, so we must not
-        // Reset(). Abandon the slot instead (see Data::destroy()).
-        handle.Clear();
-      } else if (v8::Locker::IsLocked(isolate)) {
-        handle.Reset();
-      } else {
-        Data::deferGlobalDestruction(isolate, kj::mv(handle));
-      }
-      isolateLiveness = nullptr;
+    KJ_IF_SOME(s, kj::mv(slot)) {
+      auto& liveness = *s->isolateLiveness;
+      _::releaseUnderIsolateLock(liveness, kj::mv(s));
     }
   }
 };

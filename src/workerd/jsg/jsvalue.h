@@ -1118,6 +1118,7 @@ class WeakJsRef final {
   WeakJsRef& operator=(WeakJsRef<T>&& other) = default;
   KJ_DISALLOW_COPY(WeakJsRef);
 
+  // Requires the owning isolate's lock unless the ref is null or moved from.
   bool isAlive() const {
     return value.isAlive();
   }

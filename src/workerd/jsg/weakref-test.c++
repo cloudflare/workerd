@@ -4,6 +4,8 @@
 
 #include "jsg-test.h"
 
+#include <kj/thread.h>
+
 namespace workerd::jsg::test {
 namespace {
 
@@ -410,6 +412,111 @@ KJ_TEST("WeakJsRef: not alive after drop") {
     js.requestGcForTesting();
     KJ_ASSERT(!weak.isAlive());
   });
+}
+
+KJ_TEST("WeakV8Ref: safe to destroy after the isolate is gone") {
+  kj::Maybe<WeakV8Ref<v8::Object>> weak;
+
+  {
+    Evaluator<WeakRefContext, WeakRefIsolate> e(v8System);
+    e.run([&](Lock& js) {
+      weak = js.withinHandleScope([&] {
+        auto strong = js.v8Ref(v8::Object::New(js.v8Isolate));
+        return strong.getWeakRef(js);
+      });
+      KJ_ASSERT(KJ_ASSERT_NONNULL(weak).isAlive());
+    });
+  }
+
+  weak = kj::none;
+}
+
+KJ_TEST("WeakV8Ref: unlocked move assignment replaces a live target") {
+  setPredictableModeForTest();
+  Evaluator<WeakRefContext, WeakRefIsolate> e(v8System);
+  e.run([](Lock& js) {
+    auto weak = js.withinHandleScope([&] {
+      auto first = js.v8Ref(v8::Object::New(js.v8Isolate));
+      auto second = js.v8Ref(v8::Object::New(js.v8Isolate));
+      auto destination = first.getWeakRef(js);
+      auto source = second.getWeakRef(js);
+      {
+        // Keep the isolate locked here and join before inspecting either ref.
+        kj::Thread worker([&] { destination = kj::mv(source); });
+      }
+      KJ_ASSERT(!source.isAlive());  // NOLINT(workerd-use-after-move)
+      auto promoted = KJ_ASSERT_NONNULL(destination.tryAddRef(js));
+      KJ_ASSERT(promoted == second);
+      return destination;
+    });
+
+    js.requestGcForTesting();
+    KJ_ASSERT(!weak.isAlive());
+    KJ_ASSERT(weak.tryAddRef(js) == kj::none);
+  });
+}
+
+KJ_TEST("WeakV8Ref: concurrent unlocked move and destruction during GC") {
+  setPredictableModeForTest();
+  Evaluator<WeakRefContext, WeakRefIsolate> e(v8System);
+
+  struct SharedQueue {
+    kj::Vector<WeakV8Ref<v8::Object>> items;
+    bool done = false;
+  };
+  kj::MutexGuarded<SharedQueue> shared;
+
+  {
+    kj::Thread worker([&] {
+      for (;;) {
+        kj::Vector<WeakV8Ref<v8::Object>> local;
+        {
+          auto lock = shared.lockExclusive();
+          lock.wait([](const SharedQueue& q) { return !q.items.empty() || q.done; });
+          if (lock->items.empty() && lock->done) break;
+          local = kj::mv(lock->items);
+        }
+
+        // Move and destroy WeakV8Ref handles outside the isolate lock while the main thread
+        // concurrently runs V8 garbage collection on the same weak targets.
+        kj::Vector<WeakV8Ref<v8::Object>> moved;
+        for (auto& ref: local) {
+          moved.add(kj::mv(ref));
+        }
+        for (auto& ref: moved) {
+          WeakV8Ref<v8::Object> tmp(nullptr);
+          tmp = kj::mv(ref);
+        }
+      }
+    });
+    KJ_DEFER(shared.lockExclusive()->done = true);
+
+    constexpr uint kRounds = 40;
+    constexpr uint kBatchSize = 32;
+    for (uint round = 0; round < kRounds; ++round) {
+      e.run([&](Lock& js) {
+        kj::Vector<WeakV8Ref<v8::Object>> batch(kBatchSize);
+        js.withinHandleScope([&] {
+          for (uint i = 0; i < kBatchSize; ++i) {
+            auto strong = js.v8Ref(v8::Object::New(js.v8Isolate));
+            batch.add(strong.getWeakRef(js));
+          }
+        });
+        {
+          auto lock = shared.lockExclusive();
+          for (auto& ref: batch) {
+            lock->items.add(kj::mv(ref));
+          }
+        }
+        js.requestGcForTesting();
+        // Don't let the producer finish every GC before the worker takes its first batch.
+        shared.lockExclusive().wait([](const SharedQueue& q) { return q.items.empty(); });
+      });
+    }
+  }
+
+  // Drain any remaining deferred destructions under the isolate lock before teardown.
+  e.run([](Lock&) {});
 }
 
 }  // namespace

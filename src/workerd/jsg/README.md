@@ -394,7 +394,12 @@ KJ_IF_SOME(ref, weak.tryAddRef(js)) {
 | `tryAddRef(isolate/js)`   | `kj::Maybe<V8Ref<T>>`     | Returns `kj::none`        |
 
 **Not GC-traced** — attempting to visit in `visitForGc()` is a compile error.
-Safe to drop outside the isolate lock (uses deferred destruction).
+
+For both `WeakV8Ref` and `WeakJsRef`, hold the owning isolate's lock to access the
+target, including when calling `isAlive()` on a ref that isn't null or moved from.
+Moving or dropping a ref does not require the lock. Dropping a ref, including
+replacing it by move assignment, must not race isolate teardown. It is safe to
+drop a ref after teardown completes.
 
 ### `jsg::WeakJsRef<T>` — Weak reference to a JsValue type
 
