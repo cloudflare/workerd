@@ -20,6 +20,28 @@ namespace workerd::api::node {
 
 namespace {
 
+kj::Maybe<Encoding> tryDecodeEncoding(EncodingValue encoding) {
+  switch (encoding) {
+    case Encoding::ASCII:
+    case Encoding::LATIN1:
+    case Encoding::UTF8:
+    case Encoding::UTF16LE:
+    case Encoding::BASE64:
+    case Encoding::BASE64URL:
+    case Encoding::HEX:
+      return static_cast<Encoding>(encoding);
+    default:
+      return kj::none;
+  }
+}
+
+Encoding validateEncoding(EncodingValue encoding) {
+  KJ_IF_SOME(decoded, tryDecodeEncoding(encoding)) {
+    return decoded;
+  }
+  JSG_FAIL_REQUIRE(TypeError, "Unknown encoding");
+}
+
 kj::Maybe<uint> tryFromHexDigit(char c) {
   if ('0' <= c && c <= '9') {
     return c - '0';
@@ -75,9 +97,9 @@ uint32_t writeInto(jsg::Lock& js,
     uint32_t offset,
     uint32_t length,
     Encoding encoding) {
-  KJ_ASSERT(offset <= buffer.size());
-  KJ_ASSERT(length <= buffer.size() - offset);
-  auto dest = buffer.slice(offset, kj::min(offset + length, buffer.size()));
+  JSG_REQUIRE(offset <= buffer.size(), RangeError, "Offset is out of bounds");
+  JSG_REQUIRE(length <= buffer.size() - offset, RangeError, "Length is out of bounds");
+  auto dest = buffer.slice(offset, static_cast<size_t>(offset) + length);
   if (dest.size() == 0 || string.length(js) == 0) {
     return 0;
   }
@@ -129,7 +151,7 @@ uint32_t writeInto(jsg::Lock& js,
       return amountToCopy;
     }
     default:
-      KJ_UNREACHABLE;
+      JSG_FAIL_REQUIRE(TypeError, "Unknown encoding");
   }
 }
 
@@ -183,7 +205,7 @@ jsg::JsUint8Array decodeStringImpl(
       return decodeHexTruncated(js, buf.first(written), strict);
     }
     default:
-      KJ_UNREACHABLE;
+      JSG_FAIL_REQUIRE(TypeError, "Unknown encoding");
   }
 }
 }  // namespace
@@ -264,7 +286,7 @@ jsg::JsUint8Array BufferUtil::concat(
 
 jsg::JsUint8Array BufferUtil::decodeString(
     jsg::Lock& js, jsg::JsString string, EncodingValue encoding) {
-  return decodeStringImpl(js, string, static_cast<Encoding>(encoding));
+  return decodeStringImpl(js, string, validateEncoding(encoding));
 }
 
 void BufferUtil::fillImpl(jsg::Lock& js,
@@ -273,14 +295,14 @@ void BufferUtil::fillImpl(jsg::Lock& js,
     uint32_t start,
     uint32_t end,
     jsg::Optional<EncodingValue> encoding) {
+  auto enc = validateEncoding(encoding.orDefault(Encoding::UTF8));
   end = kj::min(end, buffer.size());
   if (end <= start) return;
 
   auto ptr = buffer.asArrayPtr().slice(start, end);
   KJ_SWITCH_ONEOF(value) {
     KJ_CASE_ONEOF(string, jsg::JsString) {
-      auto enc = encoding.orDefault(Encoding::UTF8);
-      auto decoded = decodeStringImpl(js, string, static_cast<Encoding>(enc), true /* strict */);
+      auto decoded = decodeStringImpl(js, string, enc, true /* strict */);
       if (decoded.size() == 0) {
         ptr.fill(0);
         return;
@@ -337,9 +359,8 @@ jsg::Optional<uint32_t> indexOfBuffer(jsg::Lock& js,
     kj::ArrayPtr<kj::byte> hayStack,
     jsg::JsUint8Array needle,
     int32_t byteOffset,
-    EncodingValue encoding,
+    Encoding enc,
     bool isForward) {
-  auto enc = static_cast<Encoding>(encoding);
   // Round down to the nearest multiple of 2 in case of UCS2.
   auto hayStackLength = enc == Encoding::UTF16LE ? hayStack.size() & ~1 : hayStack.size();
   auto optOffset = indexOfOffset(hayStackLength, byteOffset, needle.size(), isForward);
@@ -382,10 +403,8 @@ jsg::Optional<uint32_t> indexOfString(jsg::Lock& js,
     kj::ArrayPtr<kj::byte> hayStack,
     const jsg::JsString& needle,
     int32_t byteOffset,
-    EncodingValue encoding,
+    Encoding enc,
     bool isForward) {
-
-  auto enc = static_cast<Encoding>(encoding);
   auto decodedNeedle = decodeStringImpl(js, needle, enc);
 
   // Round down to the nearest multiple of 2 in case of UCS2
@@ -429,11 +448,10 @@ jsg::Optional<uint32_t> indexOfString(jsg::Lock& js,
 }
 
 jsg::JsString toStringImpl(
-    jsg::Lock& js, kj::ArrayPtr<kj::byte> bytes, uint32_t start, uint32_t end, Encoding encoding) {
-  KJ_ASSERT(end <= bytes.size());
-  if (end < start) end = start;
+    jsg::Lock& js, kj::ArrayPtr<kj::byte> bytes, size_t start, size_t end, Encoding encoding) {
+  JSG_REQUIRE(end <= bytes.size(), RangeError, "End is out of bounds");
+  if (end <= start) return js.str();
   auto slice = bytes.slice(start, end);
-  if (slice.size() == 0) return js.str();
   switch (encoding) {
     case Encoding::ASCII: {
       // TODO(perf): We can look at making this more performant later.
@@ -476,7 +494,7 @@ jsg::JsString toStringImpl(
       return js.str(kj::encodeHex(slice));
     }
     default:
-      KJ_UNREACHABLE;
+      JSG_FAIL_REQUIRE(TypeError, "Unknown encoding");
   }
 }
 
@@ -488,14 +506,13 @@ jsg::Optional<uint32_t> BufferUtil::indexOf(jsg::Lock& js,
     int32_t byteOffset,
     EncodingValue encoding,
     bool isForward) {
-
+  auto enc = validateEncoding(encoding);
   KJ_SWITCH_ONEOF(value) {
     KJ_CASE_ONEOF(string, jsg::JsString) {
-      return indexOfString(js, buffer.asArrayPtr(), string, byteOffset, encoding, isForward);
+      return indexOfString(js, buffer.asArrayPtr(), string, byteOffset, enc, isForward);
     }
     KJ_CASE_ONEOF(source, jsg::JsUint8Array) {
-      return indexOfBuffer(
-          js, buffer.asArrayPtr(), kj::mv(source), byteOffset, encoding, isForward);
+      return indexOfBuffer(js, buffer.asArrayPtr(), kj::mv(source), byteOffset, enc, isForward);
     }
   }
   KJ_UNREACHABLE;
@@ -526,9 +543,10 @@ void BufferUtil::swap(jsg::Lock& js, jsg::JsUint8Array buffer, int size) {
 
 jsg::JsString BufferUtil::toString(
     jsg::Lock& js, jsg::JsUint8Array bytes, uint32_t start, uint32_t end, EncodingValue encoding) {
+  auto enc = validateEncoding(encoding);
   end = kj::min(bytes.size(), end);
   if (end <= start) return js.str();
-  return toStringImpl(js, bytes.asArrayPtr(), start, end, static_cast<Encoding>(encoding));
+  return toStringImpl(js, bytes.asArrayPtr(), start, end, enc);
 }
 
 uint32_t BufferUtil::write(jsg::Lock& js,
@@ -537,10 +555,11 @@ uint32_t BufferUtil::write(jsg::Lock& js,
     uint32_t offset,
     uint32_t length,
     EncodingValue encoding) {
+  JSG_REQUIRE(offset <= buffer.size(), RangeError, "Offset is out of bounds");
+  auto enc = validateEncoding(encoding);
   length = kj::min(length, buffer.size() - offset);
   if (length == 0) return 0;
-  return writeInto(
-      js, buffer.asArrayPtr(), string, offset, length, static_cast<Encoding>(encoding));
+  return writeInto(js, buffer.asArrayPtr(), string, offset, length, enc);
 }
 
 // ======================================================================================
@@ -602,9 +621,10 @@ inline kj::byte* getIncompleteCharacterBuffer(kj::ArrayPtr<kj::byte> state) {
 }
 
 inline Encoding getEncoding(kj::ArrayPtr<kj::byte> state) {
-  JSG_REQUIRE(state[BufferUtil::kEncoding] <= static_cast<kj::byte>(Encoding::HEX), Error,
-      "Invalid StringDecoder state");
-  return static_cast<Encoding>(state[BufferUtil::kEncoding]);
+  KJ_IF_SOME(decoded, tryDecodeEncoding(state[BufferUtil::kEncoding])) {
+    return decoded;
+  }
+  JSG_FAIL_REQUIRE(Error, "Invalid StringDecoder state");
 }
 
 jsg::JsString getBufferedString(jsg::Lock& js, kj::ArrayPtr<kj::byte> state) {
