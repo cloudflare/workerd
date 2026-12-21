@@ -575,6 +575,11 @@ static constexpr PragmaInfo ALLOWED_PRAGMAS[] = {{"data_version"_kj, PragmaSigna
   // rejected.
   {"page_size"_kj, PragmaSignature::NO_ARG},
 
+  // The fts5vocab module issues `PRAGMA encoding` (with no argument) internally to confirm UTF-8
+  // encoding before enabling index range scans and ORDER BY pass-through on the term column.
+  // `PRAGMA encoding=...`, which would attempt to change the encoding, is still rejected.
+  {"encoding"_kj, PragmaSignature::NO_ARG},
+
   // We allowlist some SQLite pragmas for changing internal state
 
   // Toggle constraints on/off

@@ -2388,6 +2388,74 @@ KJ_TEST("SQLite fts5vocab join scan while modifying underlying FTS5 table") {
   db.run({.regulator = regulator}, "INSERT INTO ft(ft) VALUES ('integrity-check')");
 }
 
+KJ_TEST("SQLite fts5vocab uses index range scans and ORDER BY pass-through under authorizer") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  auto& regulator = DEFAULT_REGULATOR_FOR_TEST;
+
+  db.run({.regulator = regulator}, R"(
+    CREATE VIRTUAL TABLE docs_fts USING fts5(body);
+    INSERT INTO docs_fts(rowid, body) VALUES
+      (1, 'alpha apricot'),
+      (2, 'banana berry'),
+      (3, 'cherry citrus'),
+      (4, 'banana bread');
+    CREATE VIRTUAL TABLE docs_vocab USING fts5vocab(docs_fts, row);
+  )");
+
+  // Verify EXPLAIN QUERY PLAN pushes range bounds into fts5vocab (FTS5_VOCAB_TERM_GE = 0x200 and
+  // FTS5_VOCAB_TERM_LE = 0x400 set in idxNum) and does not add a temp B-tree sort for ORDER BY.
+  {
+    auto plan = db.run({.regulator = regulator},
+        "EXPLAIN QUERY PLAN SELECT term, doc FROM docs_vocab "
+        "WHERE term >= 'b' AND term < 'bzzzz' ORDER BY term");
+    bool sawVocabRangeIndex = false;
+    bool sawTempSort = false;
+    for (; !plan.isDone(); plan.nextRow()) {
+      auto detail = plan.getText(3);
+      if (detail.contains("SCAN docs_vocab VIRTUAL TABLE INDEX ")) {
+        // idxNum encodes colUsed in the low byte, 0x200 for GE/GT, and 0x400 for LE/LT.
+        auto afterPrefix = detail.slice("SCAN docs_vocab VIRTUAL TABLE INDEX "_kj.size());
+        auto colon = KJ_ASSERT_NONNULL(afterPrefix.findFirst(':'));
+        auto idxNum = kj::str(afterPrefix.slice(0, colon)).parseAs<uint>();
+        KJ_EXPECT((idxNum & 0x600) == 0x600, detail, idxNum);
+        sawVocabRangeIndex = true;
+      }
+      if (detail.contains("USE TEMP B-TREE FOR ORDER BY")) {
+        sawTempSort = true;
+      }
+    }
+    KJ_EXPECT(sawVocabRangeIndex);
+    KJ_EXPECT(!sawTempSort);
+  }
+
+  {
+    auto query = db.run({.regulator = regulator},
+        "SELECT term, doc FROM docs_vocab WHERE term >= 'b' AND term < 'bzzzz' ORDER BY term");
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == "banana");
+    KJ_EXPECT(query.getInt(1) == 2);
+    query.nextRow();
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == "berry");
+    KJ_EXPECT(query.getInt(1) == 1);
+    query.nextRow();
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == "bread");
+    KJ_EXPECT(query.getInt(1) == 1);
+    query.nextRow();
+    KJ_EXPECT(query.isDone());
+  }
+
+  // Read-only PRAGMA encoding is allowed (needed by fts5vocab initialization), while setting an
+  // encoding remains blocked.
+  KJ_EXPECT(db.run({.regulator = regulator}, "PRAGMA encoding").getText(0) == "UTF-8");
+  KJ_EXPECT_THROW_MESSAGE(
+      "not authorized", db.run({.regulator = regulator}, "PRAGMA encoding = 'UTF-16'"));
+}
+
 // NOTE: This test sets a process-global SQLite hard_heap_limit that is never reset.
 // It must remain the LAST test in this file.
 KJ_TEST("SQLite critical error handling for SQLITE_NOMEM") {

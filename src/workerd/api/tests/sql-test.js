@@ -616,6 +616,35 @@ async function test(state) {
     assert.equal(results[0].output, `...document <b>2</b> (of <b>2</b>).`); // two matches, two highlights
     assert.equal(results[1].output, `...document 1 (of <b>2</b>).`);
   }
+  // fts5vocab range queries use the FTS5 term index and ORDER BY pass-through (requires read-only
+  // PRAGMA encoding to succeed during fts5vocab initialization, while setting encoding is denied).
+  {
+    let plan = Array.from(
+      sql.exec(`
+        EXPLAIN QUERY PLAN
+        SELECT term, doc FROM documents_fts_v_row
+        WHERE term >= 'c' AND term < 'd'
+        ORDER BY term;
+      `)
+    );
+    assert.equal(
+      plan.some((r) => r.detail.includes('USE TEMP B-TREE FOR ORDER BY')),
+      false
+    );
+    let terms = Array.from(
+      sql.exec(`
+        SELECT term, doc FROM documents_fts_v_row
+        WHERE term >= 'c' AND term < 'd'
+        ORDER BY term;
+      `)
+    );
+    assert.deepEqual(terms, [{ term: 'content', doc: 2 }]);
+    assert.equal([...sql.exec('PRAGMA encoding')][0].encoding, 'UTF-8');
+    assert.throws(
+      () => sql.exec("PRAGMA encoding = 'UTF-16'"),
+      /not authorized/
+    );
+  }
 
   // Complex queries
 
