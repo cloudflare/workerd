@@ -934,6 +934,7 @@ kj_test(
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
+        "//src/workerd/tests:forwarding-web-socket",
         "//src/workerd/tests:test-fixture",
     ],
 )

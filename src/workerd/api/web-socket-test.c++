@@ -4,6 +4,7 @@
 
 #include <workerd/io/legacy-hibernation-manager.h>
 #include <workerd/io/worker-interface.h>
+#include <workerd/tests/forwarding-web-socket.h>
 #include <workerd/tests/test-fixture.h>
 
 #include <kj/compat/http.h>
@@ -556,6 +557,133 @@ class HibernatableWebSocketRequest {
   kj::Own<kj::WebSocket> peer;
   kj::Promise<void> request = nullptr;
 };
+
+// Fail the pending text send independently of receive() and whenAborted().
+class WebSocketWithFailingWrite final: public ForwardingWebSocket {
+ public:
+  WebSocketWithFailingWrite(kj::Own<kj::WebSocket> inner, kj::Canceler& writeCanceler)
+      : ForwardingWebSocket(kj::mv(inner)),
+        writeCanceler(writeCanceler) {}
+
+  using ForwardingWebSocket::send;
+  kj::Promise<void> send(kj::ArrayPtr<const char> message) override {
+    return writeCanceler.wrap(ForwardingWebSocket::send(message));
+  }
+
+  kj::Promise<void> whenAborted() override {
+    return kj::NEVER_DONE;
+  }
+
+ private:
+  kj::Canceler& writeCanceler;
+};
+
+enum class DisconnectCase { PEER_ABORT, HALF_CLOSE, WRITE_FAILURE };
+
+void checkDisconnect(DisconnectCase scenario) {
+  kj::Canceler writeCanceler;
+  auto loopback = kj::refcounted<FixtureLoopback>();
+  TestFixture fixture(TestFixture::SetupParams{
+    .mainModuleSource = R"SCRIPT(
+      import { DurableObject } from "cloudflare:workers";
+      globalThis.events = "";
+      export default class extends DurableObject {
+        webSocketClose(ws, code) {
+          globalThis.events += code + "/" + ws.readyState;
+          ws.close(1000, "reply");
+          globalThis.events += "/" + ws.readyState;
+        }
+      }
+    )SCRIPT"_kj,
+    .actorId = Worker::Actor::Id(kj::str("abort-state")),
+    .actorClassName = "default"_kj,
+    .useRealTimers = false,
+    .actorLoopback = kj::addRef(*loopback),
+  });
+  loopback->fixture = fixture;
+  auto& actor = fixture.getActor();
+  auto hm = kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), 0);
+  actor.setHibernationManager(hm.addRef());
+  auto context = fixture.newIoContext();
+  actor.setIoContext(kj::addRef(*context));
+  auto request = fixture.newIncomingRequest(*context);
+  auto pipe = kj::newWebSocketPipe();
+  bool pending = scenario == DisconnectCase::WRITE_FAILURE;
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto endpoint = kj::mv(pipe.ends[1]);
+    if (scenario == DisconnectCase::WRITE_FAILURE) {
+      endpoint = kj::heap<WebSocketWithFailingWrite>(kj::mv(endpoint), writeCanceler);
+    }
+    auto ws = env.js.alloc<WebSocket>(env.js, kj::mv(endpoint));
+    hm->acceptWebSocket(ws.addRef(), nullptr);
+    if (pending) ws->send(env.js, env.js.str("pending"_kj));
+  });
+
+  fixture.pollEventLoop();
+  KJ_ASSERT(context->hasPendingWebSocketPumps() == pending);
+  if (scenario == DisconnectCase::HALF_CLOSE) {
+    // The manager's receive() reports DISCONNECTED, but the peer can still receive the reply.
+    pipe.ends[0]->disconnect();
+    fixture.pollEventLoop();
+    KJ_EXPECT(getJsEvents(fixture) == "1006/2/3");
+    auto reply = pipe.ends[0]->receive();
+    KJ_ASSERT(reply.poll(fixture.getWaitScope()));
+    KJ_EXPECT(reply.wait(fixture.getWaitScope()).get<kj::WebSocket::Close>().reason == "reply");
+  } else {
+    if (scenario == DisconnectCase::WRITE_FAILURE) {
+      // Let the pump observe the write failure before the peer ends the read loop.
+      KJ_ASSERT(!writeCanceler.isEmpty());
+      writeCanceler.cancel(KJ_EXCEPTION(DISCONNECTED, "test write failure"));
+      fixture.pollEventLoop();
+      KJ_ASSERT(!context->hasPendingWebSocketPumps());
+      pipe.ends[0]->disconnect();
+    } else {
+      pipe.ends[0]->abort();
+    }
+    fixture.pollEventLoop();
+    KJ_EXPECT(getJsEvents(fixture) == "1006/3/3");
+  }
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("hibernatable WebSocket is CLOSED on peer abort without a pending write") {
+  checkDisconnect(DisconnectCase::PEER_ABORT);
+}
+
+KJ_TEST("hibernatable WebSocket can reply after the peer half-closes") {
+  checkDisconnect(DisconnectCase::HALF_CLOSE);
+}
+
+KJ_TEST("hibernatable WebSocket is CLOSED in the Close handler after a pending write fails") {
+  checkDisconnect(DisconnectCase::WRITE_FAILURE);
+}
+
+KJ_TEST("a retained hibernatable WebSocket keeps its attachment after terminal release") {
+  HibernatableWebSocketRequest test(CloseInitiator::PEER);
+  auto& actor = test.fixture.getActor();
+  auto hm = KJ_ASSERT_NONNULL(actor.getHibernationManager());
+  auto request = test.fixture.newIncomingRequest(KJ_ASSERT_NONNULL(actor.getIoContext()));
+  kj::Maybe<jsg::Ref<WebSocket>> retained;
+  test.fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto sockets = hm->getWebSockets(env.js, kj::none);
+    KJ_ASSERT(sockets.size() == 1);
+    sockets[0]->serializeAttachment(env.js, env.js.str("retained"_kj));
+    retained = kj::mv(sockets[0]);
+  });
+
+  test.peer->close(1000, "normal shutdown").wait(test.fixture.getWaitScope());
+  test.receiveClose();
+  KJ_ASSERT(test.finish() == "close:1000:normal shutdown:true;");
+  KJ_ASSERT(hm->getWebSocketCount() == 0);
+  test.fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto& ws = KJ_ASSERT_NONNULL(retained);
+    KJ_ASSERT(ws->isReleased());
+    auto value = KJ_ASSERT_NONNULL(ws->deserializeAttachment(env.js));
+    KJ_EXPECT(value.strictEquals(env.js.str("retained"_kj)));
+    retained = kj::none;
+  });
+  test.fixture.drainAndDestroy(kj::mv(request));
+}
 
 KJ_TEST("hibernatable WebSocket reports no error when the peer disconnects after a clean close") {
   HibernatableWebSocketRequest test(CloseInitiator::PEER);

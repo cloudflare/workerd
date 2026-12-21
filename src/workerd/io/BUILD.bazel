@@ -1028,6 +1028,7 @@ kj_test(
     src = "hibernation-manager-test.c++",
     deps = [
         ":io",
+        "//src/workerd/tests:forwarding-web-socket",
         "//src/workerd/tests:test-fixture",
     ],
 )
