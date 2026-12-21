@@ -133,9 +133,9 @@ def wpt_test(name, wpt_directory, config, compat_date = "", compat_flags = [], a
 ### (Discovers test files within the WPT directory tree)
 ### ----------------------------------------------------
 
-def wpt_module(name):
+def wpt_module(name, srcs):
     """
-    Given the name of a directory within the WPT tree, creates a rule providing:
+    Given a directory within the WPT tree and its files, creates a rule providing:
 
     srcs: All files within the directory
     dir: A reference to the directory itself.
@@ -146,7 +146,7 @@ def wpt_module(name):
     return _wpt_module(
         name = "{}@module".format(name),
         dir = name,
-        srcs = native.glob(["{}/**/*".format(name)]),
+        srcs = srcs,
         visibility = ["//visibility:public"],
     )
 

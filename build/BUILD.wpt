@@ -2,12 +2,13 @@
 # Licensed under the Apache 2.0 license found in the LICENSE file or at:
 #     https://opensource.org/licenses/Apache-2.0
 
-load("@workerd//:build/wpt_get_directories.bzl", "wpt_all_dirs")
+load("@workerd//:build/wpt_get_directories.bzl", "wpt_module_inputs")
 load("@workerd//:build/wpt_test.bzl", "wpt_module", "wpt_server_entrypoint")
 
 [wpt_module(
-    name = dir,
-) for dir in wpt_all_dirs()]
+    name = directory,
+    srcs = srcs,
+) for directory, srcs in wpt_module_inputs()]
 
 wpt_server_entrypoint(
     name = "entrypoint",
