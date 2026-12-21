@@ -31,8 +31,7 @@
 //! Params and results are currently copied eagerly at the bridge in both directions. Because a
 //! Cap'n Proto message with aliased pointers can expand on deep copy up to the reader's traversal
 //! limit, neither a Rust server nor a Rust client should receive messages from an untrusted peer
-//! (such as a sandboxed worker process calling into or answering the supervisor) until in-place
-//! reads replace the copy.
+//! (such as one in another trust domain) until in-place reads replace the copy.
 
 mod client;
 mod error;
