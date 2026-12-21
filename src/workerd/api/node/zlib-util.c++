@@ -254,6 +254,9 @@ namespace {
 
 // Matches the error Node.js reports for a failed one-shot zlib, brotli or zstd call.
 [[noreturn]] void throwCompressionError(jsg::Lock& js, const CompressionError& error) {
+  // Never throw a catchable JS error while V8 execution is terminating (for example, when
+  // CompressionAllocator::Alloc() refused an allocation because termination was already delivered).
+  CompressionAllocator::throwIfIsolateTerminating();
   auto err = KJ_ASSERT_NONNULL(js.error(error.message).tryCast<jsg::JsObject>());
   err.set(js, "errno", js.num(error.err));
   throwWithCode(js, err, error.code);
@@ -704,6 +707,12 @@ ZlibUtil::CompressionStream<CompressionContext>::~CompressionStream() {
 template <typename CompressionContext>
 void ZlibUtil::CompressionStream<CompressionContext>::emitError(
     jsg::Lock& js, const CompressionError& error) {
+  if (KJ_UNLIKELY(CompressionAllocator::isIsolateTerminating())) {
+    if (pending_close) {
+      close();
+    }
+    throw jsg::JsExceptionThrown();
+  }
   KJ_IF_SOME(onError, errorHandler) {
     onError(js, error.err, kj::mv(error.code), kj::mv(error.message));
   }
@@ -1116,7 +1125,10 @@ void ZlibUtil::brotliWithCallback(
 
 template <typename Context>
 kj::Array<kj::byte> ZlibUtil::zstdSync(jsg::Lock& js, InputSource data, ZstdContext::Options opts) {
-  Context ctx(Context::Mode);
+  // Any use of zstd APIs constitutes an implicit dependency on Allocator which must
+  // remain alive until the zstd context is destroyed.
+  CompressionAllocator allocator(js.getExternalMemoryTarget());
+  Context ctx(allocator, Context::Mode);
 
   auto chunkSize = opts.chunkSize.orDefault(ZLIB_PERFORMANT_CHUNK_SIZE);
   auto maxOutputLength = opts.maxOutputLength.orDefault(Z_MAX_CHUNK);

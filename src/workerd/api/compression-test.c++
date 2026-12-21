@@ -170,7 +170,8 @@ size_t countThreads() {
 }
 
 KJ_TEST("Zstd compression ignores nbWorkers and starts no threads") {
-  ZstdEncoderContext ctx(ZlibMode::ZSTD_ENCODE);
+  CompressionAllocator allocator(noIsolate());
+  ZstdEncoderContext ctx(allocator, ZlibMode::ZSTD_ENCODE);
   KJ_ASSERT(ctx.initialize(ZSTD_CONTENTSIZE_UNKNOWN) == kj::none);
   KJ_ASSERT(ctx.setParams(ZSTD_c_nbWorkers, 8) == kj::none);
 

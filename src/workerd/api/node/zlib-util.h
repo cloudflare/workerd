@@ -254,9 +254,9 @@ class ZlibUtil final: public jsg::Object {
     void initializeStream(
         jsg::Lock& js, jsg::JsArrayBufferView& _write_result, jsg::Function<void()> writeCallback);
 
-    // Used to store allocations in Brotli* operations.
-    // This declaration should be physically positioned before
-    // context to avoid `heap-use-after-free` ASan error.
+    // Used to store allocations in zlib, brotli, and zstd operations.
+    // This declaration must be positioned before context_ so context_ is destroyed
+    // first and frees its allocations before the allocator is destroyed.
     CompressionAllocator allocator;
 
    private:
