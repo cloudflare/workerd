@@ -1,6 +1,9 @@
 load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_config")
 load("@bazel_skylib//rules:native_binary.bzl", "native_binary")
+load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
+load("@rules_python//python:defs.bzl", "py_binary")
+load("//:build/wd_py_test.bzl", "wd_py_test")
 
 exports_files(
     [
@@ -34,6 +37,31 @@ js_test(
     ],
     entry_point = "custom-eslint-rules.test.mjs",
     tags = ["js-test"],
+)
+
+py_binary(
+    name = "format",
+    srcs = ["cross/format.py"],
+    args = ["--tools=$(rootpath //build/deps/formatters:tools.json)"],
+    data = [
+        "//build/deps/formatters:tools",
+        "//build/deps/formatters:tools.json",
+    ],
+    main = "cross/format.py",
+    tags = ["manual"],
+    target_compatible_with = HOST_CONSTRAINTS,
+    visibility = ["//visibility:public"],
+)
+
+wd_py_test(
+    name = "format-cache-test",
+    size = "small",
+    srcs = [
+        "cross/format.py",
+        "cross/format_test.py",
+    ],
+    imports = ["cross"],
+    main = "cross/format_test.py",
 )
 
 ts_config(

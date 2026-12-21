@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -15,12 +14,30 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
-# This file may be symlinked into a downstream workspace as tools/format.py, so the workspace root
-# may be two or three levels above the invoked path, while the resolved path lives in workerd.
-ROOT = Path(__file__).parents[1]
-if not (ROOT / ".git").exists():
-    ROOT = ROOT.parent
+
+def _workspace_root() -> Path:
+    if ws := os.environ.get("BUILD_WORKSPACE_DIRECTORY"):
+        return Path(ws)
+    # This file may be symlinked into a downstream workspace as tools/format.py, so the workspace
+    # root may be two or three levels above the invoked path.
+    root = Path(__file__).parents[1]
+    if not (root / ".git").exists():
+        root = root.parent
+    return root
+
+
+def _format_config_path() -> Path:
+    for rel in ("tools/format.json", "tools/cross/format.json"):
+        candidate = ROOT / rel
+        if candidate.is_file():
+            return candidate
+    return Path(__file__).parent / "format.json"
+
+
+ROOT = _workspace_root()
 WORKERD_ROOT = Path(__file__).resolve().parents[2]
 
 # Git hooks export repo-local variables that override git discovery in any repository Bazel
@@ -67,6 +84,11 @@ def parse_args() -> Namespace:
         help="only check for files requiring formatting; don't actually format them",
         action="store_true",
         default=False,
+    )
+    parser.add_argument(
+        "--tools",
+        type=Path,
+        help="path to a formatter tools manifest built by //build/deps/formatters:tools",
     )
     subparsers = parser.add_subparsers(dest="subcommand")
     git_parser = subparsers.add_parser(
@@ -190,6 +212,7 @@ def _manifest_digest() -> str:
     candidates = (
         WORKERD_ROOT / "build/deps/gen/shared_deps.MODULE.bazel",
         WORKERD_ROOT / "build/deps/formatters/BUILD",
+        WORKERD_ROOT / "build/deps/formatters/tools.bzl",
         WORKERD_ROOT / "build/deps/formatters/rustfmt.MODULE.bazel",
         WORKERD_ROOT / "build/deps/formatters/rustfmt_repository.bzl",
         WORKERD_ROOT / "build/deps/nodejs.MODULE.bazel",
@@ -227,16 +250,53 @@ def _bazel_cmd(output_base: Path, subcommand: str, *args: str) -> list[str]:
     ]
 
 
-def _formatter_path_in_bin(bazel_bin: Path, name: str) -> Path:
-    """Locate a formatter binary inside a Bazel bin directory."""
-    if name == "prettier":
-        return bazel_bin / "node_modules/prettier/bin/prettier.cjs"
+def _load_tools_manifest(manifest_path: Path) -> dict[str, Path]:
+    """Load tool paths from a tools.json manifest built by //build/deps/formatters:tools."""
+    resolved = manifest_path.resolve(strict=True)
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid formatter manifest {resolved}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise TypeError(f"Formatter manifest {resolved} must be a JSON object")
+    manifest_str = data.get("manifest")
+    raw_tools = data.get("tools")
+    if not isinstance(manifest_str, str) or not isinstance(raw_tools, dict):
+        raise TypeError(
+            f"Formatter manifest {resolved} must contain string 'manifest' and object 'tools'"
+        )
+    manifest_rel = Path(manifest_str)
+    n_parts = len(manifest_rel.parts)
+    if n_parts == 0 or resolved.parts[-n_parts:] != manifest_rel.parts:
+        raise RuntimeError(f"Manifest {resolved} does not end with {manifest_rel}")
+    execroot = resolved.parents[n_parts - 1]
+    tools: dict[str, Path] = {}
+    for name, rel_path in raw_tools.items():
+        if not isinstance(name, str) or not isinstance(rel_path, str):
+            raise TypeError(f"Invalid tool entry in {resolved}: {name!r}")
+        path = execroot / rel_path
+        if not path.is_file():
+            raise FileNotFoundError(f"Formatter tool {name} is missing: {path}")
+        tools[name] = path
+    return tools
 
-    tool_suffix = Path("build/deps/formatters") / name
-    external_tool_path = bazel_bin / "external/+local_repository+workerd" / tool_suffix
-    if external_tool_path.is_file():
-        return external_tool_path
-    return bazel_bin / tool_suffix
+
+def _manifest_from_bep(bep_path: Path) -> Path:
+    """Return the local path to tools.json from a Bazel BEP JSON file."""
+    for line in bep_path.read_text(encoding="utf-8").splitlines():
+        if not line:
+            continue
+        event = json.loads(line)
+        file_set = event.get("namedSetOfFiles")
+        if not file_set:
+            continue
+        for entry in file_set.get("files", ()):
+            name = entry.get("name", "")
+            if name.rsplit("/", 1)[-1] == "tools.json" and (uri := entry.get("uri")):
+                parsed = urlparse(uri)
+                if parsed.scheme == "file":
+                    return Path(url2pathname(parsed.path))
+    raise FileNotFoundError("Formatter manifest tools.json was not reported by Bazel")
 
 
 def _load_tool_cache(cache_file: Path, expected_digest: str) -> dict[str, Path]:
@@ -286,85 +346,56 @@ def _save_tool_cache(
         raise
 
 
-def _bazel_info(output_base: Path, key: str, env: dict[str, str]) -> Path:
-    return Path(
-        subprocess.check_output(
-            _bazel_cmd(output_base, "info", key),
-            cwd=ROOT,
-            env=env,
-            encoding="utf-8",
-        ).strip()
-    )
+def _required_tools(names: set[str]) -> set[str]:
+    required = set(names)
+    if "prettier" in required:
+        required.add("node")
+    return required
 
 
-def _bazel_node_path(output_base: Path, env: dict[str, str]) -> Path:
-    node_rel = subprocess.check_output(
-        _bazel_cmd(output_base, "cquery", "--output=files", "@nodejs//:node_bin"),
-        cwd=ROOT,
-        env=env,
-        encoding="utf-8",
-    ).strip()
-    node_path = output_base / node_rel
-    if not node_path.is_file():
-        node_path = _bazel_info(output_base, "execution_root", env) / node_rel
-    if not node_path.is_file():
-        raise FileNotFoundError(f"Node binary is missing: {node_path}")
-    return node_path
+def _prepare_formatters(
+    names: set[str], tools_manifest: Path | None = None
+) -> dict[str, Path]:
+    """Return paths for all required formatter tools.
 
-
-def _prepare_formatters(names: set[str]) -> dict[str, Path]:
-    """Materialize required formatters in an isolated Bazel output base.
-
-    Using a dedicated output base with convenience symlinks ignored avoids discarding the
-    workspace's main Bazel analysis cache or contending for its server lock. Once built for the
-    current formatter manifests, subsequent runs reuse the cached binaries without invoking Bazel.
+    When --tools is given (e.g. via `bazel run //tools:format`), read the manifest built by
+    Bazel directly without invoking Bazel again. Otherwise build @workerd//build/deps/formatters:tools
+    in an isolated output base on cache misses so local formatting never disturbs the workspace's
+    main Bazel server or analysis cache.
     """
     if not names:
         return {}
 
-    output_base = _formatter_output_base()
-    digest = _manifest_digest()
-    cache_file = output_base / "formatters-cache.json"
-    tools = _load_tool_cache(cache_file, digest)
+    required = _required_tools(names)
+    if tools_manifest is not None:
+        tools = _load_tools_manifest(tools_manifest)
+    else:
+        output_base = _formatter_output_base()
+        digest = _manifest_digest()
+        cache_file = output_base / "formatters-cache.json"
+        tools = _load_tool_cache(cache_file, digest)
+        if not (required <= tools.keys()):
+            with tempfile.TemporaryDirectory() as tmp:
+                bep_path = Path(tmp) / "bep.json"
+                subprocess.run(
+                    _bazel_cmd(
+                        output_base,
+                        "build",
+                        f"--build_event_json_file={bep_path}",
+                        "@workerd//build/deps/formatters:tools",
+                    ),
+                    cwd=ROOT,
+                    env=_bazel_env(),
+                    check=True,
+                )
+                manifest_path = _manifest_from_bep(bep_path)
+            tools = _load_tools_manifest(manifest_path)
+            _save_tool_cache(cache_file, digest, tools)
 
-    path_node = shutil.which("node") if "prettier" in names else None
-    need_bazel_node = "prettier" in names and path_node is None and "node" not in tools
-    missing = [name for name in sorted(names) if name not in tools]
-
-    if missing or need_bazel_node:
-        targets = [
-            "//:node_modules/prettier"
-            if name == "prettier"
-            else f"@workerd//build/deps/formatters:{name}@rule"
-            for name in missing
-        ]
-        if need_bazel_node:
-            targets.append("@nodejs//:node_bin")
-
-        env = _bazel_env()
-        subprocess.run(
-            _bazel_cmd(output_base, "build", *targets),
-            cwd=ROOT,
-            env=env,
-            check=True,
+    if missing := sorted(required - tools.keys()):
+        raise RuntimeError(
+            f"Formatter manifest is missing required tools: {', '.join(missing)}"
         )
-
-        if missing:
-            bazel_bin = _bazel_info(output_base, "bazel-bin", env)
-            for name in missing:
-                path = _formatter_path_in_bin(bazel_bin, name)
-                if not path.is_file():
-                    raise FileNotFoundError(f"Formatter {name} is missing: {path}")
-                tools[name] = path
-
-        if need_bazel_node:
-            tools["node"] = _bazel_node_path(output_base, env)
-
-        _save_tool_cache(cache_file, digest, tools)
-
-    if path_node is not None:
-        tools["node"] = Path(path_node)
-
     return tools
 
 
@@ -520,7 +551,7 @@ def main() -> None:
     else:
         files = git_get_all_files()
 
-    with (Path(__file__).parent / "format.json").open() as fp:
+    with _format_config_path().open() as fp:
         configs = json.load(fp, object_hook=lambda o: FormatConfig(**o))
 
     needed_formatters = {
@@ -531,8 +562,8 @@ def main() -> None:
         )
     }
     try:
-        tools = _prepare_formatters(needed_formatters)
-    except (OSError, RuntimeError, subprocess.CalledProcessError):
+        tools = _prepare_formatters(needed_formatters, options.tools)
+    except (OSError, RuntimeError, TypeError, subprocess.CalledProcessError):
         logging.exception("Formatter setup failed")
         sys.exit(2)
 
