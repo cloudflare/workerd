@@ -47,7 +47,9 @@ const WORKER = `export default {
 const CONTROL_FD = 3;
 const MULTITHREADED =
   env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
-const MULTITHREADED_ARGS = MULTITHREADED ? ['--multithreaded'] : [];
+const MULTITHREADED_ARGS = MULTITHREADED
+  ? ['--multithreaded', '--loops=3']
+  : [];
 
 // Runs workerd on `dir`'s wrangler.jsonc until it listens, or until it
 // exits. Answers {port, stop} or {code, stderr}.

@@ -21,6 +21,7 @@ wd_js_test(
 
 wd_js_test(
     name = "kv-wrangler-multithreaded-test",
+    size = "large",
     data = ["//src/workerd/server:workerd"],
     entry_point = "kv-wrangler-test.mjs",
     env = {
