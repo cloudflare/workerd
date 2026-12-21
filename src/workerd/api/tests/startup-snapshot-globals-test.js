@@ -140,9 +140,7 @@ switch (MODE) {
   case 'date-frozen':
     Object.freeze(Date.prototype);
     break;
-  // The process and Buffer globals of nodejs_compat_v2 are lazy data properties of the global,
-  // which the per-isolate bootstrap defines (main-post.ts). What the top level assigns or reads
-  // replaces one with a data property, which the snapshot carries as part of the global.
+  // The process and Buffer globals of nodejs_compat_v2 are held by the global scope's C++ object.
   case 'process-assign':
     globalThis.process = { custom: 'process' };
     break;

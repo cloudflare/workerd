@@ -539,12 +539,6 @@ if (compatFlags['expose_serialization_test_class']) {
 }
 
 if (compatFlags['nodejs_compat_v2']) {
-  // `Buffer` and `process` are lazy data properties of the global, writable,
-  // enumerable and configurable, as JSG_INSTANCE_PROPERTY's native data
-  // properties were. node-globals.ts resolves each one's module when that
-  // global is first read.
-  defineLazyDataProperty(globalThis, 'Buffer', 'node-globals', true);
-  defineLazyDataProperty(globalThis, 'process', 'node-globals', true);
   ObjectDefineProperties(globalThis, {
     __proto__: null,
     global: {

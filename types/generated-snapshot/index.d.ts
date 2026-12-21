@@ -236,6 +236,8 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
+  Buffer: any;
+  process: any;
   setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
   clearImmediate(immediate: Immediate | null): void;
   WorkerGlobalScope: typeof WorkerGlobalScope;
@@ -319,8 +321,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   readonly origin: string;
   self: ServiceWorkerGlobalScope;
   global: ServiceWorkerGlobalScope;
-  Buffer: any;
-  process: any;
 }
 declare function addEventListener<Type extends keyof WorkerGlobalScopeEventMap>(
   type: Type,
@@ -347,6 +347,8 @@ declare function fetch(
   input: RequestInfo | URL,
   init?: RequestInit<RequestInitCfProperties>,
 ): Promise<Response>;
+declare var Buffer: any;
+declare var process: any;
 declare function setImmediate(
   callback: (...args: any[]) => void,
   ...args: any[]
@@ -381,8 +383,6 @@ declare const navigator: Navigator;
 declare const origin: string;
 declare const self: ServiceWorkerGlobalScope;
 declare var global: ServiceWorkerGlobalScope;
-declare var Buffer: any;
-declare var process: any;
 interface TestController {}
 interface ExecutionContext<Props = unknown> {
   waitUntil(promise: Promise<any>): void;

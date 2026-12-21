@@ -167,12 +167,6 @@ at context creation, before any user code. C++ entry point:
   prototype chain reaches. `nativeOps('entrypoints')` checks the `ctx`
   argument as the C++ constructors' parameter types do.
   See `src/tests/entrypoints/AGENTS.md`.
-- Under `nodejs_compat_v2`, `main-post.ts` defines `Buffer` and `process` as
-  lazy data properties of the global, as `JSG_INSTANCE_PROPERTY` made them
-  native data properties before. `node-globals.ts` resolves each one's
-  module (`nativeOps('globals')`) when that global is first read. V8 then
-  holds the value, or what user code assigned, as a data property of the
-  global, so a startup snapshot carries it with the context.
 - EventTarget subclasses reach the (still C++) EventTarget they extend only
   through `events/event-target-internals`; see `events/AGENTS.md`.
 - Files are auto-discovered (`BUILD.bazel` and `tsconfig.json` both glob
