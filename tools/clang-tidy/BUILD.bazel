@@ -47,6 +47,7 @@ load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//:build/wd_sh_test.bzl", "wd_sh_test")
+load("//build/tools/clang_tidy:clang_tidy.bzl", "clang_tidy_lint")
 load(":test-headers.bzl", "cc_test_headers", "cc_test_toolchain_flags")
 
 filegroup(
@@ -388,4 +389,13 @@ sh_test(
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+)
+
+# clang-tidy on what ships: the code that the released binary is built from. It lints nothing
+# until one of its output groups is built, as tools/cross/lint.sh does. It is here rather than
+# beside the binary so that a build that takes these sources as a dependency never analyzes it.
+clang_tidy_lint(
+    name = "released",
+    roots = ["//src/workerd/server:workerd"],
+    tags = ["manual"],
 )

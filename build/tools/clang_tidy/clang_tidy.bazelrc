@@ -1,5 +1,8 @@
+# lint runs clang-tidy on what ships: the markers of //tools/clang-tidy:released, which
+# tools/cross/lint.sh builds. clang-tidy below runs it on the targets that the command line names.
+build:lint --output_groups=+clang_tidy_checks
+
 # enable clang tidy checks with default configuration
-build:lint --config=clang-tidy
 build:clang-tidy --aspects //build/tools/clang_tidy:clang_tidy.bzl%clang_tidy_aspect --output_groups=+clang_tidy_checks
 build:clang-tidy-only --aspects //build/tools/clang_tidy:clang_tidy.bzl%clang_tidy_aspect --output_groups=clang_tidy_checks
 

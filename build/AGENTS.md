@@ -32,6 +32,13 @@ Custom Bazel rules (`wd_*` macros) for C++, TypeScript, Rust, Cap'n Proto, and t
 - Variant generation controllable per-test via `generate_*_variant` booleans
 - `BUILD.*` files: overlay build files for third-party deps (sqlite3, zlib, simdutf, pyodide, wpt)
 
+## WHAT CLANG-TIDY LINTS
+
+`tools/cross/lint.sh` lints what ships. `//tools/clang-tidy:released` (a `clang_tidy_lint`
+target, see `build/tools/clang_tidy/lint_rule.bzl`) starts from the released binary and follows
+its dependencies, so a file is linted only if the binary is built from it; tests and test-only
+targets are never linted. To lint any other target, name it: `just clang-tidy <target>`.
+
 ## CLANG-TIDY PLUGIN
 
 `//tools/clang-tidy:workerd-lint` builds a shared-object clang-tidy plugin

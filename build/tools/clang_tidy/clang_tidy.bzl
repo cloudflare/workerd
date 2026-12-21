@@ -1,6 +1,8 @@
-"""Clang tidy aspect.
+"""Clang tidy aspects.
 
-The aspect, when enabled runs clang_tidy on all c++ and h files.
+clang_tidy_aspect, when enabled, runs clang_tidy on all c++ and h files of the targets named on
+the command line. clang_tidy_lint runs it on the files that released binaries are built from; see
+lint_rule.bzl.
 """
 
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
@@ -9,6 +11,13 @@ load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("//build/tools/clang_tidy:check_path_filters.bzl", "CHECK_PATH_FILTERS", "HEADER_ONLY_CHECKS")
 load("//build/tools/clang_tidy:check_splits.bzl", "clang_tidy_runs")
+load(
+    "//build/tools/clang_tidy:lint_rule.bzl",
+    "LINT_DEPENDENCY_ATTRS",
+    "clang_tidy_lint_rule",
+    "collect_markers",
+    "is_test_only",
+)
 
 # Canonical name of the capnp-cpp repository (e.g. "+http+capnp-cpp"), as it appears in include
 # paths: `external/<repo>/...` and `bazel-out/<config>/bin/external/<repo>/...`.
@@ -60,15 +69,20 @@ def _get_disabled_checks_for_file(file_path):
 
     return disabled
 
-def _clang_tidy_aspect_impl(target, ctx):
+def _lint(target, ctx):
+    """Declares a target's clang-tidy actions. Returns their markers, or None if it has none."""
+
     # not a c++ target
     if not CcInfo in target:
-        return []
+        return None
 
     # disable clang tidy if no-clang-tidy tag is defined.
     # todo: figure out a better way to control clang tidy on a per-target basis.
     if "no-clang-tidy" in ctx.rule.attr.tags:
-        return []
+        return None
+
+    # Only the command-line aspect takes options.
+    clang_tidy_args = getattr(ctx.attr, "clang_tidy_args", "")
 
     cc_toolchain = find_cc_toolchain(ctx)
     feature_configuration = cc_common.configure_features(
@@ -158,8 +172,8 @@ def _clang_tidy_aspect_impl(target, ctx):
         # which would undo the path-based disabling.
         extra_checks = []
         other_args = []
-        if ctx.attr.clang_tidy_args:
-            for arg in ctx.attr.clang_tidy_args.split(" "):
+        if clang_tidy_args:
+            for arg in clang_tidy_args.split(" "):
                 if arg.startswith("--checks="):
                     # Extract the checks value (after --checks=)
                     extra_checks.append(arg[len("--checks="):])
@@ -235,34 +249,72 @@ def _clang_tidy_aspect_impl(target, ctx):
             env = run.env,
         )
 
+    return outs
+
+def _clang_tidy_aspect_impl(target, ctx):
+    outs = _lint(target, ctx)
+    if outs == None:
+        return []
     return [
         OutputGroupInfo(clang_tidy_checks = depset(direct = outs)),
     ]
 
+# The note that a target with clang-tidy actions leaves for the lint rule.
+_LINTED = "a linted target"
+
+# The repository that this file is in.
+_REPOSITORY = Label("//:BUILD.bazel").repo_name
+
+def _clang_tidy_deps_aspect_impl(target, ctx):
+    # Code from other repositories is not ours to lint, and tests don't ship, whatever depends on
+    # them.
+    ours = target.label.repo_name == _REPOSITORY
+    outs = _lint(target, ctx) if ours and not is_test_only(ctx) else None
+    return [collect_markers(ctx, {"clang_tidy_checks": outs or []}, [_LINTED] if outs else [])]
+
+_ATTRS = {
+    "_clang_tidy_wrapper": attr.label(
+        default = Label("@//build/tools/clang_tidy:clang_tidy_wrapper.sh"),
+        allow_single_file = True,
+    ),
+    "_clang_tidy_executable": attr.label(
+        default = Label("//tools:clang-tidy"),
+        allow_single_file = True,
+    ),
+    "_clang_tidy_config": attr.label(
+        default = Label("//:clang_tidy_config"),
+        allow_single_file = True,
+    ),
+    "_clang_tidy_plugin": attr.label(
+        default = Label("//tools/clang-tidy:workerd-lint"),
+        allow_single_file = True,
+    ),
+    "_clang_tidy_compiler_flags": attr.string_list(
+        default = [],
+    ),
+}
+
+# Lints the targets named on the command line.
 clang_tidy_aspect = aspect(
     implementation = _clang_tidy_aspect_impl,
     fragments = ["cpp"],
-    attrs = {
-        "_clang_tidy_wrapper": attr.label(
-            default = Label("@//build/tools/clang_tidy:clang_tidy_wrapper.sh"),
-            allow_single_file = True,
-        ),
-        "_clang_tidy_executable": attr.label(
-            default = Label("//tools:clang-tidy"),
-            allow_single_file = True,
-        ),
-        "_clang_tidy_config": attr.label(
-            default = Label("//:clang_tidy_config"),
-            allow_single_file = True,
-        ),
-        "_clang_tidy_plugin": attr.label(
-            default = Label("//tools/clang-tidy:workerd-lint"),
-            allow_single_file = True,
-        ),
-        "_clang_tidy_compiler_flags": attr.string_list(
-            default = [],
-        ),
+    attrs = _ATTRS | {
         "clang_tidy_args": attr.string(default = ""),
     },
     toolchains = ["@bazel_tools//tools/cpp:toolchain_type"],
+)
+
+# Lints what the roots of a clang_tidy_lint target are built from.
+clang_tidy_deps_aspect = aspect(
+    implementation = _clang_tidy_deps_aspect_impl,
+    attr_aspects = LINT_DEPENDENCY_ATTRS,
+    fragments = ["cpp"],
+    attrs = _ATTRS,
+    toolchains = ["@bazel_tools//tools/cpp:toolchain_type"],
+)
+
+clang_tidy_lint = clang_tidy_lint_rule(
+    clang_tidy_deps_aspect,
+    expected_notes = [_LINTED],
+    missing_notes_message = "the roots reach nothing for clang-tidy to lint: there is no {}",
 )
