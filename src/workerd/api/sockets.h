@@ -219,6 +219,35 @@ class ConnectHandlerRelay final {
   bool handlerFinished = false;
 };
 
+// Tracks when the downstream WorkerInterface::connect() promise has ended (resolved, rejected, or
+// been canceled), so EOF teardown can wait for the peer's connect() handler to observe our
+// write-side EOF and finish before dropping the connection stream that owns that promise.
+class ConnectSettlement final: public kj::Refcounted {
+ public:
+  void markSettled() {
+    settled = true;
+    flag.signal();
+  }
+
+  // Returns a promise that resolves when the downstream connect() promise ends, or kj::none if it
+  // has already settled.
+  kj::Maybe<kj::Promise<void>> whenSettled() {
+    if (settled) {
+      return kj::none;
+    }
+    return flag.whenSignaled();
+  }
+
+ private:
+  bool settled = false;
+  kj::StickyFlag flag;
+};
+
+// Adapts `workerInterface` to an HttpClient like asHttpClient(), while signaling `settlement` once
+// the downstream connect() promise ends.
+kj::Own<kj::HttpClient> asHttpClientForConnect(
+    kj::Own<WorkerInterface> workerInterface, kj::Rc<ConnectSettlement> settlement);
+
 class Socket: public jsg::Object {
  public:
   Socket(jsg::Lock& js,
@@ -291,6 +320,11 @@ class Socket: public jsg::Object {
   void setStreamErrnos(kj::Arc<SocketStreamErrnos> errnos) {
     streamErrnos = kj::mv(errnos);
   }
+
+  // Records the settlement tracker for a socket backed by WorkerInterface::connect(), so EOF
+  // teardown can wait for the downstream connect() handler to finish before dropping the
+  // connection stream.
+  void setConnectSettlement(kj::Rc<ConnectSettlement> settlement);
 
   bool getUpgraded() const {
     return upgraded;
@@ -438,6 +472,7 @@ class Socket: public jsg::Object {
 
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
     tracker.trackFieldWithSize("connectionData", sizeof(IoOwn<ConnectionData>));
+    tracker.trackFieldWithSize("drainingConnection", sizeof(IoOwn<kj::Promise<void>>));
     readable.visitForMemoryInfo(tracker);
     writable.visitForMemoryInfo(tracker);
     tracker.trackField("closedResolver", closedResolver);
@@ -460,6 +495,7 @@ class Socket: public jsg::Object {
     // tlsStarter must be declared after connectionStream so that it is destroyed first, since it
     // holds a reference that keeps the connection alive.
     kj::Rc<kj::TlsStarterCallback> tlsStarter;
+    kj::Maybe<kj::Rc<ConnectSettlement>> connectSettlement;
     ConnectionData(kj::Rc<kj::TlsStarterCallback> tlsStarter,
         kj::OneOf<kj::Rc<kj::AsyncIoStream>, kj::Rc<DatagramChannel>> connectionStream,
         kj::Promise<void> disconnectTask)
@@ -468,6 +504,16 @@ class Socket: public jsg::Object {
           tlsStarter(kj::mv(tlsStarter)) {}
   };
   kj::Maybe<IoOwn<ConnectionData>> connectionData;
+
+  // Holds a socket's ConnectionData after both directions have ended until its downstream
+  // WorkerInterface::connect() promise settles or a bounded drain timeout expires, so EOF teardown
+  // does not cancel a peer connect() handler before it observes our write-side EOF and finishes.
+  //
+  // Stored in an IoOwn rather than IoContext::waitUntilTasks so it does not keep the request's
+  // wait-until queue open, while close(), GC, IoContext teardown, or the timeout bound cancels the
+  // wait and drops the connection so a lingering peer handler cannot hold request metrics or actor
+  // keepalives open indefinitely.
+  kj::Maybe<IoOwn<kj::Promise<void>>> drainingConnection;
 
   JsReadableStream readable;
   JsWritableStream writable;
@@ -534,6 +580,7 @@ class Socket: public jsg::Object {
   // Helper method for handleProxyStatus implementations.
   void handleProxyError(jsg::Lock& js, kj::Exception e);
   void closeConnection();
+  void releaseConnectionAfterEof();
 
   // Neutralizes the socket's streams when its connection is handed to another owner (startTls(),
   // takeConnectionStream()), releasing their hold on the connection.

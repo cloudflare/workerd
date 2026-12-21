@@ -109,16 +109,34 @@ export class Sink extends WorkerEntrypoint {
   }
 }
 
-// Waits, up to TRACE_WAIT_MS, for Sink to report how much it received.
-async function waitForSinkReceived() {
-  for (
-    let waited = 0;
-    sinkReceived === null && waited < TRACE_WAIT_MS;
-    waited += 50
-  ) {
+// Number of times HalfClose observed clean client EOF and finished its post-EOF cleanup.
+let halfCloseDone = 0;
+
+// Writes data, closes its write side, then reads the client's side to EOF and performs async
+// cleanup before returning.
+export class HalfClose extends WorkerEntrypoint {
+  async connect(socket) {
+    await socket.opened;
+    const writer = socket.writable.getWriter();
+    await writer.write(enc.encode('SERVER-DATA\n'));
+    await writer.close();
+    for await (const _ of socket.readable) {
+      // discard
+    }
+    await scheduler.wait(1);
+    halfCloseDone++;
+  }
+}
+
+// Polls `predicate` every 50ms up to TRACE_WAIT_MS. Returns whether it became true, or fails with
+// `message` on timeout when provided.
+async function waitFor(predicate, message) {
+  for (let waited = 0; !predicate() && waited < TRACE_WAIT_MS; waited += 50) {
     await scheduler.wait(50);
   }
-  return sinkReceived;
+  if (predicate()) return true;
+  if (message !== undefined) assert.fail(message);
+  return false;
 }
 
 // Each case opens a socket, exchanges data and ends with the socket closed.
@@ -165,7 +183,8 @@ const CASES = {
     assert.strictEqual(await readAll(socket), '');
     await socket.closed;
     await written;
-    assert.strictEqual(await waitForSinkReceived(), PAYLOAD_SIZE);
+    await waitFor(() => sinkReceived !== null, 'Sink did not observe EOF');
+    assert.strictEqual(sinkReceived, PAYLOAD_SIZE);
   },
 
   // The client's write is still queued when the server's EOF arrives, and the client never closes
@@ -180,7 +199,24 @@ const CASES = {
     assert.strictEqual(await readAll(socket), '');
     await socket.closed;
     await written;
-    assert.strictEqual(await waitForSinkReceived(), PAYLOAD_SIZE);
+    await waitFor(() => sinkReceived !== null, 'Sink did not observe EOF');
+    assert.strictEqual(sinkReceived, PAYLOAD_SIZE);
+  },
+
+  // The server writes data, closes its write side, and then reads the client's side to EOF, while
+  // the client only reads to EOF without closing its writable. The socket's EOF teardown shuts its
+  // write side down and must let the server's connect() handler observe that EOF and finish before
+  // releasing the connection.
+  async 'server-half-close-reads-eof'(env) {
+    halfCloseDone = 0;
+    const socket = env.HALF_CLOSE.connect('db.example:5432');
+    assert.strictEqual(await readAll(socket), 'SERVER-DATA\n');
+    await socket.closed;
+    await waitFor(
+      () => halfCloseDone >= 1,
+      'HalfClose did not finish post-EOF cleanup'
+    );
+    assert.strictEqual(halfCloseDone, 1);
   },
 
   // The server's connect handler throws. The socket may open before the handler runs, so read
@@ -200,14 +236,6 @@ export class Client extends DurableObject {
   }
 }
 
-async function waitForTrace(url) {
-  for (let waited = 0; waited < TRACE_WAIT_MS; waited += 50) {
-    if (traced.has(url)) return true;
-    await scheduler.wait(50);
-  }
-  return traced.has(url);
-}
-
 // Sends `url` and reports whether its request finished on its own. If it didn't, sends one more
 // request to the same target and reports whether that ended the first request. The newer request
 // takes over any pending task rather than ending it.
@@ -215,14 +243,14 @@ async function check(fetcher, url, nextUrl) {
   const response = await fetcher.fetch(url);
   // A request's trace is only delivered once its response body has been fully read.
   assert.strictEqual(await response.text(), 'ok');
-  if (await waitForTrace(url)) {
+  if (await waitFor(() => traced.has(url))) {
     return { url, finished: true };
   }
   await (await fetcher.fetch(nextUrl)).text();
   return {
     url,
     finished: false,
-    endedByNextEvent: await waitForTrace(url),
+    endedByNextEvent: await waitFor(() => traced.has(url)),
   };
 }
 

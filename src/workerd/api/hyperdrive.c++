@@ -29,7 +29,8 @@ Hyperdrive::Hyperdrive(
 }
 
 jsg::Ref<Socket> Hyperdrive::connect(jsg::Lock& js) {
-  auto connPromise = connectToDb();
+  auto settlement = kj::rc<ConnectSettlement>();
+  auto connPromise = connectToDb(settlement.addRef());
 
   auto paf = kj::newPromiseAndFulfiller<kj::Maybe<kj::Exception>>();
   using Fulfiller = kj::PromiseFulfiller<kj::Maybe<kj::Exception>>;
@@ -54,6 +55,7 @@ jsg::Ref<Socket> Hyperdrive::connect(jsg::Lock& js) {
       setupSocket(js, kj::mv(conn), kj::str(getHost(), ":", getPort()), kj::none /* localAddress */,
           kj::none /* tls */, kj::none, kj::mv(nullTlsStarter), SecureTransportKind::OFF,
           SocketProtocol::TCP, kj::str(this->randomHost), false, kj::none /* maybeOpenedPrPair */);
+  sock->setConnectSettlement(kj::mv(settlement));
   sock->handleProxyStatus(js, kj::mv(paf.promise));
   return sock;
 }
@@ -134,7 +136,14 @@ kj::String Hyperdrive::getConnectionString() {
       "/", getDatabase(), sslParameter);
 }
 
-kj::Promise<kj::Own<kj::AsyncIoStream>> Hyperdrive::connectToDb() {
+kj::Promise<kj::Own<kj::AsyncIoStream>> Hyperdrive::connectToDb(
+    kj::Rc<ConnectSettlement> settlement) {
+  bool handedOff = false;
+  KJ_DEFER({
+    if (!handedOff) {
+      settlement->markSettled();
+    }
+  });
   auto& context = IoContext::current();
   auto service = context.getSubrequestChannel(
       this->clientIndex, true, kj::none, kj::ConstString("hyperdrive_connect"_kjc));
@@ -142,7 +151,8 @@ kj::Promise<kj::Own<kj::AsyncIoStream>> Hyperdrive::connectToDb() {
   kj::HttpHeaderTable headerTable;
   kj::HttpHeaders headers(headerTable);
 
-  auto client = asHttpClient(kj::mv(service));
+  auto client = asHttpClientForConnect(kj::mv(service), settlement.addRef());
+  handedOff = true;
   auto connectReq =
       client->connect(kj::str(getHost(), ":", getPort()), headers, kj::HttpConnectSettings{});
 

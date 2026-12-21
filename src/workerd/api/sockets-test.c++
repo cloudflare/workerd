@@ -8,6 +8,7 @@
 #include <workerd/io/worker.h>
 #include <workerd/jsg/script.h>
 #include <workerd/tests/test-fixture.h>
+#include <workerd/util/strong-bool.h>
 
 #include <capnp/message.h>
 #include <capnp/rpc-twoparty.h>
@@ -16,6 +17,9 @@
 #include <cerrno>
 
 namespace workerd::api {
+
+WD_STRONG_BOOL(ReadClientEof);
+
 namespace {
 
 // Minimal WorkerInterface that tracks when connect() is called and exposes the pipe.
@@ -1225,6 +1229,351 @@ KJ_TEST("a failed write with an unrecognized cause records no errno name") {
   auto errnos = errnosAfterFailedWrite("the peer went away"_kj);
   KJ_EXPECT(errnos.write == kj::none);
   KJ_EXPECT(errnos.read == kj::none);
+}
+
+struct HalfClosePeerState {
+  kj::HttpHeaderTable headerTable;
+  ReadClientEof readClientEof = ReadClientEof::YES;
+  bool sawClientEof = false;
+  bool workerInterfaceDestroyed = false;
+  kj::Maybe<kj::Duration> drainTimeoutDelay;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> finishHandler;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> clientEofObserved;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> destroyedSignal;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> drainTimeoutFulfiller;
+
+  // Clears all KJ PromiseFulfillers before TestFixture's EventLoop is destroyed.
+  void clearFulfillers() {
+    finishHandler = kj::none;
+    clientEofObserved = kj::none;
+    destroyedSignal = kj::none;
+    drainTimeoutFulfiller = kj::none;
+  }
+};
+
+kj::Promise<bool> waitWithTurnLimit(kj::Promise<void> promise, int maxTurns = 100) {
+  return promise.then([]() {
+    return true;
+  }).exclusiveJoin(turnTimeout(maxTurns).then([](size_t) { return false; }));
+}
+
+class HalfCloseTimerChannel final: public TimerChannel {
+ public:
+  HalfCloseTimerChannel(TimerChannel& inner, HalfClosePeerState& state)
+      : inner(inner),
+        state(state) {}
+
+  void syncTime() override {
+    inner.syncTime();
+  }
+  kj::Date now(kj::Maybe<kj::Date> clockClamp = kj::none) override {
+    return inner.now(clockClamp);
+  }
+  kj::Promise<void> atTime(kj::Date when) override {
+    return inner.atTime(when);
+  }
+  kj::Promise<void> afterLimitTimeout(kj::Duration t) override {
+    state.drainTimeoutDelay = t;
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    state.drainTimeoutFulfiller = kj::mv(paf.fulfiller);
+    return kj::mv(paf.promise);
+  }
+
+ private:
+  TimerChannel& inner;
+  HalfClosePeerState& state;
+};
+
+class HalfClosePeerWorkerInterface final: public WorkerInterface {
+ public:
+  explicit HalfClosePeerWorkerInterface(HalfClosePeerState& state): state(state) {}
+
+  ~HalfClosePeerWorkerInterface() noexcept(false) {
+    state.workerInterfaceDestroyed = true;
+    KJ_IF_SOME(f, state.destroyedSignal) {
+      f->fulfill();
+    }
+  }
+
+  kj::Promise<void> connect(kj::StringPtr host,
+      const kj::HttpHeaders& headers,
+      kj::AsyncIoStream& connection,
+      ConnectResponse& response,
+      kj::HttpConnectSettings settings) override {
+    kj::HttpHeaders responseHeaders(state.headerTable);
+    response.accept(200, "OK"_kj, responseHeaders);
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    state.finishHandler = kj::mv(paf.fulfiller);
+    return [](kj::AsyncIoStream& connection, HalfClosePeerState& state,
+               kj::Promise<void> finish) -> kj::Promise<void> {
+      co_await connection.write("SERVER-DATA"_kjb);
+      connection.shutdownWrite();
+      if (state.readClientEof) {
+        kj::byte buf[16]{};
+        size_t n = co_await connection.tryRead(buf, 1, sizeof(buf));
+        if (n == 0) {
+          state.sawClientEof = true;
+          KJ_IF_SOME(f, state.clientEofObserved) {
+            f->fulfill();
+          }
+        }
+      }
+      co_await finish;
+    }(connection, state, kj::mv(paf.promise));
+  }
+
+  kj::Promise<void> request(kj::HttpMethod method,
+      kj::StringPtr url,
+      const kj::HttpHeaders& headers,
+      kj::AsyncInputStream& requestBody,
+      kj::HttpService::Response& response) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<void> prewarm(kj::StringPtr url) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<ScheduledResult> runScheduled(kj::Date scheduledTime, kj::StringPtr cron) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<AlarmResult> runAlarm(kj::Date scheduledTime, uint32_t retryCount) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent> event) override {
+    return event->notSupported();
+  }
+
+ private:
+  HalfClosePeerState& state;
+};
+
+struct HalfCloseIoChannelFactory final: public TestFixture::DummyIoChannelFactory {
+  HalfCloseIoChannelFactory(TimerChannel& timer, HalfClosePeerState& state)
+      : DummyIoChannelFactory(timer),
+        limitTimer(timer, state),
+        state(state) {}
+
+  kj::Own<WorkerInterface> startSubrequest(uint channel, SubrequestMetadata metadata) override {
+    return kj::heap<HalfClosePeerWorkerInterface>(state);
+  }
+
+  TimerChannel& getTimer() override {
+    return limitTimer;
+  }
+
+  void abortIsolate(kj::StringPtr reason) override {
+    JSG_FAIL_REQUIRE(Error, "abortIsolate() is not implemented for this runtime.");
+  }
+
+  HalfCloseTimerChannel limitTimer;
+  HalfClosePeerState& state;
+};
+
+struct HalfCloseCaseContext {
+  kj::Promise<void> done;
+  kj::Promise<void> closed;
+  kj::Promise<void> clientEof;
+  kj::Promise<void> destroyed;
+  kj::Own<kj::PromiseFulfiller<void>> gate;
+  HalfClosePeerState& state;
+  bool useTsStreams;
+};
+
+constexpr auto READ_TO_EOF_JS = R"(
+  (async (socket, gate) => {
+    const dec = new TextDecoder();
+    let out = '';
+    for await (const chunk of socket.readable) {
+      out += dec.decode(chunk, { stream: true });
+    }
+    out += dec.decode();
+    if (out !== 'SERVER-DATA') throw new Error('unexpected: ' + out);
+    await socket.closed;
+    await gate;
+  })
+)"_kj;
+
+void runHalfCloseCase(kj::StringPtr scriptName,
+    kj::StringPtr jsCode,
+    ReadClientEof readClientEof,
+    kj::Function<kj::Promise<void>(HalfCloseCaseContext)> verify) {
+  for (bool useTsStreams: {false, true}) {
+    capnp::MallocMessageBuilder flagsMessage;
+    auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+    flags.setTypeScriptImplementedStreams(useTsStreams);
+
+    HalfClosePeerState state;
+    state.readClientEof = readClientEof;
+    TestFixture fixture(TestFixture::SetupParams{
+      .featureFlags = flags.asReader(),
+      .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+          [&](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
+      return kj::rc<HalfCloseIoChannelFactory>(timer, state);
+    }),
+    });
+
+    fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
+        [&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      auto cleanupFulfillers = kj::defer([&state]() { state.clearFulfillers(); });
+      auto eofPaf = kj::newPromiseAndFulfiller<void>();
+      state.clientEofObserved = kj::mv(eofPaf.fulfiller);
+      auto destroyedPaf = kj::newPromiseAndFulfiller<void>();
+      state.destroyedSignal = kj::mv(destroyedPaf.fulfiller);
+
+      auto& js = env.js;
+      auto socket = connectImpl(js, kj::none, kj::str("db.example:5432"), kj::none);
+      auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<Socket>>());
+      auto jsSocket = KJ_ASSERT_NONNULL(
+          jsg::JsValue(handler.wrap(js, kj::mv(socket))).tryCast<jsg::JsObject>());
+      auto closedPromise =
+          KJ_ASSERT_NONNULL(jsSocket.get(js, "closed"_kj).tryCast<jsg::JsPromise>());
+      auto closed = env.context.awaitJs(js, js.toVoidPromise(closedPromise));
+
+      auto gatePaf = kj::newPromiseAndFulfiller<void>();
+      auto jsGateVal =
+          jsg::JsValue(env.context.awaitIo(js, kj::mv(gatePaf.promise)).consumeHandle(js));
+
+      auto fn = KJ_ASSERT_NONNULL(jsg::NonModuleScript::compile(js, jsCode, scriptName)
+                                      .runAndReturn(js)
+                                      .tryCast<jsg::JsFunction>());
+      auto done = env.context.awaitJs(
+          js, js.toVoidPromise(fn.call(js, js.undefined(), jsSocket, jsGateVal)));
+
+      return verify(HalfCloseCaseContext{
+                      .done = kj::mv(done),
+                      .closed = kj::mv(closed),
+                      .clientEof = kj::mv(eofPaf.promise),
+                      .destroyed = kj::mv(destroyedPaf.promise),
+                      .gate = kj::mv(gatePaf.fulfiller),
+                      .state = state,
+                      .useTsStreams = useTsStreams,
+                    })
+          .attach(kj::mv(cleanupFulfillers));
+    }));
+  }
+}
+
+KJ_TEST("EOF teardown waits for peer connect() handler then releases connection") {
+  runHalfCloseCase("half-close-eof.js"_kj, READ_TO_EOF_JS, ReadClientEof::YES,
+      [](HalfCloseCaseContext ctx) -> kj::Promise<void> {
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.closed)), "socket.closed did not resolve",
+        ctx.useTsStreams);
+    KJ_EXPECT(!ctx.state.workerInterfaceDestroyed, ctx.useTsStreams);
+
+    // The peer handler must observe our write-side EOF without being canceled.
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.clientEof)), "peer did not observe client EOF",
+        ctx.useTsStreams);
+    KJ_EXPECT(ctx.state.sawClientEof, ctx.useTsStreams);
+    KJ_EXPECT(!ctx.state.workerInterfaceDestroyed, ctx.useTsStreams);
+
+    // Once the peer's connect() handler returns, the connection (and its WorkerInterface) must
+    // be released immediately even while `socket` stays strongly referenced in JS.
+    KJ_ASSERT_NONNULL(ctx.state.finishHandler)->fulfill();
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.destroyed)),
+        "WorkerInterface was not released after peer settled", ctx.useTsStreams);
+    KJ_EXPECT(ctx.state.workerInterfaceDestroyed, ctx.useTsStreams);
+
+    ctx.gate->fulfill();
+    co_await ctx.done;
+  });
+}
+
+KJ_TEST("close() releases a draining EOF connection when peer connect() lingers") {
+  auto code = R"(
+    (async (socket, triggerClose) => {
+      const dec = new TextDecoder();
+      let out = '';
+      for await (const chunk of socket.readable) {
+        out += dec.decode(chunk, { stream: true });
+      }
+      out += dec.decode();
+      if (out !== 'SERVER-DATA') throw new Error('unexpected: ' + out);
+      await socket.closed;
+      await triggerClose;
+      await socket.close();
+    })
+  )"_kj;
+  runHalfCloseCase("half-close-close.js"_kj, code, ReadClientEof::YES,
+      [](HalfCloseCaseContext ctx) -> kj::Promise<void> {
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.closed)), "socket.closed did not resolve",
+        ctx.useTsStreams);
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.clientEof)), "peer did not observe client EOF",
+        ctx.useTsStreams);
+    KJ_EXPECT(ctx.state.sawClientEof, ctx.useTsStreams);
+    KJ_EXPECT(!ctx.state.workerInterfaceDestroyed, ctx.useTsStreams);
+
+    // Explicit close() cancels the draining wait and releases the connection right away.
+    ctx.gate->fulfill();
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.done)), "socket.close() did not settle",
+        ctx.useTsStreams);
+    KJ_EXPECT(ctx.state.workerInterfaceDestroyed, ctx.useTsStreams);
+  });
+}
+
+KJ_TEST("draining EOF connection times out when peer connect() hangs") {
+  runHalfCloseCase("half-close-timeout.js"_kj, READ_TO_EOF_JS, ReadClientEof::YES,
+      [](HalfCloseCaseContext ctx) -> kj::Promise<void> {
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.closed)), "socket.closed did not resolve",
+        ctx.useTsStreams);
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.clientEof)), "peer did not observe client EOF",
+        ctx.useTsStreams);
+    KJ_EXPECT(!ctx.state.workerInterfaceDestroyed, ctx.useTsStreams);
+    KJ_EXPECT(ctx.state.drainTimeoutDelay == 5 * kj::SECONDS, ctx.useTsStreams);
+
+    // Firing the drain timeout drops the connection even while the peer handler is still hung
+    // and the Socket remains strongly referenced in JS.
+    KJ_ASSERT_NONNULL(ctx.state.drainTimeoutFulfiller)->fulfill();
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.destroyed)),
+        "WorkerInterface was not released after drain timeout", ctx.useTsStreams);
+    KJ_EXPECT(ctx.state.workerInterfaceDestroyed, ctx.useTsStreams);
+
+    ctx.gate->fulfill();
+    co_await ctx.done;
+  });
+}
+
+KJ_TEST("EOF teardown drops connection immediately when writable forceClose() rejects") {
+  auto code = R"(
+    (async (socket, releaseSocket) => {
+      await socket.opened;
+      await socket.writable.abort(new Error('write aborted'));
+      const dec = new TextDecoder();
+      let out = '';
+      for await (const chunk of socket.readable) {
+        out += dec.decode(chunk, { stream: true });
+      }
+      out += dec.decode();
+      if (out !== 'SERVER-DATA') throw new Error('unexpected: ' + out);
+      let rejected = false;
+      try {
+        await socket.closed;
+      } catch {
+        rejected = true;
+      }
+      if (!rejected) throw new Error('expected socket.closed to reject');
+      await releaseSocket;
+    })
+  )"_kj;
+  runHalfCloseCase("half-close-force-close-reject.js"_kj, code, ReadClientEof::NO,
+      [](HalfCloseCaseContext ctx) -> kj::Promise<void> {
+    bool closedRejected = false;
+    bool closedSettled = true;
+    try {
+      closedSettled = co_await waitWithTurnLimit(kj::mv(ctx.closed));
+    } catch (kj::Exception&) {
+      closedRejected = true;
+    }
+    KJ_REQUIRE(
+        closedSettled, "socket.closed did not settle when forceClose() failed", ctx.useTsStreams);
+    KJ_EXPECT(
+        closedRejected, "socket.closed must reject when forceClose() fails", ctx.useTsStreams);
+    KJ_REQUIRE(co_await waitWithTurnLimit(kj::mv(ctx.destroyed)),
+        "WorkerInterface must be released immediately on forceClose() rejection", ctx.useTsStreams);
+    KJ_EXPECT(ctx.state.workerInterfaceDestroyed, ctx.useTsStreams);
+    KJ_EXPECT(ctx.state.drainTimeoutFulfiller == kj::none, ctx.useTsStreams);
+
+    ctx.gate->fulfill();
+    co_await ctx.done;
+  });
 }
 
 }  // namespace
