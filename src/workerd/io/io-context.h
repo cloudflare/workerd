@@ -2420,10 +2420,6 @@ jsg::PromiseForResult<Func, void, true> IoContext::blockConcurrencyWhileImpl(
   auto lock = getInputLock();
   auto cs = lock.startCriticalSection();
 
-  // Report the nesting depth. Perhaps we will want to adjust the limit here in the future.
-  KJ_IF_SOME(a, getActor()) {
-    a.getMetrics().blockConcurrencyWhileDepth(cs->getDepth());
-  }
   JSG_REQUIRE(cs->getDepth() <= MAX_BLOCK_CONCURRENCY_WHILE_DEPTH, Error,
       "blockConcurrencyWhile() calls are nested too deeply.");
 
