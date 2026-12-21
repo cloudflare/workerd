@@ -86,18 +86,13 @@ jsg::JsValue UtilModule::parseMimeType(jsg::Lock& js, jsg::JsString input) {
   return js.undefined();
 }
 
-jsg::JsString UtilModule::serializeMimeType(jsg::Lock& js,
-    jsg::JsString type,
-    jsg::JsString subtype,
-    jsg::JsObject params,
-    int paramCount) {
-  KJ_REQUIRE(paramCount >= 0);
-  return serializeMimeTypeFromJs(js, type, subtype, params, paramCount);
+jsg::JsString UtilModule::serializeMimeType(
+    jsg::Lock& js, jsg::JsString type, jsg::JsString subtype, jsg::JsArray params) {
+  return serializeMimeTypeFromJs(js, type, subtype, params);
 }
 
-jsg::JsString UtilModule::serializeMimeParams(jsg::Lock& js, jsg::JsObject params, int paramCount) {
-  KJ_REQUIRE(paramCount >= 0);
-  return serializeMimeParamsFromJs(js, params, paramCount);
+jsg::JsString UtilModule::serializeMimeParams(jsg::Lock& js, jsg::JsArray params) {
+  return serializeMimeParamsFromJs(js, params);
 }
 
 bool UtilModule::isMimeToken(kj::String s) {

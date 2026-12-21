@@ -231,6 +231,10 @@ class JsArray final: public JsBase<v8::Array, JsArray> {
   operator JsObject() const;
   uint32_t size() const KJ_WARN_UNUSED_RESULT;
   JsValue get(Lock& js, uint32_t i) const KJ_WARN_UNUSED_RESULT;
+
+  // Checks for an own indexed property without looking up the prototype chain.
+  bool hasOwnIndex(Lock& js, uint32_t i) const KJ_WARN_UNUSED_RESULT;
+
   void add(Lock& js, const JsValue& value);
 
   using JsBase<v8::Array, JsArray>::JsBase;

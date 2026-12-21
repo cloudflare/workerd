@@ -158,6 +158,13 @@ KJ_TEST("The helpers reject arguments of the wrong type") {
       () => helpers.mimeTypeSerialize('text', 'plain', {}),
       () => helpers.mimeTypeSerialize('text', 'plain', ['a']),
       () => helpers.mimeTypeSerialize('text', 'plain', ['a', 1]),
+      () => helpers.mimeTypeSerialize('text', 'plain', new Array(0xfffffffe)),
+      () => helpers.mimeTypeSerialize('text', 'plain', ['a', 'b', , 'd']),
+      () => {
+        const a = new Array(0xfffffffe);
+        Object.setPrototypeOf(a, new Proxy({}, { get: () => 'x' }));
+        return helpers.mimeTypeSerialize('text', 'plain', a);
+      },
     ]) {
       try {
         fn();
@@ -172,8 +179,11 @@ KJ_TEST("The helpers reject arguments of the wrong type") {
       "TypeError: mimeTypeParse() expects a string\n"
       "TypeError: mimeTypeSerialize() expects a string subtype\n"
       "TypeError: mimeTypeSerialize() expects a parameter array\n"
-      "TypeError: mimeTypeSerialize() expects a name and a value for each parameter\n"
-      "TypeError: a MIME parameter list must hold only strings"_kj);
+      "TypeError: a MIME parameter list must have a name and a value for each parameter\n"
+      "TypeError: a MIME parameter list must hold only strings\n"
+      "TypeError: a MIME parameter list must not contain holes\n"
+      "TypeError: a MIME parameter list must not contain holes\n"
+      "TypeError: a MIME parameter list must not contain holes"_kj);
 }
 
 }  // namespace

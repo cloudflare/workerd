@@ -353,6 +353,10 @@ JsValue JsArray::get(Lock& js, uint32_t i) const {
   return JsValue(check(inner->Get(js.v8Context(), i)));
 }
 
+bool JsArray::hasOwnIndex(Lock& js, uint32_t i) const {
+  return check(inner->HasRealIndexedProperty(js.v8Context(), i));
+}
+
 void JsArray::add(Lock& js, const JsValue& value) {
   check(inner->Set(js.v8Context(), size(), value.inner));
 }

@@ -123,3 +123,11 @@ kj_test(
         "//src/workerd/tests:test-fixture",
     ],
 )
+
+kj_test(
+    src = "util-mime-test.c++",
+    deps = [
+        ":node",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
