@@ -80,6 +80,12 @@ that adds workerd-specific static checks:
   flagged. Test: `//tools/clang-tidy:traced-own-test`.
 - `workerd-angled-includes` - requires includes of workers/capnproto code from
     different directories to use angled brackets
+- `workerd-ctor-initializer-this-capture`: flags a lambda in a constructor's
+  initializer list that captures `this`, since it could run before the object is
+  fully constructed. Create the lambda in the constructor body instead. Where the
+  callee only stores the callback, suppress it with
+  `// NOLINT(workerd-ctor-initializer-this-capture)` plus the reason. Test:
+  `//tools/clang-tidy:ctor-initializer-this-capture-test`.
 - `workerd-consume`: flags calls to methods annotated with `WD_CONSUME` when
   the call is made directly through `kj::Ptr` instead of through
   `consume(kj::mv(ptr))->method(...)`.
@@ -104,9 +110,11 @@ Usage:
 - Run via `just clang-tidy <target>` (e.g., `just clang-tidy //src/workerd/api/...`).
 - Plugin sources live in `tools/clang-tidy/`: one `.h`/`.c++` pair per check,
   registered in `workerd-lint.c++`, built as a `cc_shared_library` target
-  `//tools/clang-tidy:workerd-lint`. Each check has a `<check>-test.sh` runner
-  driving `<check>-positive-test.c++` / `<check>-negative-test.c++` fixtures
-  (`bazel test //tools/clang-tidy/...`). The sources are
+  `//tools/clang-tidy:workerd-lint`. Each check has
+  `<check>-positive-test.c++` / `<check>-negative-test.c++` fixtures
+  (`bazel test //tools/clang-tidy/...`). Run a new check's fixtures with
+  `clang-tidy-test.sh`, which reads the expected diagnostics from their
+  `// CHECK-MATCH` comments; older checks have their own `<check>-test.sh`. The sources are
   also exported via `exports_files` so downstream projects can rebuild
   against their own clang/LLVM headers.
 - The clang-tidy binary itself is published to `cloudflare/workerd-tools`

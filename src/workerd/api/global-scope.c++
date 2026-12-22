@@ -346,6 +346,8 @@ IsRetryableHandler ExportedHandler::isFetchRetryable(jsg::Lock& js) {
 }
 
 ServiceWorkerGlobalScope::ServiceWorkerGlobalScope()
+    // The handler only stores this callback, and runs it once V8 reports a rejected promise.
+    // NOLINTNEXTLINE(workerd-ctor-initializer-this-capture)
     : unhandledRejections([this](jsg::Lock& js,
                               v8::PromiseRejectEvent event,
                               jsg::V8Ref<v8::Promise> promise,

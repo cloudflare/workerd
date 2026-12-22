@@ -17,3 +17,7 @@ build:clang-tidy-unsafe-continuation-capture --config=clang-tidy --aspects_param
 
 # Borrows into JSG-owned state used after a call that can run JavaScript.
 build:clang-tidy-js-reentry --config=clang-tidy --aspects_parameters=clang_tidy_args=--checks=jsg-js-reentry
+
+# Lambdas capturing `this` in constructor initializer lists, before the object
+# is fully constructed. Not yet clean on existing code.
+build:clang-tidy-ctor-initializer-this-capture --config=clang-tidy --aspects_parameters=clang_tidy_args=--checks=workerd-ctor-initializer-this-capture

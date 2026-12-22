@@ -2219,26 +2219,28 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
   // or during a call.
   JsRpcTargetBase(IoContext& ctx, MayOutliveIncomingRequest)
       : durableObjectId(getCurrentDurableObjectId()),
-        enterIsolateAndCall(ctx.makeReentryCallback<IoContext::TOP_UP>(
-            [this](Worker::Lock& lock, IoContext& ctx, CallContext callContext) {
-              return callImpl(lock, ctx, callContext);
-            })),
-        externalPusher(ctx.getExternalPusher()) {}
+        externalPusher(ctx.getExternalPusher()) {
+    enterIsolateAndCall = ctx.makeReentryCallback<IoContext::TOP_UP>(
+        [this](Worker::Lock& lock, IoContext& ctx, CallContext callContext) {
+      return callImpl(lock, ctx, callContext);
+    });
+  }
 
   // Constructor use by EntrypointJsRpcTarget, which is revoked and destroyed before the IoContext
   // can possibly be canceled. It can just use ctx.run().
   JsRpcTargetBase(IoContext& ctx, CantOutliveIncomingRequest)
       : durableObjectId(getCurrentDurableObjectId()),
-        enterIsolateAndCall([this, &ctx](CallContext callContext) {
-          // Note: No need to topUpActor() since this is the start of a top-level request, so the
-          // actor will already have been topped up by IncomingRequest::delivered().
-          return ctx.run([weakThis = addWeakToThis(), callContext](
-                             Worker::Lock& lock, IoContext& ctx) mutable {
-            return KJ_REQUIRE_NONNULL(weakThis.tryGet(), "RPC target destroyed before call ran")
-                .callImpl(lock, ctx, callContext);
-          });
-        }),
-        externalPusher(ctx.getExternalPusher()) {}
+        externalPusher(ctx.getExternalPusher()) {
+    enterIsolateAndCall = [this, &ctx](CallContext callContext) {
+      // Note: No need to topUpActor() since this is the start of a top-level request, so the
+      // actor will already have been topped up by IncomingRequest::delivered().
+      return ctx.run(
+          [weakThis = addWeakToThis(), callContext](Worker::Lock& lock, IoContext& ctx) mutable {
+        return KJ_REQUIRE_NONNULL(weakThis.tryGet(), "RPC target destroyed before call ran")
+            .callImpl(lock, ctx, callContext);
+      });
+    };
+  }
 
   // Get the object on which the method of the call with `params` is to be invoked. This is
   // virtual so that we can have separate subclasses handling the case of an entrypoint vs. a

@@ -511,25 +511,25 @@ class InFlightTeeSource final: public ReadableStreamSource {
   InFlightTeeSource(kj::Array<kj::byte> stash,
       kj::Promise<NativeSourceInFlightRead> inFlight,
       kj::Maybe<uint64_t> length)
-      : length(length),
-        ready(inFlight
-                  .then([this, stash = kj::mv(stash)](NativeSourceInFlightRead read) mutable {
-                    kj::Own<ReadableStreamSource> source;
-                    KJ_IF_SOME(s, read.source) {
-                      source = kj::mv(s);
-                    } else {
-                      // The in-flight read reached EOF.
-                      source = kj::heap<NullSource>();
-                    }
-                    if (stash.size() + read.bytes.size() > 0) {
-                      auto prefix = kj::heapArray<kj::byte>(stash.size() + read.bytes.size());
-                      prefix.first(stash.size()).copyFrom(stash);
-                      prefix.slice(stash.size()).copyFrom(read.bytes);
-                      source = kj::heap<PrefixedSource>(kj::mv(prefix), kj::mv(source));
-                    }
-                    inner = kj::mv(source);
-                  })
-                  .fork()) {}
+      : length(length) {
+    ready = inFlight
+                .then([this, stash = kj::mv(stash)](NativeSourceInFlightRead read) mutable {
+      kj::Own<ReadableStreamSource> source;
+      KJ_IF_SOME(s, read.source) {
+        source = kj::mv(s);
+      } else {
+        // The in-flight read reached EOF.
+        source = kj::heap<NullSource>();
+      }
+      if (stash.size() + read.bytes.size() > 0) {
+        auto prefix = kj::heapArray<kj::byte>(stash.size() + read.bytes.size());
+        prefix.first(stash.size()).copyFrom(stash);
+        prefix.slice(stash.size()).copyFrom(read.bytes);
+        source = kj::heap<PrefixedSource>(kj::mv(prefix), kj::mv(source));
+      }
+      inner = kj::mv(source);
+    }).fork();
+  }
 
   // `ready`'s continuation captures `this`.
   KJ_DISALLOW_COPY_AND_MOVE(InFlightTeeSource);
@@ -565,7 +565,7 @@ class InFlightTeeSource final: public ReadableStreamSource {
  private:
   kj::Maybe<uint64_t> length;
   kj::Maybe<kj::Own<ReadableStreamSource>> inner;
-  kj::ForkedPromise<void> ready;
+  kj::ForkedPromise<void> ready = nullptr;
 };
 
 // Pumps an extracted native source into the sink. Shares the legacy internal controller's pump

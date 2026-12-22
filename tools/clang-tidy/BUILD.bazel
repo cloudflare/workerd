@@ -17,6 +17,9 @@
     WD_CONSUME are made through consume() when invoked on kj::Ptr.
   - `workerd-coroutine-hostile-raii`: flags hostile RAII objects that persist
     across coroutine suspension.
+  - `workerd-ctor-initializer-this-capture`: flags lambdas that capture `this`
+    in a constructor's mem-initializer list, before the object is fully
+    constructed.
   - `workerd-legacy-abort-signal`: flags names of the C++ AbortSignal and
     AbortController outside the JsAbortSignal bridge and the files that
     implement them.
@@ -62,6 +65,7 @@ filegroup(
         "angled-includes.c++",
         "consume.c++",
         "coroutine-hostile-raii.c++",
+        "ctor-initializer-this-capture.c++",
         "js-reentry.c++",
         "legacy-abort-signal.c++",
         "legacy-event-dispatch.c++",
@@ -85,6 +89,7 @@ filegroup(
         "angled-includes.h",
         "consume.h",
         "coroutine-hostile-raii.h",
+        "ctor-initializer-this-capture.h",
         "js-reentry.h",
         "legacy-abort-signal.h",
         "legacy-event-dispatch.h",
@@ -203,6 +208,36 @@ sh_test(
         ":workerd-lint",
         "//tools:clang-tidy",
     ],
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+# Use the root workspace's matching clang-tidy and plugin. Only the standalone
+# workerd binary bundles its libraries.
+_TIDY_LIBS = [] if repo_name() == "" else ["@//tools:clang-tidy-runfiles"]
+
+sh_test(
+    name = "ctor-initializer-this-capture-test",
+    srcs = ["clang-tidy-test.sh"],
+    args = [
+        "workerd-ctor-initializer-this-capture",
+        "$(rlocationpath @//tools:clang-tidy)",
+        "$(rlocationpath @//tools/clang-tidy:workerd-lint)",
+        "$(rlocationpath :toolchain-flags)",
+        "$(rlocationpath :ctor-initializer-this-capture-negative-test.c++)",
+        "$(rlocationpath :ctor-initializer-this-capture-positive-test.c++)",
+    ],
+    data = [
+        ":ctor-initializer-this-capture-negative-test.c++",
+        ":ctor-initializer-this-capture-positive-test.c++",
+        ":toolchain-flags",
+        "@//tools:clang-tidy",
+        "@//tools/clang-tidy:workerd-lint",
+    ] + _TIDY_LIBS,
+    env = {"CLANG_TIDY_LIBS": "$(rlocationpaths @//tools:clang-tidy-runfiles)"} if _TIDY_LIBS else {},
     tags = ["no-asan"],
     target_compatible_with = [
         "@platforms//os:linux",

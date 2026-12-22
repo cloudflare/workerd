@@ -10,6 +10,7 @@
 //   - angled-includes.c++: workerd-angled-includes check
 //   - consume.c++: workerd-consume check
 //   - coroutine-hostile-raii.c++: workerd-coroutine-hostile-raii check
+//   - ctor-initializer-this-capture.c++: workerd-ctor-initializer-this-capture check
 //   - js-reentry.c++: jsg-js-reentry check
 //   - legacy-abort-signal.c++: workerd-legacy-abort-signal check
 //   - legacy-event-dispatch.c++: workerd-legacy-event-dispatch check
@@ -25,6 +26,7 @@
 #include "clang-tidy/ClangTidyModule.h"
 #include "consume.h"
 #include "coroutine-hostile-raii.h"
+#include "ctor-initializer-this-capture.h"
 #include "js-reentry.h"
 #include "legacy-abort-signal.h"
 #include "legacy-event-dispatch.h"
@@ -48,6 +50,8 @@ class WorkerdLintModule: public clang::tidy::ClangTidyModule {
     CheckFactories.registerCheck<JsReentryCheck>("jsg-js-reentry");
     CheckFactories.registerCheck<ConsumeCheck>("workerd-consume");
     CheckFactories.registerCheck<CoroutineHostileRAIICheck>("workerd-coroutine-hostile-raii");
+    CheckFactories.registerCheck<CtorInitializerThisCaptureCheck>(
+        "workerd-ctor-initializer-this-capture");
     CheckFactories.registerCheck<LegacyAbortSignalCheck>("workerd-legacy-abort-signal");
     CheckFactories.registerCheck<LegacyEventDispatchCheck>("workerd-legacy-event-dispatch");
     CheckFactories.registerCheck<LegacyStreamAllocCheck>("workerd-legacy-stream-alloc");
