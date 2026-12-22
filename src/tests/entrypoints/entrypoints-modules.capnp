@@ -13,6 +13,12 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "shape", esModule = embed "shape.js"),
   (name = "construct", esModule = embed "construct.js"),
   (name = "instance", esModule = embed "instance.js"),
+  (name = "subclass", esModule = embed "subclass.js"),
   (name = "pollution", esModule = embed "pollution.js"),
   (name = "dispatch", esModule = embed "dispatch.js"),
+];
+
+# The service an instance is exported from (see instance-handler.js).
+const instanceHandlerModules :List(Workerd.Worker.Module) = [
+  (name = "instance-handler", esModule = embed "instance-handler.js"),
 ];

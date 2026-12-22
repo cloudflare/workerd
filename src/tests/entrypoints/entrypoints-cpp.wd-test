@@ -7,17 +7,25 @@ using EntrypointsModules = import "entrypoints-modules.capnp";
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
 # tests must hold at both extremes. nodejs_compat is for node:assert and
-# node:util, rpc for the dispatch checks under old dates.
+# node:util, rpc for the dispatch checks under old dates, unsafe_module (which
+# needs --experimental) for the startedFromSnapshot check.
+#
+# The second service exports an entrypoint instance (instance-handler.js),
+# which in the main service would keep a C++ cell from starting from the
+# startup snapshot in the @all-autogates variant.
+# It uses none of the APIs the main service's flags are for, so it has none
+# of them.
 
 const unitTests :Workerd.Config = (
   services = [
     ( name = "entrypoints-cpp",
       worker = (
         modules = EntrypointsModules.modules,
-        compatibilityFlags = ["nodejs_compat", "rpc"],
+        compatibilityFlags = ["nodejs_compat", "rpc", "unsafe_module"],
         durableObjectNamespaces = [
           (className = "Checks", uniqueKey = "entrypoints-cpp-checks"),
           (className = "Legacy", uniqueKey = "entrypoints-cpp-legacy"),
+          (className = "BaseDurableObject", uniqueKey = "entrypoints-cpp-base-do"),
         ],
         durableObjectStorage = (inMemory = void),
         bindings = [
@@ -29,7 +37,23 @@ const unitTests :Workerd.Config = (
           (name = "FLOW", service = (name = "entrypoints-cpp", entrypoint = "Flow")),
           (name = "CHECKS", durableObjectNamespace = "Checks"),
           (name = "LEGACY", durableObjectNamespace = "Legacy"),
+          (name = "BASE_DURABLE_OBJECT", durableObjectNamespace = "BaseDurableObject"),
+          (name = "INSTANCE_RETURNER",
+           service = (name = "entrypoints-cpp", entrypoint = "InstanceReturner")),
+          (name = "REWIRED_GREETER",
+           service = (name = "entrypoints-cpp", entrypoint = "RewiredGreeter")),
+          (name = "INSTANCE_HANDLER",
+           service = (name = "entrypoints-cpp-instance", entrypoint = "instanceHandler")),
+          (name = "BASE_WORKER_ENTRYPOINT",
+           service = (name = "entrypoints-cpp", entrypoint = "BaseWorkerEntrypoint")),
+          (name = "BASE_WORKFLOW_ENTRYPOINT",
+           service = (name = "entrypoints-cpp", entrypoint = "BaseWorkflowEntrypoint")),
         ],
+      )
+    ),
+    ( name = "entrypoints-cpp-instance",
+      worker = (
+        modules = EntrypointsModules.instanceHandlerModules,
       )
     ),
   ],

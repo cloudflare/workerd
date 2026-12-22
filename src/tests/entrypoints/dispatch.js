@@ -7,14 +7,15 @@
 // DurableObjectState. main.js exports the classes, so the runtime sees them
 // as the Worker's.
 
-import { strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { usingTsImpl } from 'which-impl';
 import {
   DurableObject,
   RpcTarget,
   WorkerEntrypoint,
   WorkflowEntrypoint,
 } from 'cloudflare:workers';
-import { find } from 'helpers';
+import { cloneErrorMessage, find } from 'helpers';
 
 // A stateless entrypoint, reached through a service binding naming it.
 export class Greeter extends WorkerEntrypoint {
@@ -124,4 +125,140 @@ export async function durableObjects(env) {
   strictEqual(await stub.whoAmI(), 'who');
   const legacy = env.LEGACY.get(env.LEGACY.idFromName('legacy'));
   strictEqual(await (await legacy.fetch('http://x/')).text(), 'legacy fetch');
+}
+
+// The exports below are reached through the bindings that the wd-test files
+// name after them.
+
+// An entrypoint whose methods hand instances to the RPC serializer.
+export class InstanceReturner extends WorkerEntrypoint {
+  returnsThis() {
+    return this;
+  }
+  returnsInstance(which) {
+    return new (find(which).ctor)(this.ctx, {});
+  }
+  returnsPlainPrototypeInstance() {
+    const instance = new WorkerEntrypoint({}, { A: 1 });
+    Object.setPrototypeOf(instance, Object.prototype);
+    return instance;
+  }
+  echo(value) {
+    return value;
+  }
+}
+
+// A class extending null whose prototype chains are then made those of a
+// WorkerEntrypoint subclass. The runtime finds the base class in the chain.
+export class RewiredGreeter extends null {
+  greet() {
+    return `rewired ${this.env.SERVICE_NAME} ${typeof this.ctx.waitUntil}`;
+  }
+}
+Object.setPrototypeOf(RewiredGreeter, WorkerEntrypoint);
+Object.setPrototypeOf(RewiredGreeter.prototype, WorkerEntrypoint.prototype);
+
+// The base classes themselves, as exports.
+export {
+  WorkerEntrypoint as BaseWorkerEntrypoint,
+  WorkflowEntrypoint as BaseWorkflowEntrypoint,
+  DurableObject as BaseDurableObject,
+};
+
+// What `fn` rejects with, or undefined.
+async function rejection(fn) {
+  try {
+    await fn();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
+// An instance is not serializable over RPC either, as a result or as an
+// argument, except as ledger row 2 says. Its own `ctx` and `env` cannot be
+// reached over RPC; a method added to WorkerEntrypoint.prototype can.
+export async function instancesOverRpc(env, ctx) {
+  const target = env.INSTANCE_RETURNER;
+  for (const [fn, name] of [
+    [() => target.returnsThis(), 'InstanceReturner'],
+    [() => target.returnsInstance('WorkerEntrypoint'), 'WorkerEntrypoint'],
+    [() => target.returnsInstance('WorkflowEntrypoint'), 'WorkflowEntrypoint'],
+    [() => target.echo(new WorkerEntrypoint({}, {})), 'WorkerEntrypoint'],
+    [() => target.echo(new WorkflowEntrypoint(ctx, {})), 'WorkflowEntrypoint'],
+  ]) {
+    const error = await rejection(fn);
+    strictEqual(error?.name, 'DataCloneError', String(error));
+    strictEqual(error.message, cloneErrorMessage(name));
+  }
+  if (usingTsImpl) {
+    deepStrictEqual(await target.returnsPlainPrototypeInstance(), {
+      ctx: {},
+      env: { A: 1 },
+    });
+  } else {
+    const error = await rejection(() => target.returnsPlainPrototypeInstance());
+    strictEqual(error?.name, 'DataCloneError', String(error));
+    strictEqual(error.message, cloneErrorMessage('WorkerEntrypoint'));
+  }
+
+  for (const name of ['ctx', 'env']) {
+    const error = await rejection(() => target[name]());
+    ok(error instanceof TypeError, String(error));
+    strictEqual(
+      error.message,
+      `The RPC receiver does not implement the method "${name}".`
+    );
+  }
+
+  WorkerEntrypoint.prototype.added = function () {
+    return `added ${this.env.SERVICE_NAME}`;
+  };
+  try {
+    strictEqual(await target.added(), `added ${env.SERVICE_NAME}`);
+  } finally {
+    delete WorkerEntrypoint.prototype.added;
+  }
+}
+
+// Exports the runtime recognizes oddly: a class whose prototype chain was
+// rewired after it was defined, an instance (a handler object), and the base
+// classes themselves, which are entrypoints without methods.
+export async function unusualExports(env) {
+  strictEqual(
+    await env.REWIRED_GREETER.greet(),
+    `rewired ${env.SERVICE_NAME} function`
+  );
+  strictEqual(
+    await (await env.INSTANCE_HANDLER.fetch('http://x/')).text(),
+    'instance fetch'
+  );
+
+  const noMethod = (name) =>
+    `The RPC receiver does not implement the method "${name}".`;
+  const noFetch = 'Handler does not export a fetch() function.';
+  strictEqual(
+    (await rejection(() => env.BASE_WORKER_ENTRYPOINT.anything()))?.message,
+    noMethod('anything')
+  );
+  strictEqual(
+    (await rejection(() => env.BASE_WORKER_ENTRYPOINT.fetch('http://x/')))
+      ?.message,
+    noFetch
+  );
+  strictEqual(
+    (await rejection(() => env.BASE_WORKFLOW_ENTRYPOINT.run({}, {})))?.message,
+    noMethod('run')
+  );
+  const stub = env.BASE_DURABLE_OBJECT.get(
+    env.BASE_DURABLE_OBJECT.idFromName('base')
+  );
+  strictEqual(
+    (await rejection(() => stub.fetch('http://x/')))?.message,
+    noFetch
+  );
+  strictEqual(
+    (await rejection(() => stub.anything()))?.message,
+    noMethod('anything')
+  );
 }

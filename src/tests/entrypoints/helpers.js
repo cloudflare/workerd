@@ -12,25 +12,30 @@ import {
 } from 'cloudflare:workers';
 
 // Each class, the name JSG's errors give it (its C++ name), which is also its
-// prototype's Symbol.toStringTag, and the type its `ctx` must have.
+// prototype's Symbol.toStringTag, the type its `ctx` must have, and the class
+// of the `ctx` the suite gives it (ctxFor()), as util.inspect() and the
+// serializer name it.
 export const kClasses = [
   {
     ctor: WorkerEntrypoint,
     name: 'WorkerEntrypoint',
     cppName: 'WorkerEntrypoint',
     ctxType: 'Object',
+    ctxClass: 'ExecutionContext',
   },
   {
     ctor: DurableObject,
     name: 'DurableObject',
     cppName: 'DurableObjectBase',
     ctxType: 'DurableObjectState',
+    ctxClass: 'DurableObjectState',
   },
   {
     ctor: WorkflowEntrypoint,
     name: 'WorkflowEntrypoint',
     cppName: 'WorkflowEntrypoint',
     ctxType: 'ExecutionContext',
+    ctxClass: 'ExecutionContext',
   },
 ];
 
@@ -103,4 +108,22 @@ export function wrongTypeMessage(entry, index, type) {
     `Failed to construct '${entry.cppName}': constructor parameter ${index} ` +
     `is not of type '${type}'.`
   );
+}
+
+// The DataCloneError message for an object of the class named `name`, from
+// structuredClone(), Durable Object storage and JS RPC alike.
+export function cloneErrorMessage(name) {
+  return (
+    `Could not serialize object of type "${name}". This type does not ` +
+    'support serialization.'
+  );
+}
+
+// Asserts structuredClone(value) throws a DataCloneError naming the class
+// `name`.
+export function throwsCloneError(value, name) {
+  const error = caught(() => structuredClone(value));
+  ok(error instanceof DOMException, String(error));
+  strictEqual(error.name, 'DataCloneError');
+  strictEqual(error.message, cloneErrorMessage(name));
 }
