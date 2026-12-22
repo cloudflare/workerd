@@ -7,6 +7,7 @@
 
 #include <workerd/api/actor-state.h>
 #include <workerd/api/global-scope.h>
+#include <workerd/api/js-event-target.h>
 #include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/api/sockets.h>
 #include <workerd/api/streams/common.h>  // for api::StreamEncoding
@@ -40,6 +41,7 @@
 #include <workerd/util/batch-queue.h>
 #include <workerd/util/color-util.h>
 #include <workerd/util/mimetype.h>
+#include <workerd/util/sentry.h>
 #include <workerd/util/stream-utils.h>
 #include <workerd/util/thread-scopes.h>
 #include <workerd/util/use-perfetto-categories.h>
@@ -699,7 +701,7 @@ struct Worker::Isolate::Impl {
       lock->withinHandleScope([&] {
         auto v8Context = context.getHandle(*lock);
         cleanupPerIsolateBootstrap(*lock, v8Context);
-        context->clear();
+        context->clear(*lock);
         KJ_IF_SOME(i, impl.inspector) {
           i.get()->contextDestroyed(v8Context);
         }
@@ -1398,6 +1400,9 @@ Worker::Isolate::Isolate(kj::Own<Api> apiParam,
         } catch (jsg::JsExceptionThrown&) {
           // V8 expects us to just return.
           return;
+        } catch (kj::Exception& e) {
+          // A C++ exception must not unwind through V8's frames.
+          LOG_EXCEPTION("promiseRejectCallback", e);
         }
       }
     });
@@ -1657,7 +1662,6 @@ Worker::Script::Script(kj::Own<const Isolate> isolateParam,
       if (modular) {
         // Modules can't be compiled for multiple contexts. We need to create the real context now.
         auto& mContext = impl->moduleContext.emplace(newContext(lock));
-        mContext->enableWarningOnSpecialEvents();
         context = mContext.getHandle(lock);
         recordedLock.setupContext(context);
 
@@ -1667,6 +1671,11 @@ Worker::Script::Script(kj::Own<const Isolate> isolateParam,
         // It's here, immediately after perIsolateBootstrap for now but needs
         // to be correctly placed.
         perIsolateBootstrapPostSnapshot(isolate->getApi(), lock, context);
+
+        // After the bootstrap, which under TS_EVENT_TARGET holds the global scope's listeners.
+        JSG_WITHIN_CONTEXT_SCOPE(lock, context, [&](jsg::Lock& js) {
+          api::JsEventTarget::from(js, *mContext).enableWarningOnSpecialEvents(js);
+        });
 
         if (lock.isStartingFromSnapshot()) {
           auto& isolateBase = jsg::IsolateBase::from(lock.v8Isolate);
@@ -1679,6 +1688,9 @@ Worker::Script::Script(kj::Own<const Isolate> isolateParam,
                   js, jsg::JsObject(isolateBase.extractOnceFromSnapshot(context, index)));
             });
           }
+
+          JSG_WITHIN_CONTEXT_SCOPE(
+              lock, context, [&](jsg::Lock& js) { mContext->restoreRejectionListenerCount(js); });
 
           // Re-register the zygote's top-level event listeners on the fresh global scope, in
           // C++ and as they were registered: the callback and receiver the zygote's registration
@@ -2834,7 +2846,9 @@ Worker::Worker(kj::Own<const Script> scriptParam,
         // zygote's listener map, and clear() below drops the zygote global's listener map along
         // with its identity handles. Pin what each registration left (identity, callback,
         // receiver) and its options, so that the replay in the Script constructor re-registers
-        // it as it was.
+        // it as it was. Under TS_EVENT_TARGET the C++ map stays empty: the global scope's
+        // listeners are state of the per-isolate bootstrap, which the snapshot carries, and
+        // clear() leaves them be.
         auto canRestoreListeners =
             script->isolate->getApi().tryGetEventListenerCallbackTypeHandler(lock) != kj::none;
         (*jsContext)
@@ -2899,7 +2913,7 @@ Worker::Worker(kj::Own<const Script> scriptParam,
       auto rustTemplateHandles =
           ::workerd::rust::jsg::pinResourceTemplatesIntoSnapshot(lock.v8Isolate);
       auto contextGlobal = jsContext->extractContextGlobalForSnapshot();
-      (*jsContext)->clear();
+      (*jsContext)->clear(lock);
       const_cast<Script&>(*script).impl->moduleContext = kj::none;
       impl->context = kj::none;
       isolateBase.createSnapshotBlob(kj::mv(contextGlobal), kj::mv(rustTemplateHandles),
@@ -3296,11 +3310,11 @@ void Worker::Lock::validateHandlers(ValidationErrorReporter& errorReporter) {
 
     KJ_IF_SOME(c, worker.impl->context) {
       // Service workers syntax.
-      auto handlerNames = c->getHandlerNames();
+      auto handlerNames = api::JsEventTarget::from(js, *c).getListenerTypes(js);
       kj::Vector<kj::String> handlers;
       for (auto& name: handlerNames) {
-        if (!ignoredHandlers.contains(name)) {
-          handlers.add(kj::str(name));
+        if (!ignoredHandlers.contains(kj::StringPtr(name))) {
+          handlers.add(kj::mv(name));
         }
       }
       if (handlers.empty()) {

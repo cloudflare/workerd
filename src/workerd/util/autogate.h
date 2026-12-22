@@ -106,7 +106,7 @@ namespace workerd::util {
   V(TS_CLOUDFLARE_GLOBAL)                                                                          \
   /* The `scheduler` global is the TypeScript implementation from the per-isolate bootstrap        \
      (src/per_isolate/scheduler.ts), a WebIDL layer over the same native timer and abort           \
-     handling, rather than the C++ Scheduler class in api/basics.h. */                             \
+     handling, rather than the C++ Scheduler class in api/scheduler.h. */                          \
   V(TS_SCHEDULER)                                                                                  \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default, each Durable Object instance can have at most 32768 non-hibernatable WebSockets   \
@@ -205,7 +205,23 @@ namespace workerd::util {
      forbids. A Request passed over JS RPC is rebuilt with `new Request()`, so the receiving       \
      Worker accepts such a method only where this gate is enabled. Servers that embed workerd can  \
      gate kj's HttpServerSettings::allowOtherMethods on it too. */                                 \
-  V(OTHER_HTTP_METHODS)
+  V(OTHER_HTTP_METHODS)                                                                            \
+  /* The globals EventTarget, Event and CustomEvent, and the classes of the runtime's events with  \
+     values of their own (MessageEvent, ...), are the TypeScript classes from the per-isolate      \
+     bootstrap (src/per_isolate/events/) rather than the C++ classes in api/basics.h and           \
+     api/events.h, and the runtime's own event targets and events inherit from them. A startup     \
+     snapshot holds the classes of the process that made it, which never uses it under other       \
+     autogates. */                                                                                 \
+  V(TS_EVENT_TARGET)                                                                               \
+  /* The globals AbortSignal and AbortController are the TypeScript classes from the per-isolate   \
+     bootstrap (src/per_isolate/abort/) rather than the C++ classes in api/basics.h, and the       \
+     runtime makes and reads its signals through them (api/js-abort-signal.h). Takes effect only   \
+     with TS_EVENT_TARGET, which the classes need: with that gate alone, the C++ AbortSignal       \
+     inherits from the TypeScript EventTarget instead. Enable it only once TS_EVENT_TARGET is      \
+     enabled; turning it off alone returns to that state. Signals the runtime sends over RPC are   \
+     the same bytes either way. A startup snapshot holds the signals of the process that made it,  \
+     which never uses it under other autogates. */                                                 \
+  V(TS_ABORT_SIGNAL)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

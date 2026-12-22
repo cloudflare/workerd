@@ -1,0 +1,21 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The WebSocket suite runs the same test modules with each EventTarget
+# implementation. See AGENTS.md.
+#
+# The C++ cell's @all-autogates variant leaves TS_EVENT_TARGET off, since it
+# would swap in the TypeScript implementation under a cell whose
+# USING_TS_IMPL binding says C++. The TypeScript cell enables it itself.
+
+websocket_suite_srcs = glob(["*.js"]) + ["websocket-modules.capnp"]
+
+wd_test(
+    src = "websocket-cpp.wd-test",
+    all_autogates_variant_excludes = ["ts-event-target"],
+    data = websocket_suite_srcs,
+)
+
+wd_test(
+    src = "websocket-ts.wd-test",
+    data = websocket_suite_srcs,
+)

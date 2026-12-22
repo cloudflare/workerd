@@ -21,6 +21,7 @@
 #include <workerd/api/performance-bootstrap.h>
 #include <workerd/api/request-io.h>
 #include <workerd/api/scheduler-bootstrap.h>
+#include <workerd/api/scheduler.h>
 #include <workerd/api/url-bootstrap.h>
 #include <workerd/api/urlpattern-bootstrap.h>
 #include <workerd/io/io-context.h>
@@ -45,6 +46,7 @@ namespace {
   V(ArrayBufferView)                                                                               \
   V(DataView)                                                                                      \
   V(Promise)                                                                                       \
+  V(Proxy)                                                                                         \
   V(SharedArrayBuffer)                                                                             \
   V(Uint8Array)
 
@@ -158,6 +160,15 @@ static void AddAbortAlgorithm(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// Whether an AbortSignal has aborted, or undefined for anything else (see abort-bootstrap.h).
+// Plain method: it allocates.
+static void GetAborted(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(api::getAbortedForBootstrap(js, jsg::JsValue(args[0])));
+  });
+}
+
 // scheduler.wait() once the TypeScript layer has converted its arguments (see
 // scheduler-bootstrap.h). Plain method: it allocates and can throw.
 static void SchedulerWait(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -214,6 +225,14 @@ static void DispatchEvent(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+static void ReportListenerError(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    api::EventTargetBootstrap::reportListenerError(js, jsg::JsValue(args[0]));
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
 static void CreateTrustedMessageEvent(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args.GetIsolate(), [&] {
     auto& js = jsg::Lock::from(args.GetIsolate());
@@ -246,6 +265,59 @@ static void CreateTrustedErrorEvent(const v8::FunctionCallbackInfo<v8::Value>& a
     auto& js = jsg::Lock::from(args.GetIsolate());
     return v8::Local<v8::Value>(
         api::EventTargetBootstrap::createTrustedErrorEvent(js, jsg::JsValue(args[0])));
+  });
+}
+
+// The adoption of C++ event targets and events by the TypeScript EventTarget and Event (see
+// event-target-bootstrap.h). Plain methods: they allocate, and nativeListenerCountChanged() can
+// throw.
+static void DescribeNativeTarget(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(
+        api::EventTargetBootstrap::describeNativeTarget(js, jsg::JsValue(args[0])));
+  });
+}
+
+static void NativeListenerCountChanged(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    api::EventTargetBootstrap::nativeListenerCountChanged(
+        js, jsg::JsValue(args[0]), jsg::JsValue(args[1]), jsg::JsValue(args[2]));
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
+static api::ServiceWorkerGlobalScope& currentGlobalScope(jsg::Lock& js) {
+  auto context = js.v8Context();
+  return jsg::extractInternalPointer<api::ServiceWorkerGlobalScope, true>(
+      js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
+}
+
+// Gives the current context's global scope the number of its 'unhandledrejection' and
+// 'rejectionhandled' listeners, together. Throws a TypeError if it is not a uint32.
+static void RejectionListenerCountChanged(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    JSG_REQUIRE(args[0]->IsUint32(), TypeError,
+        "rejectionListenerCountChanged() expects an integer count of zero or more");
+    currentGlobalScope(js).setRejectionListenerCount(args[0].As<v8::Uint32>()->Value());
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
+static void DescribeNativeEvent(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(
+        api::EventTargetBootstrap::describeNativeEvent(js, jsg::JsValue(args[0])));
+  });
+}
+
+static void GetNativeConstructors(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(api::EventTargetBootstrap::getNativeConstructors(js));
   });
 }
 
@@ -455,12 +527,6 @@ static void QueueReaction(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
-static api::ServiceWorkerGlobalScope& currentGlobalScope(jsg::Lock& js) {
-  auto context = js.v8Context();
-  return jsg::extractInternalPointer<api::ServiceWorkerGlobalScope, true>(
-      js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
-}
-
 static void ReportError(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
@@ -481,6 +547,18 @@ static void LogWarningOnce(const v8::FunctionCallbackInfo<v8::Value>& args) {
     KJ_IF_SOME(context, IoContext::tryCurrent()) {
       context.logWarningOnce(string.toString(js));
     }
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
+// Logs the string argument as a warning about the Worker's code, through jsg::Lock::logWarning(),
+// every time, as the C++ EventTarget logs its warnings. Throws a TypeError for a non-string.
+static void LogWarning(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto string = JSG_REQUIRE_NONNULL(
+        jsg::JsValue(args[0]).tryCast<jsg::JsString>(), TypeError, "logWarning() expects a string");
+    js.logWarning(string.toString(js));
     return v8::Local<v8::Value>(js.undefined());
   });
 }
@@ -832,6 +910,8 @@ void setOp(jsg::Lock& js, jsg::JsObject ops, kj::StringPtr name, v8::Local<v8::V
 // nativeOps('abort'): abort-bootstrap.h.
 void initializeAbort(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "addAbortAlgorithm"_kj, AddAbortAlgorithm);
+  setNativeOp(js, ops, "getAborted"_kj, GetAborted);
+  api::initializeTypeScriptAbortOps(js, ops);
 }
 
 // nativeOps('compression'): compression.h.
@@ -871,6 +951,12 @@ void initializeEvents(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "createTrustedMessageEvent"_kj, CreateTrustedMessageEvent);
   setNativeOp(js, ops, "createTrustedOpenEvent"_kj, CreateTrustedOpenEvent);
   setNativeOp(js, ops, "createTrustedErrorEvent"_kj, CreateTrustedErrorEvent);
+  setNativeOp(js, ops, "reportListenerError"_kj, ReportListenerError);
+  setNativeOp(js, ops, "describeNativeTarget"_kj, DescribeNativeTarget);
+  setNativeOp(js, ops, "nativeListenerCountChanged"_kj, NativeListenerCountChanged);
+  setNativeOp(js, ops, "rejectionListenerCountChanged"_kj, RejectionListenerCountChanged);
+  setNativeOp(js, ops, "describeNativeEvent"_kj, DescribeNativeEvent);
+  setNativeOp(js, ops, "getNativeConstructors"_kj, GetNativeConstructors);
 }
 
 // nativeOps('filesystem'): filesystem-bootstrap.h.
@@ -963,9 +1049,10 @@ void initializeUrlPattern(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "legacyUrlPatternProcessInit"_kj, LegacyUrlPatternProcessInit);
 }
 
-// nativeOps('warnings'): warnings about the Worker's code, logged once each.
+// nativeOps('warnings'): warnings about the Worker's code.
 void initializeWarnings(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "logWarningOnce"_kj, LogWarningOnce);
+  setNativeOp(js, ops, "logWarning"_kj, LogWarning);
 }
 
 // nativeOps('util'): V8 primitives with no JavaScript counterpart.
@@ -1025,6 +1112,15 @@ kj::ArrayPtr<const NativeOps> getPerIsolateNativeOps() {
 void setNativeOp(
     jsg::Lock& js, jsg::JsObject ops, kj::StringPtr name, v8::FunctionCallback callback) {
   setOp(js, ops, name, getMethod(js, callback));
+}
+
+void setNativeOp(jsg::Lock& js,
+    jsg::JsObject ops,
+    kj::StringPtr name,
+    v8::FunctionCallback callback,
+    jsg::JsValue data) {
+  setOp(js, ops, name,
+      makeMethod(js, callback, v8::SideEffectType::kHasSideEffect, nullptr, {}, data));
 }
 
 }  // namespace workerd

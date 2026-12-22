@@ -923,8 +923,8 @@ jsg::JsObject makeMockByobRequest(jsg::Lock& js,
   return obj;
 }
 
-jsg::Ref<AbortSignal> freshSignal(jsg::Lock& js) {
-  return AbortController::constructor(js)->getSignal();
+JsAbortSignal freshSignal(jsg::Lock& js) {
+  return JsAbortSignal::create(js);
 }
 
 // Reads a source's expectedLength (a JS bigint | undefined, per the conduit contract)
@@ -1188,9 +1188,9 @@ KJ_TEST("ReadableStreamNativeSource abandoned default pull stashes and redeliver
     // Start a pull, then abort its signal before the read's completion is processed --
     // the consumer abandoned the read (e.g. releaseLock()). The bytes must not be
     // delivered OR dropped: they are retained for the next pull.
-    auto abortController = AbortController::constructor(js);
-    auto pullPromise = source->pull(js, controller, abortController->getSignal());
-    abortController->abort(js, kj::none);
+    auto abortSignal = JsAbortSignal::create(js);
+    auto pullPromise = source->pull(js, controller, abortSignal.addRef(js));
+    abortSignal.triggerAbort(js, kj::none);
 
     auto promise = pullPromise
                        .then(js,
@@ -1219,9 +1219,9 @@ KJ_TEST("ReadableStreamNativeSource abandoned BYOB pull stashes; redelivery is s
     auto byobRequest = makeMockByobRequest(js, state, view, 4);
     auto controller = makeMockController(js, state, byobRequest);
 
-    auto abortController = AbortController::constructor(js);
-    auto pullPromise = source->pull(js, controller, abortController->getSignal());
-    abortController->abort(js, kj::none);
+    auto abortSignal = JsAbortSignal::create(js);
+    auto pullPromise = source->pull(js, controller, abortSignal.addRef(js));
+    abortSignal.triggerAbort(js, kj::none);
 
     auto promise = pullPromise.then(js,
         [&state, source = source.addRef(), controller = controller.addRef(js),
@@ -1332,10 +1332,10 @@ KJ_TEST("ReadableStreamNativeSource expectedLength counts the bytes of a read in
     auto source =
         js.alloc<ReadableStreamNativeSource>(env.context, kj::heap<ChunkingSource>(kData, 4));
     auto controller = makeMockController(js, state, js.null());
-    auto abortController = AbortController::constructor(js);
-    auto pull1 = source->pull(js, controller, abortController->getSignal());
+    auto abortSignal = JsAbortSignal::create(js);
+    auto pull1 = source->pull(js, controller, abortSignal.addRef(js));
     KJ_EXPECT(KJ_ASSERT_NONNULL(expectedLengthOf(js, *source)) == kData.size());
-    abortController->abort(js, kj::none);
+    abortSignal.triggerAbort(js, kj::none);
 
     auto promise = pull1.then(js,
         [&state, source = source.addRef(), controller = controller.addRef(js)](
@@ -1385,9 +1385,9 @@ KJ_TEST("ReadableStreamNativeSource abandoned pull failure rejects and releases 
     // stream with it as it would for a live pull.
     auto abandonedFailure = [&](jsg::JsObject controller) {
       auto source = js.alloc<ReadableStreamNativeSource>(env.context, kj::heap<ErroringSource>());
-      auto abortController = AbortController::constructor(js);
-      auto pull = source->pull(js, controller, abortController->getSignal());
-      abortController->abort(js, kj::none);
+      auto abortSignal = JsAbortSignal::create(js);
+      auto pull = source->pull(js, controller, abortSignal.addRef(js));
+      abortSignal.triggerAbort(js, kj::none);
       return pull.then(js,
           [](jsg::Lock& js) -> jsg::Promise<void> {
         KJ_FAIL_REQUIRE("expected the abandoned pull to reject");
@@ -1609,9 +1609,9 @@ KJ_TEST("ReadableStreamNativeSource tee seeds both branches with stashed bytes")
 
     // Abandon a pull so its bytes land in the stash.
     auto controller = makeMockController(js, state0, js.null());
-    auto abortController = AbortController::constructor(js);
-    auto pullPromise = source->pull(js, controller, abortController->getSignal());
-    abortController->abort(js, kj::none);
+    auto abortSignal = JsAbortSignal::create(js);
+    auto pullPromise = source->pull(js, controller, abortSignal.addRef(js));
+    abortSignal.triggerAbort(js, kj::none);
 
     auto promise = pullPromise
                        .then(js, [&, source = source.addRef()](jsg::Lock& js) mutable {
@@ -1678,18 +1678,18 @@ KJ_TEST("ReadableStreamNativeSource tee during an in-flight pull hands its bytes
 
     // The first abandoned pull stashes "hell". The second, a BYOB pull whose minimum
     // exceeds the stash, reads "o wo" and is still in flight at the tee.
-    auto abort1 = AbortController::constructor(js);
-    auto pull1 = source->pull(js, controller, abort1->getSignal());
-    abort1->abort(js, kj::none);
+    auto abort1 = JsAbortSignal::create(js);
+    auto pull1 = source->pull(js, controller, abort1.addRef(js));
+    abort1.triggerAbort(js, kj::none);
 
     auto promise = pull1
                        .then(js, [&, source = source.addRef()](jsg::Lock& js) mutable {
       auto view = jsg::JsUint8Array::create(js, static_cast<size_t>(64));
       auto byobController =
           makeMockController(js, state0, makeMockByobRequest(js, state0, view, 8));
-      auto abort2 = AbortController::constructor(js);
-      auto pull2 = source->pull(js, byobController, abort2->getSignal());
-      abort2->abort(js, kj::none);
+      auto abort2 = JsAbortSignal::create(js);
+      auto pull2 = source->pull(js, byobController, abort2.addRef(js));
+      abort2.triggerAbort(js, kj::none);
       auto branches = source->tee(js);
       // The branches report the whole stream's length: the stash, the in-flight read's
       // bytes, and the rest. The source already reports the in-flight read's bytes as
@@ -1727,18 +1727,18 @@ KJ_TEST("ReadableStreamNativeSource tee during an in-flight pull that reaches EO
 
     // The first abandoned pull stashes everything. The second, a BYOB pull whose minimum
     // exceeds the stash, is in flight at the tee and reads EOF.
-    auto abort1 = AbortController::constructor(js);
-    auto pull1 = source->pull(js, controller, abort1->getSignal());
-    abort1->abort(js, kj::none);
+    auto abort1 = JsAbortSignal::create(js);
+    auto pull1 = source->pull(js, controller, abort1.addRef(js));
+    abort1.triggerAbort(js, kj::none);
 
     auto promise = pull1
                        .then(js, [&, source = source.addRef()](jsg::Lock& js) mutable {
       auto view = jsg::JsUint8Array::create(js, static_cast<size_t>(64));
       auto byobController =
           makeMockController(js, state0, makeMockByobRequest(js, state0, view, 16));
-      auto abort2 = AbortController::constructor(js);
-      auto pull2 = source->pull(js, byobController, abort2->getSignal());
-      abort2->abort(js, kj::none);
+      auto abort2 = JsAbortSignal::create(js);
+      auto pull2 = source->pull(js, byobController, abort2.addRef(js));
+      abort2.triggerAbort(js, kj::none);
       auto branches = source->tee(js);
       KJ_EXPECT(KJ_ASSERT_NONNULL(expectedLengthOf(js, *branches[0])) == kData.size());
       KJ_EXPECT(KJ_ASSERT_NONNULL(expectedLengthOf(js, *branches[1])) == kData.size());
@@ -2066,9 +2066,9 @@ KJ_TEST("JsReadableStream pumpTo emits stashed bytes before the source") {
     // the source. Extraction hands the stash to the pump as a prefix.
     auto source = js.alloc<ReadableStreamNativeSource>(env.context, kj::heap<ContentSource>(kData));
     auto controller = makeMockController(js, state, js.null());
-    auto abortController = AbortController::constructor(js);
-    auto pullPromise = source->pull(js, controller, abortController->getSignal());
-    abortController->abort(js, kj::none);
+    auto abortSignal = JsAbortSignal::create(js);
+    auto pullPromise = source->pull(js, controller, abortSignal.addRef(js));
+    abortSignal.triggerAbort(js, kj::none);
 
     auto promise = pullPromise.then(js, [&, source = source.addRef()](jsg::Lock& js) mutable {
       auto& handler =
@@ -3765,9 +3765,9 @@ KJ_TEST("ReadableStreamNativeSource stashed bytes force IDENTITY preferred encod
 
     // Abandon a pull so its bytes land in the stash: the stashed bytes are identity bytes
     // already drawn from the source, so the remainder is no longer entirely GZIP.
-    auto abortController = AbortController::constructor(js);
-    auto pullPromise = source->pull(js, controller, abortController->getSignal());
-    abortController->abort(js, kj::none);
+    auto abortSignal = JsAbortSignal::create(js);
+    auto pullPromise = source->pull(js, controller, abortSignal.addRef(js));
+    abortSignal.triggerAbort(js, kj::none);
 
     auto promise = pullPromise
                        .then(js,

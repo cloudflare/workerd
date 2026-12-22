@@ -1,7 +1,7 @@
 'use strict';
 
 // The `scheduler` global, under the TS_SCHEDULER autogate. It replaces the C++
-// Scheduler class in api/basics.h, with the shape JSG gives that one: an
+// Scheduler class in api/scheduler.h, with the shape JSG gives that one: an
 // object whose constructor nothing can construct and no global names, and
 // whose prototype holds wait().
 //
@@ -21,9 +21,9 @@
 // loads, and possibly after user code: it reads nothing through a prototype
 // chain or a global that user code can replace.
 
+import type { AbortInternals } from './abort/abort-internals';
 import type { IsObjectHelpers } from './is-object';
 import type { RuntimeClassHelpers } from './runtime-class';
-import type { RuntimePrimordials } from './runtime-primordials';
 import type { SerializationHelpers } from './serialization';
 
 const {
@@ -36,12 +36,9 @@ const {
   TypeError: TypeErrorCtor,
 } = primordials;
 
-const {
-  AbortSignalAbortedGet,
-  AbortSignalReasonGet,
-}: RuntimePrimordials = require('runtime-primordials');
-
 const { isObject } = require('is-object') as IsObjectHelpers;
+const { AbortSignalAbortedGet, AbortSignalReasonGet } =
+  require('abort/abort-internals') as AbortInternals;
 const {
   kIllegalInvocation,
   markAsRuntimeClass,

@@ -260,7 +260,8 @@ KJ_TEST("Frankenvalue bytes value") {
     KJ_ASSERT(nested->IsArrayBuffer());
     auto nestedBuf = nested.As<v8::ArrayBuffer>();
     KJ_EXPECT(nestedBuf->ByteLength() == bytesPtr.size());
-    KJ_EXPECT(memcmp(nestedBuf->Data(), bytesPtr.begin(), bytesPtr.size()) == 0);
+    KJ_EXPECT(kj::arrayPtr(static_cast<const kj::byte*>(nestedBuf->Data()),
+                  nestedBuf->ByteLength()) == bytesPtr);
   });
 }
 

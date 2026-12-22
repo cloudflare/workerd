@@ -1496,6 +1496,64 @@ struct SelfConvertiblePair {
   }
 };
 
+// A resource type that SelfConvertibleDelegated delegates its RTTI to.
+struct DelegateTarget: public Object {
+  JSG_RESOURCE_TYPE(DelegateTarget) {}
+};
+
+// A self-converting type that describes itself as DelegateTarget.
+struct SelfConvertibleDelegated {
+  double value;
+
+  using JsgRttiDelegate = Ref<DelegateTarget>;
+
+  static v8::Local<v8::Value> jsgWrap(auto& typeWrapper,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      kj::Maybe<v8::Local<v8::Object>> creator,
+      SelfConvertibleDelegated self) {
+    return v8::Number::New(js.v8Isolate, self.value);
+  }
+
+  static kj::Maybe<SelfConvertibleDelegated> jsgTryUnwrap(auto& typeWrapper,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      v8::Local<v8::Value> handle,
+      kj::Maybe<v8::Local<v8::Object>> parentObject) {
+    if (handle->IsNumber()) {
+      return SelfConvertibleDelegated{handle.As<v8::Number>()->Value()};
+    }
+    return kj::none;
+  }
+};
+
+// A self-converting type that describes itself as an object. It is not a resource, so type
+// errors keep its own name.
+struct SelfConvertibleObjectLike {
+  double value;
+
+  using JsgRttiDelegate = JsObject;
+
+  static v8::Local<v8::Value> jsgWrap(auto& typeWrapper,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      kj::Maybe<v8::Local<v8::Object>> creator,
+      SelfConvertibleObjectLike self) {
+    return v8::Number::New(js.v8Isolate, self.value);
+  }
+
+  static kj::Maybe<SelfConvertibleObjectLike> jsgTryUnwrap(auto& typeWrapper,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      v8::Local<v8::Value> handle,
+      kj::Maybe<v8::Local<v8::Object>> parentObject) {
+    if (handle->IsNumber()) {
+      return SelfConvertibleObjectLike{handle.As<v8::Number>()->Value()};
+    }
+    return kj::none;
+  }
+};
+
 struct SelfConvertibleContext: public ContextGlobalObject {
   // Simple round-trip: accept and return SelfConvertibleNumber.
   SelfConvertibleNumber doubleIt(SelfConvertibleNumber n) {
@@ -1517,14 +1575,24 @@ struct SelfConvertibleContext: public ContextGlobalObject {
     return n.value;
   }
 
+  double readDelegated(SelfConvertibleDelegated n) {
+    return n.value;
+  }
+
+  double readObjectLike(SelfConvertibleObjectLike n) {
+    return n.value;
+  }
+
   JSG_RESOURCE_TYPE(SelfConvertibleContext) {
     JSG_METHOD(doubleIt);
     JSG_METHOD(swapPair);
     JSG_METHOD(makeNumber);
     JSG_METHOD(readNumber);
+    JSG_METHOD(readDelegated);
+    JSG_METHOD(readObjectLike);
   }
 };
-JSG_DECLARE_ISOLATE_TYPE(SelfConvertibleIsolate, SelfConvertibleContext);
+JSG_DECLARE_ISOLATE_TYPE(SelfConvertibleIsolate, SelfConvertibleContext, DelegateTarget);
 
 KJ_TEST("SelfConvertible basic wrap/unwrap") {
   Evaluator<SelfConvertibleContext, SelfConvertibleIsolate> e(v8System);
@@ -1538,6 +1606,22 @@ KJ_TEST("SelfConvertible basic wrap/unwrap") {
   e.expectEval("readNumber('hello')", "throws",
       "TypeError: Failed to execute 'readNumber' on 'SelfConvertibleContext': "
       "parameter 1 is not of type 'SelfConvertibleNumber'.");
+}
+
+KJ_TEST("SelfConvertible with a resource RTTI delegate is named as its delegate in type errors") {
+  Evaluator<SelfConvertibleContext, SelfConvertibleIsolate> e(v8System);
+  e.expectEval("readDelegated(7.5)", "number", "7.5");
+  e.expectEval("readDelegated('hello')", "throws",
+      "TypeError: Failed to execute 'readDelegated' on 'SelfConvertibleContext': "
+      "parameter 1 is not of type 'DelegateTarget'.");
+}
+
+KJ_TEST("SelfConvertible with a non-resource RTTI delegate keeps its own name in type errors") {
+  Evaluator<SelfConvertibleContext, SelfConvertibleIsolate> e(v8System);
+  e.expectEval("readObjectLike(7.5)", "number", "7.5");
+  e.expectEval("readObjectLike('hello')", "throws",
+      "TypeError: Failed to execute 'readObjectLike' on 'SelfConvertibleContext': "
+      "parameter 1 is not of type 'SelfConvertibleObjectLike'.");
 }
 
 KJ_TEST("SelfConvertible with recursive typeWrapper usage") {

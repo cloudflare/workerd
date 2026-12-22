@@ -128,7 +128,6 @@
 //
 // Nothing in this module is ever exposed to user code.
 
-import type { RuntimePrimordials } from '../runtime-primordials';
 import type {
   ByteStreamConsumer as ByteStreamConsumerType,
   PendingRead,
@@ -138,6 +137,7 @@ import type {
   filledView as filledViewType,
   unfilledView as unfilledViewType,
 } from './queue';
+import type { AbortInternals } from '../abort/abort-internals';
 import type {
   PromiseWithResolvers as PromiseWithResolversType,
   ReadableStreamReadResult,
@@ -167,16 +167,15 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
+const { isArrayBufferView, isUint8Array } = nativeOps('types');
+const { getPrivateSymbol, markPromiseHandled } = nativeOps('util');
 const {
-  AbortController,
+  newAbortController,
   AbortControllerAbort,
   AbortControllerSignalGet,
   AbortSignalAbortedGet,
   AbortSignalReasonGet,
-}: RuntimePrimordials = require('runtime-primordials');
-
-const { isArrayBufferView, isUint8Array } = nativeOps('types');
-const { getPrivateSymbol, markPromiseHandled } = nativeOps('util');
+} = require('abort/abort-internals') as AbortInternals;
 
 const { isActualObject, normalizeExpectedLength, convertCallback } =
   require('webstreams/common') as CommonHelpers;
@@ -665,7 +664,7 @@ class NativePullConduit implements ByteStreamConsumerType {
     const pullAlgorithm = this.#pullAlgorithm;
     if (pullAlgorithm === undefined) return;
     if (this.#pullAbortController !== undefined) return;
-    const ac = this.#spareAbortController ?? new AbortController();
+    const ac = this.#spareAbortController ?? newAbortController();
     this.#spareAbortController = undefined;
     this.#pullAbortController = ac;
     this.#deliveredThisPull = false;

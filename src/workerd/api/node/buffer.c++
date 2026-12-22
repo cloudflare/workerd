@@ -233,19 +233,9 @@ int BufferUtil::compare(jsg::Lock& js,
     ptrTwo = ptrTwo.slice(start, end);
   }
 
-  size_t toCompare = kj::min(ptrOne.size(), ptrTwo.size());
-  auto result = toCompare > 0 ? memcmp(ptrOne.begin(), ptrTwo.begin(), toCompare) : 0;
-
-  if (result == 0) {
-    if (ptrOne.size() > ptrTwo.size())
-      return 1;
-    else if (ptrOne.size() < ptrTwo.size())
-      return -1;
-    else
-      return 0;
-  }
-
-  return result > 0 ? 1 : -1;
+  // Byte by byte, as unsigned values. A range that is a prefix of the other sorts first.
+  if (ptrOne == ptrTwo) return 0;
+  return ptrOne < ptrTwo ? -1 : 1;
 }
 
 jsg::JsUint8Array BufferUtil::concat(

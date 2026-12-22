@@ -1861,7 +1861,7 @@ KJ_TEST("Container::exec process outlives the IoContext its abort action was reg
             true);
 
     ExecOptions options;
-    options.signal = env.js.alloc<AbortSignal>();
+    options.signal = JsAbortSignal::create(env.js);
 
     auto jsPromise = container->exec(env.js, kj::arr(kj::str("/bin/sh")), kj::mv(options))
                          .then(env.js, [&survivor](jsg::Lock& js, jsg::Ref<ExecProcess> process) {
@@ -1887,7 +1887,7 @@ KJ_TEST("Container::exec rejects when its signal aborts before the process start
   auto request = fixture.newIncomingRequest();
   auto spawned = kj::newPromiseAndFulfiller<void>();
   kj::Maybe<kj::Rc<Container>> container;
-  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<JsAbortSignal> signal;
   kj::Maybe<jsg::V8Ref<v8::Promise>> result;
 
   fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
@@ -1895,9 +1895,9 @@ KJ_TEST("Container::exec rejects when its signal aborts before the process start
         rpc::Container::Client(kj::heap<MockExecContainerServer>(
             env.context.getByteStreamFactory(), observations, kj::none, kj::mv(spawned.promise))),
         true);
-    signal = env.js.alloc<AbortSignal>();
+    signal = JsAbortSignal::create(env.js);
     ExecOptions options;
-    options.signal = KJ_ASSERT_NONNULL(signal).addRef();
+    options.signal = KJ_ASSERT_NONNULL(signal).addRef(env.js);
 
     auto promise =
         KJ_ASSERT_NONNULL(container)->exec(env.js, kj::arr(kj::str("/bin/sh")), kj::mv(options));
@@ -1909,14 +1909,14 @@ KJ_TEST("Container::exec rejects when its signal aborts before the process start
 
   fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
     KJ_EXPECT(KJ_ASSERT_NONNULL(result).getHandle(env.js)->State() == v8::Promise::kPending);
-    KJ_ASSERT_NONNULL(signal)->triggerAbort(env.js, jsg::JsValue(env.js.str("stop"_kj)));
+    KJ_ASSERT_NONNULL(signal).triggerAbort(env.js, jsg::JsValue(env.js.str("stop"_kj)));
   });
   fixture.pollEventLoop();
 
   fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
     auto promise = KJ_ASSERT_NONNULL(result).getHandle(env.js);
     KJ_ASSERT(promise->State() == v8::Promise::kRejected);
-    KJ_EXPECT(promise->Result()->StrictEquals(KJ_ASSERT_NONNULL(signal)->getReason(env.js)));
+    KJ_EXPECT(promise->Result()->StrictEquals(KJ_ASSERT_NONNULL(signal).getReason(env.js)));
   });
   KJ_EXPECT(observations.killSignals.size() == 0);
 

@@ -479,7 +479,7 @@ class WritableStreamInternalController: public WritableStreamController {
       uint8_t preventCancel : 1;
     };
     Flags flags{};
-    kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
+    kj::Maybe<JsAbortSignal> maybeSignal;
     kj::Maybe<jsg::JsRef<jsg::JsValue>> capturedSourceError;
 
     // NOLINTNEXTLINE(custom-multiple-bool-args)
@@ -490,7 +490,7 @@ class WritableStreamInternalController: public WritableStreamController {
         bool preventAbort,
         bool preventClose,
         bool preventCancel,
-        kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal)
+        kj::Maybe<JsAbortSignal> maybeSignal)
         : parent(parent),
           readable(kj::mv(readable)),
           source(kj::mv(source)),

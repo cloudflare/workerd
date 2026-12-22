@@ -353,6 +353,10 @@ class PromiseRejectionEvent final: public Event {
 
   static jsg::Ref<PromiseRejectionEvent> constructor(kj::String type) = delete;
 
+  // The event's type: 'unhandledrejection' or 'rejectionhandled'. `type` is one of the two that
+  // the runtime fires an event for.
+  static kj::StringPtr getTypeName(v8::PromiseRejectEvent type);
+
   jsg::V8Ref<v8::Promise> getPromise(jsg::Lock& js) {
     return promise.addRef(js);
   }

@@ -248,6 +248,76 @@ struct HolderThing: public Object {
   }
 };
 
+// Holds a StatefulThing whose identity JavaScript sees, as AbortController holds its signal: the
+// clone gets a fresh part, which snapshotRelink() replaces with the restored one when the snapshot
+// carried its wrapper.
+struct OwnerThing: public Object {
+  Ref<StatefulThing> part;
+
+  explicit OwnerThing(Ref<StatefulThing> part): part(kj::mv(part)) {}
+
+  static Ref<OwnerThing> constructor(Lock& js) {
+    return js.alloc<OwnerThing>(js.alloc<StatefulThing>(0));
+  }
+
+  Ref<StatefulThing> getPart() {
+    return part.addRef();
+  }
+
+  kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
+    return ownAsWrappable(kj::refcounted<OwnerThing>(Lock::current().alloc<StatefulThing>(0)));
+  }
+
+  kj::Array<const jsg::Wrappable*> snapshotReferences() const override {
+    return kj::arr(snapshotReferenceTo(*part));
+  }
+
+  void snapshotRelink(kj::ArrayPtr<jsg::Wrappable* const> restored) override {
+    KJ_IF_SOME(restoredPart, snapshotRelinkedRef<StatefulThing>(restored[0])) {
+      part = kj::mv(restoredPart);
+    }
+  }
+
+  void visitForGc(GcVisitor& visitor) {
+    visitor.visit(part);
+  }
+
+  JSG_RESOURCE_TYPE(OwnerThing) {
+    JSG_READONLY_PROTOTYPE_PROPERTY(part, getPart);
+  }
+};
+
+// The same, with a part the snapshot cannot carry.
+struct OpaqueOwnerThing: public Object {
+  Ref<OpaqueThing> part;
+
+  explicit OpaqueOwnerThing(Ref<OpaqueThing> part): part(kj::mv(part)) {}
+
+  static Ref<OpaqueOwnerThing> constructor(Lock& js) {
+    return js.alloc<OpaqueOwnerThing>(js.alloc<OpaqueThing>());
+  }
+
+  Ref<OpaqueThing> getPart() {
+    return part.addRef();
+  }
+
+  kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override {
+    return ownAsWrappable(kj::refcounted<OpaqueOwnerThing>(Lock::current().alloc<OpaqueThing>()));
+  }
+
+  kj::Array<const jsg::Wrappable*> snapshotReferences() const override {
+    return kj::arr(snapshotReferenceTo(*part));
+  }
+
+  void visitForGc(GcVisitor& visitor) {
+    visitor.visit(part);
+  }
+
+  JSG_RESOURCE_TYPE(OpaqueOwnerThing) {
+    JSG_READONLY_PROTOTYPE_PROPERTY(part, getPart);
+  }
+};
+
 // What makeAlignedPointerHolder() points at. Aligned, as SetAlignedPointerInInternalField()
 // requires.
 alignas(8) int alignedPointerTarget = 0;
@@ -279,6 +349,8 @@ struct SnapshotTransferContext: public Object, public ContextGlobal {
     JSG_NESTED_TYPE(StatefulSubThing);
     JSG_NESTED_TYPE(OpaqueThing);
     JSG_NESTED_TYPE(HolderThing);
+    JSG_NESTED_TYPE(OwnerThing);
+    JSG_NESTED_TYPE(OpaqueOwnerThing);
   }
 };
 JSG_DECLARE_ISOLATE_TYPE(SnapshotTransferIsolate,
@@ -287,7 +359,9 @@ JSG_DECLARE_ISOLATE_TYPE(SnapshotTransferIsolate,
     StatefulThing,
     StatefulSubThing,
     OpaqueThing,
-    HolderThing);
+    HolderThing,
+    OwnerThing,
+    OpaqueOwnerThing);
 
 // Runs `topLevel` in a zygote's context and serializes the context the way Worker::Worker does:
 // the serializer callbacks are registered with the context, the top level runs, the
@@ -464,6 +538,42 @@ KJ_TEST("a type with no snapshot transfer does not matter once unreachable") {
     KJ_EXPECT(eval(js, "kept.getValue()"_kj) == "9"_kj);
     KJ_EXPECT(eval(js, "typeof opaque"_kj) == "undefined"_kj);
   });
+}
+
+// The wrapper of an object that only its owner's C++ reaches, through snapshotReferences(), is
+// carried with the owner's: V8's serializer would not find it on its own.
+KJ_TEST("a wrapper only another object's snapshotReferences() reach keeps its state") {
+  auto artifact = bakeSnapshot("globalThis.owner = new OwnerThing();"
+                               "owner.part.setValue(5);"
+                               "owner.part.expando = 'kept';"_kj);
+  // The owner and its part.
+  KJ_EXPECT(countTransfers(*artifact) == 2, countTransfers(*artifact));
+
+  auto restored = newIsolateFromSnapshot(*artifact);
+  inRestoredContext(*restored, [&](Lock& js) {
+    KJ_EXPECT(eval(js, "owner.part.getValue()"_kj) == "5"_kj);
+    KJ_EXPECT(eval(js, "owner.part.expando"_kj) == "kept"_kj);
+    KJ_EXPECT(eval(js, "owner.part === owner.part"_kj) == "true"_kj);
+    // The edge that carried the part is gone from the restored owner.
+    auto owner = KJ_ASSERT_NONNULL(js.global().get(js, "owner"_kj).tryCast<JsObject>());
+    KJ_EXPECT(!owner.hasPrivate(js, "jsg:snapshotReferencedWrappers"_kj));
+  });
+}
+
+KJ_TEST("an object only another's snapshotReferences() reach fails the zygote if it cannot be "
+        "transferred") {
+  KJ_EXPECT_THROW_MESSAGE("neither set jsgSnapshotStateless nor implement snapshotClone()",
+      bakeSnapshot("globalThis.owner = new OpaqueOwnerThing(); owner.part;"_kj));
+}
+
+KJ_TEST("a referenced object without a wrapper, or with an unreachable owner, is not carried") {
+  // The first part was never wrapped, so JavaScript holds no state of it; the second's owner is
+  // garbage.
+  auto artifact = bakeSnapshot("globalThis.owner = new OpaqueOwnerThing();"
+                               "new OpaqueOwnerThing().part;"_kj);
+  auto restored = newIsolateFromSnapshot(*artifact);
+  inRestoredContext(*restored,
+      [&](Lock& js) { KJ_EXPECT(eval(js, "owner.part instanceof OpaqueThing"_kj) == "true"_kj); });
 }
 
 // =======================================================================================

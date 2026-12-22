@@ -5,16 +5,22 @@
 // public JavaScript surface except through this module: not
 // nativeOps('events'), and not the EventTarget primordial.
 //
-// EventTarget is still implemented in C++ (api/basics.h), and the functions
-// here reach the parts of it that C++ subclasses use but JavaScript cannot see,
-// through api/event-target-bootstrap.h. When EventTarget moves to the
-// bootstrap, this module is reimplemented on top of it and the subclasses do
-// not change. The contract below is what that implementation must provide.
+// Under the TS_EVENT_TARGET autogate, EventTarget is the TypeScript class
+// (event-target.ts), and the functions here use its internals. Otherwise it
+// is the C++ class (api/basics.h), and they reach the parts of it that C++
+// subclasses use but JavaScript cannot see through
+// api/event-target-bootstrap.h. The subclasses are the same either way: the
+// contract below is what both provide.
 //
 // THE CONTRACT
 //
 // EventTarget
 //   The class to extend.
+//
+// EventTargetPrototype
+//   EventTarget.prototype as it was before user code ran, for a subclass in a
+//   module that loads on first use (see EventTargetHeritage in
+//   messagechannel/messagechannel.ts).
 //
 // setListenerCountHook(target, type, hook)
 //   Calls hook(type, count) whenever the number of listeners registered on
@@ -71,22 +77,26 @@
 //   isTrusted, neither bubbling nor cancelable, an empty message and
 //   filename, and line and column 0.
 
+import type { EventTargetExports, FirstException } from './event-target';
+import type { EventExports } from './event';
 import type { RuntimePrimordials } from '../runtime-primordials';
-
-const { FunctionPrototypeCall, SafeWeakMap } = primordials;
-
-const { EventTarget }: RuntimePrimordials = require('runtime-primordials');
+import type { OpenEventExports } from './open-event';
+import type { ErrorEventExports } from './error-event';
+import type { MessageEventExports } from './message-event';
 
 const {
-  setListenerCountHook,
-  getEventHandlerAttribute: utilsGetEventHandlerAttribute,
-  setEventHandlerAttribute: utilsSetEventHandlerAttribute,
-  dispatchEvent: utilsDispatchEvent,
-  createTrustedEvent,
-  createTrustedMessageEvent,
-  createTrustedOpenEvent,
-  createTrustedErrorEvent,
-} = nativeOps('events');
+  FunctionPrototypeCall,
+  ObjectFreeze,
+  ObjectSetPrototypeOf,
+  SafeWeakMap,
+} = primordials;
+
+const {
+  EventTarget: CppEventTarget,
+  EventTargetPrototype: cppEventTargetPrototype,
+}: RuntimePrimordials = require('runtime-primordials');
+
+const nativeEvents = nativeOps('events');
 
 type ExceptionPolicy = 'report' | 'propagate';
 
@@ -103,65 +113,170 @@ function effectiveExceptionPolicy(desired: ExceptionPolicy): ExceptionPolicy {
 
 const kSetEventTargetThis = compatFlags['set_event_target_this'] === true;
 
-// Under set_event_target_this, the C++ attribute holds a trampoline in place of
-// each callable value, which calls it with the target as `this`. Maps each
-// trampoline back to its value for the getter.
-const trampolineValues = new SafeWeakMap() as WeakMap<object, unknown>;
+type DispatchOutcome = { readonly exception: unknown } | undefined;
 
-function getEventHandlerAttribute(target: EventTarget, type: string): unknown {
-  const value = utilsGetEventHandlerAttribute(target, type);
-  return trampolineValues.get(value as object) ?? value;
+type ListenerCountHook = (type: string, count: number) => void;
+
+interface Seam {
+  EventTarget: typeof globalThis.EventTarget;
+  EventTargetPrototype: object;
+  setListenerCountHook(
+    target: EventTarget,
+    type: string,
+    hook: ListenerCountHook
+  ): void;
+  getEventHandlerAttribute(target: EventTarget, type: string): unknown;
+  setEventHandlerAttribute(
+    target: EventTarget,
+    type: string,
+    value: unknown
+  ): void;
+  effectiveExceptionPolicy: typeof effectiveExceptionPolicy;
+  dispatchEvent(
+    target: EventTarget,
+    event: Event,
+    policy: ExceptionPolicy
+  ): DispatchOutcome;
+  createTrustedEvent(type: string): Event;
+  createTrustedMessageEvent(
+    type: string,
+    data: unknown,
+    source: object | null,
+    lastEventId?: string,
+    origin?: string | null
+  ): MessageEvent;
+  createTrustedOpenEvent(): Event;
+  createTrustedErrorEvent(error: unknown): ErrorEvent;
 }
 
-function setEventHandlerAttribute(
-  target: EventTarget,
-  type: string,
-  value: unknown
-): void {
-  if (kSetEventTargetThis && typeof value === 'function') {
-    const fn = value;
-    const trampoline = function (event: Event): unknown {
-      return FunctionPrototypeCall(fn, target, event);
-    };
-    trampolineValues.set(trampoline, fn);
-    utilsSetEventHandlerAttribute(target, type, trampoline);
-    return;
+// What dispatchEvent() returns when a listener threw under 'report'.
+class ListenerException {
+  declare exception: unknown;
+
+  constructor(exception: unknown) {
+    this.exception = exception;
   }
-  utilsSetEventHandlerAttribute(target, type, value);
+}
+ObjectSetPrototypeOf(ListenerException.prototype, null);
+delete (ListenerException.prototype as { constructor?: unknown }).constructor;
+ObjectFreeze(ListenerException.prototype);
+
+// The seam over the TypeScript EventTarget.
+function typeScriptSeam(): Seam {
+  const { EventTarget, eventTargetPrototype, eventTargetInternals } =
+    require('events/event-target') as EventTargetExports;
+  const { eventInternals } = require('events/event') as EventExports;
+  const { createTrustedOpenEvent } =
+    require('events/open-event') as OpenEventExports;
+  const { createTrustedErrorEvent } =
+    require('events/error-event') as ErrorEventExports;
+  const { createTrustedMessageEvent } =
+    require('events/message-event') as MessageEventExports;
+  return {
+    EventTarget: EventTarget as unknown as typeof globalThis.EventTarget,
+    EventTargetPrototype: eventTargetPrototype,
+    setListenerCountHook(target, type, hook): void {
+      eventTargetInternals.setListenerCountHook(target, type, hook);
+    },
+    getEventHandlerAttribute(target, type): unknown {
+      return eventTargetInternals.getEventHandlerAttribute(target, type);
+    },
+    setEventHandlerAttribute(target, type, value): void {
+      eventTargetInternals.setEventHandlerAttribute(
+        target,
+        type,
+        value,
+        kSetEventTargetThis ? target : globalThis
+      );
+    },
+    effectiveExceptionPolicy,
+    dispatchEvent(target, event, policy): DispatchOutcome {
+      if (policy !== 'report') {
+        eventTargetInternals.dispatch(target, event, false, undefined);
+        return undefined;
+      }
+      const first: FirstException = { threw: false, exception: undefined };
+      eventTargetInternals.dispatch(target, event, true, first);
+      return first.threw ? new ListenerException(first.exception) : undefined;
+    },
+    createTrustedEvent(type): Event {
+      return eventInternals.createTrustedEvent(type) as Event;
+    },
+    createTrustedMessageEvent(
+      type,
+      data,
+      source,
+      lastEventId = '',
+      origin = null
+    ): MessageEvent {
+      return createTrustedMessageEvent(
+        type,
+        data,
+        source ?? null,
+        lastEventId,
+        origin
+      ) as MessageEvent;
+    },
+    createTrustedOpenEvent(): Event {
+      return createTrustedOpenEvent() as Event;
+    },
+    createTrustedErrorEvent(error): ErrorEvent {
+      return createTrustedErrorEvent('', '', 0, 0, error) as ErrorEvent;
+    },
+  };
 }
 
-function dispatchEvent(
-  target: EventTarget,
-  event: Event,
-  policy: ExceptionPolicy
-): { readonly exception: unknown } | undefined {
-  return utilsDispatchEvent(target, event, policy === 'report');
+// The seam over the C++ EventTarget.
+function nativeSeam(): Seam {
+  const {
+    setListenerCountHook,
+    getEventHandlerAttribute: nativeGetEventHandlerAttribute,
+    setEventHandlerAttribute: nativeSetEventHandlerAttribute,
+    dispatchEvent: nativeDispatchEvent,
+    createTrustedEvent,
+    createTrustedMessageEvent,
+    createTrustedOpenEvent,
+    createTrustedErrorEvent,
+  } = nativeEvents;
+
+  // Under set_event_target_this, the C++ attribute holds a trampoline in place
+  // of each callable value, which calls it with the target as `this`. Maps
+  // each trampoline back to its value for the getter.
+  const trampolineValues = new SafeWeakMap() as WeakMap<object, unknown>;
+
+  return {
+    EventTarget: CppEventTarget,
+    EventTargetPrototype: cppEventTargetPrototype,
+    setListenerCountHook,
+    getEventHandlerAttribute(target, type): unknown {
+      const value = nativeGetEventHandlerAttribute(target, type);
+      return trampolineValues.get(value as object) ?? value;
+    },
+    setEventHandlerAttribute(target, type, value): void {
+      if (kSetEventTargetThis && typeof value === 'function') {
+        const fn = value;
+        const trampoline = function (event: Event): unknown {
+          return FunctionPrototypeCall(fn, target, event);
+        };
+        trampolineValues.set(trampoline, fn);
+        nativeSetEventHandlerAttribute(target, type, trampoline);
+        return;
+      }
+      nativeSetEventHandlerAttribute(target, type, value);
+    },
+    effectiveExceptionPolicy,
+    dispatchEvent(target, event, policy): DispatchOutcome {
+      return nativeDispatchEvent(target, event, policy === 'report');
+    },
+    createTrustedEvent,
+    createTrustedMessageEvent,
+    createTrustedOpenEvent,
+    createTrustedErrorEvent,
+  };
 }
 
 export type { ExceptionPolicy };
 
-export type EventTargetInternals = {
-  EventTarget: typeof globalThis.EventTarget;
-  setListenerCountHook: typeof setListenerCountHook;
-  getEventHandlerAttribute: typeof getEventHandlerAttribute;
-  setEventHandlerAttribute: typeof setEventHandlerAttribute;
-  effectiveExceptionPolicy: typeof effectiveExceptionPolicy;
-  dispatchEvent: typeof dispatchEvent;
-  createTrustedEvent: typeof createTrustedEvent;
-  createTrustedMessageEvent: typeof createTrustedMessageEvent;
-  createTrustedOpenEvent: typeof createTrustedOpenEvent;
-  createTrustedErrorEvent: typeof createTrustedErrorEvent;
-};
+export type EventTargetInternals = Seam;
 
-module.exports = {
-  EventTarget,
-  setListenerCountHook,
-  getEventHandlerAttribute,
-  setEventHandlerAttribute,
-  effectiveExceptionPolicy,
-  dispatchEvent,
-  createTrustedEvent,
-  createTrustedMessageEvent,
-  createTrustedOpenEvent,
-  createTrustedErrorEvent,
-};
+module.exports = autogates['ts-event-target'] ? typeScriptSeam() : nativeSeam();

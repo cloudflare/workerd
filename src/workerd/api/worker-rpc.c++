@@ -4,6 +4,7 @@
 
 #include <workerd/api/actor-state.h>
 #include <workerd/api/global-scope.h>
+#include <workerd/api/js-abort-signal.h>
 #include <workerd/api/sockets.h>
 #include <workerd/api/worker-rpc.h>
 #include <workerd/io/external-pusher.h>
@@ -3356,6 +3357,13 @@ bool RpcSerializerExternalHandler::trySerializeClassInstance(
   KJ_IF_SOME(stream, JsWritableStream::tryUnwrapTs(js, object)) {
     serializer.writeRawUint32(static_cast<uint>(rpc::SerializationTag::WRITABLE_STREAM));
     stream.serialize(js, serializer);
+    return true;
+  }
+  // So is the TypeScript AbortSignal, under TS_ABORT_SIGNAL, with the C++ AbortSignal's tag and
+  // bytes.
+  KJ_IF_SOME(signal, JsAbortSignal::tryUnwrapTypeScript(js, jsg::JsValue(object))) {
+    serializer.writeRawUint32(static_cast<uint>(rpc::SerializationTag::ABORT_SIGNAL));
+    signal.serialize(js, serializer);
     return true;
   }
   return false;

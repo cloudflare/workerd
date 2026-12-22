@@ -1,0 +1,36 @@
+using Workerd = import "/workerd/workerd.capnp";
+using EventTargetModules = import "event-target-modules.capnp";
+
+# The main cell, against the TypeScript implementation
+# (src/per_isolate/events/event-target.ts, under TS_EVENT_TARGET), plus
+# the dateless opt-in flags:
+# - pedantic_wpt: currentTarget is null outside dispatch.
+# - spec_compliant_property_attributes: Web IDL's method lengths, and
+#   EventTarget an own property of the global.
+# - immutable_api_prototypes: the constructor's `prototype` is read-only.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "events-event-target-ts-opt-in",
+      worker = (
+        modules = EventTargetModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_prototype",
+          "dont_substitute_null_on_type_error",
+          "set_tostring_tag",
+          "set_event_target_this",
+          "spec_compliant_dispatch_exceptions",
+          "enable_weak_ref",
+          "pedantic_wpt",
+          "spec_compliant_property_attributes",
+          "immutable_api_prototypes",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  # For gc.js.
+  v8Flags = ["--expose-gc"],
+  autogates = ["workerd-autogate-ts-event-target"],
+);

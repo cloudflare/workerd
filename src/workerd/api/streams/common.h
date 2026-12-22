@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "../basics.h"
+#include "../js-abort-signal.h"
 
 #include <workerd/io/io-context.h>
 #include <workerd/io/worker-interface.capnp.h>
@@ -415,7 +415,7 @@ struct PipeToOptions {
   jsg::Optional<bool> preventAbort;
   jsg::Optional<bool> preventCancel;
   jsg::Optional<bool> preventClose;
-  jsg::Optional<jsg::Ref<AbortSignal>> signal;
+  jsg::Optional<JsAbortSignal> signal;
 
   JSG_STRUCT(preventAbort, preventCancel, preventClose, signal);
   JSG_STRUCT_TS_OVERRIDE(StreamPipeOptions);

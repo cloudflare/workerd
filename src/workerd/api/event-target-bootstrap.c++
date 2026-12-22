@@ -6,6 +6,11 @@
 
 #include "basics.h"
 #include "events.h"
+#include "js-event-target.h"
+#include "performance.h"
+#include "web-socket.h"
+
+#include <cmath>
 
 namespace workerd::api {
 
@@ -114,9 +119,9 @@ jsg::JsValue EventTargetBootstrap::dispatchEvent(jsg::Lock& js,
       eventHandler(js).tryUnwrap(js, event), TypeError, "dispatchEvent() expects an Event");
 
   auto policy = reportListenerExceptions == ReportListenerExceptions::YES
-      ? EventTarget::DispatchExceptionPolicy::REPORT
-      : EventTarget::DispatchExceptionPolicy::PROPAGATE;
-  auto result = self->dispatchEventImpl(js, kj::mv(ev), policy);
+      ? JsEventTarget::DispatchExceptionPolicy::REPORT
+      : JsEventTarget::DispatchExceptionPolicy::PROPAGATE;
+  auto result = JsEventTarget::from(js, *self).dispatch(js, kj::mv(ev), policy);
   KJ_IF_SOME(exception, result.firstException) {
     auto record = js.objNoProto();
     record.set(js, "exception"_kj, exception.getHandle(js));
@@ -125,9 +130,15 @@ jsg::JsValue EventTargetBootstrap::dispatchEvent(jsg::Lock& js,
   return js.undefined();
 }
 
+// The createTrusted*Event() functions create C++ events directly rather than through JsEvent,
+// whose factories make the events C++ fires. Only the seam's C++ arm uses createTrustedEvent(); its
+// TypeScript arm makes a TypeScript Event. Both arms make the value events here, which the
+// TypeScript EventTarget adopts as it does the runtime's other C++ events.
+
 jsg::JsValue EventTargetBootstrap::createTrustedEvent(jsg::Lock& js, jsg::JsValue type) {
   auto typeStr = requireType(js, type, "createTrustedEvent"_kjc);
   return jsg::JsValue(
+      // NOLINTNEXTLINE(workerd-legacy-event-dispatch): see above.
       eventHandler(js).wrap(js, js.alloc<Event>(kj::mv(typeStr), Event::Init{}, Trusted::YES)));
 }
 
@@ -161,6 +172,7 @@ jsg::JsValue EventTargetBootstrap::createTrustedMessageEvent(jsg::Lock& js,
   auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<MessageEvent>>(),
       "MessageEvent is missing from the isolate type list");
   return jsg::JsValue(handler.wrap(js,
+      // NOLINTNEXTLINE(workerd-legacy-event-dispatch): see createTrustedEvent().
       js.alloc<MessageEvent>(js, kj::mv(typeStr), data, kj::mv(lastEventIdStr), kj::mv(maybeSource),
           MessageEvent::SerializedOrigin{kj::mv(maybeOrigin)})));
 }
@@ -169,6 +181,7 @@ jsg::JsValue EventTargetBootstrap::createTrustedOpenEvent(jsg::Lock& js) {
   // OpenEvent is registered in EW_EVENTS_ISOLATE_TYPES alongside EventTarget.
   auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<OpenEvent>>(),
       "OpenEvent is missing from the isolate type list");
+  // NOLINTNEXTLINE(workerd-legacy-event-dispatch): see createTrustedEvent().
   return jsg::JsValue(handler.wrap(js, js.alloc<OpenEvent>()));
 }
 
@@ -176,7 +189,108 @@ jsg::JsValue EventTargetBootstrap::createTrustedErrorEvent(jsg::Lock& js, jsg::J
   // ErrorEvent is registered in EW_EVENTS_ISOLATE_TYPES alongside EventTarget.
   auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<ErrorEvent>>(),
       "ErrorEvent is missing from the isolate type list");
+  // NOLINTNEXTLINE(workerd-legacy-event-dispatch): see createTrustedEvent().
   return jsg::JsValue(handler.wrap(js, js.alloc<ErrorEvent>(js, error)));
+}
+
+void EventTargetBootstrap::reportListenerError(jsg::Lock& js, jsg::JsValue exception) {
+  EventTarget::reportListenerError(js, exception);
+}
+
+namespace {
+
+// The C++ object of `value` if `value` is itself a wrapper of T or a subclass of T. Unlike
+// TypeHandler::tryUnwrap(), this does not accept an object that merely inherits from a wrapper:
+// the TypeScript classes keep their state on the object they are given, which must be the
+// object C++ finds when it looks for the wrapper.
+template <typename T>
+kj::Maybe<T&> tryUnwrapExactly(jsg::Lock& js, jsg::JsValue value) {
+  KJ_IF_SOME(object, value.tryCast<jsg::JsObject>()) {
+    auto handle = v8::Local<v8::Object>(object);
+    // The global scope is never T's own wrapper. Its tag, the context global's, is outside T's
+    // range, so unwrapFromShimInRangeOrAbort() would abort for it, and whether HasInstance()
+    // accepts the global proxy depends on which templates JSG builds the global from.
+    if (handle->StrictEquals(js.v8Context()->Global())) {
+      return kj::none;
+    }
+    if (js.getTemplateFor<T>()->HasInstance(handle)) {
+      return jsg::downcastWrappable<T>(*jsg::Wrappable::unwrapFromShimInRangeOrAbort(
+          js.v8Isolate, handle, js.getWrappableTagRangeFor<T>()));
+    }
+  }
+  return kj::none;
+}
+
+template <typename T>
+void addConstructor(jsg::Lock& js, jsg::JsObject record, kj::StringPtr name) {
+  auto constructor = jsg::check(js.getTemplateFor<T>()->GetFunction(js.v8Context()));
+  record.set(js, name, jsg::JsValue(constructor));
+}
+
+}  // namespace
+
+jsg::JsValue EventTargetBootstrap::describeNativeTarget(jsg::Lock& js, jsg::JsValue value) {
+  KJ_IF_SOME(target, tryUnwrapExactly<EventTarget>(js, value)) {
+    return js.arr(target.getObservedListenerTypes(),
+        [](jsg::Lock& js, const kj::StringPtr& type) -> jsg::JsValue { return js.str(type); });
+  }
+  return js.undefined();
+}
+
+void EventTargetBootstrap::nativeListenerCountChanged(
+    jsg::Lock& js, jsg::JsValue target, jsg::JsValue type, jsg::JsValue count) {
+  static constexpr auto kName = "nativeListenerCountChanged"_kjc;
+  // Number.MAX_SAFE_INTEGER, which no count reaches, and which a size_t holds.
+  static constexpr double kMaxCount = 9007199254740991.0;
+  auto& self = JSG_REQUIRE_NONNULL(
+      tryUnwrapExactly<EventTarget>(js, target), TypeError, kName, "() expects a C++ EventTarget");
+  auto typeStr = requireType(js, type, kName);
+  bool observed = false;
+  for (auto& observedType: self.getObservedListenerTypes()) {
+    if (observedType == typeStr) {
+      observed = true;
+      break;
+    }
+  }
+  JSG_REQUIRE(observed, TypeError, kName, "() expects an event type that the target observes");
+  auto number = JSG_REQUIRE_NONNULL(
+      count.tryCast<jsg::JsNumber>(), TypeError, kName, "() expects a number count");
+  auto value = KJ_ASSERT_NONNULL(number.value(js));
+  // NaN fails every comparison.
+  bool isCount = value >= 0 && value <= kMaxCount && std::floor(value) == value;
+  JSG_REQUIRE(isCount, TypeError, kName, "() expects an integer count of zero or more");
+  self.listenerCountChanged(js, typeStr, static_cast<size_t>(value));
+}
+
+jsg::JsValue EventTargetBootstrap::describeNativeEvent(jsg::Lock& js, jsg::JsValue value) {
+  KJ_IF_SOME(event, tryUnwrapExactly<Event>(js, value)) {
+    uint32_t flags = 0;
+    auto add = [&flags](bool set, NativeEventFlag flag) {
+      if (set) flags |= static_cast<uint32_t>(flag);
+    };
+    add(event.getIsTrusted(), NativeEventFlag::TRUSTED);
+    add(event.getBubbles(), NativeEventFlag::BUBBLES);
+    add(event.getCancelable(), NativeEventFlag::CANCELABLE);
+    add(event.getComposed(), NativeEventFlag::COMPOSED);
+    add(event.isStopped(), NativeEventFlag::STOPPED);
+    add(event.isPreventDefault(), NativeEventFlag::CANCELED);
+    add(event.getCancelBubble(), NativeEventFlag::PROPAGATION_STOPPED);
+    return js.arr(jsg::JsValue(js.str(event.getType())), jsg::JsValue(js.num(flags)));
+  }
+  return js.undefined();
+}
+
+jsg::JsValue EventTargetBootstrap::getNativeConstructors(jsg::Lock& js) {
+  auto record = js.objNoProto();
+  addConstructor<EventTarget>(js, record, "EventTarget"_kj);
+  // Only the class, which events/install.ts re-parents; no signal is made or read here.
+  // NOLINTNEXTLINE(workerd-legacy-abort-signal)
+  addConstructor<AbortSignal>(js, record, "AbortSignal"_kj);
+  addConstructor<WebSocket>(js, record, "WebSocket"_kj);
+  addConstructor<Performance>(js, record, "Performance"_kj);
+  addConstructor<Event>(js, record, "Event"_kj);
+  addConstructor<ExtendableEvent>(js, record, "ExtendableEvent"_kj);
+  return record;
 }
 
 }  // namespace workerd::api

@@ -5,7 +5,9 @@
 #pragma once
 
 #include <workerd/api/deferred-proxy.h>
+#include <workerd/api/js-abort-signal.h>
 #include <workerd/api/streams/readable.h>
+#include <workerd/io/io-own.h>
 #include <workerd/util/strong-bool.h>
 
 #include <kj/common.h>
@@ -388,7 +390,7 @@ class ReadableStreamNativeSource final: public jsg::Object {
   // case any bytes read are retained for redelivery by the next pull rather than delivered
   // or dropped. A failure is not retained: a read that fails rejects its pull, abandoned or
   // not, and the conduit errors the stream with it.
-  jsg::Promise<void> pull(jsg::Lock& js, jsg::JsObject controller, jsg::Ref<AbortSignal> signal);
+  jsg::Promise<void> pull(jsg::Lock& js, jsg::JsObject controller, JsAbortSignal signal);
 
   // Cancels the underlying source, indicating a loss of interest in the data, and releases
   // it. If a pull's read is in flight, the release is deferred until that read settles
@@ -473,12 +475,9 @@ class ReadableStreamNativeSource final: public jsg::Object {
   // Fails a tee waiting on the read that just failed, if any, with the read's exception.
   void failTeeHandoff(jsg::Lock& js, jsg::Value& exception);
 
-  jsg::Promise<void> pullDefault(
-      jsg::Lock& js, jsg::JsObject controller, jsg::Ref<AbortSignal> signal);
-  jsg::Promise<void> pullByob(jsg::Lock& js,
-      jsg::JsObject controller,
-      jsg::JsObject byobRequest,
-      jsg::Ref<AbortSignal> signal);
+  jsg::Promise<void> pullDefault(jsg::Lock& js, jsg::JsObject controller, JsAbortSignal signal);
+  jsg::Promise<void> pullByob(
+      jsg::Lock& js, jsg::JsObject controller, jsg::JsObject byobRequest, JsAbortSignal signal);
 
   // Completes a BYOB pull whose read produced `data` (following the stash): writes the
   // whole elements into `dest` and responds, keeping a trailing partial element in the

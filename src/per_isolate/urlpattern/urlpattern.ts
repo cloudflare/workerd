@@ -154,7 +154,7 @@ function toOptionalUSVString(value: unknown): string | undefined {
 
 // A new init list, every member absent. Its elements are its own, so a
 // store to one never runs an index setter user code put on
-// Array.prototype, and it needs no null prototype (url/internal-array).
+// Array.prototype, and it needs no internalArray() (internal-array.ts).
 function emptyInitList(): UrlPatternInitList {
   // prettier-ignore
   return [

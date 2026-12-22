@@ -320,8 +320,7 @@ void CloseEvent::visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
 }
 
 // ======================================================================================
-namespace {
-constexpr kj::StringPtr getPromiseRejectionEventName(v8::PromiseRejectEvent type) {
+kj::StringPtr PromiseRejectionEvent::getTypeName(v8::PromiseRejectEvent type) {
   switch (type) {
     case v8::PromiseRejectEvent::kPromiseRejectWithNoHandler:
       return kUnhandledRejectionEventName;
@@ -333,12 +332,10 @@ constexpr kj::StringPtr getPromiseRejectionEventName(v8::PromiseRejectEvent type
   }
 }
 
-}  // namespace
-
 PromiseRejectionEvent::PromiseRejectionEvent(
     v8::PromiseRejectEvent type, jsg::V8Ref<v8::Promise> promise, jsg::Value reason)
     // Runtime-only; always trusted.
-    : Event(getPromiseRejectionEventName(type), {}, Trusted::YES),
+    : Event(getTypeName(type), {}, Trusted::YES),
       promise(kj::mv(promise)),
       reason(kj::mv(reason)) {}
 

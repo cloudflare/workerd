@@ -1,12 +1,19 @@
 # src/tests/events/
 
-Test suites for EventTarget subclasses implemented in the per-isolate
-bootstrap (`src/per_isolate/`), one subdirectory per API
-(`messagechannel/`, `eventsource/`). While an API's TypeScript
+Test suites for EventTarget, Event and CustomEvent and the EventTarget
+subclasses implemented in the per-isolate bootstrap (`src/per_isolate/`),
+one subdirectory per API (`event/`, `event-target/`, `messagechannel/`,
+`eventsource/`), the classes of the runtime's events that carry values of
+their own (`value-events/`), and the runtime's C++ targets that the
+TypeScript `EventTarget` adopts (`abort-signal/`, `websocket/`,
+`global-scope/`).
+While an API's TypeScript
 implementation is behind an autogate, its suite runs against **both**
 implementations, the C++ one and the TypeScript one, to prove parity.
 Once the gate and the C++ implementation are removed, the suite runs
-against the TypeScript one alone, as both suites here do.
+against the TypeScript one alone, as `messagechannel/` and `eventsource/`
+do. `event/`, `event-target/`, `value-events/` and the adopted targets'
+suites still run against both, under the `TS_EVENT_TARGET` autogate.
 
 The suite rules are those of `src/tests/streams/AGENTS.md`; read that file
 first. Every suite here follows the ones that hold for any suite: one file
@@ -59,6 +66,9 @@ tested in `src/workerd/api/event-target-bootstrap-test.c++`.
 - `messagePortLegacyRedispatch` and `eventSourceLegacyError` in
   `src/workerd/api/tests/legacy-dispatch-exceptions-test.js`, which pins
   the legacy dispatch policy across several APIs at once.
+- WPT's `dom/events` and `dom/abort`, which `src/wpt/BUILD.bazel` runs
+  against both EventTarget implementations (`dom/events-ts`,
+  `dom/abort-ts`) with the same expectations.
 
 ## Running
 

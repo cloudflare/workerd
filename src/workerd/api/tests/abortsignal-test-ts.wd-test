@@ -1,0 +1,23 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs abortsignal-test.js with the TypeScript AbortSignal and AbortController
+# (src/per_isolate/abort/, under TS_ABORT_SIGNAL, which takes effect with
+# TS_EVENT_TARGET). abortsignal-test.wd-test runs it with the C++ classes.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "abortsignal-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "abortsignal-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "enable_abortsignal_rpc", "experimental", "spec_compliant_dispatch_exceptions"],
+        bindings = [
+          (name = "RpcRemoteEnd", service = (name = "abortsignal-test", entrypoint = "RpcRemoteEnd")),
+        ]
+      )
+    ),
+  ],
+  v8Flags = ["--expose-gc"],
+  autogates = ["workerd-autogate-ts-event-target", "workerd-autogate-ts-abort-signal"],
+);

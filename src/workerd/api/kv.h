@@ -7,6 +7,7 @@
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/kv-io.h>
 #include <workerd/api/worker-rpc.h>
+#include <workerd/io/io-own.h>
 #include <workerd/io/limit-enforcer.h>
 #include <workerd/jsg/jsg.h>
 

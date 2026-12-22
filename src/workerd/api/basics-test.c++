@@ -3,7 +3,10 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 #include "abort-bootstrap.h"
+#include "abort-signal-handle.h"
 #include "basics.h"
+#include "js-event-target.h"
+#include "scheduler.h"
 #include "util.h"
 
 #include <workerd/io/promise-wrapper.h>
@@ -29,8 +32,12 @@ struct BasicsContext: public jsg::Object, public jsg::ContextGlobal {
     reg2 = kj::Own<void>();
 
     // A synthetic dispatch of an 'abort' event does not run abort algorithms; only a real
-    // abort does.
-    signal->dispatchEventImpl(js, js.alloc<api::Event>(kj::str("abort")));
+    // abort does. The event is untrusted, as one that user code creates, which no JsEvent
+    // factory makes.
+    api::JsEventTarget::from(js, *signal)
+        .dispatch(
+            // NOLINTNEXTLINE(workerd-legacy-event-dispatch): see above.
+            js, js.alloc<api::Event>(kj::str("abort")));
     KJ_ASSERT(order.empty());
 
     signal->triggerAbort(js, kj::none);

@@ -38,8 +38,7 @@ against both parsers; change the code and the description together.
   or `Array.prototype`. Results and groups are object literals (computed
   keys for groups; `ObjectDefineProperty` past three groups, and for init
   copies), which define their members. Internal arrays are pre-sized
-  literals, whose elements are their own, rather than `internalArray()`s,
-  whose prototype change costs a runtime call each.
+  literals, whose elements are their own, so they need no `internalArray()`.
 
 ## INVARIANTS
 

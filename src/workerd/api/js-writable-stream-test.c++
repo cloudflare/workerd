@@ -2166,18 +2166,17 @@ KJ_TEST("JsReadableStream pipeTo native+native aborts mid-pump when the signal f
         js, env.context, kj::heap<CancelRecordingSource>(kData, cancelled));
     auto destination =
         JsWritableStream::create(js, env.context, kj::heap<GatedSink>(written, gate), kj::none);
-    auto abortController = AbortController::constructor(js);
+    auto abortSignal = JsAbortSignal::create(js);
 
     auto pipePromise =
-        source.pipeTo(js, destination, PipeToOptions{.signal = abortController->getSignal()});
+        source.pipeTo(js, destination, PipeToOptions{.signal = abortSignal.addRef(js)});
 
     auto promise = env.context.awaitIo(js, settleTurns(10))
                        .then(js,
-                           JSG_VISITABLE_LAMBDA((abortController = kj::mv(abortController)),
-                               (abortController),
+                           JSG_VISITABLE_LAMBDA((abortSignal = kj::mv(abortSignal)), (abortSignal),
                                (jsg::Lock & js) mutable {
                                  // The pump is parked on the gated write now; fire the signal.
-                                 abortController->abort(js, kj::none);
+                                 abortSignal.triggerAbort(js, kj::none);
                                }))
                        .then(js, [pipePromise = kj::mv(pipePromise)](jsg::Lock& js) mutable {
       return kj::mv(pipePromise);
@@ -2274,12 +2273,11 @@ KJ_TEST("JsReadableStream pipeTo native+native with a pre-aborted signal shuts b
 
     auto source = JsReadableStream::create(js, env.context, kj::heap<ContentSource>(kData));
     auto destination = JsWritableStream::create(js, env.context, state.makeSink(), kj::none);
-    auto abortController = AbortController::constructor(js);
-    abortController->abort(js, kj::none);
+    auto abortSignal = JsAbortSignal::create(js);
+    abortSignal.triggerAbort(js, kj::none);
 
-    auto promise =
-        source.pipeTo(js, destination, PipeToOptions{.signal = abortController->getSignal()})
-            .then(js, [](jsg::Lock& js) {
+    auto promise = source.pipeTo(js, destination, PipeToOptions{.signal = abortSignal.addRef(js)})
+                       .then(js, [](jsg::Lock& js) {
       KJ_FAIL_REQUIRE("expected pipeTo() with a pre-aborted signal to reject");
     }, [destination = kj::mv(destination)](jsg::Lock& js, jsg::Value exception) {});
     return env.context.awaitJs(js, kj::mv(promise));

@@ -82,6 +82,16 @@ wpt_test(
 
 wpt_test(
     name = "dom/abort",
+    # Leaves out ts-event-target, which would swap in the TypeScript EventTarget that the -ts
+    # target runs.
+    all_autogates_variant_excludes = ["ts-event-target"],
+    config = "dom/abort-test.ts",
+    wpt_directory = "dom/abort",
+)
+
+wpt_test(
+    name = "dom/abort-ts",
+    autogates = ["workerd-autogate-ts-event-target"],
     config = "dom/abort-test.ts",
     wpt_directory = "dom/abort",
 )
@@ -94,6 +104,16 @@ wpt_test(
 
 wpt_test(
     name = "dom/events",
+    # Leaves out ts-event-target, which would swap in the TypeScript EventTarget that the -ts
+    # target runs.
+    all_autogates_variant_excludes = ["ts-event-target"],
+    config = "dom/events-test.ts",
+    wpt_directory = "dom/events",
+)
+
+wpt_test(
+    name = "dom/events-ts",
+    autogates = ["workerd-autogate-ts-event-target"],
     config = "dom/events-test.ts",
     wpt_directory = "dom/events",
 )

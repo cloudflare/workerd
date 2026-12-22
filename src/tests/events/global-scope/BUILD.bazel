@@ -1,0 +1,21 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The global scope suite runs the same test modules with each EventTarget
+# implementation. See AGENTS.md.
+#
+# The C++ cell's @all-autogates variant leaves TS_EVENT_TARGET off, since it
+# would swap in the TypeScript implementation under a cell whose
+# USING_TS_IMPL binding says C++. The TypeScript cell enables it itself.
+
+global_scope_suite_srcs = glob(["*.js"]) + ["global-scope-modules.capnp"]
+
+wd_test(
+    src = "global-scope-cpp.wd-test",
+    all_autogates_variant_excludes = ["ts-event-target"],
+    data = global_scope_suite_srcs,
+)
+
+wd_test(
+    src = "global-scope-ts.wd-test",
+    data = global_scope_suite_srcs,
+)

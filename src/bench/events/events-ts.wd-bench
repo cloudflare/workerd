@@ -1,0 +1,23 @@
+using Workerd = import "/workerd/workerd.capnp";
+using EventsModules = import "events-modules.capnp";
+
+# Runs the events benchmarks against the TypeScript EventTarget and Event
+# (src/per_isolate/events/, the TS_EVENT_TARGET autogate), with
+# byte-for-byte the same modules as events-cpp.wd-bench.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "events-ts",
+      worker = (
+        modules = EventsModules.modules,
+        bindings = [(name = "serviceWorker", service = "events-service-worker-ts")],
+      )
+    ),
+    ( name = "events-service-worker-ts",
+      worker = (
+        serviceWorkerScript = embed "service-worker.js",
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-event-target"],
+);

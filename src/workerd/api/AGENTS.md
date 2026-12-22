@@ -18,7 +18,7 @@ tests/               # JS integration tests (238 entries); each test = .js + .wd
 | Task                           | Files                                                 |
 | ------------------------------ | ----------------------------------------------------- |
 | fetch / Request / Response     | `http.h`, `http.c++`                                  |
-| Event / EventTarget / AbortSignal | `basics.{h,c++}`; subclasses in `events.h`, per-API headers |
+| Event / EventTarget / AbortSignal | `basics.{h,c++}`; subclasses in `events.h`, per-API headers; AbortSignal's native consumers and RPC state in `abort-signal-handle.{h,c++}` |
 | Headers                        | `headers.h`, `headers.c++`                            |
 | WebSocket                      | `web-socket.h`, `web-socket.c++`                      |
 | Hibernatable WS (DO)           | `hibernatable-web-socket.h`                           |
@@ -41,7 +41,8 @@ tests/               # JS integration tests (238 entries); each test = .js + .wd
 ## CONVENTIONS
 
 - `global-scope.h` forward-declares most API classes; `GlobalNestedTypes` registers the global scope's C++ classes as nested types, which the per-isolate bootstrap (`src/per_isolate/main.ts`, `main-post.ts`) installs on the global scope
-- Event dispatch: `EventTarget::dispatchEventImpl` takes a `DispatchExceptionPolicy` (PROPAGATE for runtime top-level delivery, REPORT for spec surfaces); UA-fired WebSocket/EventSource/MessagePort dispatches use REPORT plus a fail-fast reaction via `DispatchResult::firstException`. Events are untrusted by default; runtime construction sites pass `Trusted::YES`. `on<type>` handler attributes go through `EventTarget::setEventHandlerAttribute` (positioned trampoline listeners)
+- Event dispatch: runtime code fires events and queries listeners through `JsEventTarget` and makes events with the `JsEvent` factories (`js-event-target.{h,c++}`), never through `EventTarget::dispatchEventImpl()` or `js.alloc<Event>()` directly; the `workerd-legacy-event-dispatch` clang-tidy check enforces this. `JsEventTarget::dispatch()` takes a `DispatchExceptionPolicy` (PROPAGATE for runtime top-level delivery, REPORT for spec surfaces); UA-fired WebSocket/EventSource/MessagePort dispatches use REPORT plus a fail-fast reaction via `DispatchResult::firstException`. Events are untrusted by default; the `JsEvent` factories make trusted ones. `on<type>` handler attributes go through `EventTarget::setEventHandlerAttribute` (positioned trampoline listeners)
+- AbortSignal: runtime code makes, reads and aborts signals through `JsAbortSignal` (`js-abort-signal.{h,c++}`), and types JSG parameters and dictionary members as `JsAbortSignal`, never `jsg::Ref<AbortSignal>`. There is no bridge for AbortController: a signal the runtime aborts itself, such as an incoming request's, is `JsAbortSignal::create(js, flag)` plus `triggerAbort()`. The `workerd-legacy-abort-signal` clang-tidy check rejects naming `AbortSignal` or `AbortController` outside `basics.{h,c++}`, `basics-test.c++` and the bridge
 - Node.js compat: add C++ class + register in `NODEJS_MODULES(V)` macro in `node/node.h`; experimental modules go in `NODEJS_MODULES_EXPERIMENTAL(V)`
 - URL is TypeScript (`src/per_isolate/url/`) over two backends: ada (`url_standard`) or the legacy kj::Url one (`url.h`'s `LegacyUrlHandle`)
 - Streams has dual impl: internal (`streams/internal.h`) vs standard (`streams/standard.h`)

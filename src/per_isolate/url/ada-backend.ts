@@ -20,7 +20,7 @@ import type {
   UrlAttributes,
   UrlBackend,
 } from './backend';
-import type { InternalArrayHelpers } from './internal-array';
+import type { InternalArrayHelpers } from '../internal-array';
 import type { UrlencodedHelpers } from './urlencoded';
 
 const {
@@ -50,7 +50,7 @@ const {
 const { parseUrlencoded, serializeUrlencoded } =
   require('url/urlencoded') as UrlencodedHelpers;
 const { internalArray, toUserArray } =
-  require('url/internal-array') as InternalArrayHelpers;
+  require('internal-array') as InternalArrayHelpers;
 
 const kOmitted = 0xffffffff;
 const kAt = 0x40;

@@ -2,8 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-#include "basics.h"
 #include "http.h"
+#include "js-abort-signal.h"
 #include "worker-rpc.h"
 
 #include <workerd/tests/test-fixture.h>
@@ -1397,7 +1397,7 @@ KJ_TEST("terminal abort signals mark RPC serialization ineligible") {
   TestFixture fixture({.featureFlags = flags.asReader()});
 
   fixture.runInIoContext([](const TestFixture::Environment& env) {
-    auto expectIneligible = [&](AbortSignal& signal) {
+    auto expectIneligible = [&](JsAbortSignal signal) {
       RpcSerializerExternalHandler externalHandler(RpcSerializerExternalHandler::DUPLICATE,
           brokenCap().castAs<rpc::JsValue::ExternalPusher>(), kj::none);
       jsg::Serializer serializer(env.js, {.externalHandler = externalHandler});
@@ -1407,11 +1407,10 @@ KJ_TEST("terminal abort signals mark RPC serialization ineligible") {
       KJ_EXPECT(externalHandler.getReplayability() == Replayability::INELIGIBLE);
     };
 
-    auto aborted = AbortSignal::abort(env.js, kj::none);
-    expectIneligible(*aborted);
-    auto neverAborts =
-        env.js.alloc<AbortSignal>(kj::none, kj::none, AbortSignal::Flag::NEVER_ABORTS);
-    expectIneligible(*neverAborts);
+    auto aborted = JsAbortSignal::create(env.js);
+    aborted.triggerAbort(env.js, kj::none);
+    expectIneligible(kj::mv(aborted));
+    expectIneligible(JsAbortSignal::create(env.js, JsAbortSignal::Flag::NEVER_ABORTS));
   });
 }
 

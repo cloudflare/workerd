@@ -1,6 +1,5 @@
 'use strict';
 
-import type { RuntimePrimordials } from '../runtime-primordials';
 import type {
   PromiseWithResolvers as PromiseWithResolversType,
   QueuingStrategy,
@@ -36,6 +35,7 @@ import type {
   NativeReadableStreamController as NativeReadableStreamControllerType,
   NativeStreamInternals,
 } from './native';
+import type { AbortInternals } from '../abort/abort-internals';
 
 type AnyReadableController =
   | ReadableStreamDefaultControllerType
@@ -90,15 +90,11 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const {
-  AbortSignalAbortedGet,
-  AbortSignalReasonGet,
-}: RuntimePrimordials = require('runtime-primordials');
-
 const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
   nativeOps('types');
 const { getPrivateSymbol, markPromiseHandled } = nativeOps('util');
-const { addAbortAlgorithm } = nativeOps('abort');
+const { addAbortAlgorithm, AbortSignalAbortedGet, AbortSignalReasonGet } =
+  require('abort/abort-internals') as AbortInternals;
 const { logWarningOnce } = nativeOps('warnings');
 // The spec's "Type(x) is Object", which includes callables, for the iterator
 // protocol's object checks in from(); isActualObject excludes functions for

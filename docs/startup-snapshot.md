@@ -109,6 +109,13 @@ all of these hold:
       module registry, `modules::recordIsolateModuleRegistryForSnapshot()` instead pins the
       `v8::Module` of each of the registry's resolutions (a context type and a specifier, query
       and fragment included) and records them in `artifact.newModuleRegistryRecords`.
+   1b. `WrappablesSerializeMetadata::linkReferencedWrappers()`: the wrapper of each object whose
+      `snapshotReferences()` name wrapped objects gets a private property holding their
+      wrappers. `CreateBlob()`'s serializer follows only JavaScript edges, so a wrapper that only
+      C++ reaches, such as the signal of an `AbortController` the top level kept, would otherwise
+      be dropped with whatever JavaScript holds on it (expandos, the TypeScript `EventTarget`'s
+      listeners), and the refusal of its object's `snapshotClone()` would go unseen. With the
+      property, it is serialized exactly when its owner's wrapper is.
    2. `WrappablesSerializeMetadata::recordLiveWrappables()`: every live JSG object is recorded
       while it still exists, by its tag alone for a stateless type, as a `snapshotClone()`
       otherwise (`artifact.liveWrappables`), keyed by its CppgcShim address. The metadata roots
@@ -172,8 +179,8 @@ long as the isolate does. In order:
    wrapper to the shim pre-allocated for its payload's slot (`HeapTracer::linkRestoredWrapper()`). Then
    `relinkReferences()` hands each restored object that referred to other transferred objects
    (`Wrappable::snapshotReferences()`, such as `Crypto`'s `subtle`) their restored instances
-   (`snapshotRelink()`), and `releaseSlotsWithChecks()` verifies every serialized slot was linked
-   exactly once.
+   (`snapshotRelink()`) and deletes the property step 1b gave its wrapper, and
+   `releaseSlotsWithChecks()` verifies every serialized slot was linked exactly once.
 4. The `Worker::Script` constructor rebuilds the per-isolate bootstrap's C++ state from the
    pinned object instead of running the bootstrap scripts (`restoreBootstrapState()`), hands the
    fresh global scope the recorded `process`/`Buffer` state (`restoreSnapshotState()`),
@@ -248,7 +255,9 @@ A JSG resource type whose instance can be alive when top-level evaluation ends n
 A type that holds a `jsg::Ref` to another transferred object whose identity JavaScript can see
 also overrides `Wrappable::snapshotReferences()` and `snapshotRelink()`, as `Crypto` does for
 `subtle`: the restored instance is built afresh, and would otherwise refer to a new object rather
-than to the one behind the restored wrapper.
+than to the one behind the restored wrapper. The snapshot carries the referenced object's wrapper
+whenever it carries the owner's (step 1b), so the referenced object must be transferable too once
+JavaScript has seen it.
 
 `jsg::SnapshotTransfer` covers both for a Rust type: `snapshot()` and `restore()` stand for the
 two `snapshotClone()` calls, through an isolate-independent `Snapshot` value, and
@@ -380,10 +389,10 @@ once.
 
 | Test                                                                 | Covers                                                                     |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `src/workerd/jsg/snapshot-test.c++`                                  | the flag-dependent globals in the zygote and across a round trip, WebAssembly use at the top level rejected; live-wrappable round trip (stateless, cloned, dropped and untransferable types), `dropUnreachableWrappables()` and `releaseSlotsWithChecks()` findings; FinalizationRegistry cleanups settled before the record, rejected after it |
+| `src/workerd/jsg/snapshot-test.c++`                                  | the flag-dependent globals in the zygote and across a round trip, WebAssembly use at the top level rejected; live-wrappable round trip (stateless, cloned, dropped and untransferable types), a wrapper only another object's `snapshotReferences()` reach, `dropUnreachableWrappables()` and `releaseSlotsWithChecks()` findings; FinalizationRegistry cleanups settled before the record, rejected after it |
 | `src/rust/jsg-test/tests/startup_snapshot.rs`                       | Rust resources: state, shared templates, relinked references, and a type without `SnapshotTransfer` |
 | `src/workerd/api/tests/startup-snapshot-globals-*-test`              | top-level code touching `Error.stackTraceLimit`, `WebAssembly`, `Iterator`, `Temporal` (with and without the flag), a frozen `Date.prototype`, deleted globals, WebAssembly use at the top level (falls back), the `process`/`Buffer` globals, and the lazy `MessageChannel`/`MessagePort` globals, read and unread at the top level |
-| `src/workerd/api/tests/startup-snapshot-listeners-test`              | top-level `addEventListener()` across the snapshot: `once`, `passive`, `capture`, an object listener's `handleEvent`, a replaced global `addEventListener`; `signal` fallback |
+| `src/workerd/api/tests/startup-snapshot-listeners-test`, `-ts-test`  | top-level `addEventListener()` across the snapshot: `once`, `passive`, `capture`, an object listener's `handleEvent`, a replaced global `addEventListener`; `signal` fallback; listeners on an `AbortSignal` and on `performance`, which only the TypeScript `EventTarget` (`-ts-test`) carries; the global's prototype chain |
 | `src/workerd/api/tests/startup-snapshot-functions-test`              | a top-level `createRequire()` function across the snapshot; an `AsyncLocalStorage.bind()` function bound inside `run()` falls back, and one bound outside any store falls back only with the C++ `AsyncLocalStorage` |
 | `src/workerd/api/tests/startup-snapshot-modules-test`                | module identity across the snapshot (ESM, JSON, CJS, `node:buffer`)        |
 | `src/workerd/api/tests/startup-snapshot-new-module-registry-test`    | the same with the new module registry: re-importing modules the top level imported (also under a query or a fragment, and `import()` from inside those) and builtins, importing one it never loaded, and `import.meta`, including an `import.meta.resolve` the top level kept |

@@ -909,14 +909,38 @@ wd_test(
     data = ["abortable-fetch-test.js"],
 )
 
+# The C++ AbortSignal: the every-gate variant leaves out ts-abort-signal, which
+# the -ts cell enables, so that it runs the C++ signal under the TypeScript
+# EventTarget.
 wd_test(
     src = "abortsignal-test.wd-test",
+    all_autogates_variant_excludes = ["ts-abort-signal"],
     args = ["--experimental"],
     data = ["abortsignal-test.js"],
 )
 
 wd_test(
+    src = "abortsignal-test-ts.wd-test",
+    args = ["--experimental"],
+    data = ["abortsignal-test.js"],
+)
+
+# The C++ AbortSignal: the every-gate variant leaves out ts-abort-signal, which
+# the -ts cell enables, so that it runs the C++ signal under the TypeScript
+# EventTarget.
+wd_test(
     src = "abortsignal-rpc-test.wd-test",
+    all_autogates_variant_excludes = ["ts-abort-signal"],
+    args = ["--experimental"],
+    data = [
+        "abortsignal-rpc-test.js",
+        "abortsignal-rpc-test-callee.js",
+        "abortsignal-rpc-test-tail.js",
+    ],
+)
+
+wd_test(
+    src = "abortsignal-rpc-test-ts.wd-test",
     args = ["--experimental"],
     data = [
         "abortsignal-rpc-test.js",
@@ -1657,12 +1681,43 @@ wd_test(
     "transferable-v8-uses",
 ]]
 
-# Top-level event listeners across a startup snapshot. Only the @all-autogates variant runs the
-# pipeline.
+# Top-level event listeners across a startup snapshot, with the C++ EventTarget and with the
+# TypeScript one. Only the @all-autogates variants run the pipeline.
 wd_test(
     src = "startup-snapshot-listeners-test.wd-test",
+    # Its expectations are the C++ EventTarget's.
+    all_autogates_variant_excludes = ["ts-event-target"],
     args = ["--experimental"],
-    data = ["startup-snapshot-listeners-test.js"],
+    data = [
+        "startup-snapshot-listeners-services.capnp",
+        "startup-snapshot-listeners-test.js",
+    ],
+)
+
+wd_test(
+    src = "startup-snapshot-listeners-ts-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "startup-snapshot-listeners-services.capnp",
+        "startup-snapshot-listeners-test.js",
+    ],
+)
+
+# The TypeScript EventTarget with the C++ AbortSignal, whose listeners are state of its wrapper.
+# Only the @all-autogates variant differs from the target above: it leaves out ts-abort-signal.
+wd_test(
+    name = "startup-snapshot-listeners-ts-cpp-abort-signal-test",
+    src = "startup-snapshot-listeners-ts-test.wd-test",
+    all_autogates_variant_excludes = ["ts-abort-signal"],
+    args = ["--experimental"],
+    data = [
+        "startup-snapshot-listeners-services.capnp",
+        "startup-snapshot-listeners-test.js",
+    ],
+    generate_all_compat_flags_variant = False,
+    generate_default_variant = False,
+    generate_gc_stress_variant = False,
+    lint = False,
 )
 
 # Deferred module namespaces across a startup snapshot. Only the @all-autogates variant runs the

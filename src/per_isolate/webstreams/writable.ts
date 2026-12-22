@@ -11,7 +11,6 @@
 // are promise pairs; at most one sink operation (write or close) is in
 // flight at a time.
 
-import type { RuntimePrimordials } from '../runtime-primordials';
 import type {
   PromiseWithResolvers as PromiseWithResolversType,
   QueuingStrategy,
@@ -41,12 +40,6 @@ const {
   FunctionPrototypeCall,
 } = primordials;
 
-const {
-  AbortController,
-  AbortControllerAbort,
-  AbortControllerSignalGet,
-}: RuntimePrimordials = require('runtime-primordials');
-
 const { isArrayBuffer, isArrayBufferView } = nativeOps('types');
 const { utf8Length } = nativeOps('encoding');
 const { getPrivateSymbol } = nativeOps('util');
@@ -61,6 +54,7 @@ const { kExtractNativeSink, isNativeUnderlyingSink } = nativeStreamInternals;
 
 import type { CommonHelpers, PromiseSlot, UnderlyingSinkDict } from './common';
 import type { SerializationHelpers } from '../serialization';
+import type { AbortInternals } from '../abort/abort-internals';
 const {
   isActualObject,
   kNullProtoObject,
@@ -84,6 +78,8 @@ const {
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
+const { newAbortController, AbortControllerAbort, AbortControllerSignalGet } =
+  require('abort/abort-internals') as AbortInternals;
 
 import type { ViewExtentHelpers } from './view-extent';
 const { viewByteLength } =
@@ -1213,7 +1209,7 @@ class WritableStreamDefaultController<
     assertIsWritableStreamDefaultController(this);
     let ac = this.#abortController;
     if (ac === undefined) {
-      ac = new AbortController();
+      ac = newAbortController();
       this.#abortController = ac;
       if (this.#signalAborted) {
         AbortControllerAbort(ac, this.#signalAbortReason);

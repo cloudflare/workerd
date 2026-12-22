@@ -206,7 +206,7 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = .compatibilityFlags,
         bindings = [
           (name = "MODE", json = "\"wrapped-unclonable\""),
-          ( name = "SIGNAL",
+          ( name = "DECODER",
             wrapped = (moduleName = "test:snapshot-wrapper", entrypoint = "unclonable")
           ),
         ],

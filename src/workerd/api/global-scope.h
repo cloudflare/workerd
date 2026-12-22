@@ -9,6 +9,13 @@
 #include "filesystem.h"
 #include "http.h"
 #include "performance.h"
+// EW_BASICS_ISOLATE_TYPES names AbortSignalHandle and the C++ Scheduler's types, so the isolate
+// type lists, which include this header, need abort-signal-handle.h and scheduler.h too.
+// include-cleaner doesn't count a symbol that only a macro from another header uses.
+// NOLINTNEXTLINE(misc-include-cleaner)
+#include "abort-signal-handle.h"
+// NOLINTNEXTLINE(misc-include-cleaner)
+#include "scheduler.h"
 
 #include <workerd/api/hibernation-event-params.h>
 #ifdef WORKERD_FUZZILLI
@@ -17,6 +24,7 @@
 #include <workerd/api/fuzzilli.h>
 #endif
 
+#include <workerd/io/io-own.h>
 #include <workerd/io/io-timers.h>
 #include <workerd/io/observer.h>
 #include <workerd/io/worker-interface.h>
@@ -739,7 +747,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
   // Drop all references to JavaScript objects so that the context can be garbage-collected. Call
   // this when the context will never be used again and should be disposed.
-  void clear();
+  void clear(jsg::Lock& js);
   // TODO(someday): We should instead implement V8's GC visitor interface so that we don't have
   //   to hold persistent references.
 
@@ -755,7 +763,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       kj::Maybe<kj::StringPtr> cfBlobJson,
       Worker::Lock& lock,
       kj::Maybe<ExportedHandler&> exportedHandler,
-      kj::Maybe<jsg::Ref<AbortSignal>> abortSignal);
+      kj::Maybe<JsAbortSignal> abortSignal);
   // TODO(cleanup): Factor out the shared code used between old-style event listeners vs. module
   //   exports and move that code somewhere more appropriate.
 
@@ -833,6 +841,18 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       kj::String websocketId,
       Worker::Lock& lock,
       kj::Maybe<ExportedHandler&> exportedHandler);
+
+  // Under TS_EVENT_TARGET, the bootstrap, which holds the listeners, calls this whenever the number
+  // of 'unhandledrejection' and 'rejectionhandled' listeners, together, changes.
+  // emitPromiseRejection() runs in a V8 callback for every rejection, so it must not call into
+  // JavaScript to count them.
+  void setRejectionListenerCount(size_t count) {
+    rejectionListenerCount = count;
+  }
+
+  // Counts those listeners in a Worker started from a startup snapshot, which carries the
+  // bootstrap's listeners but not this object's count of them.
+  void restoreRejectionListenerCount(jsg::Lock& js);
 
   void emitPromiseRejection(jsg::Lock& js,
       v8::PromiseRejectEvent event,
@@ -1227,6 +1247,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
  private:
   jsg::UnhandledRejectionHandler unhandledRejections;
+  // Under TS_EVENT_TARGET, the number of 'unhandledrejection' and 'rejectionhandled' listeners.
+  size_t rejectionListenerCount = 0;
   kj::Maybe<jsg::JsRef<jsg::JsValue>> processValue;
   kj::Maybe<jsg::JsRef<jsg::JsValue>> bufferValue;
 
@@ -1295,8 +1317,9 @@ class GlobalNestedTypes final: public jsg::Object {
     JSG_NESTED_TYPE(WebSocketPair);
     JSG_NESTED_TYPE(WebSocketRequestResponsePair);
 
-    JSG_NESTED_TYPE(AbortController);
-    JSG_NESTED_TYPE(AbortSignal);
+    // Registering the global constructors takes the C++ classes, not the JsAbortSignal bridge.
+    JSG_NESTED_TYPE(AbortController);  // NOLINT(workerd-legacy-abort-signal)
+    JSG_NESTED_TYPE(AbortSignal);      // NOLINT(workerd-legacy-abort-signal)
 
     JSG_NESTED_TYPE(TextDecoder);
 

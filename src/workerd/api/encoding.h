@@ -19,16 +19,18 @@ namespace workerd::api {
 // of encodings required by the Encoding specification.
 class IcuDecoder final: public Decoder {
  public:
-  IcuDecoder(Encoding encoding, UConverter* converter, bool fatal, bool ignoreBom)
+  IcuDecoder(
+      Encoding encoding, UConverter* converter, DecoderFatal fatal, DecoderIgnoreBom ignoreBom)
       : encoding(encoding),
         inner(converter),
-        fatal(fatal),
-        ignoreBom(ignoreBom),
+        fatal(fatal.toBool()),
+        ignoreBom(ignoreBom.toBool()),
         bomSeen(false) {}
   IcuDecoder(IcuDecoder&&) = default;
   IcuDecoder& operator=(IcuDecoder&&) = default;
 
-  static kj::Maybe<IcuDecoder> create(Encoding encoding, bool fatal, bool ignoreBom);
+  static kj::Maybe<IcuDecoder> create(
+      Encoding encoding, DecoderFatal fatal, DecoderIgnoreBom ignoreBom);
 
   Encoding getEncoding() const override {
     return encoding;

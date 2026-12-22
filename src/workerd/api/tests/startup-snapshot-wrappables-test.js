@@ -71,8 +71,9 @@ const finalization = { registry: null, cleaned: [], headers: null };
 
 switch (MODE) {
   case 'unclonable':
-    // Neither stateless nor clonable: a signal that has aborted holds its reason, a JavaScript
-    // value, so the zygote rejects the snapshot.
+    // A signal that has aborted. The C++ AbortSignal is neither stateless nor clonable, as it
+    // holds its reason, a JavaScript value, so the zygote rejects the snapshot. The TypeScript
+    // AbortSignal is an ordinary object, which the snapshot heap carries with its reason.
     controller = AbortSignal.abort('unclonable');
     break;
   case 'midstream-decoder':
@@ -236,6 +237,7 @@ async function checks() {
   switch (MODE) {
     case 'unclonable':
       result.controller = controller.aborted;
+      result.reason = controller.reason === 'unclonable';
       break;
     case 'searchparams':
       result.params = params.get('query') === 'string';
@@ -357,6 +359,11 @@ export async function report(extraChecks = {}) {
     tsStreams: !Function.prototype.toString
       .call(ReadableStream)
       .includes('[native code]'),
+    // The same for AbortSignal, under the TS_ABORT_SIGNAL autogate, which takes effect with
+    // TS_EVENT_TARGET.
+    tsAbortSignal: !Function.prototype.toString
+      .call(AbortSignal)
+      .includes('[native code]'),
     envKeys: Object.keys(env),
     checks: { ...(await checks()), ...extraChecks },
   };
@@ -416,7 +423,6 @@ async function test(ctrl, env) {
   ];
   // Cases that fail the zygote: always plain Workers.
   const fallback = [
-    'unclonable',
     'midstream-decoder',
     'midstream-cjk-legacy-decoder',
     // A recorded performance entry is JavaScript state the clone cannot carry.
@@ -465,6 +471,8 @@ async function test(ctrl, env) {
   for (const name of pendingStreams) {
     await run(name, (r) => pipelineOn && r.tsStreams);
   }
+  // An aborted signal, which only the TypeScript AbortSignal carries.
+  await run('unclonable', (r) => pipelineOn && r.tsAbortSignal);
 }
 
 // Only the runner has a test handler: workerd test runs test() of every service that exports one.

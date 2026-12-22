@@ -196,7 +196,7 @@ class WritableLockImpl {
     jsg::Ref<ReadableStream> readableStreamRef;
     kj::Ptr<ReadableStreamController::PipeController> source;
 
-    kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
+    kj::Maybe<JsAbortSignal> maybeSignal;
 
     // Settles the promise returned by pipeTo(). The pipe loop's own outcome feeds it, but when
     // something outside the loop ends the pipe (the destination erroring or closing), shutDown()
@@ -256,7 +256,9 @@ class WritableLockImpl {
 
     JSG_MEMORY_INFO(PipeLocked) {
       tracker.trackField("readableStreamRef", readableStreamRef);
-      tracker.trackField("signal", maybeSignal);
+      KJ_IF_SOME(signal, maybeSignal) {
+        signal.trackField(tracker, "signal");
+      }
       tracker.trackField("resolver", resolver);
     }
   };
@@ -639,8 +641,8 @@ template <typename Controller>
 kj::Maybe<jsg::Promise<void>> WritableLockImpl<Controller>::PipeLocked::checkSignal(
     jsg::Lock& js, Controller& self) {
   KJ_IF_SOME(signal, maybeSignal) {
-    if (signal->getAborted(js)) {
-      auto reason = signal->getReason(js);
+    if (signal.getAborted(js)) {
+      auto reason = signal.getReason(js);
       // Copy the flags before calling releaseSource(): with a cancel reason it runs the
       // source's cancel algorithm (arbitrary user JS) synchronously, and that JS may
       // re-enter the controller and release the write-side pipe lock, destroying *this.
@@ -1393,7 +1395,7 @@ kj::Own<typename ReadableImpl<Self>::Consumer> ReadableImpl<Self>::getConsumer(
 
 template <typename Self>
 WritableImpl<Self>::WritableImpl(
-    jsg::Lock& js, kj::Weak<WritableStream> owner, jsg::Ref<AbortSignal> abortSignal)
+    jsg::Lock& js, kj::Weak<WritableStream> owner, JsAbortSignal abortSignal)
     : owner(kj::mv(owner)),
       signal(kj::mv(abortSignal)) {
   flags.pedanticWpt = FeatureFlags::get(js).getPedanticWpt();
@@ -1411,7 +1413,7 @@ jsg::Promise<void> WritableImpl<Self>::abort(
     }
     return reason;
   }();
-  signal->triggerAbort(js, signalReason);
+  signal.triggerAbort(js, signalReason);
 
   // We have to check this again after the AbortSignal is triggered.
   if (state.isTerminal()) {
@@ -4013,7 +4015,7 @@ kj::Promise<DeferredProxy<void>> ReadableStreamJsController::pumpTo(
 // ======================================================================================
 
 WritableStreamDefaultController::WritableStreamDefaultController(
-    jsg::Lock& js, kj::Weak<WritableStream> owner, jsg::Ref<AbortSignal> abortSignal)
+    jsg::Lock& js, kj::Weak<WritableStream> owner, JsAbortSignal abortSignal)
     : impl(js, kj::mv(owner), kj::mv(abortSignal)) {}
 
 jsg::Promise<void> WritableStreamDefaultController::abort(jsg::Lock& js, jsg::JsValue reason) {
@@ -4040,8 +4042,8 @@ kj::Maybe<ssize_t> WritableStreamDefaultController::getDesiredSize() {
   return impl.getDesiredSize();
 }
 
-jsg::Ref<AbortSignal> WritableStreamDefaultController::getSignal() {
-  return impl.signal.addRef();
+JsAbortSignal WritableStreamDefaultController::getSignal(jsg::Lock& js) {
+  return impl.signal.addRef(js);
 }
 
 kj::Maybe<jsg::JsValue> WritableStreamDefaultController::isErroring(jsg::Lock& js) {
@@ -4361,8 +4363,8 @@ void WritableStreamJsController::setup(jsg::Lock& js,
   // We account for the memory usage of the WritableStreamDefaultController and AbortSignal together
   // because their lifetimes are identical and memory accounting itself has a memory overhead.
   auto controller = js.allocAccounted<WritableStreamDefaultController>(
-      sizeof(WritableStreamDefaultController) + sizeof(AbortSignal), js, owner,
-      js.alloc<AbortSignal>());
+      sizeof(WritableStreamDefaultController) + JsAbortSignal::createdNativeSize(), js, owner,
+      JsAbortSignal::create(js));
   auto& controllerRef = *controller;
   state.transitionTo<Controller>(kj::mv(controller));
   controllerRef.setup(js, kj::mv(underlyingSink), kj::mv(queuingStrategy));
@@ -4985,7 +4987,7 @@ size_t WritableImpl<Self>::jsgGetMemorySelfSize() const {
 
 template <class Self>
 void WritableImpl<Self>::jsgGetMemoryInfo(jsg::MemoryTracker& tracker) const {
-  tracker.trackField("signal", signal);
+  signal.trackField(tracker, "signal");
 
   KJ_SWITCH_ONEOF(state) {
     KJ_CASE_ONEOF(closed, StreamStates::Closed) {}

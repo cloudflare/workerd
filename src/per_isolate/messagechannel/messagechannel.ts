@@ -49,8 +49,8 @@
 //
 // HOW IT FITS TOGETHER
 //
-// A port is a real EventTarget, extending the C++ one through
-// events/event-target-internals. Its listener-count hook on 'message' starts
+// A port is a real EventTarget, extending the one
+// events/event-target-internals gives. Its listener-count hook on 'message' starts
 // the port when the first listener arrives and returns it to queueing when
 // the last leaves. Messages are cloned with
 // nativeOps('serialization').cloneMessageData() and dispatched from reactions
@@ -72,7 +72,6 @@ import type {
 } from '../events/event-target-internals';
 import type { IsObjectHelpers } from '../is-object';
 import type { RuntimeClassHelpers } from '../runtime-class';
-import type { RuntimePrimordials } from '../runtime-primordials';
 import type { WebIdlIterableHelpers } from '../webidl-iterable';
 import type {
   MessageChannel as PublishedMessageChannel,
@@ -94,15 +93,12 @@ const {
   WeakRefPrototypeDeref,
 } = primordials;
 
-const {
-  EventTargetPrototype,
-}: RuntimePrimordials = require('runtime-primordials');
-
 const { cloneMessageData } = nativeOps('serialization');
 const { getPrivateSymbol, queueReaction } = nativeOps('util');
 
 const {
   EventTarget,
+  EventTargetPrototype,
   createTrustedEvent,
   createTrustedMessageEvent,
   dispatchEvent,

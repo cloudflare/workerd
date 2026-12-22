@@ -17,7 +17,10 @@ An `AbortSignal` is a plain JS-heap object. Its abort state — `maybeAbortExcep
   synchronously in whichever context triggers it.
 
 What *does* involve I/O — cancelling KJ promises, notifying RPC peers — is handled through
-per-registration cells bound to the registering request, described below.
+per-registration cells bound to the registering request, described below. The cells, the RPC
+clones and a received signal's subscription are held by the signal's `AbortSignalHandle`
+(`src/workerd/api/abort-signal-handle.h`), which the signal makes the first time it needs one: a
+signal that only JavaScript uses has none.
 
 ## Choosing a primitive
 
@@ -98,9 +101,14 @@ signal, so a strong capture makes a long-lived signal retain the captured object
    any events fire anywhere.
 3. Run this signal's abort steps: abort algorithms (FIFO, then emptied) → native
    registrations (routed per owner as above) → RPC clones (reason serialized once) → fire
-   the `abort` event (listener exceptions are reported, not propagated; `abort()` cannot
-   throw) → drop all listeners.
+   the `abort` event → drop all listeners.
 4. Run each collected dependent's abort steps, unlinking it from any remaining sources.
+
+What a listener's exception does depends on the `spec_compliant_dispatch_exceptions` compat
+flag. Under it, as the spec requires, the exception is reported, the remaining listeners and
+steps still run, and `abort()` does not throw. Without it, the first listener exception ends
+the dispatch and propagates out of `abort()`: the listeners are still dropped, but the
+dependents' abort steps don't run, although step 2 has already marked them aborted.
 
 ## Lifetime and reclamation
 
@@ -139,7 +147,7 @@ A deserialized signal's pending abort reason arrives through a mutex-guarded, at
 refcounted box (`ExternalPusherImpl::PendingAbortReasonBox`) written by the receiving
 request's RPC machinery and readable from any context — so `getAborted()`/`getReason()`
 answer correctly even for signals that crossed request boundaries before the abort was
-processed. Deserializing a pending reason caches it on the signal so repeated reads of
+processed. Deserializing a pending reason caches it on the signal's handle so repeated reads of
 `signal.reason` and `throwIfAborted()` preserve object identity. Actually *reacting* to the
 abort (running `triggerAbort`) requires the subscription armed via `subscribeToRpcAbort()`,
 which happens automatically when an `abort` listener, `onabort` handler, or any native

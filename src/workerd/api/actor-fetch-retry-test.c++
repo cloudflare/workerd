@@ -509,19 +509,19 @@ void runActorFetchUntilCanceled(ReplayState& state, kj::Promise<void> pauseStart
     auto fetcher = env.js.alloc<Fetcher>(
         env.context.addObject<Fetcher::OutgoingFactory>(kj::heap<ReplayOutgoingFactory>(state)),
         Fetcher::RequiresHostAndProtocol::YES);
-    auto controller = AbortController::constructor(env.js);
+    auto signal = JsAbortSignal::create(env.js);
     auto abortPromise = env.context.awaitJs(env.js,
         env.context.awaitIo(env.js, kj::mv(pauseStarted))
-            .then(env.js, [controller = controller.addRef()](jsg::Lock& js) mutable {
-      controller->abort(js, kj::none);
+            .then(env.js, [signal = signal.addRef(env.js)](jsg::Lock& js) mutable {
+      signal.triggerAbort(js, kj::none);
     }));
     RequestInitializerDict init;
-    init.signal = kj::Maybe(controller->getSignal());
+    init.signal = kj::Maybe(signal.addRef(env.js));
     auto promise = fetcher->fetch(env.js, kj::str("http://example.com"), kj::mv(init));
     auto fetchPromise =
         env.context.awaitJs(env.js, kj::mv(promise)).ignoreResult().catch_([](kj::Exception&&) {});
     return kj::joinPromises(kj::arr(kj::mv(fetchPromise), kj::mv(abortPromise)))
-        .attach(kj::mv(fetcher), kj::mv(controller));
+        .attach(kj::mv(fetcher), kj::mv(signal));
   });
 }
 
@@ -934,16 +934,16 @@ KJ_TEST("actor fetch abort before an actor failure does not report retry telemet
     auto fetcher = env.js.alloc<Fetcher>(
         env.context.addObject<Fetcher::OutgoingFactory>(kj::heap<ReplayOutgoingFactory>(state)),
         Fetcher::RequiresHostAndProtocol::YES);
-    auto controller = AbortController::constructor(env.js);
+    auto signal = JsAbortSignal::create(env.js);
     RequestInitializerDict init;
-    init.signal = kj::Maybe(controller->getSignal());
+    init.signal = kj::Maybe(signal.addRef(env.js));
     auto promise = fetcher->fetch(env.js, kj::str("http://example.com"), kj::mv(init));
-    controller->abort(env.js, kj::none);
+    signal.triggerAbort(env.js, kj::none);
     return env.context.awaitJs(env.js, kj::mv(promise))
         .ignoreResult()
         .catch_([&](kj::Exception&& exception) {
       failure.emplace(kj::mv(exception));
-    }).attach(kj::mv(fetcher), kj::mv(controller));
+    }).attach(kj::mv(fetcher), kj::mv(signal));
   });
 
   auto& exception = KJ_REQUIRE_NONNULL(failure);
@@ -978,19 +978,19 @@ KJ_TEST("actor fetch abort before the first retry does not report an outcome") {
     auto fetcher = env.js.alloc<Fetcher>(
         env.context.addObject<Fetcher::OutgoingFactory>(kj::heap<ReplayOutgoingFactory>(state)),
         Fetcher::RequiresHostAndProtocol::YES);
-    auto controller = AbortController::constructor(env.js);
+    auto signal = JsAbortSignal::create(env.js);
     auto abortPromise = env.context.awaitJs(env.js,
         env.context.awaitIo(env.js, kj::mv(retryDelayStarted.promise))
-            .then(env.js, [controller = controller.addRef()](jsg::Lock& js) mutable {
-      controller->abort(js, kj::none);
+            .then(env.js, [signal = signal.addRef(env.js)](jsg::Lock& js) mutable {
+      signal.triggerAbort(js, kj::none);
     }));
     RequestInitializerDict init;
-    init.signal = kj::Maybe(controller->getSignal());
+    init.signal = kj::Maybe(signal.addRef(env.js));
     auto promise = fetcher->fetch(env.js, kj::str("http://example.com"), kj::mv(init));
     auto fetchPromise =
         env.context.awaitJs(env.js, kj::mv(promise)).ignoreResult().catch_([](kj::Exception&&) {});
     return kj::joinPromises(kj::arr(kj::mv(fetchPromise), kj::mv(abortPromise)))
-        .attach(kj::mv(fetcher), kj::mv(controller));
+        .attach(kj::mv(fetcher), kj::mv(signal));
   });
 
   KJ_EXPECT(state.requestCount == 1);

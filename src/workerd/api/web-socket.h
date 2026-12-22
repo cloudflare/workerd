@@ -7,6 +7,7 @@
 #include "basics.h"
 
 #include <workerd/io/io-gate.h>
+#include <workerd/io/io-own.h>
 #include <workerd/io/observer.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/util/checked-queue.h>
@@ -942,7 +943,7 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   // ---------------------------------------------------------------------------
 
   // Back-reference to the JSG-visible shell. Used to dispatch events
-  // (`shell.dispatchEventImpl(...)`) and to build a strong `jsg::Ref<WebSocket>` from
+  // (`JsEventTarget::from(js, shell)`) and to build a strong `jsg::Ref<WebSocket>` from
   // within adapter coroutines (`jsg::_jsgThis(&shell)`). The shell strictly outlives
   // this adapter — the adapter is owned by `shell.impl`.
   WebSocket& shell;

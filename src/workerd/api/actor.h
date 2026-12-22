@@ -11,6 +11,7 @@
 
 #include <workerd/api/http.h>
 #include <workerd/io/actor-id.h>
+#include <workerd/io/io-own.h>
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/jsg.h>
 

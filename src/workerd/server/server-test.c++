@@ -2688,8 +2688,7 @@ class FakeDocker {
   // Reads from `stream` up to and including `end`.
   kj::String readLine(kj::AsyncIoStream& stream, kj::StringPtr end, kj::SourceLocation loc) {
     kj::Vector<char> text;
-    while (
-        text.size() < end.size() || memcmp(text.end() - end.size(), end.begin(), end.size()) != 0) {
+    while (!text.asPtr().endsWith(end.asArray())) {
       char c;
       KJ_REQUIRE_AT(within(stream.tryRead(&c, 1, 1), "message", loc) == 1, loc,
           "message ended early", kj::str(text.asPtr()));

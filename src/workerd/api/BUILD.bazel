@@ -10,6 +10,7 @@ filegroup(
     # Only add files here when needed: Where possible, new src/header files should be defined in
     # their own targets, modularizing bazel targets makes incremental rebuilds faster.
     srcs = [
+        "abort-signal-handle.c++",
         "actor.c++",
         "actor-call-retry.c++",
         "actor-state.c++",
@@ -30,6 +31,8 @@ filegroup(
         "hibernatable-adapter.c++",
         "hibernatable-web-socket.c++",
         "http.c++",
+        "js-abort-signal.c++",
+        "js-event-target.c++",
         "js-readable-stream.c++",
         "js-streams-bridge.c++",
         "js-writable-stream.c++",
@@ -41,6 +44,7 @@ filegroup(
         "request-io.c++",
         "restore.c++",
         "scheduled.c++",
+        "scheduler.c++",
         "service-stub.c++",
         "service-target.c++",
         "snapshot.c++",
@@ -74,6 +78,7 @@ filegroup(
     name = "hdrs",
     srcs = [
         "abort-bootstrap.h",
+        "abort-signal-handle.h",
         "actor.h",
         "actor-call-retry.h",
         "actor-state.h",
@@ -96,6 +101,8 @@ filegroup(
         "hibernatable-adapter.h",
         "hibernatable-web-socket.h",
         "http.h",
+        "js-abort-signal.h",
+        "js-event-target.h",
         "js-readable-stream.h",
         "js-streams-bridge.h",
         "js-writable-stream.h",
@@ -109,6 +116,7 @@ filegroup(
         "request-io.h",
         "restore.h",
         "scheduled.h",
+        "scheduler.h",
         "scheduler-bootstrap.h",
         "service-stub.h",
         "service-target.h",
@@ -776,12 +784,22 @@ wd_cc_library(
         "streams/pendingabort-gc-uaf-test.c++",
         "actor-state-test.c++",
         "alarm-retry-test.c++",
-        "basics-test.c++",
         "crypto/aes-test.c++",
         "crypto/impl-test.c++",
         "crypto/prime-test.c++",
     ]
 ]
+
+# The C++ EventTarget and AbortSignal, without the per-isolate bootstrap, which
+# TS_EVENT_TARGET needs.
+kj_test(
+    src = "basics-test.c++",
+    all_autogates_variant_excludes = ["ts-event-target"],
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:promise-wrapper",
+    ],
+)
 
 [
     kj_test(
@@ -900,8 +918,11 @@ kj_test(
     ],
 )
 
+# Its events ops are tested on the C++ EventTarget and events, which
+# TS_EVENT_TARGET replaces.
 kj_test(
     src = "per-isolate-native-ops-test.c++",
+    all_autogates_variant_excludes = ["ts-event-target"],
     deps = [
         "//src/workerd/io",
         "//src/workerd/tests:test-fixture",
@@ -939,8 +960,35 @@ kj_test(
     ],
 )
 
+# The C++ arm of events/event-target-internals.ts, which TS_EVENT_TARGET
+# replaces.
 kj_test(
     src = "event-target-bootstrap-test.c++",
+    all_autogates_variant_excludes = ["ts-event-target"],
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
+    src = "js-event-target-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
+    src = "event-target-internals-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
+    src = "events-cpp-exports-test.c++",
     deps = [
         "//src/workerd/io",
         "//src/workerd/tests:test-fixture",
@@ -1188,6 +1236,18 @@ kj_test(
 
 kj_test(
     src = "abort-signal-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
+    # It makes about 30 fixtures, three per case, and with every autogate on a fixture can take up
+    # to a second on a loaded ARM64 machine.
+    size = "large",
+    src = "js-abort-signal-test.c++",
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",

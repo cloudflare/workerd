@@ -1712,14 +1712,14 @@ void Socket::proxyTo(jsg::Lock& js, jsg::Ref<Socket> other, jsg::Optional<ProxyT
   requireRelayable(js);
   other->requireRelayable(js);
 
-  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<JsAbortSignal> signal;
   KJ_IF_SOME(o, options) {
     signal = kj::mv(o.signal);
   }
   // A single signal aborts both directions.
-  auto pipeOptions = [&signal]() {
+  auto pipeOptions = [&js, &signal]() {
     return PipeToOptions{
-      .signal = signal.map([](jsg::Ref<AbortSignal>& s) { return s.addRef(); }),
+      .signal = signal.map([&js](JsAbortSignal& s) { return s.addRef(js); }),
     };
   };
 

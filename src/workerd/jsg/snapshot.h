@@ -55,7 +55,10 @@ constexpr size_t MAIN_MODULE_NAMESPACE_SNAPSHOT_INDEX = 1;
 //   require() cache, the native ops objects), bundled into one object and pinned by the zygote
 //   right before CreateBlob. A worker started from the snapshot rebuilds its C++ BootstrapState
 //   from it instead of running the bootstrap scripts again. None when the zygote ran without the
-//   per-isolate bootstrap.
+//   per-isolate bootstrap. That state and the templates above depend on the autogates (which
+//   classes the bootstrap installs, which members a resource type registers), which the
+//   artifact does not record: it never leaves the process that made it, which sets its
+//   autogates once, before making any isolate, so it starts only isolates under the same ones.
 // * `moduleRecords` are the module-registry handles pinned into the snapshot at
 //   PREPARE_SNAPSHOT, one (specifier, type, kind) -> context-level AddData index per handle,
 //   so the loading worker can build its entries around the baked module instances instead of
@@ -197,6 +200,17 @@ struct WrappablesSerializeMetadata {
   kj::Vector<kj::String> unclonable;
   uint32_t unknownWrappersCount = 0;
 
+  // Before recordLiveWrappables(): gives the wrapper of each live object whose
+  // snapshotReferences() name objects with wrappers a private property holding those wrappers.
+  // V8's serializer follows only JavaScript edges, so without it a wrapper that only C++ reaches,
+  // such as the signal of an AbortController the top level kept, would be dropped with the
+  // JavaScript state it holds, and the refusal of its object's snapshotClone() would go unseen.
+  // With it, CreateBlob() serializes a referenced object's wrapper whenever it serializes its
+  // owner's. relinkReferences() deletes the property in a Worker started from the snapshot.
+  // `context` must be entered.
+  static void linkReferencedWrappers(
+      v8::Isolate* isolate, HeapTracer& tracer, v8::Local<v8::Context> context);
+
   // Record the native side of every live Wrappable while it still exists into the snapshot
   // artifact (by tag alone when `isStateless(tag)`, as a snapshotClone() otherwise), and build a
   // map from each one's cppgc pointer to its index in the snapshot artifact to serialize the
@@ -257,8 +271,9 @@ struct WrappableDeserializeMetadata {
       const SnapshotArtifact& artifact,
       kj::FunctionParam<kj::Maybe<SnapshotRecreateFn>(v8::CppHeapPointerTag)> recreateFnFor);
 
-  // After creating a context, before releaseSlotsWithChecks(): hands each linked instance whose
-  // original named references (Wrappable::snapshotReferences()) the linked instances of those.
+  // After creating a context, before releaseSlotsWithChecks(), with the context entered: hands
+  // each linked instance whose original named references (Wrappable::snapshotReferences()) the
+  // linked instances of those, and deletes the property linkReferencedWrappers() gave its wrapper.
   void relinkReferences(const SnapshotArtifact& artifact);
 
   // After creating a context: verifies that every serialized slot was linked exactly once and that

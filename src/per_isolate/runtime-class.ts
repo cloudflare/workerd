@@ -86,10 +86,25 @@ function removeToStringTagUnlessFlagged(proto: object): void {
   }
 }
 
+// Under immutable_api_prototypes JSG makes a constructor's `prototype`
+// read-only, so this does the same to `ctor`'s. It reads the flags, as
+// removeToStringTagUnlessFlagged() does.
+function makePrototypeReadOnlyIfFlagged(ctor: object): void {
+  if (
+    nativeOps('bootstrap').getCompatFlags()['immutable_api_prototypes'] === true
+  ) {
+    ObjectDefineProperty(ctor, 'prototype', {
+      __proto__: null,
+      writable: false,
+    } as PropertyDescriptor);
+  }
+}
+
 export type RuntimeClassHelpers = {
   kIllegalInvocation: string;
   markAsInternalClass: typeof markAsInternalClass;
   markAsRuntimeClass: typeof markAsRuntimeClass;
+  makePrototypeReadOnlyIfFlagged: typeof makePrototypeReadOnlyIfFlagged;
   removeToStringTagUnlessFlagged: typeof removeToStringTagUnlessFlagged;
   setNameAndLength: typeof setNameAndLength;
 };
@@ -98,6 +113,7 @@ module.exports = {
   kIllegalInvocation,
   markAsInternalClass,
   markAsRuntimeClass,
+  makePrototypeReadOnlyIfFlagged,
   removeToStringTagUnlessFlagged,
   setNameAndLength,
 };

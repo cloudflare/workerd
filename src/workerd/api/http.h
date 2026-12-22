@@ -5,11 +5,11 @@
 #pragma once
 
 #include "actor-call-retry.h"
-#include "basics.h"
 #include "blob.h"
 #include "events.h"
 #include "form-data.h"
 #include "headers.h"
+#include "js-abort-signal.h"
 #include "queue.h"
 #include "request-io.h"
 #include "service-stub.h"
@@ -21,6 +21,7 @@
 #include <workerd/api/cf-property.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/io/compatibility-date.capnp.h>
+#include <workerd/io/io-own.h>
 #include <workerd/jsg/async-context.h>
 #include <workerd/jsg/jsg.h>
 
@@ -617,7 +618,7 @@ struct RequestInitializerDict {
   // constructs a dummy signal even if none was provided, and uses that. But Chrome is also happy
   // to accept `null` as an input, so if we're doing what Chrome does, then we should accept
   // `null`.
-  jsg::Optional<kj::Maybe<jsg::Ref<AbortSignal>>> signal;
+  jsg::Optional<kj::Maybe<JsAbortSignal>> signal;
 
   // Controls whether the response body is automatically decoded according to Content-Encoding
   // headers. Default behavior is "automatic" which means bodies are decoded. Setting this to
@@ -711,10 +712,10 @@ class Request final: public Body {
       Redirect redirect,
       jsg::Ref<Headers> headers,
       kj::Maybe<ServiceStub> fetcher,
-      kj::Maybe<jsg::Ref<AbortSignal>> signal,
+      kj::Maybe<JsAbortSignal> signal,
       CfProperty&& cf,
       kj::Maybe<Body::ExtractedBody> body,
-      kj::Maybe<jsg::Ref<AbortSignal>> thisSignal,
+      kj::Maybe<JsAbortSignal> thisSignal,
       CacheMode cacheMode = CacheMode::NONE,
       Response_BodyEncoding responseBodyEncoding = Response_BodyEncoding::AUTO)
       : Body(js, kj::mv(body), *headers),
@@ -730,10 +731,10 @@ class Request final: public Body {
       // If the AbortSignal will never abort, assigning it to thisSignal instead ensures
       // that the cancel machinery is not used but the request.signal accessor will still
       // do the right thing.
-      if (s->getNeverAborts()) {
-        this->thisSignal = s.addRef();
+      if (s.getNeverAborts(js)) {
+        this->thisSignal = kj::mv(s);
       } else {
-        this->signal = s.addRef();
+        this->signal = kj::mv(s);
       }
     }
   }
@@ -788,8 +789,8 @@ class Request final: public Body {
   // used only on the JavaScript side to conform to the spec, which requires
   // request.signal to always return an AbortSignal even if one is not actively
   // used on this request.
-  kj::Maybe<jsg::Ref<AbortSignal>> getSignal();
-  jsg::Ref<AbortSignal> getThisSignal(jsg::Lock& js);
+  kj::Maybe<JsAbortSignal> getSignal(jsg::Lock& js);
+  JsAbortSignal getThisSignal(jsg::Lock& js);
 
   // Clear the request's signal if the 'ignoreForSubrequests' flag is set. This happens when
   // a request from an incoming fetch is passed-through to another fetch. We want to avoid
@@ -941,8 +942,12 @@ class Request final: public Body {
     KJ_IF_SOME(f, fetcher) {
       f.trackField(tracker, "fetcher");
     }
-    tracker.trackField("signal", signal);
-    tracker.trackField("thisSignal", thisSignal);
+    KJ_IF_SOME(s, signal) {
+      s.trackField(tracker, "signal");
+    }
+    KJ_IF_SOME(s, thisSignal) {
+      s.trackField(tracker, "thisSignal");
+    }
     tracker.trackField("cf", cf);
   }
 
@@ -952,7 +957,7 @@ class Request final: public Body {
   Redirect redirect;
   jsg::Ref<Headers> headers;
   kj::Maybe<ServiceStub> fetcher;
-  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<JsAbortSignal> signal;
 
   CacheMode cacheMode = CacheMode::NONE;
 
@@ -960,7 +965,7 @@ class Request final: public Body {
   // an optional AbortSignal passed in with the options), and "this' signal", which is an
   // AbortSignal that is always available via the request.signal accessor. When signal is
   // used explicitly, thisSignal will not be.
-  kj::Maybe<jsg::Ref<AbortSignal>> thisSignal;
+  kj::Maybe<JsAbortSignal> thisSignal;
 
   CfProperty cf;
 
@@ -1253,7 +1258,7 @@ jsg::Ref<Response> makeHttpResponse(jsg::Lock& js,
     kj::Own<kj::AsyncInputStream> body,
     kj::Maybe<jsg::Ref<WebSocket>> webSocket,
     Response::BodyEncoding bodyEncoding = Response::BodyEncoding::AUTO,
-    kj::Maybe<jsg::Ref<AbortSignal>> signal = kj::none);
+    kj::Maybe<JsAbortSignal> signal = kj::none);
 
 #define EW_HTTP_ISOLATE_TYPES                                                                      \
   api::FetchEvent, api::Headers, api::Headers::EntryIterator, api::Headers::EntryIterator::Next,   \

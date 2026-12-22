@@ -8,10 +8,9 @@
 // TODO(cleanup): Rename to events.h?
 
 #include <workerd/io/compatibility-date.capnp.h>
-#include <workerd/io/external-pusher.h>
-#include <workerd/io/io-own.h>
 #include <workerd/io/worker-interface.capnp.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/canceler.h>
 #include <workerd/util/strong-bool.h>
 
@@ -25,6 +24,17 @@ class AbortSignal;
 class AbortController;
 
 WD_STRONG_BOOL(Trusted);
+
+// Whether Event and EventTarget register their JavaScript members with `Registry`. Under the
+// TS_EVENT_TARGET autogate, the TypeScript Event and EventTarget give the runtime's events and
+// targets those members instead (src/per_isolate/events/install.ts), so the C++ classes register
+// none with V8. Their RTTI, which the TypeScript types are generated from, has the members either
+// way.
+template <typename Registry>
+bool registersCppEventMembers() {
+  return jsg::RttiRegistry<Registry> ||
+      !util::Autogate::isEnabled(util::AutogateKey::TS_EVENT_TARGET);
+}
 
 // An implementation of the Web Platform Standard Event API
 class Event: public jsg::Object {
@@ -171,6 +181,12 @@ class Event: public jsg::Object {
   kj::Array<jsg::Ref<EventTarget>> composedPath();
 
   JSG_RESOURCE_TYPE(Event, CompatibilityFlags::Reader flags) {
+    // Under TS_EVENT_TARGET, the runtime's events inherit these members from the TypeScript Event
+    // instead (src/per_isolate/events/install.ts).
+    if (!registersCppEventMembers<Registry>()) {
+      return;
+    }
+
     // Previously, we were setting all properties as instance properties,
     // which broke the ability to subclass the Event object. With the
     // compatibility flag set, we instead attach the properties to the
@@ -254,6 +270,8 @@ class Event: public jsg::Object {
     flags.preventedDefault = true;
   }
 
+  friend class JsEvent;
+
  private:
   // listing ownType first so type can be initialized with it in constructor
   kj::String ownType;
@@ -324,6 +342,11 @@ class EventTarget: public jsg::Object {
   static DispatchExceptionPolicy effectiveExceptionPolicy(
       jsg::Lock& js, DispatchExceptionPolicy desired);
 
+  // Reports `exception`, which a listener threw, as a dispatch under REPORT does: through the
+  // global scope's reportError() inside a request, which fires the global 'error' event, and to
+  // the console outside one. Does not throw.
+  static void reportListenerError(jsg::Lock& js, const jsg::JsValue& exception);
+
   DispatchResult dispatchEventImpl(jsg::Lock& js,
       jsg::Ref<Event> event,
       DispatchExceptionPolicy exceptionPolicy = DispatchExceptionPolicy::PROPAGATE);
@@ -388,9 +411,13 @@ class EventTarget: public jsg::Object {
   bool dispatchEvent(jsg::Lock& js, jsg::Ref<Event> event);
 
   JSG_RESOURCE_TYPE(EventTarget) {
-    JSG_METHOD(addEventListener);
-    JSG_METHOD(removeEventListener);
-    JSG_METHOD(dispatchEvent);
+    // Under TS_EVENT_TARGET, the runtime's targets inherit these methods from the TypeScript
+    // EventTarget instead (src/per_isolate/events/install.ts).
+    if (registersCppEventMembers<Registry>()) {
+      JSG_METHOD(addEventListener);
+      JSG_METHOD(removeEventListener);
+      JSG_METHOD(dispatchEvent);
+    }
 
     JSG_TS_DEFINE(
       type EventListener<EventType extends Event = Event> = (event: EventType) => void;
@@ -446,13 +473,22 @@ class EventTarget: public jsg::Object {
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const;
 
  protected:
-  // Invoked whenever the number of registered listeners for `type` changes: on
-  // addEventListener() and removeEventListener() — including once-listener removal during
-  // dispatch and {signal}-triggered removals — and on managed event handler attribute
-  // activation and deactivation, whose trampoline occupies a regular listener slot.
-  // removeAllHandlers() does not notify: it is only used for wholesale teardown. Hooks registered
-  // through EventTargetBootstrap::setListenerCountHook() are called on the same occasions.
+  // Invoked whenever the number of registered listeners for `type`, one of the types
+  // getObservedListenerTypes() lists, changes: on addEventListener() and removeEventListener() —
+  // including once-listener removal during dispatch and {signal}-triggered removals — and on
+  // managed event handler attribute activation and deactivation, whose trampoline occupies a
+  // regular listener slot. removeAllHandlers() does not notify: it is only used for wholesale
+  // teardown. Hooks registered through EventTargetBootstrap::setListenerCountHook() are called on
+  // the same occasions, for any type. Must not run JavaScript.
   virtual void listenerCountChanged(jsg::Lock& js, kj::StringPtr type, size_t count) {}
+
+  // The event types whose listener counts listenerCountChanged() wants. Under TS_EVENT_TARGET the
+  // TypeScript EventTarget holds this target's listeners and reports only these types' counts,
+  // through nativeOps('events').nativeListenerCountChanged(), so that a listener of any other type
+  // costs no call into C++.
+  virtual kj::ArrayPtr<const kj::StringPtr> getObservedListenerTypes() const {
+    return nullptr;
+  }
 
   // The result of a setEventHandlerAttribute() assignment: cleared, or activated with a
   // non-callable object, or activated with a callable handler.
@@ -468,6 +504,11 @@ class EventTarget: public jsg::Object {
   using EventHandlerValue = jsg::Optional<kj::OneOf<HandlerFunction, jsg::JsValue>>;
   kj::Maybe<jsg::JsValue> getEventHandlerAttribute(jsg::Lock& js, kj::StringPtr type);
   EventHandlerAssignment setEventHandlerAttribute(
+      jsg::Lock& js, kj::StringPtr type, EventHandlerValue handler);
+
+  // setEventHandlerAttribute() under TS_EVENT_TARGET, where the TypeScript EventTarget holds the
+  // attribute (JsEventTarget::setEventHandlerAttribute()).
+  EventHandlerAssignment setTypeScriptEventHandlerAttribute(
       jsg::Lock& js, kj::StringPtr type, EventHandlerValue handler);
 
   // Registers an internal listener occupying a normal position in the listener list. The
@@ -614,9 +655,10 @@ class EventTarget: public jsg::Object {
   void visitForGc(jsg::GcVisitor& visitor);
 };
 
-// An implementation of the Web Platform Standard AbortSignal API
-class AbortTriggerRpcClient;
+class AbortSignalHandle;
+class JsAbortSignal;
 
+// An implementation of the Web Platform Standard AbortSignal API
 class AbortSignal final: public EventTarget {
  public:
   enum class Flag { NONE, NEVER_ABORTS, IGNORE_FOR_SUBREQUESTS };
@@ -624,8 +666,7 @@ class AbortSignal final: public EventTarget {
   AbortSignal(kj::Maybe<kj::Exception> exception = kj::none,
       jsg::Optional<jsg::JsRef<jsg::JsValue>> maybeReason = kj::none,
       Flag flag = Flag::NONE);
-
-  using PendingReason = ExternalPusherImpl::PendingAbortReasonBox;
+  ~AbortSignal() noexcept(false);
 
   // The AbortSignal explicitly does not expose a constructor(). It is
   // illegal for user code to create an AbortSignal directly.
@@ -665,8 +706,9 @@ class AbortSignal final: public EventTarget {
   // Arms the RPC abort subscription whenever an 'abort' listener is registered — via
   // addEventListener() or the onabort trampoline's activation. Registrations for other
   // event types must not arm it: the subscription's pending awaitIo blocks hibernation in
-  // actors.
+  // actors. So 'abort' is the only observed type.
   void listenerCountChanged(jsg::Lock& js, kj::StringPtr type, size_t count) override;
+  kj::ArrayPtr<const kj::StringPtr> getObservedListenerTypes() const override;
 
   JSG_RESOURCE_TYPE(AbortSignal, CompatibilityFlags::Reader flags) {
     JSG_INHERIT(EventTarget);
@@ -779,12 +821,7 @@ class AbortSignal final: public EventTarget {
   // algorithms are never invoked retroactively.
   kj::Own<void> addAbortAlgorithm(jsg::Lock& js, jsg::Function<void()> algorithm);
 
-  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
-    EventTarget::visitForMemoryInfo(tracker);
-    tracker.trackField("reason", reason);
-    tracker.trackFieldWithSize(
-        "nativeRegistrations", nativeRegistrations.size() * sizeof(kj::Arc<RegistrationCell>));
-  }
+  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const;
 
   void serialize(jsg::Lock& js, jsg::Serializer& serializer);
 
@@ -804,7 +841,13 @@ class AbortSignal final: public EventTarget {
   // AbortSignal.any() links would lose them. Both stay unclonable.
   kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override;
 
-  static jsg::Ref<AbortSignal> deserialize(
+  // The ABORT_SIGNAL tag's reader, which JSG_SERIALIZABLE registers. It reads a signal of either
+  // implementation, as JsAbortSignal::deserialize() does.
+  static JsAbortSignal deserialize(
+      jsg::Lock& js, rpc::SerializationTag tag, jsg::Deserializer& deserializer);
+
+  // Reads a C++ signal, for JsAbortSignal::deserialize() without TS_ABORT_SIGNAL.
+  static jsg::Ref<AbortSignal> deserializeNative(
       jsg::Lock& js, rpc::SerializationTag tag, jsg::Deserializer& deserializer);
 
   JSG_SERIALIZABLE(rpc::SerializationTag::ABORT_SIGNAL);
@@ -832,44 +875,10 @@ class AbortSignal final: public EventTarget {
   // only if the derivation throws, which leaves the signal unmodified and still abortable.
   bool aborting = false;
 
-  // One native abort action, shared between this signal and one consumer. The action is
-  // invoked at most once, only ever in its owning IoContext (synchronously if the abort is
-  // triggered there; otherwise as addAbortAction() describes), always under the isolate lock,
-  // and never again after the consumer's RAII handle clears the slot. Because the handle is
-  // held by (or attached to) objects the owning request destroys, an IoContext teardown
-  // reclaims the action without ever touching the signal; the signal side retains only this
-  // trivial shell until swept.
-  //
-  // The action slot is taken under the mutex and invoked after unlocking. A cross-context
-  // abort does not take the slot; it schedules a task in the owning context that re-takes it
-  // on arrival — so a consumer that goes away in the meantime reliably turns the delivery
-  // into a no-op.
-  struct RegistrationCell final: public kj::AtomicRefcounted {
-    RegistrationCell(
-        IoCrossContextExecutor executor, kj::Function<void(jsg::Lock&, const kj::Exception&)> fn)
-        : executor(kj::mv(executor)) {
-      *action.lockExclusive() = kj::mv(fn);
-    }
-
-    // Routes the action into the owning IoContext and answers "is that context current /
-    // still alive?". Immutable, so it is also usable for sweeping after the slot is cleared.
-    const IoCrossContextExecutor executor;
-
-    kj::MutexGuarded<kj::Maybe<kj::Function<void(jsg::Lock&, const kj::Exception&)>>> action;
-  };
-
-  // Cells are appended on registration and taken wholesale when the signal aborts. Cells
-  // whose action has been cleared (consumer done, or its IoContext torn down) or whose
-  // owning context is gone are swept on the next registration; this bounds growth for
-  // long-lived signals used across many requests. Holds no JS heap references (weak refs at
-  // most), so no GC visitation is needed.
-  kj::Vector<kj::Arc<RegistrationCell>> nativeRegistrations;
-
-  // Registers an abort action that cancels `canceler` with the abort exception when this
-  // signal aborts. The reference remains valid because the returned RAII handle guarantees
-  // the action never runs after the handle is destroyed, and the holder destroys the handle
-  // before the canceler (see Cancellation::registration).
-  kj::Own<void> registerPendingCancellation(jsg::Lock& js, ReleasingCanceler& canceler);
+  // The native side of the signal: its native registrations, its RPC clones and, if it was
+  // received over RPC, its subscription. Made when first needed (getOrCreateHandle()).
+  kj::Maybe<jsg::Ref<AbortSignalHandle>> handle;
+  AbortSignalHandle& getOrCreateHandle(jsg::Lock& js);
 
   // The spec's "abort algorithms": insertion-ordered, run and then emptied by triggerAbort()
   // before the 'abort' event is dispatched. Unlike the native registration cells, these hold
@@ -917,61 +926,12 @@ class AbortSignal final: public EventTarget {
 
   friend class AbortController;
 
-  // -------------------------------------------------------------
-  // RPC client functionality. Used if this signal was serialized.
-
-  // One serialized clone of this signal, to be notified when the signal is triggered. The
-  // client is owned by the IoContext in which the signal was serialized — a signal shared
-  // across requests may hold registrations from several — and abort delivery is routed into
-  // that context like a native registration, re-taking the slot on arrival. There is no
-  // consumer-side RAII handle: the slot is reclaimed when the signal aborts, when a sweep
-  // finds the owning context destroyed, or when the signal itself is destroyed. Dropping the
-  // client without calling abort() leaves the clone unaborted forever.
-  struct RpcRegistration final: public kj::AtomicRefcounted {
-    RpcRegistration(IoCrossContextExecutor executor, IoOwn<AbortTriggerRpcClient> client)
-        : executor(kj::mv(executor)) {
-      *this->client.lockExclusive() = kj::mv(client);
-    }
-
-    const IoCrossContextExecutor executor;
-    kj::MutexGuarded<kj::Maybe<IoOwn<AbortTriggerRpcClient>>> client;
-  };
-  kj::Vector<kj::Arc<RpcRegistration>> rpcRegistrations;
-
-  // ---------------------------------------------------------------
-  // RPC server functionality. Used if this signal was deserialized.
-
-  // Identifies the IoContext that deserialized this signal, which owns rpcAbortPromise
-  // below. Only that context can arm the RPC subscription (subscribeToRpcAbort); arming
-  // requested from any other context is routed here via tryExecute(), or dropped if the
-  // receiving context is already gone.
-  kj::Maybe<IoCrossContextExecutor> rpcReceiverContext;
-  bool isRpcReceiverContextCurrent();
-
-  // Whether a request to arm the RPC subscription has been queued on rpcReceiverContext. Queued
-  // only once, so registrations can't pile requests up on an idle actor; it arms the subscription
-  // unless the context is aborted or destroyed, or its idle actor's onHibernate event drops it,
-  // first.
-  bool rpcSubscriptionRequested = false;
-
-  // A promise that is fulfilled if an abort() message is received over RPC.
-  kj::Maybe<IoOwn<kj::Promise<void>>> rpcAbortPromise;
-
-  // The box through which a serialized abort reason arrives. The abort reason is required in
-  // asynchronous event handlers as well as synchronous methods like getReason(), so both sync
-  // and async paths check this value. It is written by the receiving request's RPC machinery
-  // and readable — under its mutex — from any context, except while an awaitIo() delivery is
-  // armed on an unaborted signal (`PendingReason::deliveryPending`), during which synchronous
-  // reads wait for the delivery callback to run triggerAbort() (or clear automatically on
-  // IoContext teardown).
-  kj::Maybe<kj::Arc<PendingReason>> pendingReason;
-
-  // Synchronously check if an abort reason was sent over RPC
+  // A reason that has arrived over RPC, from the handle (see AbortSignalHandle).
   bool hasPendingReason();
   kj::Maybe<jsg::JsValue> deserializePendingReason(jsg::Lock& js);
 
-  // Wait for abort over RPC.
-  // We invoke this once at least one event handler is attached to the AbortSignal
+  // Arms the RPC subscription of a signal received over RPC, as AbortSignalHandle describes.
+  // We invoke this once at least one event handler is attached to the AbortSignal.
   void subscribeToRpcAbort(jsg::Lock& js);
 };
 
@@ -1058,46 +1018,13 @@ class AbortController final: public jsg::Object {
   }
 };
 
-// The scheduler class is an emerging web platform standard API that is meant
-// to be global and provides task scheduling APIs. We currently only implement
-// a subset of the API that is being defined.
-class Scheduler final: public jsg::Object {
- public:
-  // Stateless object, safe to recreate for a worker started from a snapshot.
-  static constexpr bool jsgSnapshotStateless = true;
-
-  Scheduler(jsg::Lock&) {}
-
-  struct WaitOptions {
-    jsg::Optional<jsg::Ref<AbortSignal>> signal;
-    JSG_STRUCT(signal);
-  };
-
-  // Returns a promise that resolves after the `delay` milliseconds.
-  // Essentially an awaitable alternative to setTimeout(). The wait
-  // can be canceled using an AbortSignal.
-  jsg::Promise<void> wait(jsg::Lock& js, double delay, jsg::Optional<WaitOptions> maybeOptions);
-
-  // wait() for a signal already taken out of the options. Also what the TypeScript
-  // scheduler.wait() calls (scheduler-bootstrap.h).
-  static jsg::Promise<void> waitImpl(
-      jsg::Lock& js, double delay, kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal);
-
-  JSG_RESOURCE_TYPE(Scheduler) {
-    JSG_METHOD(wait);
-
-    // The per-isolate bootstrap installs the `scheduler` global (src/per_isolate/main.ts), which
-    // the global scope's TypeScript override declares. Nothing in RTTI refers to Scheduler, so
-    // this keeps its declaration in the generated types.
-    JSG_TS_ROOT();
-  }
-};
-
 #define EW_BASICS_ISOLATE_TYPES                                                                    \
   api::Event, api::Event::Init, api::EventTarget, api::EventTarget::EventListenerOptions,          \
       api::EventTarget::AddEventListenerOptions, api::EventTarget::HandlerObject,                  \
-      api::AbortController, api::AbortSignal, api::AbortAlgorithmHandle, api::Scheduler,           \
-      api::Scheduler::WaitOptions
-// The list of basics.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
+      api::AbortController, api::AbortSignal, api::AbortAlgorithmHandle,                           \
+      EW_ABORT_SIGNAL_HANDLE_ISOLATE_TYPES, EW_SCHEDULER_ISOLATE_TYPES
+// The list of basics.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE. It includes
+// AbortSignalHandle, from abort-signal-handle.h, and the C++ Scheduler's types, from scheduler.h,
+// both of which global-scope.h includes.
 
 }  // namespace workerd::api

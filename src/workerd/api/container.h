@@ -5,7 +5,7 @@
 #pragma once
 // Container management API for Durable Object-attached containers.
 //
-#include <workerd/api/basics.h>
+#include <workerd/api/js-abort-signal.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
 #include <workerd/api/service-stub.h>
@@ -74,7 +74,7 @@ struct ExecOptions {
   jsg::Optional<kj::String> cwd;
   jsg::Optional<jsg::Dict<kj::String>> env;
   jsg::Optional<kj::String> user;
-  jsg::Optional<jsg::Ref<AbortSignal>> signal;
+  jsg::Optional<JsAbortSignal> signal;
   // Allocates a PTY for the process. `true` (or an object) enables a PTY with default dimensions;
   // an object may additionally specify initial `cols`/`rows`. Absent or `false` means no PTY.
   jsg::Optional<kj::OneOf<bool, ExecPtyOptions>> pty;
@@ -105,7 +105,7 @@ class ExecProcess: public jsg::Object {
       int pid,
       rpc::Container::ProcessHandle::Client handle,
       IsPty isPty,
-      kj::Maybe<jsg::Ref<AbortSignal>> abortSignal = kj::none);
+      kj::Maybe<JsAbortSignal> abortSignal = kj::none);
 
   jsg::Optional<JsWritableStream> getStdin(jsg::Lock& js);
   jsg::Optional<JsReadableStream> getStdout(jsg::Lock& js);

@@ -11,6 +11,8 @@
 //   - consume.c++: workerd-consume check
 //   - coroutine-hostile-raii.c++: workerd-coroutine-hostile-raii check
 //   - js-reentry.c++: jsg-js-reentry check
+//   - legacy-abort-signal.c++: workerd-legacy-abort-signal check
+//   - legacy-event-dispatch.c++: workerd-legacy-event-dispatch check
 //   - legacy-stream-alloc.c++: workerd-legacy-stream-alloc check
 //   - promise-ignore-result.c++: workerd-promise-ignore-result check
 //   - shared-visit.c++: jsg-shared-visit check
@@ -24,6 +26,8 @@
 #include "consume.h"
 #include "coroutine-hostile-raii.h"
 #include "js-reentry.h"
+#include "legacy-abort-signal.h"
+#include "legacy-event-dispatch.h"
 #include "legacy-stream-alloc.h"
 #include "promise-ignore-result.h"
 #include "shared-visit.h"
@@ -44,6 +48,8 @@ class WorkerdLintModule: public clang::tidy::ClangTidyModule {
     CheckFactories.registerCheck<JsReentryCheck>("jsg-js-reentry");
     CheckFactories.registerCheck<ConsumeCheck>("workerd-consume");
     CheckFactories.registerCheck<CoroutineHostileRAIICheck>("workerd-coroutine-hostile-raii");
+    CheckFactories.registerCheck<LegacyAbortSignalCheck>("workerd-legacy-abort-signal");
+    CheckFactories.registerCheck<LegacyEventDispatchCheck>("workerd-legacy-event-dispatch");
     CheckFactories.registerCheck<LegacyStreamAllocCheck>("workerd-legacy-stream-alloc");
     CheckFactories.registerCheck<PromiseIgnoreResultCheck>("workerd-promise-ignore-result");
     CheckFactories.registerCheck<SharedVisitCheck>("jsg-shared-visit");

@@ -4,12 +4,13 @@
 
 #pragma once
 
-#include <workerd/api/basics.h>
+#include <workerd/api/js-abort-signal.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
 #include <workerd/api/service-stub.h>
 #include <workerd/io/datagram-channel.h>
 #include <workerd/io/features.h>
+#include <workerd/io/io-own.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/modules-new.h>
@@ -119,7 +120,7 @@ struct TlsOptions {
 
 struct ProxyToOptions {
   // Aborting the signal fails the relay and tears down both connections.
-  jsg::Optional<jsg::Ref<AbortSignal>> signal;
+  jsg::Optional<JsAbortSignal> signal;
   JSG_STRUCT(signal);
 };
 

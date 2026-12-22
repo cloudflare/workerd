@@ -1,0 +1,39 @@
+using Workerd = import "/workerd/workerd.capnp";
+using EventModules = import "event-modules.capnp";
+
+# The legacy cell, against the TypeScript implementation
+# (src/per_isolate/events/event.ts, under TS_EVENT_TARGET): without
+# workers_api_getters_setters_on_prototype the attributes are own properties
+# of each event, and without set_tostring_tag neither class is tagged. See
+# legacy-*.js. The flags are pinned off by their disable names, so the cell
+# holds at every date. The second service adds pedantic_wpt, which changes
+# two of the own properties.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "events-event-ts-legacy",
+      worker = (
+        modules = EventModules.legacyModules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_instance",
+          "do_not_set_tostring_tag",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+    ( name = "events-event-ts-legacy-pedantic",
+      worker = (
+        modules = EventModules.legacyModules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_instance",
+          "do_not_set_tostring_tag",
+          "pedantic_wpt",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-event-target"],
+);

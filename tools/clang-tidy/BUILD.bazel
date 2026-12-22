@@ -17,6 +17,12 @@
     WD_CONSUME are made through consume() when invoked on kj::Ptr.
   - `workerd-coroutine-hostile-raii`: flags hostile RAII objects that persist
     across coroutine suspension.
+  - `workerd-legacy-abort-signal`: flags names of the C++ AbortSignal and
+    AbortController outside the JsAbortSignal bridge and the files that
+    implement them.
+  - `workerd-legacy-event-dispatch`: flags calls of EventTarget's dispatch and
+    listener methods, and allocation of the event classes moving to the
+    per-isolate bootstrap, outside the JsEventTarget / JsEvent bridge.
   - `workerd-legacy-stream-alloc`: flags direct allocation of the legacy C++
     ReadableStream / WritableStream (`js.alloc<ReadableStream>(...)`) outside
     JsReadableStream::create() / JsWritableStream::create(), the dispatch
@@ -57,6 +63,8 @@ filegroup(
         "consume.c++",
         "coroutine-hostile-raii.c++",
         "js-reentry.c++",
+        "legacy-abort-signal.c++",
+        "legacy-event-dispatch.c++",
         "legacy-stream-alloc.c++",
         "promise-ignore-result.c++",
         "shared-visit.c++",
@@ -78,6 +86,8 @@ filegroup(
         "consume.h",
         "coroutine-hostile-raii.h",
         "js-reentry.h",
+        "legacy-abort-signal.h",
+        "legacy-event-dispatch.h",
         "legacy-stream-alloc.h",
         "promise-ignore-result.h",
         "shared-visit.h",
@@ -190,6 +200,40 @@ sh_test(
     data = [
         ":js-reentry-negative-test.c++",
         ":js-reentry-positive-test.c++",
+        ":workerd-lint",
+        "//tools:clang-tidy",
+    ],
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+sh_test(
+    name = "legacy-abort-signal-test",
+    srcs = ["legacy-abort-signal-test.sh"],
+    data = [
+        ":legacy-abort-signal-negative-test.c++",
+        ":legacy-abort-signal-positive-test.c++",
+        ":tests/legacy-abort-signal/workerd/api/basics.h",
+        ":tests/legacy-abort-signal/workerd/api/js-abort-signal.h",
+        ":workerd-lint",
+        "//tools:clang-tidy",
+    ],
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+sh_test(
+    name = "legacy-event-dispatch-test",
+    srcs = ["legacy-event-dispatch-test.sh"],
+    data = [
+        ":legacy-event-dispatch-negative-test.c++",
+        ":legacy-event-dispatch-positive-test.c++",
         ":workerd-lint",
         "//tools:clang-tidy",
     ],

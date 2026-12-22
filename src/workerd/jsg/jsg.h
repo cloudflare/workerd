@@ -525,6 +525,13 @@ namespace workerd::jsg {
     registry.template registerPrivateSymbol<NAME>();                                               \
   } while (false)
 
+// Whether `Registry`, which a JSG_RESOURCE_TYPE block registers its members with, builds the type's
+// RTTI (jsg/rtti.h) rather than its V8 templates. A block whose members depend on process state,
+// such as an autogate, can test it to keep the RTTI, and so the TypeScript types generated from it,
+// the same either way.
+template <typename Registry>
+concept RttiRegistry = Registry::IS_RTTI_REGISTRY;
+
 // Use inside a JSG_RESOURCE_TYPE block to declare that this type inherits from another type,
 // which must also have a JSG_RESOURCE_TYPE block. This type must singly, non-virtually inherit
 // from the specified type. (Multiple inheritance and virtual inheritance will not work since we

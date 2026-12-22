@@ -2,7 +2,7 @@ using Workerd = import "/workerd/workerd.capnp";
 using SchedulerModules = import "scheduler-modules.capnp";
 
 # Runs the scheduler suite against the C++ implementation
-# (api/basics.h), with
+# (api/scheduler.h), with
 # set_tostring_tag at either date and the dateless opt-ins
 # spec_compliant_property_attributes and immutable_api_prototypes; the first
 # of the two is experimental, hence --experimental in BUILD.bazel.

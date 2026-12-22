@@ -160,6 +160,15 @@ if (compatFlags['spec_compliant_property_attributes']) {
   installGlobalNestedTypes(['EventTarget']);
 }
 
+// Under the ts-event-target autogate, the TypeScript EventTarget, Event and
+// CustomEvent replace the C++ classes installed above, keeping their
+// properties' places (events/install.ts), before anything below can use them.
+if (autogates['ts-event-target']) {
+  const { installEvents, applyCompatFlags } = require('events/install');
+  installEvents();
+  applyCompatFlags();
+}
+
 // The web file system is opt-in. Installed before the streams, since
 // maybeInstallWebFileSystemStreams() below looks for these classes.
 if (compatFlags['enable_web_file_system']) {

@@ -26,6 +26,7 @@
 #include <workerd/api/queue.h>
 #include <workerd/api/r2.h>
 #include <workerd/api/scheduled.h>
+#include <workerd/api/scheduler.h>
 #include <workerd/api/snapshot.h>
 #include <workerd/api/sockets.h>
 #include <workerd/api/sql.h>

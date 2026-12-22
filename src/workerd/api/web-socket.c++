@@ -6,6 +6,7 @@
 
 #include "blob.h"
 #include "events.h"
+#include "js-event-target.h"
 #include "util.h"
 
 #include <workerd/io/features.h>
@@ -34,10 +35,10 @@ namespace {
 // exception, if any, so the caller's fail-fast error path engages and errors out the
 // WebSocket. When the compat flag is not set, falls back to PROPAGATE (the old behavior,
 // where the first throwing listener ends the dispatch and the exception propagates directly).
-void dispatchWithFailFast(jsg::Lock& js, WebSocket& shell, jsg::Ref<Event> event) {
+void dispatchWithFailFast(jsg::Lock& js, WebSocket& shell, JsEvent event) {
   auto policy =
-      EventTarget::effectiveExceptionPolicy(js, EventTarget::DispatchExceptionPolicy::REPORT);
-  auto result = shell.dispatchEventImpl(js, kj::mv(event), policy);
+      JsEventTarget::effectiveExceptionPolicy(js, JsEventTarget::DispatchExceptionPolicy::REPORT);
+  auto result = JsEventTarget::from(js, shell).dispatch(js, kj::mv(event), policy);
   KJ_IF_SOME(exception, result.firstException) {
     js.throwException(exception.getHandle(js));
   }
@@ -49,9 +50,9 @@ void dispatchWithFailFast(jsg::Lock& js, WebSocket& shell, jsg::Ref<Event> event
 // again is useless, and rethrowing would only re-surface an already-reported exception
 // into terminal plumbing (and skip the cleanup that follows the dispatch). When the compat
 // flag is not set, falls back to PROPAGATE (the old behavior).
-void dispatchReportOnly(jsg::Lock& js, WebSocket& shell, jsg::Ref<Event> event) {
-  shell.dispatchEventImpl(js, kj::mv(event),
-      EventTarget::effectiveExceptionPolicy(js, EventTarget::DispatchExceptionPolicy::REPORT));
+void dispatchReportOnly(jsg::Lock& js, WebSocket& shell, JsEvent event) {
+  JsEventTarget::from(js, shell).dispatch(js, kj::mv(event),
+      JsEventTarget::effectiveExceptionPolicy(js, JsEventTarget::DispatchExceptionPolicy::REPORT));
 }
 
 }  // namespace
@@ -462,7 +463,8 @@ void LegacyWebSocketAdapter::initConnection(jsg::Lock& js, kj::Promise<PackedWeb
     reportError(js, jsg::JsValue(e.getHandle(js)).addRef(js));
 
     dispatchReportOnly(js, shell,
-        js.alloc<CloseEvent>(1006, kj::str("Failed to establish websocket connection"), false));
+        JsEvent::createCloseEvent(
+            js, 1006, kj::str("Failed to establish websocket connection"), false));
   });
   // Note that in this attach we pass a strong reference to the WebSocket. The reference will be
   // dropped when either the connection promise completes or the IoContext is torn down,
@@ -997,8 +999,8 @@ void LegacyWebSocketAdapter::startReadLoop(
       if (!native.incoming.isClosed() && e.getType() == kj::Exception::Type::DISCONNECTED) {
         // Report premature disconnect or cancel as a close event.
         dispatchReportOnly(js, self->shell,
-            js.alloc<CloseEvent>(
-                1006, kj::str("WebSocket disconnected without sending Close frame."), false));
+            JsEvent::createCloseEvent(
+                js, 1006, kj::str("WebSocket disconnected without sending Close frame."), false));
         native.incoming.markClosed();
         // If there are no further messages to send, so we can discard the underlying connection.
         self->tryReleaseNative(js);
@@ -1280,7 +1282,7 @@ kj::Maybe<kj::Date> LegacyWebSocketAdapter::getAutoResponseTimestamp() {
 
 void LegacyWebSocketAdapter::dispatchOpen(jsg::Lock& js) {
   constexpr kj::StringPtr kOpenEvent = "open"_kj;
-  dispatchWithFailFast(js, shell, js.alloc<Event>(kOpenEvent, Event::Init{}, Trusted::YES));
+  dispatchWithFailFast(js, shell, JsEvent::createTrusted(js, kOpenEvent));
 }
 
 void LegacyWebSocketAdapter::ensurePumping(jsg::Lock& js) {
@@ -1616,22 +1618,18 @@ kj::Promise<kj::Maybe<kj::Exception>> LegacyWebSocketAdapter::readLoop(
         markWebSocketPerfEvent("ws_received"_kjc);
         KJ_SWITCH_ONEOF(message) {
           KJ_CASE_ONEOF(text, kj::String) {
-            dispatchWithFailFast(js, shell,
-                js.alloc<MessageEvent>(
-                    js, js.str(text), kj::String(), kj::none, kj::none, Trusted::YES));
+            dispatchWithFailFast(
+                js, shell, JsEvent::createMessageEvent(js, jsg::JsValue(js.str(text))));
           }
           KJ_CASE_ONEOF(data, kj::Array<byte>) {
             if (binaryType_ == BinaryType::BLOB) {
               // Per the WHATWG spec, deliver binary messages as Blob when binaryType is "blob".
               auto ab = jsg::JsArrayBuffer::create(js, data);
               auto blob = js.alloc<Blob>(js, jsg::JsBufferSource(ab), kj::str());
-              dispatchWithFailFast(js, shell,
-                  js.alloc<MessageEvent>(js, kj::str("message"), kj::mv(blob), kj::String(),
-                      kj::none, kj::none, Trusted::YES));
+              dispatchWithFailFast(js, shell, JsEvent::createMessageEvent(js, kj::mv(blob)));
             } else {
               jsg::JsValue ab = jsg::JsArrayBuffer::create(js, data);
-              dispatchWithFailFast(js, shell,
-                  js.alloc<MessageEvent>(js, ab, kj::String(), kj::none, kj::none, Trusted::YES));
+              dispatchWithFailFast(js, shell, JsEvent::createMessageEvent(js, ab));
             }
           }
           KJ_CASE_ONEOF(close, kj::WebSocket::Close) {
@@ -1641,7 +1639,7 @@ kj::Promise<kj::Maybe<kj::Exception>> LegacyWebSocketAdapter::readLoop(
               enqueueClose(js, kj::WebSocket::Close{close.code, kj::str(close.reason)});
             }
             dispatchReportOnly(
-                js, shell, js.alloc<CloseEvent>(close.code, kj::mv(close.reason), true));
+                js, shell, JsEvent::createCloseEvent(js, close.code, kj::mv(close.reason), true));
             // Native WebSocket no longer needed; release.
             tryReleaseNative(js);
             return false;
@@ -1692,10 +1690,11 @@ void LegacyWebSocketAdapter::reportError(jsg::Lock& js, jsg::JsRef<jsg::JsValue>
     // Report-only dispatch: the WebSocket is already errored out at this point, so a
     // throwing 'error' listener has its exception reported but triggers no further
     // fail-fast reaction.
-    shell.dispatchEventImpl(js,
-        js.alloc<ErrorEvent>(
-            ErrorEvent::ErrorEventInit{.message = kj::mv(msg), .error = kj::mv(err)}),
-        EventTarget::effectiveExceptionPolicy(js, EventTarget::DispatchExceptionPolicy::REPORT));
+    JsEventTarget::from(js, shell).dispatch(js,
+        JsEvent::createErrorEvent(
+            js, ErrorEvent::ErrorEventInit{.message = kj::mv(msg), .error = kj::mv(err)}),
+        JsEventTarget::effectiveExceptionPolicy(
+            js, JsEventTarget::DispatchExceptionPolicy::REPORT));
   }
 
   // After an error we don't allow further send()s. If the receive loop has also ended then we

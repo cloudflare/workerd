@@ -717,6 +717,16 @@ void IsolateBase::createSnapshotBlob(v8::Global<v8::Context> defaultContextHandl
   // around the baked instances. Reset every handle in the same pass.
   bakeModuleRegistryIntoSnapshot(defaultContextHandle);
 
+  // 1b. Make the wrapper of every object another one's snapshotReferences() name reachable from
+  // that one's wrapper, so that CreateBlob() serializes both or neither.
+  {
+    v8::HandleScope scope(ptr);
+    auto context = defaultContextHandle.Get(ptr);
+    // It makes arrays, which V8 makes in the entered context.
+    v8::Context::Scope contextScope(context);
+    WrappablesSerializeMetadata::linkReferencedWrappers(ptr, heapTracer, context);
+  }
+
   // 2. Record the native side of every live wrapper while it still exists: a stateless type by
   // its tag alone, a stateful one as a clone. The Wrappables themselves are destroyed in step 3,
   // before CreateBlob() checks that no V8 handles are left; by the time the serializer callbacks

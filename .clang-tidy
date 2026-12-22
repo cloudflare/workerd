@@ -90,6 +90,8 @@ Checks: >
   jsg-visit-for-gc,
   workerd-angled-includes,
   workerd-consume,
+  workerd-legacy-abort-signal,
+  workerd-legacy-event-dispatch,
   workerd-legacy-stream-alloc,
   workerd-promise-ignore-result,
   workerd-unsafe-continuation-capture,

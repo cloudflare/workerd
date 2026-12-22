@@ -12,6 +12,7 @@
 #endif
 #include <workerd/api/hibernatable-web-socket.h>
 #include <workerd/api/http.h>
+#include <workerd/api/js-event-target.h>
 #include <workerd/api/navigator-bootstrap.h>
 #include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/api/restore.h>
@@ -351,12 +352,17 @@ ServiceWorkerGlobalScope::ServiceWorkerGlobalScope()
                               jsg::Value value) {
         // If async context tracking is enabled, then we need to ensure that we enter the frame
         // associated with the promise before we invoke the unhandled rejection callback handling.
-        auto ev = js.alloc<PromiseRejectionEvent>(event, kj::mv(promise), kj::mv(value));
-        dispatchEventImpl(js, kj::mv(ev));
+        JsEventTarget::from(js, *this).dispatch(
+            js, JsEvent::createPromiseRejectionEvent(js, event, kj::mv(promise), kj::mv(value)));
       }) {}
 
-void ServiceWorkerGlobalScope::clear() {
-  removeAllHandlers();
+void ServiceWorkerGlobalScope::clear(jsg::Lock& js) {
+  // Under TS_EVENT_TARGET the listeners are state of the context's bootstrap, which goes with the
+  // context and has already been cleaned up when it is disposed, and which a zygote's snapshot of
+  // the context must keep.
+  if (!util::Autogate::isEnabled(util::AutogateKey::TS_EVENT_TARGET)) {
+    JsEventTarget::from(js, *this).removeAllListeners(js);
+  }
   unhandledRejections.clear();
 }
 
@@ -537,7 +543,7 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
     kj::Maybe<kj::StringPtr> cfBlobJson,
     Worker::Lock& lock,
     kj::Maybe<ExportedHandler&> exportedHandler,
-    kj::Maybe<jsg::Ref<AbortSignal>> abortSignal) {
+    kj::Maybe<JsAbortSignal> abortSignal) {
   TRACE_EVENT("workerd", "ServiceWorkerGlobalScope::request()");
   // To construct a ReadableStream object, we're supposed to pass in an Own<AsyncInputStream>, so
   // that it can drop the reference whenever it gets GC'ed. But in this case the stream's lifetime
@@ -656,7 +662,7 @@ kj::Promise<DeferredProxy<void>> ServiceWorkerGlobalScope::request(kj::HttpMetho
     }
   } else {
     // Fire off the handlers.
-    useDefaultHandling = dispatchEventImpl(lock, event.addRef()).result;
+    useDefaultHandling = JsEventTarget::from(lock, *this).dispatch(lock, event.addRef()).result;
   }
 
   if (useDefaultHandling) {
@@ -765,8 +771,9 @@ void ServiceWorkerGlobalScope::sendTraces(kj::ArrayPtr<kj::Own<Trace>> traces,
     // We only create both events here.
     auto tailEvent = js.alloc<TailEvent>(lock, "tail"_kjc, traces);
     auto traceEvent = js.alloc<TailEvent>(lock, "trace"_kjc, traces);
-    dispatchEventImpl(lock, tailEvent.addRef());
-    dispatchEventImpl(lock, traceEvent.addRef());
+    auto target = JsEventTarget::from(lock, *this);
+    target.dispatch(lock, tailEvent.addRef());
+    target.dispatch(lock, traceEvent.addRef());
 
     // We assume no action is necessary for "default" trace handling.
   }
@@ -806,14 +813,15 @@ void ServiceWorkerGlobalScope::startScheduled(kj::Date scheduledTime,
     }
   } else {
     // Fire off the handlers after confirming there is at least one.
-    if (getHandlerCount("scheduled") == 0) {
+    auto target = JsEventTarget::from(lock, *this);
+    if (target.getListenerCount(lock, "scheduled"_kj) == 0) {
       lock.logWarningOnce(
           "Received a ScheduledEvent but we lack an event listener for scheduled events "
           "(a.k.a. Cron Triggers). Did you remember to call addEventListener(\"scheduled\", ...)?");
       context.setNoRetryScheduled();
       JSG_FAIL_REQUIRE(Error, "No event listener registered for scheduled events.");
     }
-    dispatchEventImpl(lock, event.addRef());
+    target.dispatch(lock, event.addRef());
   }
 }
 
@@ -1211,13 +1219,29 @@ void ServiceWorkerGlobalScope::sendHibernatableWebSocketError(IoContext& context
   }
 }
 
+namespace {
+
+constexpr kj::StringPtr REJECTION_EVENT_TYPES[] = {"unhandledrejection"_kj, "rejectionhandled"_kj};
+
+}  // namespace
+
+void ServiceWorkerGlobalScope::restoreRejectionListenerCount(jsg::Lock& js) {
+  if (util::Autogate::isEnabled(util::AutogateKey::TS_EVENT_TARGET)) {
+    rejectionListenerCount =
+        JsEventTarget::from(js, *this).getListenerCount(js, REJECTION_EVENT_TYPES);
+  }
+}
+
 void ServiceWorkerGlobalScope::emitPromiseRejection(jsg::Lock& js,
     v8::PromiseRejectEvent event,
     jsg::V8Ref<v8::Promise> promise,
     jsg::Value value) {
 
-  const auto hasHandlers = [this] {
-    return getHandlerCount("unhandledrejection"_kj) + getHandlerCount("rejectionhandled"_kj);
+  const auto hasHandlers = [this, &js] {
+    if (util::Autogate::isEnabled(util::AutogateKey::TS_EVENT_TARGET)) {
+      return rejectionListenerCount > 0;
+    }
+    return JsEventTarget::from(js, *this).getListenerCount(js, REJECTION_EVENT_TYPES) > 0;
   };
 
   const auto hasInspector = [] {
@@ -1510,9 +1534,10 @@ void ServiceWorkerGlobalScope::reportError(jsg::Lock& js, jsg::JsValue error) {
     .error = jsg::JsRef(js, error),
   };
   setErrorEventLocation(js, init, message);
-  auto event = js.alloc<ErrorEvent>(kj::mv(init));
-  if (dispatchEventImpl(
-          js, kj::mv(event), effectiveExceptionPolicy(js, DispatchExceptionPolicy::REPORT))
+  auto policy =
+      JsEventTarget::effectiveExceptionPolicy(js, JsEventTarget::DispatchExceptionPolicy::REPORT);
+  if (JsEventTarget::from(js, *this)
+          .dispatch(js, JsEvent::createErrorEvent(js, kj::mv(init)), policy)
           .result) {
     logError(error);
   }

@@ -20,4 +20,16 @@ namespace workerd::api {
 jsg::JsValue addAbortAlgorithmForBootstrap(
     jsg::Lock& js, jsg::JsValue signal, jsg::JsValue algorithm);
 
+// Whether `signal` has aborted, as AbortSignal::getAborted() says, for the per-isolate bootstrap
+// (nativeOps('abort').getAborted): true or false for an AbortSignal, and undefined for any other
+// value. Reads the signal's state, never its `aborted` property, which user code can redefine.
+jsg::JsValue getAbortedForBootstrap(jsg::Lock& js, jsg::JsValue signal);
+
+// Adds to nativeOps('abort') the operations of the TypeScript AbortSignal (src/per_isolate/abort/),
+// which keep its native side under the TS_ABORT_SIGNAL autogate: the exception native consumers
+// see, the native consumers and RPC clones it notifies when it aborts, the RPC subscription of a
+// signal received over RPC, and AbortSignal.timeout()'s timer. Defined in js-abort-signal.c++,
+// with the rest of the TypeScript signal's native side.
+void initializeTypeScriptAbortOps(jsg::Lock& js, jsg::JsObject ops);
+
 }  // namespace workerd::api

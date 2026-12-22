@@ -1465,8 +1465,7 @@ jsg::Promise<void> JsReadableStream::pipeTo(
         optionsObj.set(js, "preventClose"_kj, js.boolean(preventClose));
       }
       KJ_IF_SOME(signal, options.signal) {
-        auto& handler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<AbortSignal>>());
-        optionsObj.set(js, "signal"_kj, jsg::JsValue(handler.wrap(js, kj::mv(signal))));
+        optionsObj.set(js, "signal"_kj, signal.getHandle(js));
       }
 
       // Call out to the TypeScript implementation's shared pipeTo entry point via
@@ -1677,7 +1676,7 @@ ReadableStreamNativeSource::ReadableStreamNativeSource(
     : state(Active{.source = ioContext.addObject(kj::mv(source))}) {}
 
 jsg::Promise<void> ReadableStreamNativeSource::pull(
-    jsg::Lock& js, jsg::JsObject controller, jsg::Ref<AbortSignal> signal) {
+    jsg::Lock& js, jsg::JsObject controller, JsAbortSignal signal) {
   JSG_REQUIRE(!pulling && !pullInFlight, TypeError, "pull() is already in flight.");
   pulling = true;
   KJ_DEFER({
@@ -1700,7 +1699,7 @@ jsg::Promise<void> ReadableStreamNativeSource::pull(
 }
 
 jsg::Promise<void> ReadableStreamNativeSource::pullDefault(
-    jsg::Lock& js, jsg::JsObject controller, jsg::Ref<AbortSignal> signal) {
+    jsg::Lock& js, jsg::JsObject controller, JsAbortSignal signal) {
   // The controller's byobRequest getter may have canceled or teed the source.
   if (state == kj::none) return js.resolvedPromise();
   auto& active = KJ_ASSERT_NONNULL(state);
@@ -1709,7 +1708,7 @@ jsg::Promise<void> ReadableStreamNativeSource::pullDefault(
   if (!stash.empty()) {
     // Contract: check the signal synchronously immediately before delivering. If the
     // consumer has already abandoned this read too, keep the bytes for the next pull.
-    if (!signal->getAborted(js)) {
+    if (!signal.getAborted(js)) {
       auto chunk = jsg::JsUint8Array::create(js, stash.asPtr());
       stash.clear();
       webstreams::invokeMethod(js, controller, "enqueue"_kj, chunk);
@@ -1723,7 +1722,7 @@ jsg::Promise<void> ReadableStreamNativeSource::pullDefault(
   // buffered tee or decompressed data), settling the pull without an event-loop round
   // trip. Skipped when the read has already been abandoned: the asynchronous path stashes
   // the bytes for redelivery in that case, and there is no reason to hurry it.
-  if (!signal->getAborted(js)) {
+  if (!signal.getAborted(js)) {
     kj::Maybe<size_t> maybeSyncAmount;
     KJ_TRY {
       maybeSyncAmount = active.source->tryReadSync(scratch.asPtr(), 1);
@@ -1778,7 +1777,7 @@ jsg::Promise<void> ReadableStreamNativeSource::pullDefault(
     }
     auto data = buffer.first(amount);
     if (self->handOffToTee(data, amount == 0)) return;
-    if (signal->getAborted(js)) {
+    if (signal.getAborted(js)) {
       // The consumer abandoned the read while it was in flight (e.g. releaseLock()).
       // Retain the bytes for redelivery on the next pull; the conduit treats this pull's
       // settlement as inert.
@@ -1806,10 +1805,8 @@ jsg::Promise<void> ReadableStreamNativeSource::pullDefault(
   });
 }
 
-jsg::Promise<void> ReadableStreamNativeSource::pullByob(jsg::Lock& js,
-    jsg::JsObject controller,
-    jsg::JsObject byobRequest,
-    jsg::Ref<AbortSignal> signal) {
+jsg::Promise<void> ReadableStreamNativeSource::pullByob(
+    jsg::Lock& js, jsg::JsObject controller, jsg::JsObject byobRequest, JsAbortSignal signal) {
   // Extract the request's view and minimum. The view is a Uint8Array over the remaining
   // unfilled region of the consumer's (transferred, conduit-owned) buffer; atLeast is the
   // minimum number of bytes that must be delivered to satisfy the read (>= 1). These come
@@ -1846,7 +1843,7 @@ jsg::Promise<void> ReadableStreamNativeSource::pullByob(jsg::Lock& js,
   // are redelivered first. If they alone satisfy the read's minimum, no I/O is needed.
   if (stash.size() >= atLeast) {
     // Contract: check the signal synchronously immediately before delivering.
-    if (!signal->getAborted(js)) {
+    if (!signal.getAborted(js)) {
       size_t amount = kj::min(stash.size(), dest.size());
       amount -= amount % elementSize;
       dest.write(stash.asPtr().first(amount));
@@ -1872,7 +1869,7 @@ jsg::Promise<void> ReadableStreamNativeSource::pullByob(jsg::Lock& js,
   // already been abandoned (matching pullDefault's fast path). Unlike the asynchronous
   // read, no JS runs between the view extraction above and the delivery below, so the
   // view cannot have been detached in between.
-  if (!signal->getAborted(js)) {
+  if (!signal.getAborted(js)) {
     kj::Maybe<size_t> maybeSyncAmount;
     KJ_TRY {
       maybeSyncAmount = active.source->tryReadSync(scratch.first(maxBytes), minBytes);
@@ -1920,7 +1917,7 @@ jsg::Promise<void> ReadableStreamNativeSource::pullByob(jsg::Lock& js,
     }
     auto data = buffer.first(amount);
     if (self->handOffToTee(data, amount < minBytes)) return;
-    if (signal->getAborted(js)) {
+    if (signal.getAborted(js)) {
       // The consumer abandoned the read; retain the bytes (after any previously retained
       // ones, preserving order) for redelivery on the next pull.
       self->stash.addAll(data);

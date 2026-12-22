@@ -63,7 +63,7 @@ switch (MODE) {
     break;
   case 'wrapped-unclonable':
     // What the wrapper returned holds an object that has no transfer, which fails the zygote.
-    captured = env.SIGNAL;
+    captured = env.DECODER;
     break;
   case 'wrapped-virtual-host':
     // The wrapper registered a connect override and kept only its address, which fails the
@@ -226,8 +226,8 @@ async function checks() {
       };
     case 'wrapped-unclonable':
       return {
-        sameBinding: captured === env.SIGNAL,
-        aborted: captured.signal.aborted === true,
+        sameBinding: captured === env.DECODER,
+        decodes: captured.decoder.decode(new Uint8Array([0xa9])) === '\u00e9',
       };
     case 'wrapped-virtual-host':
       return {

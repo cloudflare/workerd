@@ -924,10 +924,9 @@ jsg::Promise<void> WritableStreamNativeSink::pipeFrom(
   bool preventCancel = optionsObj.get(js, "preventCancel"_kj).isTrue();
   bool preventClose = optionsObj.get(js, "preventClose"_kj).isTrue();
   auto signalValue = optionsObj.get(js, "signal"_kj);
-  kj::Maybe<jsg::Ref<AbortSignal>> maybeSignal;
+  kj::Maybe<JsAbortSignal> maybeSignal;
   if (!signalValue.isUndefined()) {
-    auto& signalHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<AbortSignal>>());
-    maybeSignal = JSG_REQUIRE_NONNULL(signalHandler.tryUnwrap(js, signalValue), TypeError,
+    maybeSignal = JSG_REQUIRE_NONNULL(JsAbortSignal::tryUnwrap(js, signalValue), TypeError,
         "options.signal must be an AbortSignal");
   }
 
@@ -947,8 +946,8 @@ jsg::Promise<void> WritableStreamNativeSink::pipeFrom(
   // A pre-aborted signal short-circuits: perform the option-gated shutdown and reject
   // with the signal's reason.
   KJ_IF_SOME(signal, maybeSignal) {
-    if (signal->getAborted(js)) {
-      auto reason = signal->getReason(js);
+    if (signal.getAborted(js)) {
+      auto reason = signal.getReason(js);
       auto exception = js.exceptionToKj(reason);
       if (!preventAbort) sink->abort(exception.clone());
       if (!preventCancel) releasedSource->cancel(kj::mv(exception));
@@ -975,7 +974,7 @@ jsg::Promise<void> WritableStreamNativeSink::pipeFrom(
     // The canceler destroys the pump at its suspension point when the signal fires; the
     // shutdown continuation below is attached OUTSIDE the wrap, so it still runs and
     // performs the option-gated teardown with the signal's exception.
-    pump = signal->wrap(js, kj::mv(pump));
+    pump = signal.wrap(js, kj::mv(pump));
   }
   pump = pump.catch_([pipeState = kj::mv(pipeState), preventAbort, preventCancel](
                          kj::Exception&& exception) mutable -> kj::Promise<void> {
