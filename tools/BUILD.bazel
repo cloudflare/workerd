@@ -55,7 +55,6 @@ py_binary(
 
 wd_py_test(
     name = "format-cache-test",
-    size = "small",
     srcs = [
         "cross/format.py",
         "cross/format_test.py",
