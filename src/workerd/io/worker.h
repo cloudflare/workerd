@@ -1240,6 +1240,11 @@ class Worker::Actor final: public kj::Refcounted {
   // takes care of this.)
   kj::Canceler& getAbortCanceler();
 
+  // Get a canceler covering the whole HTTP request, including the deferred-proxy phase (such as
+  // hibernatable WebSocket pipes) that runs after the handler has released the actor's IoContext.
+  // Canceled by `abort()`, and released without canceling if the actor is destroyed cleanly.
+  kj::Canceler& getDeferredProxyCanceler();
+
   const Id& getId();
   Id cloneId();
   static Id cloneId(Id& id);

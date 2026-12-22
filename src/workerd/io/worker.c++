@@ -4445,9 +4445,13 @@ struct Worker::Actor::Impl {
   // Handles output locks.
   OutputGate outputGate;
 
-  // All incoming requests are registered with this, so that work can be forcefully canceled when
-  // the Actor is aborted.
+  // Active actor events (request handlers, alarms, custom events, etc.) are registered with this
+  // so they can be forcefully canceled when the Actor is aborted.
   kj::Canceler abortCanceler;
+
+  // Covers the whole HTTP request including Stage 3 deferred proxies. See
+  // getDeferredProxyCanceler() in worker.h.
+  kj::Canceler deferredProxyCanceler;
 
   // `ioContext` is initialized upon delivery of the first request.
   kj::Maybe<kj::Own<IoContext>> ioContext;
@@ -4552,6 +4556,7 @@ struct Worker::Actor::Impl {
   ~Impl() noexcept(false) {
     // Don't cancel anything if we weren't actually aborted.
     abortCanceler.release();
+    deferredProxyCanceler.release();
   }
 };
 
@@ -4784,6 +4789,18 @@ void Worker::Actor::shutdownActorCache(kj::Maybe<const kj::Exception&> error) {
   }
 }
 
+namespace {
+
+kj::Exception makeInFlightActorError(const kj::Exception& error) {
+  // Every event the canceler holds had entered the actor, so its handler may have run: mark the
+  // failure so that callers do not retry it as one that was never delivered.
+  auto inFlightError = error.clone();
+  jsg::setActorDeliveryPosition(inFlightError, jsg::ActorDeliveryPosition::MAY_HAVE_RUN_USER_CODE);
+  return inFlightError;
+}
+
+}  // namespace
+
 void Worker::Actor::abort(const kj::Exception& error, uint16_t reasonCode) {
   KJ_IF_SOME(ctx, impl->ioContext) {
     if (ctx->getAbortReason() != kj::none) {
@@ -4801,16 +4818,13 @@ void Worker::Actor::abort(const kj::Exception& error, uint16_t reasonCode) {
   impl->abortedWith = error.clone();
   impl->shutdownFlag.signal();
 
-  // Now hard-cancel everything that might be using the actor. Every event the canceler holds had
-  // entered the actor, so its handler may have run: mark the failure so that callers do not retry
-  // it as one that was never delivered.
-  //
-  // Canceling tasks can queue more tasks (especially drain() tasks), so keep canceling until
-  // nothing more is queued.
-  auto inFlightError = error.clone();
-  jsg::setActorDeliveryPosition(inFlightError, jsg::ActorDeliveryPosition::MAY_HAVE_RUN_USER_CODE);
-  while (!impl->abortCanceler.isEmpty()) {
+  // Now hard-cancel everything that might be using the actor, including deferred proxies.
+  // Canceling tasks can queue more tasks (especially drain() tasks), so keep canceling across
+  // both cancelers until both are empty.
+  auto inFlightError = makeInFlightActorError(error);
+  while (!impl->abortCanceler.isEmpty() || !impl->deferredProxyCanceler.isEmpty()) {
     impl->abortCanceler.cancel(inFlightError);
+    impl->deferredProxyCanceler.cancel(inFlightError);
   }
 
   KJ_IF_SOME(ctx, impl->ioContext) {
@@ -4849,6 +4863,10 @@ kj::Promise<void> Worker::Actor::onBroken() {
 
 kj::Canceler& Worker::Actor::getAbortCanceler() {
   return impl->abortCanceler;
+}
+
+kj::Canceler& Worker::Actor::getDeferredProxyCanceler() {
+  return impl->deferredProxyCanceler;
 }
 
 const Worker::Actor::Id& Worker::Actor::getId() {
