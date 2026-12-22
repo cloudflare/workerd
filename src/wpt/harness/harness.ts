@@ -27,6 +27,8 @@ import { default as path } from 'node:path';
 import {
   FilterList,
   type UnknownFunc,
+  type WptFiles,
+  getWptText,
   sanitize_unpaired_surrogates,
   getHostInfo,
   getBindingPath,
@@ -96,6 +98,7 @@ export type TestRunnerConfig = {
 
 type Env = {
   unsafe: { eval: (code: string, name?: string) => unknown };
+  WPT_FILES: WptFiles;
   SIDECAR_HOSTNAME: string | null;
   HTTP_PORT: string | null;
   HTTPS_PORT: string | null;
@@ -270,7 +273,7 @@ function testUnits(
     return whole;
   }
 
-  const { variants } = parseWptMetadata(String(env[file]));
+  const { variants } = parseWptMetadata(String(getWptText(env, file)));
   if (
     variants.length === 0 ||
     !variants.every((v) => parseSubsetRange(v) !== undefined)
@@ -404,15 +407,16 @@ function getCodeAtPath(
     return '';
   }
 
-  if (typeof env[bindingPath] != 'string') {
+  const rawCode = getWptText(env, bindingPath);
+  if (rawCode === undefined) {
     // We only have access to the files explicitly declared in the .wd-test, not the full WPT
     // checkout, so it's possible for tests to include things we can't load.
     throw new Error(
-      `Test file ${bindingPath} not found. Update wpt_test.bzl to handle this case.`
+      `Test file ${bindingPath} not found. Update build/wpt_tool.py to handle this case.`
     );
   }
 
-  let code = env[bindingPath];
+  let code = rawCode;
   if (replace) {
     code = replace(code);
   }
@@ -567,7 +571,7 @@ async function runTest(
     return;
   }
 
-  const meta = parseWptMetadata(String(env[file]));
+  const meta = parseWptMetadata(String(getWptText(env, file)));
 
   if (options.before) {
     options.before();

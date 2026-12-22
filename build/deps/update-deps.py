@@ -445,6 +445,17 @@ def gen_github_release(repo):
                 rule_name="archive",
                 attrs=attrs,
             )
+    elif file_type == "file":
+        if repo.get("use_bazel_dep"):
+            raise UnsupportedException(
+                "use_bazel_dep is not supported for file file_type"
+            )
+        return format_ext_dep(
+            repo,
+            ext_name="http",
+            rule_name="file",
+            attrs=dict(url=url, sha256=sha256),
+        )
     elif file_type == "executable":
         if repo.get("use_bazel_dep"):
             raise UnsupportedException(

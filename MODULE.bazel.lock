@@ -405,7 +405,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "My3dlTKtj7XWkzuj9v7rnjsJhMnjQe2lIRw/hF/f/z0=",
+        "usagesDigest": "3vEyFwYUH4FaccB3FJAherlEkNalG14GVAPCi5jxr6w=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -941,41 +941,6 @@
               "workspace_file_content": ""
             }
           },
-          "wpt": {
-            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
-            "attributes": {
-              "add_prefix": "",
-              "auth_patterns": {},
-              "build_file": "@@//:build/BUILD.wpt",
-              "build_file_content": "",
-              "canonical_id": "",
-              "files": {},
-              "integrity": "",
-              "netrc": "",
-              "patch_args": [],
-              "patch_cmds": [],
-              "patch_cmds_win": [],
-              "patch_strip": 1,
-              "patch_tool": "",
-              "patches": [
-                "@@//:patches/wpt/0001-disable-virtualenv-for-serve-command.patch",
-                "@@//:patches/wpt/0002-make-stash-take-atomic.patch",
-                "@@//:patches/wpt/0003-close-connections-wptserve-cannot-frame.patch"
-              ],
-              "remote_file_integrity": {},
-              "remote_file_urls": {},
-              "remote_module_file_integrity": "",
-              "remote_module_file_urls": [],
-              "remote_patch_strip": 0,
-              "remote_patches": {},
-              "sha256": "ab7d5fd2a34f86338a2f4ab7ef516ac1f3620dfb8264b16c4204181020e90725",
-              "strip_prefix": "wpt-c906cf5f8",
-              "type": "tgz",
-              "url": "https://github.com/cloudflare/workerd-tools/releases/download/wpt-c906cf5f8/wpt-c906cf5f8.tar.gz",
-              "urls": [],
-              "workspace_file_content": ""
-            }
-          },
           "clang_tidy_darwin_arm64": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
             "attributes": {
@@ -1127,6 +1092,20 @@
               "netrc": "",
               "sha256": "e1eb317d1ccceb3d1b544a841bfb7a74a52969d8aa033f40b1796af3821c2a96",
               "url": "https://github.com/cloudflare/workerd-tools/releases/download/llvm-18.1.8/llvm-18.1.8-linux-arm64-clang-format",
+              "urls": []
+            }
+          },
+          "wpt": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_file",
+            "attributes": {
+              "auth_patterns": {},
+              "canonical_id": "",
+              "downloaded_file_path": "wpt.tar.gz",
+              "executable": false,
+              "integrity": "",
+              "netrc": "",
+              "sha256": "ab7d5fd2a34f86338a2f4ab7ef516ac1f3620dfb8264b16c4204181020e90725",
+              "url": "https://github.com/cloudflare/workerd-tools/releases/download/wpt-c906cf5f8/wpt-c906cf5f8.tar.gz",
               "urls": []
             }
           }

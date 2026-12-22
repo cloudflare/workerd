@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import path from 'node:path';
-import { getBindingPath } from 'harness/common';
+import { getBindingPath, getWptText } from 'harness/common';
 import { type TestRunnerConfig } from 'harness/harness';
 
 function loadWptResource(relativePath: string): void {
@@ -11,10 +11,10 @@ function loadWptResource(relativePath: string): void {
     path.dirname(globalThis.state.testFileName),
     relativePath
   );
-  const code = globalThis.state.env[bindingPath];
-  if (typeof code !== 'string') {
+  const code = getWptText(globalThis.state.env, bindingPath);
+  if (code === undefined) {
     throw new Error(
-      `Test file ${bindingPath} not found. Update wpt_test.bzl to handle this case.`
+      `Test file ${bindingPath} not found. Update build/wpt_tool.py to handle this case.`
     );
   }
   globalThis.state.env.unsafe.eval(code);

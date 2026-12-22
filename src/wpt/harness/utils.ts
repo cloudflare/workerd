@@ -24,7 +24,12 @@
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import crypto from 'node:crypto';
-import { type UnknownFunc, type HostInfo, getHostInfo } from './common';
+import {
+  type UnknownFunc,
+  type HostInfo,
+  getHostInfo,
+  getWptText,
+} from './common';
 import { startSingleTest } from './test';
 
 declare global {
@@ -263,8 +268,8 @@ globalThis.fetch_spec = (
   spec: string
 ): Promise<{ spec: string; idl: string }> => {
   const path = `/interfaces/${spec}.idl`;
-  const idl = globalThis.state.env[path];
-  if (typeof idl !== 'string') {
+  const idl = getWptText(globalThis.state.env, path);
+  if (idl === undefined) {
     return Promise.reject(
       new Error(`Error fetching ${path}: IDL file not found in bindings`)
     );

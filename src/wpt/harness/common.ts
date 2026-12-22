@@ -25,6 +25,34 @@
 
 import path from 'node:path';
 
+export type WptFiles = {
+  text: Record<string, string>;
+  data: Record<string, string>;
+};
+
+export function getWptText(
+  env: { WPT_FILES: WptFiles },
+  key: string
+): string | undefined {
+  return Object.hasOwn(env.WPT_FILES.text, key)
+    ? env.WPT_FILES.text[key]
+    : undefined;
+}
+
+export function getWptData(
+  env: { WPT_FILES: WptFiles },
+  key: string
+): ArrayBuffer | undefined {
+  if (!Object.hasOwn(env.WPT_FILES.data, key)) {
+    return undefined;
+  }
+  const b64 = env.WPT_FILES.data[key];
+  if (b64 === undefined) {
+    return undefined;
+  }
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer;
+}
+
 export type UnknownFunc = (...args: unknown[]) => unknown;
 export type TestFn = UnknownFunc;
 export type PromiseTestFn = () => Promise<unknown>;
