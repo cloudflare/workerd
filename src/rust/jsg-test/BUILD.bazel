@@ -56,10 +56,10 @@ wd_rust_crate(
         "//src/workerd/jsg:rtti_capnp_rust",
         "@crates_vendor//serde_json",
     ],
-    # The crate has more than a thousand tests, each of which creates an isolate, and they run
-    # serially (RUST_TEST_THREADS=1). Split between shards, they finish in seconds even in debug
-    # and sanitizer builds.
-    test_shard_count = 8,
+    # The crate has over 1,300 tests, each of which creates an isolate, and they run serially
+    # (RUST_TEST_THREADS=1). Splitting across 16 shards (~85 tests/shard) keeps each shard well
+    # within the 60s large-test timeout even on loaded ARM64 debug executors.
+    test_shard_count = 16,
     test_size = "large",
     visibility = ["//visibility:public"],
     deps = [
