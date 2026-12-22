@@ -273,6 +273,7 @@ void SqlStorage::Cursor::close() {
   KJ_IF_SOME(s, state) {
     endQuery(*s);
   }
+  failed = false;
   KJ_DASSERT(state == kj::none);
 }
 
@@ -324,6 +325,9 @@ kj::Maybe<v8::LocalVector<v8::Value>> SqlStorage::Cursor::iteratorImpl(jsg::Lock
           "SQL cursor was closed because the same statement was executed again. If you need to "
           "run multiple copies of the same statement concurrently, you must create multiple "
           "prepared statement objects.");
+    } else if (failed) {
+      JSG_FAIL_REQUIRE(
+          Error, "SQL cursor was closed by an earlier error, before the end of its results.");
     } else {
       // Query already done.
       return kj::none;
@@ -376,7 +380,15 @@ kj::Maybe<v8::LocalVector<v8::Value>> SqlStorage::Cursor::iteratorImpl(jsg::Lock
   //
   // Unfortunately, this does not help with the case where the application stops iterating with
   // results still available from the cursor. Such applications need to call close().
-  query.nextRow();
+  try {
+    query.nextRow();
+  } catch (...) {
+    // Stepping a statement again after an error would start the query over from its first row. Not
+    // KJ_ON_SCOPE_FAILURE, since endQuery() can throw, which would crash during unwinding.
+    failed = true;
+    endQuery(stateRef);
+    throw;
+  }
   if (query.isDone()) {
     endQuery(stateRef);
   }

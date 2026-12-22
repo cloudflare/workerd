@@ -279,12 +279,17 @@ class SqlStorage::Cursor final: public jsg::Object {
         kj::Maybe<SqliteQueryId> queryId);
   };
 
-  // Nulled out when query is done or canceled.
+  // Nulled out when query is done, canceled or failed.
   kj::Maybe<IoOwn<State>> state;
 
   // True if the cursor was canceled by a new call to the same statement. This is used only to
   // flag an error if the application tries to reuse the cursor.
   bool canceled = false;
+
+  // True if an error ended the query before the end of its results, until the application calls
+  // close(). Reading on throws rather than looking like the end of the results, or an application
+  // that caught the error would miss rows.
+  bool failed = false;
 
   // Did we reuse a query from the query cache? Tracked for testing purposes.
   bool reusedCachedQuery = false;
@@ -303,9 +308,9 @@ class SqlStorage::Cursor final: public jsg::Object {
 
   jsg::JsRef<jsg::JsArray> columnNames;
 
-  // Invoke when `query.isDone()`, or when we want to prematurely cancel the query. This records
-  // row counters and then sets `state` to `none` to drop the query and return the prepared
-  // statement to the statement cache.
+  // Invoke when `query.isDone()`, when stepping the query failed, or when we want to prematurely
+  // cancel the query. This records row counters and then sets `state` to `none` to drop the query
+  // and return the prepared statement to the statement cache.
   void endQuery(State& stateRef);
 
   // Initialize `columnNames` from the state object.

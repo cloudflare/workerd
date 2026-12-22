@@ -1681,6 +1681,73 @@ export class DurableObjectExample extends DurableObject {
     sql.exec('DROP TABLE close_big');
   }
 
+  // Reading on after a failed step throws until the cursor is closed, rather than returning wrong
+  // rows or looking like the end of the results.
+  testCursorReadAfterError() {
+    const sql = this.state.storage.sql;
+    const sqlError = /malformed JSON/;
+    const earlierError = {
+      name: 'Error',
+      message:
+        'SQL cursor was closed by an earlier error, before the end of its results.',
+    };
+    // The third row fails.
+    const query = `SELECT CASE WHEN column1 = 3 THEN json('bad') ELSE column1 END AS v
+      FROM (VALUES (1), (2), (3), (4), (5))`;
+
+    const assertFailed = (cursor, iterators = []) => {
+      // More than once, since the query must not start over.
+      for (let i = 0; i < 2; i++) {
+        assert.throws(() => cursor.next(), earlierError);
+        assert.throws(() => cursor.one(), earlierError);
+        assert.throws(() => cursor.toArray(), earlierError);
+        assert.throws(() => [...cursor], earlierError);
+        assert.throws(() => [...cursor.raw()], earlierError);
+        for (const iterator of iterators) {
+          assert.throws(() => iterator.next(), earlierError);
+        }
+      }
+    };
+
+    for (const close of ['close', Symbol.dispose]) {
+      const cursor = sql.exec(query);
+      const iterators = [cursor[Symbol.iterator](), cursor.raw()];
+      assert.deepEqual(cursor.next(), { done: false, value: { v: 1 } });
+      // Reading the second row steps to the third, which fails.
+      assert.throws(() => cursor.next(), sqlError);
+      assertFailed(cursor, iterators);
+
+      // The failed cursor doesn't hold on to the statement.
+      const again = sql.exec(query);
+      assert.equal(again.reusedCachedQueryForTest, true);
+      again.close();
+
+      cursor[close]();
+      assert.deepEqual(cursor.next(), { done: true });
+      assert.deepEqual(cursor.toArray(), []);
+      for (const iterator of iterators) {
+        assert.equal(iterator.next().done, true);
+      }
+    }
+
+    // The error can come from any way of reading.
+    for (const read of [
+      (cursor) => cursor.toArray(),
+      (cursor) => [...cursor],
+      (cursor) => [...cursor.raw()],
+    ]) {
+      const cursor = sql.exec(query);
+      assert.throws(() => read(cursor), sqlError);
+      assertFailed(cursor);
+    }
+    {
+      const cursor = sql.exec(query);
+      cursor.next();
+      assert.throws(() => cursor.one(), sqlError);
+      assertFailed(cursor);
+    }
+  }
+
   async stashCursor() {
     const sql = this.state.storage.sql;
     sql.exec('CREATE TABLE close_stashed (id INTEGER PRIMARY KEY)');
@@ -1708,6 +1775,8 @@ export class DurableObjectExample extends DurableObject {
   }
 
   async closeStashedCursor() {
+    // The other Durable Object's calls had no effect.
+    assert.deepEqual(stashedCursor.next(), { done: false, value: { id: 2 } });
     stashedCursor.close();
     stashedCursor = undefined;
     this.state.storage.sql.exec('DROP TABLE close_stashed');
@@ -2032,6 +2101,13 @@ export let testCursorClose = {
   async test(ctrl, env, ctx) {
     let stub = env.ns.get(env.ns.idFromName('cursor-close-test'));
     await stub.testCursorClose();
+  },
+};
+
+export let testCursorReadAfterError = {
+  async test(ctrl, env, ctx) {
+    let stub = env.ns.get(env.ns.idFromName('cursor-read-after-error-test'));
+    await stub.testCursorReadAfterError();
   },
 };
 
