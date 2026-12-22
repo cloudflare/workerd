@@ -1981,9 +1981,12 @@ void JsRpcStub::serialize(jsg::Lock& js, jsg::Serializer& serializer) {
       }
 
       if (externalHandler.getStubOwnership() == RpcSerializerExternalHandler::TRANSFER) {
-        // Instead of disposing the stub immediately, we add a disposer to the serializer
-        // that will be executed when the pipeline is finished. This ensures the stub
-        // remains valid for the duration of any pipelined operations.
+        // Instead of disposing the stub immediately, we add a disposer to the serializer, so the
+        // stub can still be serialized if it appears again in the same value. For a return
+        // value, the disposers are attached to the call's pipeline and run when it is released.
+        // For call arguments, they run when the serializer is destroyed, as soon as the arguments
+        // are serialized or fail to be, so the caller's stub is disposed while the call is
+        // pending. The recipient's capability, written above, does not depend on the stub.
         externalHandler.addStubDisposer(
             kj::heap(kj::defer([self = JSG_THIS]() mutable { self->dispose(); })));
       }

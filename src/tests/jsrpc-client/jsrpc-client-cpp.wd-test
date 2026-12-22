@@ -1,0 +1,31 @@
+using Workerd = import "/workerd/workerd.capnp";
+using ClientModules = import "jsrpc-client-modules.capnp";
+
+# Runs the jsrpc-client suite against the C++ client (JsRpcStub,
+# JsRpcPromise and JsRpcProperty in api/worker-rpc.c++).
+# The flags the suite branches on follow the variant's date: at the oldest,
+# rpc_dispose_cancels_call and rpc_params_dup_stubs are off; at the newest,
+# both are on.
+#
+# No compatibilityDate: the wd_test variants supply the date axis. nodejs_compat
+# is for node:assert, rpc for RPC on service bindings under old dates.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "jsrpc-client-cpp",
+      worker = (
+        modules = ClientModules.modules,
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+        durableObjectNamespaces = [
+          (className = "Actor", uniqueKey = "jsrpc-client-cpp-actor"),
+        ],
+        durableObjectStorage = (inMemory = void),
+        bindings = [
+          (name = "CLIENT_IMPL", text = "cpp"),
+          (name = "ENTRY", service = (name = "jsrpc-client-cpp", entrypoint = "Entry")),
+          (name = "ACTOR", durableObjectNamespace = "Actor"),
+        ],
+      )
+    ),
+  ],
+);
