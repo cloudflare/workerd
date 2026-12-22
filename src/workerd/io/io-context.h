@@ -2307,13 +2307,21 @@ auto IoContext::makeReentryCallbackWeak(Func func) {
 
 template <IoContext::TopUpFlag topUp, typename Func>
 auto IoContext::makeReentryCallbackImpl(Func func, kj::Own<void> attachment) {
+  // The critical section belongs to this IoContext along with the function, so destroying the
+  // IoContext releases the section's input lock even while something outside the IoContext holds
+  // the callback. The actor destroys its InputGate after its IoContext, and the InputGate must
+  // have no locks left.
+  struct Reentry {
+    Func func;
+    kj::Maybe<kj::Rc<InputGate::CriticalSection>> cs;
+  };
   // Refcounted so that a run() still in flight keeps the function alive after the callback is
   // dropped.
-  auto ioFunc =
-      kj::refcountedWrapper<ReverseIoOwn<Func>>(addObjectReverse(kj::heap(kj::fwd<Func>(func))));
+  auto reentry = kj::refcountedWrapper<ReverseIoOwn<Reentry>>(
+      addObjectReverse(kj::heap(Reentry{kj::fwd<Func>(func), getCriticalSection()})));
 
-  return [self = getWeakRef(), cs = getCriticalSection(), attachment = kj::mv(attachment),
-             ioFunc = kj::mv(ioFunc)](auto&&... params) mutable {
+  return [self = getWeakRef(), attachment = kj::mv(attachment), reentry = kj::mv(reentry)](
+             auto&&... params) mutable {
     auto& ctx = JSG_REQUIRE_NONNULL(self->tryGet(), Error,
         "The execution context which hosts this callback is no longer running.");
     JSG_REQUIRE(!ctx.reentryDisabled, Error, "The Durable Object is hibernating.");
@@ -2322,12 +2330,14 @@ auto IoContext::makeReentryCallbackImpl(Func func, kj::Own<void> attachment) {
       ctx.getLimitEnforcer().topUpActor();
     }
 
+    auto cs = reentry->getWrapped()->cs.map(
+        [](kj::Rc<InputGate::CriticalSection>& c) { return c.addRef(); });
     return ctx.canceler.wrap(ctx.run(
-        [ioFunc = kj::addRef(*ioFunc), ... params = kj::fwd<decltype(params)>(params)](
+        [reentry = kj::addRef(*reentry), ... params = kj::fwd<decltype(params)>(params)](
             Worker::Lock& lock, IoContext& ctx) mutable {
       using ResultType = kj::Decay<decltype(func(lock, ctx, kj::fwd<decltype(params)>(params)...))>;
 
-      auto& func = *ioFunc->getWrapped();
+      auto& func = reentry->getWrapped()->func;
 
       if constexpr (kj::isSameType<ResultType, void>()) {
         func(lock, ctx, kj::fwd<decltype(params)>(params)...);
@@ -2337,7 +2347,7 @@ auto IoContext::makeReentryCallbackImpl(Func func, kj::Own<void> attachment) {
         return func(lock, ctx, kj::fwd<decltype(params)>(params)...);
       }
     },
-        cs.map([](kj::Rc<InputGate::CriticalSection>& c) { return c.addRef(); })));
+        kj::mv(cs)));
   };
 }
 
