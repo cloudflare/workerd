@@ -14,7 +14,7 @@
 // startup-snapshot autogate every service here goes through the zygote; without it they are plain
 // Workers and the same assertions hold with snapshotUsed false.
 
-import { strictEqual } from 'node:assert';
+import { ok, strictEqual } from 'node:assert';
 import { connect } from 'cloudflare:sockets';
 import { DurableObject, WorkerEntrypoint, env } from 'cloudflare:workers';
 // Whether a Worker was started from a startup snapshot is asked at request time: at module scope
@@ -38,6 +38,9 @@ switch (MODE) {
     captured = { ns, id: ns.idFromName('a') };
     break;
   }
+  case 'worker-loader':
+    captured = env.LOADER;
+    break;
   case 'rpc-property':
     // A method taken off a stub is a JsRpcProperty holding the stub, which has no transfer.
     captured = env.RPC.ping;
@@ -166,6 +169,31 @@ async function checks() {
         sameIdClass: captured.id.constructor.name === 'DurableObjectId',
         works: (await captured.ns.get(captured.id).ping()) === 'pong',
       };
+    case 'worker-loader': {
+      const code = (compatibilityDate) => ({
+        compatibilityDate,
+        mainModule: 'main.js',
+        modules: {
+          'main.js': 'export default { echo(value) { return value; } }',
+        },
+      });
+      // workerd's loaders accept compatibility dates up to the code version only.
+      let futureDateRejected = false;
+      try {
+        await captured.load(code('2999-12-31')).getEntrypoint().echo('');
+      } catch (e) {
+        futureDateRejected = /compatibility date/.test(e.message);
+      }
+      return {
+        sameBinding: captured === env.LOADER,
+        works:
+          (await captured
+            .load(code('2025-01-01'))
+            .getEntrypoint()
+            .echo('pong')) === 'pong',
+        futureDateRejected,
+      };
+    }
     case 'rpc-property':
       return { works: (await captured()) === 'pong' };
     case 'wrapped':
@@ -306,6 +334,11 @@ async function test(ctrl, env) {
   // The runner went through the same pipeline as the cases: whether it was started from a
   // snapshot says whether the pipeline is on in this variant.
   const pipelineOn = unsafe.startedFromStartupSnapshot();
+  // A config that turns the startup-snapshot autogate on itself requires the pipeline in every
+  // variant.
+  if (env.SNAPSHOT_REQUIRED) {
+    strictEqual(pipelineOn, true, 'runner: snapshotUsed');
+  }
 
   // Cases whose top level the zygote can carry: started from the snapshot when the pipeline is
   // on.
@@ -320,6 +353,7 @@ async function test(ctrl, env) {
     'wrapped-plain',
     'queue',
     'kv',
+    'worker-loader',
   ];
   // Cases that fail the zygote, or whose bindings keep them out of the pipeline: always plain
   // Workers.
@@ -332,7 +366,19 @@ async function test(ctrl, env) {
     'wrapped-hyperdrive',
   ];
 
+  // A config runs every known case, or only those it lists in CASES. Each must be bound, so a
+  // case a config loses or renames fails instead of being skipped.
+  const cases = env.CASES ?? [...transferable, ...fallback];
+  ok(Array.isArray(cases) && cases.length > 0, 'CASES: a non-empty array');
+  for (const name of cases) {
+    ok(
+      transferable.includes(name) || fallback.includes(name),
+      `${name}: unknown case`
+    );
+    ok(name in env, `${name}: listed in CASES but not bound`);
+  }
   const run = async (name, expectedSnapshotUsed) => {
+    if (!cases.includes(name)) return;
     const response = await env[name].fetch('http://case/');
     const r = await response.json();
     strictEqual(r.mode, name);

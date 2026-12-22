@@ -1743,6 +1743,13 @@ wd_test(
     ],
 )
 
+# A Worker Loader binding across a startup snapshot in every variant.
+wd_test(
+    src = "startup-snapshot-worker-loader-test.wd-test",
+    args = ["--experimental"],
+    data = ["startup-snapshot-bindings-test.js"],
+)
+
 # Functions implemented in C++ across a startup snapshot. Only the @all-autogates variant runs the
 # pipeline. The @all-compat-flags variant would turn new_module_registry on, under which the
 # function createRequire('/worker.js') returns does not find ./lib.cjs.
@@ -2246,7 +2253,10 @@ wd_test(
 wd_test(
     src = "worker-loader-test.wd-test",
     args = ["--experimental"],
-    data = ["worker-loader-test.js"],
+    data = [
+        "worker-loader-test.js",
+        "worker-loader-wasm-add.js",
+    ],
     shard_count = 4,
     supports_sharding = True,
 )
@@ -2313,13 +2323,37 @@ wd_test(
 wd_test(
     src = "worker-loader-rab-test.wd-test",
     args = ["--experimental"],
-    data = ["worker-loader-rab-test.js"],
+    data = [
+        "worker-loader-rab-test.js",
+        "worker-loader-wasm-add.js",
+    ],
+)
+
+wd_test(
+    src = "worker-loader-validation-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "worker-loader-validation-test.js",
+        "worker-loader-wasm-add.js",
+    ],
 )
 
 wd_test(
     src = "worker-loader-gc-test.wd-test",
     args = ["--experimental"],
     data = ["worker-loader-gc-test.js"],
+)
+
+wd_test(
+    src = "worker-loader-no-experimental-test.wd-test",
+    args = ["--experimental"],
+    data = ["worker-loader-no-experimental-test.js"],
+)
+
+wd_test(
+    src = "worker-loader-hibernation-test.wd-test",
+    args = ["--experimental"],
+    data = ["worker-loader-hibernation-test.js"],
 )
 
 wd_test(

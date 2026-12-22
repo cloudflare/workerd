@@ -33,6 +33,7 @@ const unitTests :Workerd.Config = (
           (name = "MODE", json = "\"runner\""),
           (name = "rpc", service = "rpc"),
           (name = "durable-object", service = "durable-object"),
+          (name = "worker-loader", service = "worker-loader"),
           (name = "rpc-property", service = "rpc-property"),
           (name = "wrapped", service = "wrapped"),
           (name = "wrapped-subclass", service = "wrapped-subclass"),
@@ -71,6 +72,16 @@ const unitTests :Workerd.Config = (
         bindings = [
           (name = "MODE", json = "\"durable-object\""),
           (name = "NS", durableObjectNamespace = "Counter"),
+        ],
+      )
+    ),
+    ( name = "worker-loader",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"worker-loader\""),
+          (name = "LOADER", workerLoader = ()),
         ],
       )
     ),

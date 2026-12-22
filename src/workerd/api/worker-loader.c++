@@ -211,7 +211,10 @@ DynamicWorkerSource WorkerLoader::toDynamicWorkerSource(jsg::Lock& js,
 
   kj::Array<kj::Rc<IoChannelFactory::SubrequestChannel>> streamingTailChannels;
   KJ_IF_SOME(streamingTails, code.streamingTails) {
-    JSG_REQUIRE(code.allowExperimental.orDefault(false), Error,
+    // A copy: orDefault() returns a reference to its argument, which JSG_REQUIRE would read after
+    // the temporary `false` is destroyed.
+    bool allowExperimental = code.allowExperimental.orDefault(false);
+    JSG_REQUIRE(allowExperimental, Error,
         "Streaming tail workers are experimental. You must pass the option "
         "'allowExperimental: true' to the worker loader to use them");
 
