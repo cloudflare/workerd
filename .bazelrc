@@ -422,6 +422,11 @@ build:macos --config=unix
 # for context.
 build:macos --repo_env=BAZEL_USE_LEGACY_MACOS_TOOLCHAIN=0
 
+# Probe only the active Xcode installation instead of letting @local_config_xcode compile
+# xcode-locator and run `xcodebuild -version -sdk` serially across every installed Xcode.
+build:macos --xcode_version_config=@active_xcode//:host_xcodes
+build:macos --@apple_support//xcode:starlark_version_config=@active_xcode//:host_xcodes
+
 # Support macOS 13 as the minimum version. There should be at least a warning when backward
 # compatibility is broken as -Wunguarded-availability-new is enabled by default.
 build:macos --macos_minimum_os=13.5

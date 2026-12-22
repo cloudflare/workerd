@@ -1876,7 +1876,7 @@
     },
     "@@rules_rust+//crate_universe/private:internal_extensions.bzl%cu_nr": {
       "general": {
-        "bzlTransitiveDigest": "xnYrSm1ss6/E2NUdJ9UB64V6GF/70ZF9sZhUC2EMjRs=",
+        "bzlTransitiveDigest": "oNtPowvcA/AuaAEsyt/Yf8QP1z3e4sajpJq5d7nMT18=",
         "usagesDigest": "/bGmDj4Nr856OGWTjcSOPnxG0gSTFtYse380wG1a98A=",
         "recordedInputs": [
           "REPO_MAPPING:apple_support+,bazel_skylib bazel_skylib+",

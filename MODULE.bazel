@@ -32,3 +32,11 @@ base_target_platform = use_repo_rule(
 )
 
 base_target_platform(name = "base_target_platform")
+
+# Single-Xcode configuration for macOS (see //:build/active_xcode.bzl).
+active_xcode = use_repo_rule(
+    "//:build/active_xcode.bzl",
+    "active_xcode",
+)
+
+active_xcode(name = "active_xcode")

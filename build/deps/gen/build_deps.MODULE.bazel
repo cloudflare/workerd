@@ -121,6 +121,7 @@ single_version_override(
         "//:patches/rules_rust/0003-Place-sysroot-symlinks-by-each-files-repository.patch",
         "//:patches/rules_rust/0004-Add-a-flag-that-adds-inputs-to-every-Rustc-action.patch",
         "//:patches/rules_rust/0005-Add-a-flag-for-codegen-units-in-cc_common.link-crates.patch",
+        "//:patches/rules_rust/0006-Skip-host_tools-fetch-for-non-root-crate_universe-mo.patch",
     ],
 )
 

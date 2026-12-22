@@ -2,7 +2,7 @@
   "binary_crates": [
     "capnpc 0.28.1"
   ],
-  "checksum": "19497f8e21fea20afc8056c28d0c5a035bf5dedf4d29492429bd8fbe0d8e0f12",
+  "checksum": "6d92a3a99b184df78b25dbe54e8423d52625989a132dc59a2de09eadeced62c7",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
