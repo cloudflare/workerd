@@ -5,7 +5,7 @@
 #   over the host's Visual Studio / Windows SDK headers and libraries.
 # - macOS: Xcode's toolchain (apple_support), plus an optional Bazel-fetched ld64.lld from
 #   hermetic-llvm's minimal macOS archive for --config=macos_lld / --config=macos_lld_icf.
-bazel_dep(name = "toolchains_llvm", version = "1.13.0")
+bazel_dep(name = "toolchains_llvm", version = "1.14.0")
 single_version_override(
     module_name = "toolchains_llvm",
     patch_strip = 1,
@@ -71,14 +71,9 @@ LLVM_VERSION = "23.1.5"
 
 # One toolchain per Linux CPU. exec_os and exec_arch make each download the Linux distribution
 # whatever the host is, so a macOS client can build on Linux remote executors (--config=bazelflare).
-#
-# Each names LLVM's zstd archive of its distribution, which holds the same files as the xz archive
-# that toolchains_llvm picks when none is named, in 60% of the bytes, and unpacks several times
-# faster. Bazel can read these archives, whose zstd window is 1 GiB, from 9.3.0 on.
 llvm = use_extension("@toolchains_llvm//toolchain/extensions:llvm.bzl", "llvm")
 llvm.toolchain(
     name = "llvm_linux_x86_64",
-    distribution = "LLVM-" + LLVM_VERSION + "-Linux-X64.tar.zst",
     exec_arch = "x86_64",
     exec_os = "linux",
     llvm_version = LLVM_VERSION,
@@ -90,7 +85,6 @@ llvm.sysroot(
 )
 llvm.toolchain(
     name = "llvm_linux_aarch64",
-    distribution = "LLVM-" + LLVM_VERSION + "-Linux-ARM64.tar.zst",
     exec_arch = "aarch64",
     exec_os = "linux",
     llvm_version = LLVM_VERSION,
