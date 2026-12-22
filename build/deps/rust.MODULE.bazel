@@ -166,17 +166,6 @@ crate.annotation(
         "//:patches/rust/crates/hyper/parse-error-explanation.patch",
     ],
 )
-
-# Backport of https://github.com/trifectatechfoundation/zlib-rs/pull/610 (fixes #609, a 0.6.9
-# regression): when a stream is initialized with windowBits = 0 (or 32 for autodetect, as node:zlib
-# streaming createInflate()/createUnzip() use by default), validate the header's CINFO window size
-# against MAX_WBITS before calling Window::set_size() so a corrupt header declaring > 32 KiB
-# returns Z_DATA_ERROR instead of panicking across extern "C" fn inflate. Drop on zlib-rs >= 0.6.10.
-crate.annotation(
-    crate = "zlib-rs",
-    patch_args = ["-p1"],
-    patches = ["//:patches/rust/crates/zlib-rs/wbits-0-validate-window-size.patch"],
-)
 crate.annotation(
     # rust_icu's checked-in bindings and symbol-renaming macro are selected by this value. Keep it
     # synchronized with U_ICU_VERSION_MAJOR_NUM of the Chromium ICU commit pinned in

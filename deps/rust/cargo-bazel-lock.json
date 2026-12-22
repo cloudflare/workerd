@@ -2,7 +2,7 @@
   "binary_crates": [
     "capnpc 0.28.1"
   ],
-  "checksum": "6d92a3a99b184df78b25dbe54e8423d52625989a132dc59a2de09eadeced62c7",
+  "checksum": "1d7601ce5b8d30f323f343abfac79fe7c3663c68a902f7d15664b74fb9faf9c4",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2295,7 +2295,7 @@
             "target": "libm"
           },
           {
-            "id": "libz-rs-sys 0.6.9",
+            "id": "libz-rs-sys 0.6.10",
             "target": "libz_rs_sys"
           },
           {
@@ -5687,7 +5687,7 @@
       ],
       "version": "0.2.16"
     },
-    "libz-rs-sys 0.6.9": {
+    "libz-rs-sys 0.6.10": {
       "common_attrs": {
         "crate_features": [
           "rust-allocator",
@@ -5695,7 +5695,7 @@
         ],
         "deps": [
           {
-            "id": "zlib-rs 0.6.9",
+            "id": "zlib-rs 0.6.10",
             "target": "zlib_rs"
           }
         ],
@@ -5711,8 +5711,8 @@
       "package_url": "https://github.com/trifectatechfoundation/zlib-rs",
       "repository": {
         "Http": {
-          "sha256": "f03f646627118e75ffb67077e6c263a188ef0c84092e6459f073bf4d0e8def67",
-          "url": "https://static.crates.io/crates/libz-rs-sys/0.6.9/download"
+          "sha256": "ae1ae09f984d016f5437f7520c3b3f74347b5999396fd4aac1f6a64924b4eaea",
+          "url": "https://static.crates.io/crates/libz-rs-sys/0.6.10/download"
         }
       },
       "targets": [
@@ -5723,7 +5723,7 @@
           }
         }
       ],
-      "version": "0.6.9"
+      "version": "0.6.10"
     },
     "link_args 0.6.0": {
       "common_attrs": {
@@ -11628,7 +11628,7 @@
       ],
       "version": "0.11.7"
     },
-    "zlib-rs 0.6.9": {
+    "zlib-rs 0.6.10": {
       "common_attrs": {
         "crate_features": [
           "__internal-api",
@@ -11647,14 +11647,8 @@
       "package_url": "https://github.com/trifectatechfoundation/zlib-rs",
       "repository": {
         "Http": {
-          "patch_args": [
-            "-p1"
-          ],
-          "patches": [
-            "@@//:patches/rust/crates/zlib-rs/wbits-0-validate-window-size.patch"
-          ],
-          "sha256": "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac",
-          "url": "https://static.crates.io/crates/zlib-rs/0.6.9/download"
+          "sha256": "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14",
+          "url": "https://static.crates.io/crates/zlib-rs/0.6.10/download"
         }
       },
       "targets": [
@@ -11665,7 +11659,7 @@
           }
         }
       ],
-      "version": "0.6.9"
+      "version": "0.6.10"
     },
     "zmij 1.0.23": {
       "build_script_attrs": {},
@@ -11787,7 +11781,7 @@
     "ipnet 2.12.2",
     "libc 0.2.191",
     "libm 0.2.16",
-    "libz-rs-sys 0.6.9",
+    "libz-rs-sys 0.6.10",
     "lol_html_c_api 1.4.0",
     "memchr 2.8.3",
     "nix 0.32.0",
