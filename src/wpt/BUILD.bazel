@@ -306,6 +306,7 @@ wpt_test(
 
 wpt_test(
     name = "hr-time",
+    size = "large",
     config = "hr-time-test.ts",
     wpt_directory = "hr-time",
 )
