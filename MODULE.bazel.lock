@@ -167,7 +167,8 @@
     "https://bcr.bazel.build/modules/nlohmann_json/3.12.0.bcr.1/source.json": "93f82a5ae985eb935c539bfee95e04767187818189241ac956f3ccadbdb8fb02",
     "https://bcr.bazel.build/modules/nlohmann_json/3.6.1/MODULE.bazel": "6f7b417dcc794d9add9e556673ad25cb3ba835224290f4f848f8e2db1e1fca74",
     "https://bcr.bazel.build/modules/package_metadata/0.0.13/MODULE.bazel": "a9cc7e81640c1e7eaca5a465cdf4b63c88d416ca998fcded3680181b1602eee2",
-    "https://bcr.bazel.build/modules/package_metadata/0.0.13/source.json": "f488e4534468eac223f6417dfdf8d3b7299166d36536408d37c2493ca1e8539d",
+    "https://bcr.bazel.build/modules/package_metadata/0.0.15/MODULE.bazel": "d9c06292392870150584c2f4f84fad636b7012ac7255b2801b424826bad48749",
+    "https://bcr.bazel.build/modules/package_metadata/0.0.15/source.json": "5a9945ed1fa35e1887d6b4c3921758bfd9fa4d78b4be0b9549cab9d6db2d8ea1",
     "https://bcr.bazel.build/modules/package_metadata/0.0.2/MODULE.bazel": "fb8d25550742674d63d7b250063d4580ca530499f045d70748b1b142081ebb92",
     "https://bcr.bazel.build/modules/package_metadata/0.0.3/MODULE.bazel": "77890552ecea9e284b5424c9de827a58099348763a4359e975c359a83d4faa83",
     "https://bcr.bazel.build/modules/package_metadata/0.0.5/MODULE.bazel": "ef4f9439e3270fdd6b9fd4dbc3d2f29d13888e44c529a1b243f7a31dfbc2e8e4",
@@ -355,8 +356,8 @@
     "https://bcr.bazel.build/modules/rules_robolectric/4.14.1.2/MODULE.bazel": "d44fec647d0aeb67b9f3b980cf68ba634976f3ae7ccd6c07d790b59b87a4f251",
     "https://bcr.bazel.build/modules/rules_robolectric/4.14.1.2/source.json": "37c10335f2361c337c5c1f34ed36d2da70534c23088062b33a8bdaab68aa9dea",
     "https://bcr.bazel.build/modules/rules_rust/0.69.0/MODULE.bazel": "4326fec48f2fef0d514de46346f7f77e200c82936dd08b91c9ef039fbdad5c10",
-    "https://bcr.bazel.build/modules/rules_rust/0.75.0/MODULE.bazel": "77452ad75faf65400abc8d0956033d5732c68d39478c9ac064288d3f484f6e34",
-    "https://bcr.bazel.build/modules/rules_rust/0.75.0/source.json": "6205a2156646606f99828f217931f4cd5c68f3ada35916dab6601020358bfc63",
+    "https://bcr.bazel.build/modules/rules_rust/0.76.2/MODULE.bazel": "4d95e7ec3b3cd0dfa81fea9c088dea395cdfb828ae705ce733bafdc278962b26",
+    "https://bcr.bazel.build/modules/rules_rust/0.76.2/source.json": "710f7a61223e66c732c2acf56095e11347b3b4312196e9996e56915b006c8f2d",
     "https://bcr.bazel.build/modules/rules_shell/0.10.0/MODULE.bazel": "1cc312fe587a4ad879f67d6bf042d9b6ddce2c4498cff26e5016cb845ebd76dc",
     "https://bcr.bazel.build/modules/rules_shell/0.10.0/source.json": "d596343e614072e72488cb3e4fda224a1569025bed3bcba7bd283e889a16fa0c",
     "https://bcr.bazel.build/modules/rules_shell/0.2.0/MODULE.bazel": "fda8a652ab3c7d8fee214de05e7a9916d8b28082234e8d2c0094505c5268ed3c",
@@ -1855,10 +1856,9 @@
     },
     "@@rules_rust+//crate_universe/private:internal_extensions.bzl%cu_nr": {
       "general": {
-        "bzlTransitiveDigest": "oNtPowvcA/AuaAEsyt/Yf8QP1z3e4sajpJq5d7nMT18=",
-        "usagesDigest": "/bGmDj4Nr856OGWTjcSOPnxG0gSTFtYse380wG1a98A=",
+        "bzlTransitiveDigest": "YAyJ0HNWaycYWtKWaGz2QULGwIfQCbnm9H/tKn3ZYCc=",
+        "usagesDigest": "UqrJmbzeN3T1/yshfeyxBTF/bdRs2MEaekx9FDQjQj0=",
         "recordedInputs": [
-          "REPO_MAPPING:apple_support+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:bazel_features+,bazel_features_globals bazel_features++version_extension+bazel_features_globals",
           "REPO_MAPPING:bazel_features+,bazel_features_version bazel_features++version_extension+bazel_features_version",
           "REPO_MAPPING:rules_cc+,bazel_features bazel_features+",
@@ -1868,23 +1868,31 @@
           "REPO_MAPPING:rules_cc+,platforms platforms",
           "REPO_MAPPING:rules_cc+,rules_cc rules_cc+",
           "REPO_MAPPING:rules_cc++compatibility_proxy+cc_compatibility_proxy,rules_cc rules_cc+",
-          "REPO_MAPPING:rules_rust+,apple_support apple_support+",
           "REPO_MAPPING:rules_rust+,bazel_features bazel_features+",
           "REPO_MAPPING:rules_rust+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,cui rules_rust++cu+cui",
+          "REPO_MAPPING:rules_rust+,package_metadata package_metadata+",
+          "REPO_MAPPING:rules_rust+,platforms platforms",
           "REPO_MAPPING:rules_rust+,rrc rules_rust++i2+rrc",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
           "REPO_MAPPING:rules_rust+,rules_rust rules_rust+"
         ],
         "generatedRepoSpecs": {
+          "cargo_bazel_bootstrap_cache": {
+            "repoRuleId": "@@rules_rust+//crate_universe/private:bootstrap_utils.bzl%cargo_bazel_bootstrap_cache_repository",
+            "attributes": {}
+          },
           "cargo_bazel_bootstrap": {
             "repoRuleId": "@@rules_rust+//cargo/private:cargo_bootstrap.bzl%cargo_bootstrap_repository",
             "attributes": {
+              "cache": "@@rules_rust++cu_nr+cargo_bazel_bootstrap_cache//:BUILD.bazel",
               "srcs": [
+                "@@rules_rust+//crate_universe/private/spdx:kinds.bzl",
                 "@@rules_rust+//crate_universe:src/api.rs",
                 "@@rules_rust+//crate_universe:src/api/lockfile.rs",
                 "@@rules_rust+//crate_universe:src/cli.rs",
+                "@@rules_rust+//crate_universe:src/cli/crate_info.rs",
                 "@@rules_rust+//crate_universe:src/cli/generate.rs",
                 "@@rules_rust+//crate_universe:src/cli/query.rs",
                 "@@rules_rust+//crate_universe:src/cli/render.rs",
@@ -1899,12 +1907,18 @@
                 "@@rules_rust+//crate_universe:src/lockfile.rs",
                 "@@rules_rust+//crate_universe:src/main.rs",
                 "@@rules_rust+//crate_universe:src/metadata.rs",
+                "@@rules_rust+//crate_universe:src/metadata/binary_only.rs",
                 "@@rules_rust+//crate_universe:src/metadata/cargo_bin.rs",
+                "@@rules_rust+//crate_universe:src/metadata/cargo_resolver.rs",
                 "@@rules_rust+//crate_universe:src/metadata/cargo_tree_resolver.rs",
                 "@@rules_rust+//crate_universe:src/metadata/cargo_tree_rustc_wrapper.bat",
                 "@@rules_rust+//crate_universe:src/metadata/cargo_tree_rustc_wrapper.sh",
                 "@@rules_rust+//crate_universe:src/metadata/dependency.rs",
                 "@@rules_rust+//crate_universe:src/metadata/metadata_annotation.rs",
+                "@@rules_rust+//crate_universe:src/metadata/rustc_cfgs.rs",
+                "@@rules_rust+//crate_universe:src/metadata/rustc_shim.rs",
+                "@@rules_rust+//crate_universe:src/metadata/tree_resolver_metadata.rs",
+                "@@rules_rust+//crate_universe:src/package_env.rs",
                 "@@rules_rust+//crate_universe:src/rendering.rs",
                 "@@rules_rust+//crate_universe:src/rendering/template_engine.rs",
                 "@@rules_rust+//crate_universe:src/rendering/templates/defs_bzl_shim.j2",
@@ -1938,7 +1952,7 @@
               "binary": "cargo-bazel",
               "cargo_lockfile": "@@rules_rust+//crate_universe:Cargo.lock",
               "cargo_toml": "@@rules_rust+//crate_universe:Cargo.toml",
-              "version": "1.99.1",
+              "version": "1.100.1",
               "rust_toolchain_cargo_template": "@rust_host_tools//:bin/{tool}",
               "rust_toolchain_rustc_template": "@rust_host_tools//:bin/{tool}",
               "compressed_windows_toolchain_names": false,
@@ -2932,6 +2946,15 @@
         }
       },
       "fact_version": "v2"
+    },
+    "@@rules_rust+//crate_universe:extensions.bzl%crate": {
+      "crates_vendor lockfile checksum": "c1c7028ad0e225d27fe70a37a20aa73bd58714ade4ff37a79beee09c0485426a"
+    },
+    "@@rules_rust+//rust:extensions.bzl%rust": {
+      "channel_manifests": {}
+    },
+    "@@rules_rust+//rust:extensions.bzl%rust_host_tools": {
+      "channel_manifests": {}
     }
   },
   "factsVersions": {}

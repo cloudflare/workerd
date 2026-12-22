@@ -80,13 +80,14 @@
     {
       "name": "rules_rust",
       "type": "bazel_dep",
+      // Frozen because local rules_rust patches must be rebased on each bump, and repositories
+      // embedding workerd may need to move their own rules_rust pin together.
+      "freeze_version": "0.76.2",
       "patches": [
         "//:patches/rules_rust/0001-Propagate-coverage-info-through-link_deps.patch",
         "//:patches/rules_rust/0002-Keep-tools-that-Rustc-doesnt-run-out-of-its-inputs.patch",
-        "//:patches/rules_rust/0003-Place-sysroot-symlinks-by-each-files-repository.patch",
         "//:patches/rules_rust/0004-Add-a-flag-that-adds-inputs-to-every-Rustc-action.patch",
-        "//:patches/rules_rust/0005-Add-a-flag-for-codegen-units-in-cc_common.link-crates.patch",
-        "//:patches/rules_rust/0006-Skip-host_tools-fetch-for-non-root-crate_universe-mo.patch"
+        "//:patches/rules_rust/0005-Add-a-flag-for-codegen-units-in-cc_common.link-crates.patch"
       ]
     },
     {

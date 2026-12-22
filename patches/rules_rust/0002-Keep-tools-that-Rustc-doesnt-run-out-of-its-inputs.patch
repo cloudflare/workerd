@@ -10,56 +10,55 @@ C++ toolchain's linker files.
 ---
 
 diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+index e7f8d24..61b3303 100644
 --- a/rust/private/rustc.bzl
 +++ b/rust/private/rustc.bzl
-@@ -746,7 +746,8 @@
-     # flattened on each transitive rust_library dependency.
-     libs_from_linker_inputs = []
-     ambiguous_libs = {}
--    if crate_info.type not in ("lib", "rlib") or include_linker_inputs:
-+    links = crate_info.type not in ("lib", "rlib") or include_linker_inputs
-+    if links:
-         linker_inputs = dep_info.transitive_noncrates.to_list()
-         ambiguous_libs = _disambiguate_libs(ctx.actions, toolchain, crate_info, dep_info, use_pic)
-         libs_from_linker_inputs = _collect_libs_from_linker_inputs(linker_inputs, use_pic) + [
-@@ -799,8 +800,9 @@
+@@ -1078,7 +1078,7 @@ def collect_inputs(
+         runtime_libs = cc_toolchain.static_runtime_lib(feature_configuration = feature_configuration)
+ 
+     if sysroot_files == None:
+-        toolchain_files = [toolchain.all_files]
++        toolchain_files = [toolchain.compile_files]
+     else:
+         toolchain_files = [sysroot_files, toolchain.support_files]
+ 
+@@ -1090,7 +1090,8 @@ def collect_inputs(
              transitive_crate_outputs,
              crate_info.compile_data,
              dep_info.transitive_proc_macro_data,
--            toolchain.all_files,
--        ] + ([] if experimental_use_cc_common_link else [
-+            toolchain.compile_files,
-+        ] + ([] if experimental_use_cc_common_link or not links else [
+-        ] + toolchain_files + ([] if experimental_use_cc_common_link else [
++        ] + toolchain_files + ([] if experimental_use_cc_common_link or not links else [
 +            # Only a crate that rustc links runs a C++ tool.
              runtime_libs,
              linker_depset,
          ]),
 diff --git a/rust/private/toolchain.bzl b/rust/private/toolchain.bzl
+index eab0472..1d57f1e 100644
 --- a/rust/private/toolchain.bzl
 +++ b/rust/private/toolchain.bzl
-@@ -341,8 +341,17 @@
-     # Create a depset of all sysroot files (symlinks and their real paths)
-     all_files = depset(direct_files, transitive = transitive_file_sets)
+@@ -373,8 +373,17 @@ def _generate_sysroot(
+ 
+     all_files = depset(transitive = [tree_files, extra_files])
  
 +    # The sysroot files a Rustc action reads: everything but the tools that only other actions run,
 +    # which a remote executor would otherwise fetch for every crate.
 +    other_tools = [sysroot_rustdoc, sysroot_clippy, sysroot_cargo, sysroot_cargo_clippy, sysroot_rustfmt]
 +    compile_files = depset(
-+        [file for file in direct_files if file not in other_tools],
-+        transitive = transitive_file_sets,
++        [file for file in direct_files if file not in other_tools] + [sysroot_anchor],
++        transitive = transitive_file_sets + extra_file_sets,
 +    )
 +
      return struct(
          all_files = all_files,
 +        compile_files = compile_files,
+         extra_files = extra_files,
+         tree_files = tree_files,
          cargo = sysroot_cargo,
-         cargo_clippy = sysroot_cargo_clippy,
-         clippy = sysroot_clippy,
-@@ -598,6 +607,7 @@
+@@ -653,6 +662,7 @@ def _rust_toolchain_impl(ctx):
          channel = ctx.attr.channel,
          clippy_driver = sysroot.clippy,
          cargo_clippy = sysroot.cargo_clippy,
 +        compile_files = sysroot.compile_files,
          compilation_mode_opts = compilation_mode_opts,
          default_edition = ctx.attr.default_edition,
-         dylib_ext = ctx.attr.dylib_ext,
+         dlltool = ctx.file.dlltool,

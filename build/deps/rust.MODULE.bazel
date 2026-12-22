@@ -1,5 +1,3 @@
-# crate_universe reuses this toolchain as host_tools, so bumping RUST_STABLE_VERSION also requires
-# repinning deps/rust/cargo-bazel-lock.json (`bazel fetch --repo_env=CARGO_BAZEL_REPIN=1 --repo=@crates_vendor`).
 RUST_STABLE_VERSION = "1.100.1"  # LLVM 23
 
 # rules_rust doesn't know the hashes of the RUST_STABLE_VERSION archives yet; without them, it
@@ -47,11 +45,6 @@ RUST_TARGET_TRIPLES = [
 
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(
-    aliases = {
-        # Give the Windows x86_64 stable tools repo a compact, deterministic name so
-        # workerd_rust_host_tools can reference it alongside the other host stable toolchains.
-        "rust_windows_x86_64__x86_64-pc-windows-msvc__stable": "rw_x86_64_stable",
-    },
     allocator_library = "@rules_rust//ffi/rs:empty",
     edition = "2024",
     extra_rustc_flags_triples = {
@@ -76,32 +69,15 @@ rust.toolchain(
 use_repo(
     rust,
     "rust_toolchains",
-    rust_nightly_linux_aarch64 = "rust_linux_aarch64__aarch64-unknown-linux-gnu__nightly_tools",
-    rust_nightly_linux_x86_64 = "rust_linux_x86_64__x86_64-unknown-linux-gnu__nightly_tools",
-    rust_nightly_macos_aarch64 = "rust_macos_aarch64__aarch64-apple-darwin__nightly_tools",
-    rust_stable_linux_aarch64 = "rust_linux_aarch64__aarch64-unknown-linux-gnu__stable_tools",
-    rust_stable_linux_x86_64 = "rust_linux_x86_64__x86_64-unknown-linux-gnu__stable_tools",
-    rust_stable_macos_aarch64 = "rust_macos_aarch64__aarch64-apple-darwin__stable_tools",
-    rust_stable_macos_x86_64 = "rust_macos_x86_64__x86_64-apple-darwin__stable_tools",
-    rust_stable_windows_x86_64 = "rw_x86_64_stable_tools",
-)
-
-# Reuse the host's already-fetched RUST_STABLE_VERSION toolchain for crate_universe instead of
-# downloading rules_rust's separate default-version @rust_host_tools copy.
-rust_host_tools_alias = use_repo_rule(
-    "//build/deps:rust_host_tools.bzl",
-    "rust_host_tools_alias",
-)
-
-rust_host_tools_alias(
-    name = "workerd_rust_host_tools",
-    toolchains = {
-        "@rust_stable_linux_x86_64//:BUILD.bazel": "x86_64-unknown-linux-gnu",
-        "@rust_stable_linux_aarch64//:BUILD.bazel": "aarch64-unknown-linux-gnu",
-        "@rust_stable_macos_aarch64//:BUILD.bazel": "aarch64-apple-darwin",
-        "@rust_stable_macos_x86_64//:BUILD.bazel": "x86_64-apple-darwin",
-        "@rust_stable_windows_x86_64//:BUILD.bazel": "x86_64-pc-windows-msvc",
-    },
+    rust_nightly_linux_aarch64_cargo = "rust_linux_aarch64__nightly__cargo",
+    rust_nightly_linux_aarch64_rustc = "rust_linux_aarch64__nightly__rustc",
+    rust_nightly_linux_aarch64_std = "rust_linux_aarch64__aarch64-unknown-linux-gnu__nightly_std",
+    rust_nightly_linux_x86_64_cargo = "rust_linux_x86_64__nightly__cargo",
+    rust_nightly_linux_x86_64_rustc = "rust_linux_x86_64__nightly__rustc",
+    rust_nightly_linux_x86_64_std = "rust_linux_x86_64__x86_64-unknown-linux-gnu__nightly_std",
+    rust_nightly_macos_aarch64_cargo = "rust_macos_aarch64__nightly__cargo",
+    rust_nightly_macos_aarch64_rustc = "rust_macos_aarch64__nightly__rustc",
+    rust_nightly_macos_aarch64_std = "rust_macos_aarch64__aarch64-apple-darwin__nightly_std",
 )
 
 register_toolchains("@rust_toolchains//:all")
@@ -254,7 +230,6 @@ crate.from_cargo(
     # followup.
     name = "crates_vendor",
     cargo_lockfile = "//deps/rust:Cargo.lock",
-    host_tools = "@workerd_rust_host_tools//:BUILD.bazel",
     # The resolved crate graph, which `just update-rust` updates along with Cargo.lock. After
     # editing Cargo.toml or Cargo.lock by hand, regenerate it with
     # `bazel fetch --repo_env=CARGO_BAZEL_REPIN=1 --repo=@crates_vendor`.

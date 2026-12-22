@@ -21,9 +21,10 @@ one. This one changes only the crates that were held to one unit.
 ---
 
 diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+index 9cbf00b..4fd7699 100644
 --- a/rust/private/rustc.bzl
 +++ b/rust/private/rustc.bzl
-@@ -937,7 +937,24 @@ def collect_inputs(
+@@ -1162,7 +1162,24 @@ def collect_inputs(
      compile_inputs = depset(build_env_files + lint_files, transitive = [build_script_compile_inputs, compile_inputs])
      return compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs, ambiguous_libs
  
@@ -48,7 +49,7 @@ diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
      for e in emit:
          if type(e) in ["tuple", "list"] and len(e) == 2:
              if e[0] == "obj":
-@@ -1331,8 +1348,12 @@ def construct_arguments(
+@@ -1631,8 +1648,12 @@ def construct_arguments(
          # path mapping (`--experimental_output_paths=strip`) rewrite the value
          # at execution time. `expand_directories = False` so directory-typed
          # outputs pass through as a single argv entry.
@@ -62,9 +63,9 @@ diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
              map_each = _get_out_dir_path,
              format_each = "--out-dir=%s",
              expand_directories = False,
-@@ -1357,6 +1378,9 @@ def construct_arguments(
+@@ -1657,6 +1678,9 @@ def construct_arguments(
      for kind in emit:
-         if kind == "link" and crate_info.type == "bin":
+         if kind == "link" and (crate_info.type == "bin" or getattr(attr, "lib_name", "")):
              rustc_flags.add(crate_info.output, format = "--emit=link=%s")
 +        elif type(kind) in ["tuple", "list"] and len(kind) == 2 and kind[1].is_directory:
 +            # The directory is the `--out-dir`, where rustc names the files itself.
@@ -72,7 +73,7 @@ diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
          elif type(kind) in ["tuple", "list"] and len(kind) == 2:
              # 'kind' is a (string, File) tuple/list. Passing the File object directly to
              # Args.add allows Bazel to perform path mapping on the path.
-@@ -1916,11 +1940,18 @@ def rustc_compile_action(
+@@ -2330,11 +2354,18 @@ def rustc_compile_action(
      # The `.o` output file, only used for linking via cc_common.link.
      # When output_hash is set (e.g. for rust_test targets), include it in the
      # filename to avoid collisions with other targets sharing the same crate name.
@@ -92,7 +93,7 @@ diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
          outputs = [output_o]
          emit.remove("obj")
          emit.append(("obj", output_o))
-@@ -2133,9 +2164,9 @@ def rustc_compile_action(
+@@ -2560,9 +2591,9 @@ def rustc_compile_action(
  
      cco_args = {}
      if experimental_use_cc_common_link:
@@ -105,7 +106,7 @@ diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
          cco_args["objects"] = depset([output_o])
          cco_args["pic_objects"] = depset([output_o])
      if use_split_debuginfo:
-@@ -2495,6 +2526,12 @@ def _add_codegen_units_flags(toolchain, emit, args):
+@@ -3104,6 +3135,12 @@ def _add_codegen_units_flags(toolchain, emit, args):
          args.add("-Ccodegen-units=1")
          return
  
@@ -119,50 +120,53 @@ diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
          return
  
 diff --git a/rust/private/toolchain.bzl b/rust/private/toolchain.bzl
+index 1d57f1e..ae64c02 100644
 --- a/rust/private/toolchain.bzl
 +++ b/rust/private/toolchain.bzl
-@@ -679,6 +679,7 @@ def _rust_toolchain_impl(ctx):
-         _incompatible_do_not_include_transitive_data_in_compile_inputs = ctx.attr._incompatible_do_not_include_transitive_data_in_compile_inputs[IncompatibleFlagInfo].enabled,
+@@ -734,6 +734,7 @@ def _rust_toolchain_impl(ctx):
          _no_std = no_std,
+         _cap_lints_in_external_repositories = ctx.attr._cap_lints_in_external_repositories[BuildSettingInfo].value,
          _codegen_units = ctx.attr._codegen_units[BuildSettingInfo].value,
 +        _experimental_cc_common_link_codegen_units = ctx.attr._experimental_cc_common_link_codegen_units[BuildSettingInfo].value,
          _experimental_use_allocator_libraries_with_mangled_symbols = ctx.attr.experimental_use_allocator_libraries_with_mangled_symbols,
          _experimental_use_allocator_libraries_with_mangled_symbols_setting = ctx.attr._experimental_use_allocator_libraries_with_mangled_symbols_setting[BuildSettingInfo].value,
      )
-@@ -934,6 +935,9 @@ rust_toolchain = rule(
+@@ -1014,6 +1015,9 @@ rust_toolchain = rule(
          "_codegen_units": attr.label(
              default = Label("//rust/settings:codegen_units"),
          ),
 +        "_experimental_cc_common_link_codegen_units": attr.label(
 +            default = Label("//rust/settings:experimental_cc_common_link_codegen_units"),
 +        ),
-         "_experimental_compile_rustdoc_tests": attr.label(
-             default = Label("//rust/settings:experimental_compile_rustdoc_tests"),
+         "_experimental_cc_common_supports_path_mapping": attr.label(
+             default = Label("//rust/settings:experimental_cc_common_supports_path_mapping"),
          ),
 diff --git a/rust/settings/BUILD.bazel b/rust/settings/BUILD.bazel
+index 0a1c45e..35b19db 100644
 --- a/rust/settings/BUILD.bazel
 +++ b/rust/settings/BUILD.bazel
-@@ -12,6 +12,7 @@ load(
+@@ -14,6 +14,7 @@ load(
      "collect_cfgs",
      "default_allocator_library",
      "error_format",
 +    "experimental_cc_common_link_codegen_units",
+     "experimental_cc_common_supports_path_mapping",
      "experimental_compile_rustdoc_tests",
      "experimental_link_std_dylib",
-     "experimental_use_allocator_libraries_with_mangled_symbols",
-@@ -85,6 +86,8 @@ error_format()
+@@ -94,6 +95,8 @@ error_format()
  
  clippy_error_format()
  
 +experimental_cc_common_link_codegen_units()
 +
- experimental_compile_rustdoc_tests()
+ experimental_cc_common_supports_path_mapping()
  
- experimental_link_std_dylib()
+ experimental_compile_rustdoc_tests()
 diff --git a/rust/settings/settings.bzl b/rust/settings/settings.bzl
+index 17afbc6..680d4ef 100644
 --- a/rust/settings/settings.bzl
 +++ b/rust/settings/settings.bzl
-@@ -147,6 +147,29 @@ def default_allocator_library():
+@@ -148,6 +148,29 @@ def default_allocator_library():
          build_setting_default = Label("//ffi/cc/allocator_library"),
      )
  
