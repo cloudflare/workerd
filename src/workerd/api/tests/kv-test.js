@@ -262,6 +262,16 @@ export let getBulkTest = {
     ]);
     assert.deepStrictEqual(response, expected);
 
+    response = await env.KV.getWithMetadata(['key1', 'not-found']);
+    expected = new Map([
+      [
+        'key1',
+        { metadata: 'example-metadata', value: '{"example":"values-key1"}' },
+      ],
+      ['not-found', null],
+    ]);
+    assert.deepStrictEqual(response, expected);
+
     response = await env.KV.getWithMetadata(['key1'], 'json');
     expected = new Map([
       [

@@ -2394,26 +2394,38 @@ export interface KVNamespace<Key extends string = string> {
   getWithMetadata<Metadata = unknown>(
     key: Array<Key>,
     type: "text",
-  ): Promise<Map<string, KVNamespaceGetWithMetadataResult<string, Metadata>>>;
+  ): Promise<
+    Map<string, KVNamespaceGetWithMetadataResult<string, Metadata> | null>
+  >;
   getWithMetadata<ExpectedValue = unknown, Metadata = unknown>(
     key: Array<Key>,
     type: "json",
   ): Promise<
-    Map<string, KVNamespaceGetWithMetadataResult<ExpectedValue, Metadata>>
+    Map<
+      string,
+      KVNamespaceGetWithMetadataResult<ExpectedValue, Metadata> | null
+    >
   >;
   getWithMetadata<Metadata = unknown>(
     key: Array<Key>,
     options?: Partial<KVNamespaceGetOptions<undefined>>,
-  ): Promise<Map<string, KVNamespaceGetWithMetadataResult<string, Metadata>>>;
+  ): Promise<
+    Map<string, KVNamespaceGetWithMetadataResult<string, Metadata> | null>
+  >;
   getWithMetadata<Metadata = unknown>(
     key: Array<Key>,
     options?: KVNamespaceGetOptions<"text">,
-  ): Promise<Map<string, KVNamespaceGetWithMetadataResult<string, Metadata>>>;
+  ): Promise<
+    Map<string, KVNamespaceGetWithMetadataResult<string, Metadata> | null>
+  >;
   getWithMetadata<ExpectedValue = unknown, Metadata = unknown>(
     key: Array<Key>,
     options?: KVNamespaceGetOptions<"json">,
   ): Promise<
-    Map<string, KVNamespaceGetWithMetadataResult<ExpectedValue, Metadata>>
+    Map<
+      string,
+      KVNamespaceGetWithMetadataResult<ExpectedValue, Metadata> | null
+    >
   >;
   delete(key: Key): Promise<void>;
   deleteBulk(keys: Key | Key[]): Promise<void>;
