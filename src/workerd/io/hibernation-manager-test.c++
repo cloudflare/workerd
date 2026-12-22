@@ -1211,6 +1211,48 @@ KJ_TEST("HibernationManager: smoke (create, accept, query)") {
   fixture.drainAndDestroy(kj::mv(request));
 }
 
+KJ_TEST("HibernationManager: failed acceptance leaves only the original registration") {
+  DispatchStats stats;
+  TestFixture fixture(stubLoopbackParams(stats, kj::str("failed-acceptance")));
+  auto hm = makeTestHm(fixture);
+  auto request = fixture.newIncomingRequest();
+  auto pipe = kj::newWebSocketPipe();
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto ws = env.js.alloc<api::WebSocket>(env.js, kj::mv(pipe.ends[1]));
+    auto original = kj::arr(kj::str("original"));
+    hm->acceptWebSocket(ws.addRef(), original);
+
+    // The JS API rejects double acceptance before calling the manager. Exercise the
+    // manager directly with both a shared tag and a tag unique to the failed attempt.
+    auto rejected = kj::arr(kj::str("original"), kj::str("rejected"));
+    JSG_TRY(env.js) {
+      hm->acceptWebSocket(ws.addRef(), rejected);
+      KJ_FAIL_EXPECT("accepting the same socket twice must fail");
+    }
+    JSG_CATCH(exception) {
+      auto error = env.js.exceptionToKj(kj::mv(exception));
+      KJ_ASSERT(error.getDescription().contains("incompatible state"_kj), error);
+    }
+
+    KJ_EXPECT(hm->getWebSocketCount() == 1);
+    KJ_EXPECT(hm->getWebSockets(env.js, "rejected"_kj).size() == 0);
+    auto matches = hm->getWebSockets(env.js, "original"_kj);
+    KJ_EXPECT(matches.size() == 1 && matches[0].get() == ws.get());
+  });
+
+  fixture.enterWorkerLock([&](Worker::Lock& lock) { hm->hibernateWebSockets(lock); });
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    // Unfiltered enumeration must be able to revive every registered WebSocket.
+    auto sockets = hm->getWebSockets(env.js, kj::none);
+    KJ_ASSERT(sockets.size() == 1);
+    auto tagged = hm->getWebSockets(env.js, "original"_kj);
+    KJ_ASSERT(tagged.size() == 1);
+    KJ_EXPECT(tagged[0].get() == sockets[0].get());
+  });
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
 KJ_TEST("HibernationManager: DO sends string message to eyeball") {
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("do-send-string")));

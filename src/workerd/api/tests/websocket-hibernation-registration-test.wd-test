@@ -1,0 +1,20 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [(
+    name = "main",
+    worker = (
+      compatibilityFlags = ["experimental", "nodejs_compat"],
+      modules = [
+        (name = "worker", esModule = embed "websocket-hibernation-registration-test.js"),
+      ],
+      durableObjectNamespaces = [
+        (className = "RegistrationTest", uniqueKey = "03d9e903f1434c14b9bd7ab17b6d578b"),
+      ],
+      durableObjectStorage = (inMemory = void),
+      bindings = [
+        (name = "ns", durableObjectNamespace = "RegistrationTest"),
+      ],
+    ),
+  )],
+);

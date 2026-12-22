@@ -20,14 +20,11 @@ LegacyHibernationManagerImpl::EventRegistry& LegacyHibernationManagerImpl::getEv
 
 LegacyHibernationManagerImpl::HibernatableWebSocket::HibernatableWebSocket(
     jsg::Ref<api::WebSocket> websocket,
-    kj::ArrayPtr<kj::String> tags,
+    kj::Array<kj::String> tags,
     LegacyHibernationManagerImpl& manager)
     : tagItems(kj::heapArray<TagListItem>(tags.size())),
       activeOrPackage(kj::mv(websocket)),
-      // The `ws` starts off empty because we need to set up our tagging infrastructure before
-      // calling api::WebSocket::acceptAsHibernatable(). We will share ownership of the
-      // kj::WebSocket before starting the readLoop.
-      ws(kj::none),
+      ws(activeOrPackage.get<jsg::Ref<api::WebSocket>>()->acceptAsHibernatable(kj::mv(tags))),
       manager(manager) {}
 
 LegacyHibernationManagerImpl::HibernatableWebSocket::~HibernatableWebSocket() noexcept(false) {
@@ -109,8 +106,8 @@ jsg::Ref<api::WebSocket> LegacyHibernationManagerImpl::HibernatableWebSocket::
     // Share the previous send with api::WebSocket while retaining the fork in case the socket
     // hibernates again before it settles.
     activeOrPackage
-        .init<jsg::Ref<api::WebSocket>>(api::WebSocket::hibernatableFromNative(
-            js, KJ_REQUIRE_NONNULL(ws).addRef(), kj::mv(package)))
+        .init<jsg::Ref<api::WebSocket>>(
+            api::WebSocket::hibernatableFromNative(js, ws.addRef(), kj::mv(package)))
         ->setAutoResponseStatus(autoResponseTimestamp, branchWriteBarrier());
   }
   return activeOrPackage.get<jsg::Ref<api::WebSocket>>().addRef();
@@ -155,13 +152,13 @@ LegacyHibernationManagerImpl::~LegacyHibernationManagerImpl() noexcept(false) {
 
 void LegacyHibernationManagerImpl::acceptWebSocket(
     jsg::Ref<api::WebSocket> ws, kj::ArrayPtr<kj::String> tags) {
-  // First, we create the HibernatableWebSocket and add it to the collection where it'll stay
-  // until it's destroyed.
-
   JSG_REQUIRE(allWs.size() < ACTIVE_CONNECTION_LIMIT, Error, "only ", ACTIVE_CONNECTION_LIMIT,
       " websockets can be accepted on a single Durable Object instance");
 
-  auto hib = kj::heap<HibernatableWebSocket>(kj::mv(ws), tags, *this);
+  // Acceptance can throw. Finish it before publishing the entry in either index.
+  // Give the connection a copy of the tags so the tag index can take the original strings.
+  auto wrapperTags = KJ_MAP(tag, tags) { return kj::str(tag); };
+  auto hib = kj::heap<HibernatableWebSocket>(kj::mv(ws), kj::mv(wrapperTags), *this);
   HibernatableWebSocket& refToHibernatable = *hib.get();
 
   // TODO(mar): Improve accept span context capturing — route snapshotted user span context
@@ -201,12 +198,6 @@ void LegacyHibernationManagerImpl::acceptWebSocket(
     // in `tagToWs`.
     tagListItem.list = *list.get();
   }
-
-  // Before starting the readLoop, share ownership of the kj::WebSocket with the
-  // HibernatableWebSocket and accept the api::WebSocket as hibernatable.
-  refToHibernatable.ws =
-      refToHibernatable.activeOrPackage.get<jsg::Ref<api::WebSocket>>()->acceptAsHibernatable(
-          refToHibernatable.getTags());
 
   // Finally, we initiate the readloop for this HibernatableWebSocket and
   // give the task to the HibernationManager so it lives long.
@@ -543,7 +534,7 @@ kj::Own<WorkerInterface> LegacyHibernationManagerImpl::getWorkerForEvent(
 
 kj::Promise<void> LegacyHibernationManagerImpl::readLoop(HibernatableWebSocket& hib) {
   // Like the api::WebSocket readLoop(), but we dispatch different types of events.
-  auto& ws = *KJ_REQUIRE_NONNULL(hib.ws);
+  auto& ws = *hib.ws;
   while (true) {
     kj::WebSocket::Message message = co_await ws.receive();
     // Note that errors are handled by the callee of `readLoop`, since we throw from `receive()`.
@@ -583,11 +574,10 @@ kj::Promise<void> LegacyHibernationManagerImpl::readLoop(HibernatableWebSocket& 
                 // Since we had a request set, we must have and response that's sent back using the
                 // same websocket here. The sending of response is managed in web-socket to avoid
                 // possible racing problems with regular websocket messages.
-                hib.maybeWriteBarrier =
-                    hib.writeCanceler
-                        .wrap(apiWs->sendAutoResponse(kj::mv(responseCopy),
-                            KJ_REQUIRE_NONNULL(hib.ws).downgrade(), hib.branchWriteBarrier()))
-                        .fork();
+                hib.maybeWriteBarrier = hib.writeCanceler
+                                            .wrap(apiWs->sendAutoResponse(kj::mv(responseCopy),
+                                                hib.ws.downgrade(), hib.branchWriteBarrier()))
+                                            .fork();
                 auto& promise = KJ_ASSERT_NONNULL(hib.maybeWriteBarrier);
                 apiWs->setAutoResponseStatus(hib.autoResponseTimestamp, promise.addBranch());
                 co_await promise;
@@ -599,8 +589,7 @@ kj::Promise<void> LegacyHibernationManagerImpl::readLoop(HibernatableWebSocket& 
                   // happen if we have a websocket hibernating, that unhibernates and sends a
                   // message while ws.send() for auto-response is also sending.
                   auto response = hib.branchWriteBarrier().then(
-                      [weakWs = KJ_REQUIRE_NONNULL(hib.ws).downgrade(),
-                          responseCopy = kj::mv(responseCopy)]() mutable {
+                      [weakWs = hib.ws.downgrade(), responseCopy = kj::mv(responseCopy)]() mutable {
                     return KJ_REQUIRE_NONNULL(
                         weakWs.tryGet(), "WebSocket destroyed before auto-response")
                         .send(responseCopy.asArray())

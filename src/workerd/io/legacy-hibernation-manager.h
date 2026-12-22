@@ -105,7 +105,7 @@ class LegacyHibernationManagerImpl final: public Worker::Actor::HibernationManag
   class HibernatableWebSocket {
    public:
     HibernatableWebSocket(jsg::Ref<api::WebSocket> websocket,
-        kj::ArrayPtr<kj::String> tags,
+        kj::Array<kj::String> tags,
         LegacyHibernationManagerImpl& manager);
     ~HibernatableWebSocket() noexcept(false);
     KJ_DISALLOW_COPY_AND_MOVE(HibernatableWebSocket);
@@ -133,9 +133,9 @@ class LegacyHibernationManagerImpl final: public Worker::Actor::HibernationManag
     // the websocket's properties in a HibernationPackage until it's time to wake up.
     kj::OneOf<jsg::Ref<api::WebSocket>, api::WebSocket::HibernationPackage> activeOrPackage;
 
-    // This is the manager's strong reference to the websocket shared with api::WebSocket after
-    // accepting as hibernatable.
-    kj::Maybe<kj::Rc<kj::WebSocket>> ws;
+    // The manager keeps the native WebSocket alive across hibernation.
+    // While active, api::WebSocket also holds a strong reference.
+    kj::Rc<kj::WebSocket> ws;
 
     LegacyHibernationManagerImpl& manager;
     // TODO(someday): We (currently) only use the LegacyHibernationManagerImpl reference to refer to

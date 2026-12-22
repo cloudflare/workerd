@@ -1884,6 +1884,12 @@ wd_test(
     data = ["websocket-hibernation-attachments-test.js"],
 )
 
+wd_test(
+    src = "websocket-hibernation-registration-test.wd-test",
+    args = ["--experimental"],
+    data = ["websocket-hibernation-registration-test.js"],
+)
+
 js_binary(
     name = "fetch-invalid-response-sidecar",
     entry_point = "fetch-invalid-response-sidecar.js",
