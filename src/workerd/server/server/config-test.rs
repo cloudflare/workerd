@@ -623,6 +623,28 @@ fn config_words(build: impl FnOnce(config::Builder<'_>)) -> Vec<u64> {
     to_words(&message)
 }
 
+pub fn with_test_factory<F: std::future::Future<Output = ()> + 'static>(
+    check: impl FnOnce(Rc<Factory>) -> F + 'static,
+) {
+    let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(runtime.context()).unwrap();
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        ffi::encoded_config_new(config_words(|_| {})),
+        &test_factory_options(false, false),
+    )
+    .unwrap();
+    let factory = Rc::new(Factory::new(raw));
+    let result = runtime.block_on(async move {
+        check(Rc::clone(&factory)).await;
+        crate::entry::shutdown(factory).await.unwrap();
+        drop(io);
+    });
+    drop(runtime);
+    result.unwrap();
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {
