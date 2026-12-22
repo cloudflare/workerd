@@ -460,8 +460,6 @@ def _stage_served_tree(
     served_dir.mkdir(parents=True, exist_ok=True)
     for n in sorted(served_names):
         _extract_entry(zf, zf.getinfo(n), served_dir)
-    # wptserve expects ws_doc_root to exist even for suites without WebSocket tests.
-    (served_dir / "websockets" / "handlers").mkdir(parents=True, exist_ok=True)
 
 
 def _render_suite_outputs(

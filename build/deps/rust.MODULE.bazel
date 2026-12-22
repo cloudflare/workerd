@@ -186,7 +186,9 @@ crate.annotation(
     patches = ["//:patches/rust/crates/boring-sys/err-lib.patch"],
 )
 
-# Give libclang its built-in headers explicitly so bindgen can run without the clang binary.
+# Give libclang its built-in headers explicitly. CLANG_PATH points bindgen's clang lookup at the
+# hermetic clang: bindgen adds the include paths of the clang it finds, and a clang on the runner's
+# PATH (GitHub's arm64 runners have one) brings built-in headers that shadow ours.
 # Keep the include paths in sync with the LLVM version in llvm.MODULE.bazel.
 inject_repo(
     crate,
@@ -199,6 +201,7 @@ inject_repo(
 
 crate.annotation_select(
     build_script_data = [
+        "@llvm_linux_aarch64_llvm//:bin/clang",
         "@llvm_linux_aarch64_llvm//:lib/clang/23/include",
         "@llvm_linux_aarch64_llvm//:libclang",
         "@sysroot_linux_aarch64//sysroot",
@@ -206,6 +209,7 @@ crate.annotation_select(
     build_script_env = {
         "BINDGEN_EXTRA_CLANG_ARGS": "-isystem $(execpath @llvm_linux_aarch64_llvm//:lib/clang/23/include)",
         "BORING_BSSL_SYSROOT": "$(execpath @sysroot_linux_aarch64//sysroot)",
+        "CLANG_PATH": "$(execpath @llvm_linux_aarch64_llvm//:bin/clang)",
         "LIBCLANG_PATH": "$(execpath @llvm_linux_aarch64_llvm//:libclang)",
     },
     crate = "boring-sys",
@@ -213,6 +217,7 @@ crate.annotation_select(
 )
 crate.annotation_select(
     build_script_data = [
+        "@llvm_linux_x86_64_llvm//:bin/clang",
         "@llvm_linux_x86_64_llvm//:lib/clang/23/include",
         "@llvm_linux_x86_64_llvm//:libclang",
         "@sysroot_linux_x86_64//sysroot",
@@ -220,6 +225,7 @@ crate.annotation_select(
     build_script_env = {
         "BINDGEN_EXTRA_CLANG_ARGS": "-isystem $(execpath @llvm_linux_x86_64_llvm//:lib/clang/23/include)",
         "BORING_BSSL_SYSROOT": "$(execpath @sysroot_linux_x86_64//sysroot)",
+        "CLANG_PATH": "$(execpath @llvm_linux_x86_64_llvm//:bin/clang)",
         "LIBCLANG_PATH": "$(execpath @llvm_linux_x86_64_llvm//:libclang)",
     },
     crate = "boring-sys",

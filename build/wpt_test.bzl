@@ -309,13 +309,20 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR{to_repo_root}" && pwd)"
 PYTHON="$PWD/{python}"
 DOC_ROOT="$REPO_ROOT/$WPT_DOC_ROOT"
+# pywebsocket ignores handlers whose realpath is outside ws_doc_root, and Bazel's Linux sandbox
+# stages each file as a symlink into the execroot, so give it copies. wptserve needs ws_doc_root
+# to exist even for suites without WebSocket handlers.
+WS_DOC_ROOT="$(mktemp -d "${{TEST_TMPDIR:-/tmp}}/ws_doc_root.XXXXXX")"
+if [[ -d "$DOC_ROOT/websockets/handlers" ]]; then
+  cp -RL "$DOC_ROOT/websockets/handlers/." "$WS_DOC_ROOT"
+fi
 
 cd "$SCRIPT_DIR/{runtime_dir}"
 # -B keeps concurrent wptserve processes from writing __pycache__/*.pyc into the shared tree.
 exec "$PYTHON" -B wpt.py serve --no-h2 --config /dev/stdin <<EOF
 {{
   "doc_root": "$DOC_ROOT",
-  "ws_doc_root": "$DOC_ROOT/websockets/handlers",
+  "ws_doc_root": "$WS_DOC_ROOT",
   "server_host": "$SIDECAR_HOSTNAME",
   "check_subdomains": false,
   "ports": {{
