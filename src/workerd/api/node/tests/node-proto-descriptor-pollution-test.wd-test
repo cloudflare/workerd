@@ -2,45 +2,9 @@ using Workerd = import "/workerd/workerd.capnp";
 
 const unitTests :Workerd.Config = (
   services = [
-    ( name = "node-proto-descriptor-get",
+    ( name = "node-proto-descriptor-pollution",
       worker = (
         modules = .modules,
-        bindings = [(name = "key", text = "get")],
-        compatibilityFlags = .compatibilityFlags,
-      )
-    ),
-    ( name = "node-proto-descriptor-set",
-      worker = (
-        modules = .modules,
-        bindings = [(name = "key", text = "set")],
-        compatibilityFlags = .compatibilityFlags,
-      )
-    ),
-    ( name = "node-proto-descriptor-value",
-      worker = (
-        modules = .modules,
-        bindings = [(name = "key", text = "value")],
-        compatibilityFlags = .compatibilityFlags,
-      )
-    ),
-    ( name = "node-proto-descriptor-writable",
-      worker = (
-        modules = .modules,
-        bindings = [(name = "key", text = "writable")],
-        compatibilityFlags = .compatibilityFlags,
-      )
-    ),
-    ( name = "node-proto-descriptor-enumerable",
-      worker = (
-        modules = .modules,
-        bindings = [(name = "key", text = "enumerable")],
-        compatibilityFlags = .compatibilityFlags,
-      )
-    ),
-    ( name = "node-proto-descriptor-configurable",
-      worker = (
-        modules = .modules,
-        bindings = [(name = "key", text = "configurable")],
         compatibilityFlags = .compatibilityFlags,
       )
     ),
