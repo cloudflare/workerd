@@ -1,0 +1,16 @@
+load("//:build/wd_bench.bzl", "wd_bench")
+
+# The storage.sql benchmarks, against the C++ implementation and the TypeScript one
+# (TS_SQL_STORAGE). Enabling every autogate enables TS_SQL_STORAGE, so the C++ config has no
+# @all-autogates variant; the TypeScript config enables it itself.
+
+wd_bench(
+    src = "sql-storage-cpp.wd-bench",
+    data = ["sql-storage.js"],
+    generate_all_autogates_variant = False,
+)
+
+wd_bench(
+    src = "sql-storage-ts.wd-bench",
+    data = ["sql-storage.js"],
+)

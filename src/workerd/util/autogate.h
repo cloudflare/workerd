@@ -192,6 +192,10 @@ namespace workerd::util {
      KvHandle (src/workerd/api/kv-handle/) rather than the C++ class in api/kv.h. The gate is read \
      when a binding is made. */                                                                    \
   V(TS_KV_NAMESPACE)                                                                               \
+  /* `storage.sql` of a Durable Object is TypeScript from the per-isolate bootstrap                \
+     (src/per_isolate/storage/sql.ts), which gets the rows of a result in batches, rather than the \
+     C++ class in api/sql.h. The gate is read when a Durable Object first uses it. */             \
+  V(TS_SQL_STORAGE)                                                                                \
   /* node:async_hooks' AsyncLocalStorage and AsyncResource are the TypeScript classes in           \
      src/node/internal/async_local_storage.ts rather than the C++ ones in                          \
      api/node/async-hooks.h. Both use the same jsg::AsyncContextFrame, so stores propagate         \

@@ -481,9 +481,40 @@ export class Engine extends DurableObject {
     sql.exec('CREATE TABLE c (a)');
     sql.exec('INSERT INTO c VALUES (1)');
     assert.deepStrictEqual(this.read('SELECT * FROM c'), [{ a: 1 }]);
-    // The cached statement has to notice its new column.
+    // The cached statement has to notice its new column and renamed columns.
     sql.exec('ALTER TABLE c ADD COLUMN b DEFAULT 2');
     assert.deepStrictEqual(this.read('SELECT * FROM c'), [{ a: 1, b: 2 }]);
+    sql.exec('ALTER TABLE c RENAME COLUMN b TO d');
+    assert.deepStrictEqual(this.read('SELECT * FROM c'), [{ a: 1, d: 2 }]);
+
+    // Setting a row property matching a non-writable inherited property on
+    // Object.prototype must not throw in strict mode (matches C++ JsObject::set).
+    Object.defineProperty(Object.prototype, 'roCol', {
+      value: 1,
+      writable: false,
+      configurable: true,
+    });
+    try {
+      const row = sql.exec('SELECT 2 AS roCol').one();
+      assert.strictEqual(row.roCol, 1);
+      const rows = sql.exec('SELECT 2 AS roCol').toArray();
+      assert.strictEqual(rows[0].roCol, 1);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'roCol');
+    }
+
+    // Done iterator result shape follows enable_fast_jsg_struct.
+    const expectValueProp =
+      Cloudflare.compatibilityFlags.enable_fast_jsg_struct === true;
+    const empty = sql.exec('SELECT 1 WHERE 0');
+    for (const done of [
+      empty.next(),
+      empty[Symbol.iterator]().next(),
+      empty.raw().next(),
+    ]) {
+      assert.strictEqual(done.done, true);
+      assert.strictEqual(Object.hasOwn(done, 'value'), expectValueProp);
+    }
   }
 
   errorInTheMiddle() {
@@ -1405,6 +1436,21 @@ export class Engine extends DurableObject {
       actual.map((row) => row.name),
       expected.names
     );
+
+    // Closing the cursor from a column setter stops toArray() after that row.
+    let closingCursor;
+    Object.defineProperty(Object.prototype, 'id', {
+      set() {
+        closingCursor.close();
+      },
+      configurable: true,
+    });
+    try {
+      closingCursor = sql.exec('SELECT id, name FROM a');
+      assert.strictEqual(closingCursor.toArray().length, 1);
+    } finally {
+      delete Object.prototype.id;
+    }
   }
 
   // A batch with a value that can't be stored stores nothing.
@@ -1424,6 +1470,8 @@ export class Engine extends DurableObject {
     const { storage } = this.ctx;
     const cursor = storage.sql.exec('SELECT 1');
     const objects = { storage, cursor, sql: storage.sql, kv: storage.kv };
+    objects.rows = cursor[Symbol.iterator]();
+    objects.raw = cursor.raw();
     await storage.transaction(async (txn) => {
       objects.txn = txn;
     });
@@ -1431,6 +1479,17 @@ export class Engine extends DurableObject {
       const { constructor } = Object.getPrototypeOf(object);
       const keys = Reflect.ownKeys(constructor).sort();
       assert.deepStrictEqual(keys, ['length', 'name', 'prototype'], name);
+      assert.throws(() => structuredClone(object), { name: 'DataCloneError' });
+    }
+    for (const iter of [objects.rows, objects.raw]) {
+      const proto = Object.getPrototypeOf(iter);
+      for (const bad of [null, undefined, 1, {}]) {
+        assert.throws(() => proto.next.call(bad), /Illegal invocation/);
+        assert.throws(
+          () => proto[Symbol.iterator].call(bad),
+          /Illegal invocation/
+        );
+      }
     }
   }
 

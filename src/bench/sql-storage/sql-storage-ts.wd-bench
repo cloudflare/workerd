@@ -1,0 +1,21 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs the storage.sql benchmarks against the TypeScript implementation
+# (src/per_isolate/storage/sql.ts, under TS_SQL_STORAGE).
+
+const config :Workerd.Config = (
+  services = [
+    ( name = "sql-storage-ts",
+      worker = (
+        modules = [(name = "worker", esModule = embed "sql-storage.js")],
+        durableObjectNamespaces = [
+          (className = "SqlStorageBench", uniqueKey = "sql-storage", enableSql = true),
+        ],
+        durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+        bindings = [(name = "ns", durableObjectNamespace = "SqlStorageBench")],
+      )
+    ),
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+  ],
+  autogates = ["workerd-autogate-ts-sql-storage"],
+);

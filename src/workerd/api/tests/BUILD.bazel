@@ -864,6 +864,16 @@ wd_test(
 )
 
 wd_test(
+    src = "sql-engine-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["sql-engine-test.js"],
+    # sql-engine-test@all-autogates covers it.
+    generate_all_autogates_variant = False,
+    # sql-engine-test already lints sql-engine-test.js.
+    lint = False,
+)
+
+wd_test(
     src = "sql-resizable-arraybuffer-test.wd-test",
     args = ["--experimental"],
     data = ["sql-resizable-arraybuffer-test.js"],

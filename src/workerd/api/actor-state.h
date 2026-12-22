@@ -237,7 +237,8 @@ class DurableObjectStorage: public jsg::Object, public DurableObjectStorageOpera
 
   jsg::Promise<void> sync(jsg::Lock& js);
 
-  jsg::Ref<SqlStorage> getSql(jsg::Lock& js);
+  // An object that the per-isolate bootstrap made, under the TS_SQL_STORAGE autogate.
+  kj::OneOf<jsg::Ref<SqlStorage>, jsg::JsObject> getSql(jsg::Lock& js);
 
   jsg::Ref<SyncKvStorage> getKv(jsg::Lock& js);
 
@@ -376,6 +377,8 @@ class DurableObjectStorage: public jsg::Object, public DurableObjectStorageOpera
 
       transaction<T>(closure: (txn: DurableObjectTransaction) => Promise<T>): Promise<T>;
       transactionSync<T>(closure: () => T): T;
+
+      sql: SqlStorage;
     });
   }
 

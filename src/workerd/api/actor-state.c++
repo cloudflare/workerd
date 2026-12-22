@@ -12,6 +12,7 @@
 #include "sync-kv.h"
 #include "util.h"
 
+#include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/api/web-socket.h>
 #include <workerd/io/actor-cache.h>
 #include <workerd/io/actor-id.h>
@@ -22,6 +23,7 @@
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/ser.h>
 #include <workerd/jsg/util.h>
+#include <workerd/util/autogate.h>
 
 #include <v8.h>
 
@@ -878,8 +880,15 @@ SqliteKv& DurableObjectStorage::getSqliteKv(jsg::Lock& js) {
   }
 }
 
-jsg::Ref<SqlStorage> DurableObjectStorage::getSql(jsg::Lock& js) {
-  return js.alloc<SqlStorage>(JSG_THIS);
+kj::OneOf<jsg::Ref<SqlStorage>, jsg::JsObject> DurableObjectStorage::getSql(jsg::Lock& js) {
+  auto sql = js.alloc<SqlStorage>(JSG_THIS);
+  if (!util::Autogate::isEnabled(util::AutogateKey::TS_SQL_STORAGE)) return kj::mv(sql);
+
+  auto module =
+      KJ_ASSERT_NONNULL(requireBootstrapExport(js, "storage/sql"_kj).tryCast<jsg::JsObject>());
+  auto create = KJ_ASSERT_NONNULL(module.get(js, "createSqlStorage"_kj).tryCast<jsg::JsFunction>());
+  auto handle = js.allocWrapped<SqlStorage::Handle>(kj::mv(sql));
+  return KJ_ASSERT_NONNULL(create.call(js, js.undefined(), handle).tryCast<jsg::JsObject>());
 }
 
 jsg::Ref<SyncKvStorage> DurableObjectStorage::getKv(jsg::Lock& js) {

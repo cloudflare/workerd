@@ -184,6 +184,12 @@ at context creation, before any user code. C++ entry point:
   prototype chain reaches. `nativeOps('entrypoints')` checks the `ctx`
   argument as the C++ constructors' parameter types do.
   See `src/tests/entrypoints/AGENTS.md`.
+- Under the `TS_SQL_STORAGE` autogate, `storage.sql` of a Durable Object is the
+  object `storage/sql.ts` makes, which C++ loads when a Durable Object first uses
+  it (`DurableObjectStorage::getSql()`). It is the API only: SQLite, the statement
+  cache and the conversion of values stay in C++ (`SqlStorage::Handle` in
+  `api/sql.h`), which returns rows in batches. `api/tests/sql-engine-test.js` and
+  `sql-test.js` run on both.
 - EventTarget subclasses reach the EventTarget they extend, C++ or
   TypeScript as the `TS_EVENT_TARGET` autogate says, only through
   `events/event-target-internals`; see `events/AGENTS.md`.

@@ -29,6 +29,7 @@ class SqlStorage final: public jsg::Object {
   using BindingValue = kj::Maybe<kj::OneOf<kj::Array<const byte>, kj::String, double>>;
 
   class Cursor;
+  class Handle;
   class Statement;
   struct IngestResult;
 
@@ -97,6 +98,14 @@ class SqlStorage final: public jsg::Object {
     kj::ListLink<CachedStatement> lruLink;
     uint useCount = 0;
 
+    // The names of the statement's columns when it last ran. See Handle::getColumnNames().
+    struct ColumnNames {
+      kj::Array<kj::String> text;
+      jsg::V8Ref<v8::Array> array;
+      size_t bytes = 0;
+    };
+    kj::Maybe<ColumnNames> columnNames;
+
     CachedStatement(jsg::Lock& js,
         SqlStorage& sqlStorage,
         SqliteDatabase& db,
@@ -143,6 +152,14 @@ class SqlStorage final: public jsg::Object {
   };
   IoOwn<StatementCache> statementCache;
 
+  // Returns the cached statement for `querySql`, which must be internalized, as the most recently
+  // used one. If it is shared, a cursor is using it.
+  kj::Rc<CachedStatement>& getCachedStatement(
+      jsg::Lock& js, SqliteDatabase& db, jsg::JsString querySql);
+
+  // Drops the least recently used statements while the cache is too big.
+  void trimStatementCache(jsg::Lock& js);
+
   template <size_t size, typename... Params>
   SqliteDatabase::Query execMemoized(SqliteDatabase& db,
       kj::Maybe<IoOwn<SqliteDatabase::Statement>>& slot,
@@ -179,6 +196,10 @@ class SqlStorage final: public jsg::Object {
   //   that we're being too clever with optimizations to avoid copying strings when we don't need
   //   to.
   static jsg::JsValue wrapSqlValue(jsg::Lock& js, SqlValue value);
+
+  // Appends the values of the query's current row to `values`.
+  static void readRow(
+      jsg::Lock& js, SqliteDatabase::Query& query, v8::LocalVector<v8::Value>& values);
 };
 
 class SqlStorage::Cursor final: public jsg::Object {
@@ -324,11 +345,127 @@ class SqlStorage::Cursor final: public jsg::Object {
   kj::Maybe<jsg::JsObject> nextRow(jsg::Lock& js);
   kj::Maybe<v8::LocalVector<v8::Value>> iteratorImpl(jsg::Lock& js);
 
+  friend class Handle;
   friend class Statement;
 
   void visitForGc(jsg::GcVisitor& visitor) {
     visitor.visit(columnNames);
   }
+};
+
+// The native half of `storage.sql` under the TS_SQL_STORAGE autogate. The API is TypeScript then
+// (src/per_isolate/storage/sql.ts), and has one of these, which the application never sees.
+//
+// Rows cross from here in batches. A batch is an array with the values of its rows, one row after
+// the other, and after them what the TypeScript side pops off its end. Making a row object in
+// JavaScript is several times faster than doing it here, one property at a time.
+//
+// Cursor and Statement, and the methods of SqlStorage that are only for JavaScript, are the
+// implementation without the autogate, and go away with it.
+class SqlStorage::Handle final: public jsg::Object {
+ public:
+  Handle(jsg::Lock& js, jsg::Ref<SqlStorage> storage): storage(kj::mv(storage)) {}
+
+  // A query with rows that are still to be read.
+  class Query;
+
+  // The most bindings that exec() takes. It only bounds what exec() allocates for an array whose
+  // length claims to be huge, so the exact number doesn't matter, as long as it is well above the
+  // 100 parameters that a statement can have (SQLITE_LIMIT_VARIABLE_NUMBER in util/sqlite.c++).
+  // SQLite reports the wrong number of bindings itself below this.
+  static constexpr uint MAX_BINDINGS = 1024;
+
+  // The most rows that Query::fetch() returns, which is how many toArray() asks for (kBatchRows in
+  // src/per_isolate/storage/sql.ts). A batch has to be large enough to spread the cost of a call
+  // from JavaScript over many rows, and small enough not to hold many large rows twice, as values
+  // and as row objects. 128 is a round number in that range rather than a measured optimum.
+  static constexpr uint MAX_FETCH_ROWS = 128;
+
+  // Runs `querySql` up to its first row, which it leaves for the Query to read. Returns an array of
+  // the names of the columns, whether a cached statement was reused, how many rows were read and
+  // written so far, and either the Query, if there is a row, or undefined.
+  //
+  // The array of names is frozen and shared by all runs of a statement.
+  jsg::JsArray exec(jsg::Lock& js,
+      jsg::JsString querySql,
+      jsg::JsArray bindings,
+      const jsg::TypeHandler<BindingValue>& bindingHandler,
+      const jsg::TypeHandler<jsg::Ref<Query>>& queryHandler);
+
+  IngestResult ingest(jsg::Lock& js, kj::String query);
+  void setMaxPageCountForTest(jsg::Lock& js, int count);
+  double getDatabaseSize(jsg::Lock& js);
+
+  JSG_RESOURCE_TYPE(Handle, CompatibilityFlags::Reader flags) {
+    JSG_METHOD(exec);
+    JSG_METHOD(getDatabaseSize);
+
+    if (flags.getWorkerdExperimental()) {
+      JSG_METHOD(ingest);
+      JSG_METHOD(setMaxPageCountForTest);
+    }
+  }
+
+  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
+    tracker.trackField("storage", storage);
+  }
+
+ private:
+  jsg::Ref<SqlStorage> storage;
+
+  // The names of the query's columns. An array that `cached` already has is only used again if its
+  // names still are the query's: a change of the schema can change them. Updates the cached
+  // statement's size accounting when column names are populated or replaced.
+  v8::Local<v8::Array> getColumnNames(
+      jsg::Lock& js, SqliteDatabase::Query& query, kj::Maybe<CachedStatement&> cached);
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    visitor.visit(storage);
+  }
+};
+
+class SqlStorage::Handle::Query final: public jsg::Object {
+ public:
+  explicit Query(IoOwn<Cursor::State> state): state(kj::mv(state)) {}
+
+  // Returns a batch of up to `maxRows` rows, followed by how many rows were read and written so
+  // far, and whether there are more. When `maxRows > 1`, throws if the isolate is so far over
+  // its memory limit that the caller mustn't collect more. Releases the statement when done or on
+  // failure, so it can be run again.
+  jsg::JsArray fetch(jsg::Lock& js, uint maxRows);
+
+  // Ends the query, for its statement to be run again.
+  void close();
+
+  // Whether the query still holds an open statement (false once done, closed, or failed).
+  bool isOpen() {
+    return state != kj::none;
+  }
+
+  JSG_RESOURCE_TYPE(Query) {
+    JSG_METHOD(fetch);
+    JSG_METHOD(close);
+    JSG_METHOD(isOpen);
+  }
+
+  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
+    if (state != kj::none) {
+      tracker.trackFieldWithSize("IoOwn<State>", sizeof(IoOwn<Cursor::State>));
+    }
+  }
+
+ private:
+  // Null once the query is done, closed, or failed.
+  kj::Maybe<IoOwn<Cursor::State>> state;
+
+  // Throws if the query is done, or in another Durable Object.
+  Cursor::State& getState();
+
+  // Appends the query's counts to `batch`.
+  static void addCounts(
+      jsg::Lock& js, SqliteDatabase::Query& query, v8::LocalVector<v8::Value>& batch);
+
+  friend class Handle;
 };
 
 // The prepared statement API is supported only for backwards compatibility for certain early
@@ -384,7 +521,8 @@ struct SqlStorage::IngestResult {
   api::SqlStorage, api::SqlStorage::Statement, api::SqlStorage::Cursor,                            \
       api::SqlStorage::IngestResult, api::SqlStorage::Cursor::RowIterator,                         \
       api::SqlStorage::Cursor::RowIterator::Next, api::SqlStorage::Cursor::RawIterator,            \
-      api::SqlStorage::Cursor::RawIterator::Next
+      api::SqlStorage::Cursor::RawIterator::Next, api::SqlStorage::Handle,                         \
+      api::SqlStorage::Handle::Query
 // The list of sql.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 
 }  // namespace workerd::api
