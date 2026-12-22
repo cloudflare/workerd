@@ -250,6 +250,9 @@ class ActorStorage::Impl final: public kj::Refcounted {
   SqliteDatabase::Vfs vfs;
   kj::String uniqueKey;
 
+  // Whether this namespace's facet indexes sync: not in a cluster, whose takeovers remove them.
+  SyncFacetIndex syncFacetIndex() const;
+
   // The facet index of the root actor `rootKey`, read from disk for one operation; none when it
   // does not exist (so no facet can have storage).
   kj::Maybe<kj::Own<FacetTreeIndex>> getFacetTreeIndexIfNotEmpty(

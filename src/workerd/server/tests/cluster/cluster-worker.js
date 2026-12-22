@@ -62,11 +62,20 @@
 //   /set-alarm       Sets the DO's alarm `ms` (default 60000) from now.
 //   /alarms          Returns `fired`, the NODE_ID of each instance that ran the
 //                    DO's alarm, in order.
+//   /facet-get?path=P
+//                    Returns the counter of the Tally facet at P (0 if unset).
 //   /facet-add?path=P
 //                    Increments the counter of the Tally facet at P, names
 //                    separated by commas, creating the facets on the way.
 //   /facet-delete?path=P
 //                    Deletes the facet at P with its descendants.
+//   /facet-clone?src=S&dst=D
+//                    Clones facet S onto facet D.
+//   /facet-invalid   Calls a Tally facet with the `facet` query param (default
+//                    empty string), catches any error, and returns `{ nonce,
+//                    error }` along with `nodeId` and `id`.
+//   /nonce           Returns this DO instance's in-memory `nonce` along with
+//                    `nodeId` and `id`.
 //   /arm-constructor-failure
 //                    Sets a storage flag that makes the *next* instantiation of
 //                    this DO throw from its constructor (the flag is cleared and
@@ -194,6 +203,26 @@ export default {
     const delay = url.searchParams.get('delay');
     if (delay !== null) {
       await scheduler.wait(Number(delay));
+    }
+
+    if (url.pathname === '/evict') {
+      try {
+        const { default: unsafe } = await import('workerd:unsafe');
+        await unsafe.evict(stub, { webSockets: 'close' });
+        return Response.json({ evicted: true });
+      } catch (err) {
+        return Response.json({ error: String(err) }, { status: 500 });
+      }
+    }
+
+    if (url.pathname === '/delete-all') {
+      try {
+        const { default: unsafe } = await import('workerd:unsafe');
+        await unsafe.deleteAllDurableObjects();
+        return Response.json({ deleted: true });
+      } catch (err) {
+        return Response.json({ error: String(err) }, { status: 500 });
+      }
     }
 
     if (url.pathname === '/rpc-identity') {
@@ -379,6 +408,15 @@ function tally(ctx, name) {
 
 // A facet: a counter of its own, and facets beneath it.
 export class Tally extends DurableObject {
+  async get(path) {
+    if (path.length > 0) {
+      const [name, ...rest] = path;
+      return tally(this.ctx, name).get(rest);
+    }
+    const count = (await this.ctx.storage.get('count')) ?? 0;
+    return { count, nodeId: this.env.NODE_ID };
+  }
+
   async add(path) {
     if (path.length > 0) {
       const [name, ...rest] = path;
@@ -404,6 +442,8 @@ export class Counter extends DurableObject {
     super(state, env);
     this.state = state;
     this.env = env;
+    // Per-instance in-memory token so tests can verify the DO was not aborted.
+    this.nonce = crypto.randomUUID();
     // See /hold-stub. Maps target DO name -> stub.
     this.heldStubs = new Map();
     // See /holding.
@@ -672,6 +712,9 @@ export class Counter extends DurableObject {
     } else if (url.pathname === '/alarms') {
       const fired = (await this.state.storage.get('fired')) ?? [];
       return Response.json({ nodeId, id: idHex, fired });
+    } else if (url.pathname === '/facet-get') {
+      const [name, ...rest] = url.searchParams.get('path').split(',');
+      return Response.json(await tally(this.ctx, name).get(rest));
     } else if (url.pathname === '/facet-add') {
       const [name, ...rest] = url.searchParams.get('path').split(',');
       return Response.json(await tally(this.ctx, name).add(rest));
@@ -683,6 +726,22 @@ export class Counter extends DurableObject {
         await tally(this.ctx, name).remove(rest);
       }
       return Response.json({ nodeId, id: idHex });
+    } else if (url.pathname === '/facet-clone') {
+      const src = url.searchParams.get('src');
+      const dst = url.searchParams.get('dst');
+      this.ctx.facets.clone(src, dst);
+      return Response.json({ nodeId, id: idHex });
+    } else if (url.pathname === '/facet-invalid') {
+      const facetName = url.searchParams.get('facet') ?? '';
+      let error = null;
+      try {
+        await tally(this.ctx, facetName).get([]);
+      } catch (err) {
+        error = String(err);
+      }
+      return Response.json({ nodeId, id: idHex, nonce: this.nonce, error });
+    } else if (url.pathname === '/nonce') {
+      return Response.json({ nodeId, id: idHex, nonce: this.nonce });
     } else if (url.pathname === '/break') {
       this.state.abort('broken on purpose');
     } else if (url.pathname === '/arm-constructor-failure') {

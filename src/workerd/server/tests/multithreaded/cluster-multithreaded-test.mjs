@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env, platform } from 'node:process';
@@ -293,7 +293,10 @@ export default {
         return Response.json(await stub.increment());
       }
       if (url.pathname === "/evict") {
-        await unsafe.evict(stub);
+        const opts = url.searchParams.has("close")
+          ? { webSockets: "close" }
+          : undefined;
+        await unsafe.evict(stub, opts);
         return Response.json({ evicted: true });
       }
       if (url.pathname === "/get") {
@@ -684,6 +687,23 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
       nodeId: 'node1',
     });
 
+    // Only the coordinator empties the cluster directory at startup; worker
+    // threads must not unlink the coordinator's alarm database (`metadata.sqlite`).
+    for (const [label, disk] of [
+      ['node0', disk0],
+      ['node1', disk1],
+    ]) {
+      const entries = await readdir(join(disk, COUNTER_UNIQUE_KEY));
+      assert.ok(
+        entries.includes('metadata.sqlite'),
+        `${label} missing metadata.sqlite after multithreaded startup: ${entries}`
+      );
+      assert.ok(
+        entries.includes('.cluster'),
+        `${label} missing .cluster after multithreaded startup: ${entries}`
+      );
+    }
+
     // 1. Stateless pool scales concurrently across multiple isolates in cluster mode.
     helper.setBarrier(4);
     const statelessResults = await Promise.all(
@@ -1002,9 +1022,13 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
       );
       const beforeRecord = JSON.parse(beforeRaw);
       assert.equal(beforeRecord.epoch, 1, JSON.stringify(beforeRecord));
-      // Breaking drops the container and closes SQLite, running Leaders::evict into dormancy.
-      const brk = await fetchJson(node0.httpPort, `/break?name=${d.name}`);
-      assert.equal(brk.status, 500, JSON.stringify(brk.body));
+      // Non-hibernating eviction drops the container and closes SQLite, running
+      // Leaders::evict into dormancy.
+      const ev = await fetchJson(
+        node0.httpPort,
+        `/evict?name=${d.name}&close=1`
+      );
+      assert.equal(ev.status, 200, JSON.stringify(ev.body));
     }
     for (const d of dormantPair) {
       await node0.waitForStderr(new RegExp(`/${d.id} epoch 1 dormant at \\d+`));

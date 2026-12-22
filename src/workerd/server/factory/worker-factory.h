@@ -436,6 +436,7 @@ kj::Maybe<uint32_t> actor_storage_facet_id(const ActorStorage& storage,
     kj::Maybe<uint32_t> parentFacetId,
     ::rust::Str name);
 void actor_storage_clear(const ActorStorage& storage, ::rust::Str rootKey);
+void actor_storage_clear_at(::rust::Str directory, ::rust::Str rootKey);
 
 // A channel a Worker gave a container's egress (`interceptOutboundHttp()` and friends), decoded
 // from its token.

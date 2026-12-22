@@ -26,6 +26,7 @@ use cluster_logic::lease::Timing;
 
 use crate::Cluster;
 use crate::Layout;
+use crate::Removal;
 use crate::Route;
 use crate::cluster::Setup;
 use crate::dst::Harness;
@@ -161,11 +162,14 @@ impl Layout for Files {
         Ok(path.clone())
     }
 
-    fn clear(&self) -> crate::Result<()> {
+    fn clear(&self) -> crate::Result<Removal> {
         self.placed.borrow_mut().clear();
-        std::fs::remove_dir_all(&self.dir)?;
-        std::fs::create_dir_all(&self.dir)?;
-        Ok(())
+        let dir = self.dir.clone();
+        Ok(Box::new(move || {
+            std::fs::remove_dir_all(&dir)?;
+            std::fs::create_dir_all(&dir)?;
+            Ok(())
+        }))
     }
 }
 
@@ -234,8 +238,8 @@ impl World {
         self.nodes[n].container.as_mut().filter(|c| c.id == id)
     }
 
-    /// Drops node `n`'s container `id`, its databases closed, as an abort
-    /// or idle eviction does: the leadership goes, and its eviction runs.
+    /// Drops node `n`'s container `id`, its databases closed, as an idle
+    /// eviction does: the leadership goes, and its eviction runs.
     fn release(&mut self, n: usize, id: u64, cluster: &Cluster) {
         let Some(c) = self.nodes[n].container.take_if(|c| c.id == id) else {
             return;
@@ -246,6 +250,16 @@ impl World {
         cluster.close_actor(NS, ACTOR);
         self.evictions.push((n, c.epoch));
         self.trace(&format!("release n{n} epoch {}", c.epoch));
+    }
+
+    /// Drops node `n`'s container `id` after a failure: leadership is
+    /// discarded without evicting into dormancy.
+    fn discard(&mut self, n: usize, id: u64, cluster: &Cluster) {
+        let Some(c) = self.nodes[n].container.take_if(|c| c.id == id) else {
+            return;
+        };
+        cluster.discard_actor(NS, ACTOR);
+        self.trace(&format!("discard n{n} epoch {}", c.epoch));
     }
 
     /// Epoch `epoch`, claimed recovering `from`, took the object over on
@@ -553,7 +567,7 @@ impl Sim {
                 }
                 Err(e) => {
                     world.trace(&format!("commit n{n} epoch {epoch} {idx}: {e}"));
-                    world.release(n, id, &cluster);
+                    world.discard(n, id, &cluster);
                 }
             }
         });
@@ -881,17 +895,20 @@ impl Layout for ActorLayout {
         let name = if lane == DB {
             format!("{}.sqlite", self.actor)
         } else {
-            format!("{}.{lane}.sqlite", self.actor)
+            format!("{}.{}.sqlite", self.actor, lane.replace('/', "_"))
         };
         Ok(self.dir.join(name))
     }
 
-    fn clear(&self) -> crate::Result<()> {
-        if self.dir.exists() {
-            std::fs::remove_dir_all(&self.dir)?;
-        }
-        std::fs::create_dir_all(&self.dir)?;
-        Ok(())
+    fn clear(&self) -> crate::Result<Removal> {
+        let dir = self.dir.clone();
+        Ok(Box::new(move || {
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir)?;
+            }
+            std::fs::create_dir_all(&dir)?;
+            Ok(())
+        }))
     }
 }
 
@@ -1094,5 +1111,511 @@ fn shared_leader_limits_cap_evict_concurrency_across_leaders() {
         for (leader, actor, epoch) in &leaders {
             assert_eq!(leader.dormant(NS, actor), Some(*epoch));
         }
+    });
+}
+
+fn log_file(snapshot: bool, frame: crate::Sequence, size: u64) -> super::File {
+    super::File {
+        snapshot,
+        session: 1,
+        frame,
+        size,
+    }
+}
+
+#[test]
+fn a_hold_is_forgotten_once_its_last_task_is_done() {
+    let leaders = super::Leaders::new(crate::dst::Harness::new(0).bucket);
+    let hold = futures::executor::block_on(super::Hold::new(&leaders, "ns/a"));
+    // A takeover cancelled while its blocking task, which shares the hold,
+    // runs on.
+    let task = hold.share();
+    drop(hold);
+    assert_eq!(leaders.holds.lock().unwrap().len(), 1);
+    std::thread::spawn(move || drop(task)).join().unwrap();
+    assert!(leaders.holds.lock().unwrap().is_empty());
+    // The next holder makes it anew, and forgets it in turn.
+    drop(futures::executor::block_on(super::Hold::new(
+        &leaders, "ns/a",
+    )));
+    assert!(leaders.holds.lock().unwrap().is_empty());
+}
+
+/// Retires a slot of object `ns/a` opened at `epoch`, with no files.
+fn retire_at(leaders: &super::Leaders, epoch: crate::Epoch) -> Rc<super::Slot> {
+    let object = super::Object {
+        ns: "ns".to_owned(),
+        actor: "a".to_owned(),
+        epoch,
+        replica: super::Replica {
+            client: leaders.client("ns", "a"),
+            cache: PathBuf::new(),
+            session: 1,
+        },
+        tiered: 0,
+        cursor: super::Cursor::default(),
+        databases: Vec::new(),
+        files: Vec::new(),
+        prune: false,
+    };
+    let slot = super::Slot::opened(
+        object,
+        super::Capture::resume(super::Cursor::default(), &[]),
+    );
+    let key = super::object_key("ns", "a");
+    leaders.retiring.borrow_mut().insert(key, Rc::clone(&slot));
+    slot
+}
+
+#[test]
+fn a_stale_eviction_leaves_a_later_epochs_slot() {
+    use futures::FutureExt;
+    let limits = super::LeaderLimits::with_permits(1, 1);
+    let leaders = super::Leaders::with_limits(crate::dst::Harness::new(0).bucket, limits.clone());
+    let busy = limits.evictions_semaphore().try_acquire().unwrap();
+    retire_at(&leaders, 1);
+    // Queued for a permit while a takeover at epoch 2 opens the object, and
+    // workerd retires it in turn.
+    let mut evict = std::pin::pin!(leaders.evict("ns", "a", 1));
+    assert!(evict.as_mut().now_or_never().is_none());
+    let later = retire_at(&leaders, 2);
+    drop(busy);
+    assert_eq!(evict.now_or_never(), Some(None));
+    // Too late from the start, it waits for nothing.
+    assert_eq!(leaders.evict("ns", "a", 1).now_or_never(), Some(None));
+    assert!(leaders.retires(&super::object_key("ns", "a"), &later));
+}
+
+#[test]
+fn a_task_sharing_a_hold_keeps_the_object_held() {
+    use futures::FutureExt;
+    let leaders = super::Leaders::new(crate::dst::Harness::new(0).bucket);
+    let hold = futures::executor::block_on(super::Hold::new(&leaders, "ns/a"));
+    // A restore's replay, still running when its takeover is cancelled.
+    let replay = hold.share();
+    drop(hold);
+    let mut next = std::pin::pin!(super::Hold::new(&leaders, "ns/a"));
+    assert!(next.as_mut().now_or_never().is_none());
+    drop(replay);
+    assert!(next.now_or_never().is_some());
+}
+
+#[test]
+fn a_restore_spool_is_its_own() {
+    let tmp = TempDir::new("spools");
+    let spools = tmp.0.join("spools");
+    // An earlier restore's, cancelled with its downloads in flight.
+    std::fs::create_dir_all(spools.join("3/files")).unwrap();
+    std::fs::write(spools.join("3/files/0"), "x").unwrap();
+    let spool = super::open_spool(&spools, 4).unwrap();
+    assert_eq!(spool, spools.join("4"));
+    let left: Vec<_> = std::fs::read_dir(&spools)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["4"]);
+    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 0);
+}
+
+#[test]
+fn an_epoch_dir_starts_empty_and_keeps_later_epochs() {
+    let tmp = TempDir::new("epoch-dir");
+    let root = tmp.0.join("epoch-dir");
+    for (dir, file) in [("e3", "a"), ("e5", "b"), ("e7", "c")] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join(file), "x").unwrap();
+    }
+    std::fs::write(root.join("junk"), "x").unwrap();
+    let dir = super::open_epoch_dir(&root, 5).unwrap();
+    assert_eq!(dir, root.join("e5"));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let mut left: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["e5", "e7"]);
+    assert!(root.join("e7/c").exists());
+}
+
+#[test]
+fn a_snapshot_is_due_when_the_log_reaches_its_size() {
+    let mut files = vec![log_file(true, 0, 1000), log_file(false, 3, 960)];
+    assert!(
+        !super::snapshot_due(&files),
+        "960 bytes of log, a 1000-byte image"
+    );
+    files.push(log_file(false, 5, 40));
+    assert!(super::snapshot_due(&files));
+    files.push(log_file(true, 5, 1000));
+    assert!(!super::snapshot_due(&files), "a snapshot covers the log");
+    assert!(
+        super::snapshot_due(&[log_file(false, 2, 1)]),
+        "no snapshot yet"
+    );
+    assert!(!super::snapshot_due(&[]));
+}
+
+fn run_local(fut: impl std::future::Future<Output = ()>) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    tokio::task::LocalSet::new().block_on(&rt, fut);
+}
+
+#[test]
+fn dormant_epoch_advance_restores_from_bucket_instead_of_local_file() {
+    run_local(async {
+        let bucket = crate::Bucket::new(crate::bucket::memory::Memory::default(), "");
+        let registry = Rc::new(crate::Registry::new(bucket.clone(), "node-a", "a:1", LEASE));
+        registry.renew(1).await.unwrap();
+        let leader = super::Leaders::new(bucket.clone());
+        let root = TempDir::new("dormant-advance");
+        let (leadership, layout, epoch) =
+            open_actor_on_leader(&bucket, &registry, &leader, "a", &root.0).await;
+        assert_eq!(epoch, 1);
+        let db_path = layout.place(DB).unwrap();
+        write_single_wal_commit(&leader, "a", &db_path);
+        leader.commit(&leadership, NS, "a").await.unwrap();
+        // Evict cleanly into dormancy at epoch 1.
+        leader.retire(NS, "a");
+        assert!(leader.evict(NS, "a", 1).await.is_some());
+        assert_eq!(leader.dormant(NS, "a"), Some(1));
+
+        // Corrupt the local database file while dormant. An epoch advance must
+        // discard it and restore from the bucket so the corrupted bytes never
+        // feed into epoch 2's bucket snapshot.
+        let corrupt = vec![0xba_u8; 4096];
+        std::fs::write(&db_path, &corrupt).unwrap();
+        let next = leadership.advance(NS, "a", 1).await.unwrap().unwrap();
+        assert_eq!(next.epoch, 2);
+        assert_eq!(next.recover, Some(1));
+        leader
+            .take_over(&leadership, NS, "a", &next, &layout)
+            .await
+            .unwrap();
+
+        // Both the local database and the snapshot restored from epoch 2 in the
+        // bucket hold the committed page from epoch 1 (`0x42`), not the corrupt bytes.
+        let expected = vec![0x42_u8; PAGE];
+        let local_bytes = std::fs::read(&db_path).unwrap();
+        assert_eq!(local_bytes, expected);
+        let log = crate::log::Log::new(bucket.at(&format!(
+            "{}{}",
+            bucket.prefix(),
+            crate::object_prefix(NS, "a")
+        )));
+        let spool = root.0.join("verify-epoch2");
+        let (_, lanes) = crate::log::restore(&log, 2, &spool, &super::Share::none())
+            .await
+            .unwrap();
+        assert_eq!(lanes.len(), 1);
+        let bucket_bytes = std::fs::read(&lanes[0].1).unwrap();
+        assert_eq!(bucket_bytes, expected);
+    });
+}
+
+#[test]
+fn close_discards_dormant_and_retiring_state() {
+    run_local(async {
+        let bucket = crate::Bucket::new(crate::bucket::memory::Memory::default(), "");
+        let registry = Rc::new(crate::Registry::new(bucket.clone(), "node-a", "a:1", LEASE));
+        registry.renew(1).await.unwrap();
+        let leader = super::Leaders::new(bucket.clone());
+        let root = TempDir::new("close-discard");
+
+        // 1. Active object in `objects`.
+        let (_, layout, epoch) =
+            open_actor_on_leader(&bucket, &registry, &leader, "active", &root.0).await;
+        let db_path = layout.place(DB).unwrap();
+        write_single_wal_commit(&leader, "active", &db_path);
+        assert!(leader.holds(NS, "active"));
+        leader.close(NS, "active");
+        assert!(!leader.holds(NS, "active"));
+        assert!(!leader.busy(NS, "active"));
+        assert_eq!(leader.dormant(NS, "active"), None);
+        assert_eq!(leader.evict(NS, "active", epoch).await, None);
+
+        // 2. Retiring object in `retiring`.
+        let (_, layout, epoch) =
+            open_actor_on_leader(&bucket, &registry, &leader, "retiring", &root.0).await;
+        let db_path = layout.place(DB).unwrap();
+        write_single_wal_commit(&leader, "retiring", &db_path);
+        leader.retire(NS, "retiring");
+        assert!(!leader.holds(NS, "retiring"));
+        assert!(leader.busy(NS, "retiring"));
+        leader.close(NS, "retiring");
+        assert!(!leader.busy(NS, "retiring"));
+        assert_eq!(leader.dormant(NS, "retiring"), None);
+        assert_eq!(leader.evict(NS, "retiring", epoch).await, None);
+
+        // 3. Dormant object in `dormant`.
+        let (leadership, layout, epoch) =
+            open_actor_on_leader(&bucket, &registry, &leader, "dormant", &root.0).await;
+        let db_path = layout.place(DB).unwrap();
+        write_single_wal_commit(&leader, "dormant", &db_path);
+        leader.commit(&leadership, NS, "dormant").await.unwrap();
+        leader.retire(NS, "dormant");
+        assert!(leader.evict(NS, "dormant", epoch).await.is_some());
+        assert_eq!(leader.dormant(NS, "dormant"), Some(epoch));
+        leader.close(NS, "dormant");
+        assert_eq!(leader.dormant(NS, "dormant"), None);
+        assert!(!leader.holds(NS, "dormant"));
+        assert!(!leader.busy(NS, "dormant"));
+    });
+}
+
+#[test]
+fn is_cluster_directory_recognizes_only_cluster_trees() {
+    let tmp = TempDir::new("cluster-dir");
+    let id = "a".repeat(64);
+
+    // Valid `.sqlite.log` with epoch dirs, regular files, and `compact/`.
+    let log_dir = tmp.0.join(format!("{id}.sqlite.log"));
+    std::fs::create_dir_all(log_dir.join("e1/compact")).unwrap();
+    std::fs::write(log_dir.join("e1/log-00000001-00000001"), "x").unwrap();
+    std::fs::write(log_dir.join("e1/compact/0"), "y").unwrap();
+    std::fs::create_dir_all(log_dir.join("e2")).unwrap();
+    assert!(super::is_cluster_directory(&log_dir).unwrap());
+
+    // Valid `.sqlite.restore` with numbered spools containing `files/` and `lanes/`.
+    let restore_dir = tmp.0.join(format!("{id}.sqlite.restore"));
+    std::fs::create_dir_all(restore_dir.join("0/files")).unwrap();
+    std::fs::create_dir_all(restore_dir.join("0/lanes")).unwrap();
+    std::fs::write(restore_dir.join("0/files/0"), "x").unwrap();
+    std::fs::write(restore_dir.join("0/lanes/0"), "y").unwrap();
+    assert!(super::is_cluster_directory(&restore_dir).unwrap());
+
+    // Legacy pre-spool `.sqlite.restore` with direct `files/` and `lanes/` dirs.
+    let legacy_restore = tmp.0.join(format!("{}.sqlite.restore", "1".repeat(64)));
+    std::fs::create_dir_all(legacy_restore.join("files")).unwrap();
+    std::fs::create_dir_all(legacy_restore.join("lanes")).unwrap();
+    std::fs::write(legacy_restore.join("files/0"), "x").unwrap();
+    std::fs::write(legacy_restore.join("lanes/0"), "y").unwrap();
+    assert!(super::is_cluster_directory(&legacy_restore).unwrap());
+
+    // Empty cluster dirs (e.g. crash before creating subdirs) are accepted.
+    let empty_log = tmp.0.join(format!("{}.sqlite.log", "0".repeat(64)));
+    std::fs::create_dir_all(&empty_log).unwrap();
+    assert!(super::is_cluster_directory(&empty_log).unwrap());
+    let empty_restore = tmp.0.join(format!("{}.sqlite.restore", "0".repeat(64)));
+    std::fs::create_dir_all(&empty_restore).unwrap();
+    assert!(super::is_cluster_directory(&empty_restore).unwrap());
+
+    // Non-hex prefix matching suffix is refused.
+    let foreign_suffix = tmp.0.join("foo.sqlite.log");
+    std::fs::create_dir_all(&foreign_suffix).unwrap();
+    std::fs::write(foreign_suffix.join("bar.sqlite"), "keep").unwrap();
+    assert!(!super::is_cluster_directory(&foreign_suffix).unwrap());
+
+    // Uppercase hex or wrong length is refused.
+    let upper = tmp.0.join(format!("{}.sqlite.log", "A".repeat(64)));
+    std::fs::create_dir_all(&upper).unwrap();
+    assert!(!super::is_cluster_directory(&upper).unwrap());
+
+    // Hex-named `.sqlite.log` containing a non-`e<N>` foreign subdir or direct regular file is refused.
+    let bad_log_subdir = tmp.0.join(format!("{}.sqlite.log", "b".repeat(64)));
+    std::fs::create_dir_all(bad_log_subdir.join("other-ns")).unwrap();
+    std::fs::write(bad_log_subdir.join("other-ns/bar.sqlite"), "keep").unwrap();
+    assert!(!super::is_cluster_directory(&bad_log_subdir).unwrap());
+
+    let bad_log_file = tmp.0.join(format!("{}.sqlite.log", "2".repeat(64)));
+    std::fs::create_dir_all(&bad_log_file).unwrap();
+    std::fs::write(bad_log_file.join("stray.txt"), "keep").unwrap();
+    assert!(!super::is_cluster_directory(&bad_log_file).unwrap());
+
+    let bad_log_nested = tmp.0.join(format!("{}.sqlite.log", "c".repeat(64)));
+    std::fs::create_dir_all(bad_log_nested.join("e1/unexpected")).unwrap();
+    assert!(!super::is_cluster_directory(&bad_log_nested).unwrap());
+
+    // Subdirectory inside `compact/` is refused.
+    let bad_compact_nested = tmp.0.join(format!("{}.sqlite.log", "3".repeat(64)));
+    std::fs::create_dir_all(bad_compact_nested.join("e1/compact/nested")).unwrap();
+    assert!(!super::is_cluster_directory(&bad_compact_nested).unwrap());
+
+    // Hex-named `.sqlite.restore` with non-numeric spool, stray file, or unexpected subdir is refused.
+    let bad_restore_name = tmp.0.join(format!("{}.sqlite.restore", "d".repeat(64)));
+    std::fs::create_dir_all(bad_restore_name.join("other")).unwrap();
+    assert!(!super::is_cluster_directory(&bad_restore_name).unwrap());
+
+    let bad_restore_file = tmp.0.join(format!("{}.sqlite.restore", "4".repeat(64)));
+    std::fs::create_dir_all(&bad_restore_file).unwrap();
+    std::fs::write(bad_restore_file.join("stray.txt"), "keep").unwrap();
+    assert!(!super::is_cluster_directory(&bad_restore_file).unwrap());
+
+    let bad_spool_file = tmp.0.join(format!("{}.sqlite.restore", "5".repeat(64)));
+    std::fs::create_dir_all(bad_spool_file.join("0")).unwrap();
+    std::fs::write(bad_spool_file.join("0/stray.txt"), "keep").unwrap();
+    assert!(!super::is_cluster_directory(&bad_spool_file).unwrap());
+
+    let bad_restore_inner = tmp.0.join(format!("{}.sqlite.restore", "e".repeat(64)));
+    std::fs::create_dir_all(bad_restore_inner.join("0/other")).unwrap();
+    assert!(!super::is_cluster_directory(&bad_restore_inner).unwrap());
+
+    // Subdirectories inside `files/` or `lanes/` (both numbered spool and legacy) are refused.
+    let bad_files_nested = tmp.0.join(format!("{}.sqlite.restore", "6".repeat(64)));
+    std::fs::create_dir_all(bad_files_nested.join("0/files/nested")).unwrap();
+    assert!(!super::is_cluster_directory(&bad_files_nested).unwrap());
+
+    let bad_lanes_nested = tmp.0.join(format!("{}.sqlite.restore", "7".repeat(64)));
+    std::fs::create_dir_all(bad_lanes_nested.join("0/lanes/nested")).unwrap();
+    assert!(!super::is_cluster_directory(&bad_lanes_nested).unwrap());
+
+    let bad_legacy_nested = tmp.0.join(format!("{}.sqlite.restore", "8".repeat(64)));
+    std::fs::create_dir_all(bad_legacy_nested.join("files/nested")).unwrap();
+    assert!(!super::is_cluster_directory(&bad_legacy_nested).unwrap());
+
+    // Symlink inside or at the top level of a cluster dir is refused.
+    #[cfg(unix)]
+    {
+        let sym_log = tmp.0.join(format!("{}.sqlite.log", "f".repeat(64)));
+        std::fs::create_dir_all(sym_log.join("e1")).unwrap();
+        std::os::unix::fs::symlink(tmp.0.join("target"), sym_log.join("e1/link")).unwrap();
+        assert!(!super::is_cluster_directory(&sym_log).unwrap());
+
+        let top_symlink = tmp.0.join(format!("{}.sqlite.log", "9".repeat(64)));
+        std::os::unix::fs::symlink(&log_dir, &top_symlink).unwrap();
+        assert!(!super::is_cluster_directory(&top_symlink).unwrap());
+    }
+}
+
+#[test]
+fn is_cluster_directory_accepts_real_restore_and_compact_output() {
+    run_local(async {
+        let bucket = crate::Bucket::new(crate::bucket::memory::Memory::default(), "");
+        let registry = Rc::new(crate::Registry::new(bucket.clone(), "node-a", "a:1", LEASE));
+        registry.renew(1).await.unwrap();
+        let leader = super::Leaders::new(bucket.clone());
+        let root = TempDir::new("real-cluster-dir");
+        let actor_id = "b".repeat(64);
+        let (leadership, layout, epoch) =
+            open_actor_on_leader(&bucket, &registry, &leader, &actor_id, &root.0).await;
+        assert_eq!(epoch, 1);
+        let db_path = layout.place(DB).unwrap();
+        write_single_wal_commit(&leader, &actor_id, &db_path);
+        leader.commit(&leadership, NS, &actor_id).await.unwrap();
+
+        // Run compaction on the real epoch log directory.
+        let log_dir = super::cache_root(&db_path);
+        let epoch_dir = log_dir.join("e1");
+        let log = crate::log::Log::new(bucket.at(&format!(
+            "{}{}",
+            bucket.prefix(),
+            crate::object_prefix(NS, &actor_id)
+        )));
+        let files = log.files(1).await.unwrap();
+        let local_files: Vec<_> = files
+            .iter()
+            .copied()
+            .map(|f| (f, epoch_dir.join(f.name())))
+            .collect();
+        let _snapshot = crate::log::compact(&local_files, &epoch_dir).unwrap();
+        assert!(super::is_cluster_directory(&log_dir).unwrap());
+
+        // Run a real restore into a numbered spool under `<id>.sqlite.restore`.
+        let restore_dir = super::restore_root(&db_path);
+        let spool = super::open_spool(&restore_dir, 0).unwrap();
+        let (_end, lanes) = crate::log::restore(&log, 1, &spool, &super::Share::none())
+            .await
+            .unwrap();
+        assert_eq!(lanes.len(), 1);
+        assert!(super::is_cluster_directory(&restore_dir).unwrap());
+    });
+}
+
+#[test]
+fn has_pending_tracks_unflushed_capture_entries() {
+    run_local(async {
+        let bucket = crate::Bucket::new(crate::bucket::memory::Memory::default(), "");
+        let registry = Rc::new(crate::Registry::new(bucket.clone(), "node-a", "a:1", LEASE));
+        registry.renew(1).await.unwrap();
+        let leader = super::Leaders::new(bucket.clone());
+        let root = TempDir::new("has-pending");
+
+        // Unknown actor has nothing pending.
+        assert!(!leader.has_pending(NS, "missing"));
+
+        let (leadership, layout, epoch) =
+            open_actor_on_leader(&bucket, &registry, &leader, "a", &root.0).await;
+        assert!(!leader.has_pending(NS, "a"));
+
+        // While the object lock is held, `has_pending` conservatively reports true.
+        let locked_pending = leader
+            .while_locked(NS, "a", async { leader.has_pending(NS, "a") })
+            .await;
+        assert!(locked_pending);
+        assert!(!leader.has_pending(NS, "a"));
+
+        // A WAL commit makes `has_pending` true until `commit()` uploads it.
+        let db_path = layout.place(DB).unwrap();
+        write_single_wal_commit(&leader, "a", &db_path);
+        assert!(leader.has_pending(NS, "a"));
+        leader.commit(&leadership, NS, "a").await.unwrap();
+        assert!(!leader.has_pending(NS, "a"));
+
+        // Open a facet lane, write a commit, and flush it.
+        let facet_lane = "src/db";
+        let facet_path = layout.place(facet_lane).unwrap();
+        leader.open_lane(NS, "a", &facet_path, facet_lane).unwrap();
+        let facet_file = facet_path.file_name().unwrap().to_str().unwrap().to_owned();
+        let page_data = vec![0x77u8; PAGE];
+        std::fs::write(&facet_path, &page_data).unwrap();
+        let mut header = vec![0u8; 32];
+        header[8..12].copy_from_slice(&(PAGE as u32).to_be_bytes());
+        leader.wal_write(NS, "a", &facet_file, 0, &header);
+        let mut frame = vec![0u8; 24];
+        frame[0..4].copy_from_slice(&1u32.to_be_bytes());
+        frame[4..8].copy_from_slice(&1u32.to_be_bytes());
+        frame.extend_from_slice(&page_data);
+        leader.wal_write(NS, "a", &facet_file, 32, &frame);
+        assert!(leader.has_pending(NS, "a"));
+        leader.commit(&leadership, NS, "a").await.unwrap();
+        assert!(!leader.has_pending(NS, "a"));
+
+        // `clone_lanes` queues a CloneLane record without uploading.
+        leader
+            .clone_lanes(NS, "a", "src/", "dst/", &layout)
+            .unwrap();
+        assert!(leader.has_pending(NS, "a"));
+        leader.commit(&leadership, NS, "a").await.unwrap();
+        assert!(!leader.has_pending(NS, "a"));
+
+        // `delete_lanes` queues a DeleteLane record without uploading.
+        leader.delete_lanes(NS, "a", "dst/").unwrap();
+        assert!(leader.has_pending(NS, "a"));
+        leader.commit(&leadership, NS, "a").await.unwrap();
+        assert!(!leader.has_pending(NS, "a"));
+
+        // `database_reset` queues DeleteLane records; `flush_and_discard` uploads them
+        // and leaves the object neither held, retiring, nor dormant.
+        leader.database_reset(NS, "a", "a.sqlite");
+        assert!(leader.has_pending(NS, "a"));
+        leader.retire(NS, "a");
+        assert!(!leader.has_pending(NS, "a"));
+        leader.flush_and_discard(NS, "a", epoch).await;
+        assert!(!leader.holds(NS, "a"));
+        assert!(!leader.busy(NS, "a"));
+        assert_eq!(leader.dormant(NS, "a"), None);
+
+        // Restoring from epoch 1 sees the flushed reset (no live lanes left).
+        let log = crate::log::Log::new(bucket.at(&format!(
+            "{}{}",
+            bucket.prefix(),
+            crate::object_prefix(NS, "a")
+        )));
+        let spool = root.0.join("verify-reset");
+        let (_, lanes) = crate::log::restore(&log, epoch as u32, &spool, &super::Share::none())
+            .await
+            .unwrap();
+        assert!(
+            lanes.is_empty(),
+            "expected reset lanes to be empty: {lanes:?}"
+        );
+
+        // A lost capture (`last()` is `Err`) cannot be staged, so `has_pending` is false.
+        let (_, _, _) = open_actor_on_leader(&bucket, &registry, &leader, "lost", &root.0).await;
+        leader.wal_write(NS, "lost", "uncaptured.sqlite", 0, &[0u8; 32]);
+        assert!(!leader.has_pending(NS, "lost"));
     });
 }

@@ -158,6 +158,15 @@ ActorStorage::Impl::Impl(const WorkerFactory& factory,
           [&]() {
             SqliteDatabase::VfsOptions options{.sync = factory.getImpl().options->syncStorage};
             if (actors->replicated()) {
+              // A cluster's databases need no syncs: an object's commits are durable once the
+              // bucket holds them, and local SQLite files are an ephemeral cache reused only
+              // within the process that wrote them (same-epoch dormant resumes). On any epoch
+              // advance or after an actor breaks/fails to open, local files are discarded and
+              // restored from the bucket, so un-fsynced local files never feed into a bucket
+              // snapshot. The namespace's directory is cleared before this opens it
+              // (`clear_directory`, actor.rs), the alarm scheduler's database and facet indexes
+              // included.
+              options.sync = false;
               // Cluster capture checks the frame header for a commit when the page arrives.
               options.deviceCharacteristics |= SqliteDatabase::VfsOptions::WAL_HEADER_FIRST;
             }
@@ -165,10 +174,16 @@ ActorStorage::Impl::Impl(const WorkerFactory& factory,
           }()),
       uniqueKey(kj::mv(uniqueKey)) {}
 
+SyncFacetIndex ActorStorage::Impl::syncFacetIndex() const {
+  return SyncFacetIndex(!actors->replicated());
+}
+
 kj::Maybe<kj::Own<FacetTreeIndex>> ActorStorage::Impl::getFacetTreeIndexIfNotEmpty(
     const kj::Directory& dir, kj::StringPtr rootKey) {
   return dir.tryOpenFile(kj::Path({kj::str(rootKey, ".facets")}), kj::WriteMode::MODIFY)
-      .map([](kj::Own<const kj::File>&& file) { return kj::heap<FacetTreeIndex>(kj::mv(file)); });
+      .map([sync = syncFacetIndex()](kj::Own<const kj::File>&& file) {
+    return kj::heap<FacetTreeIndex>(kj::mv(file), sync);
+  });
 }
 
 kj::Path ActorStorage::Impl::getSqlitePath(
@@ -228,9 +243,11 @@ void ActorStorage::Impl::cloneFacet(const kj::Directory& dir,
         getSqlitePath(rootKey, dstId, suffix), kj::WriteMode::CREATE, src, kj::TransferMode::COPY);
   }
   // A cluster captures a database's commits from its WAL's start, so the copy's WAL is folded
-  // into it, out of the cluster's sight.
+  // into it, out of the cluster's sight. This copy and the checkpoint stay on the event loop:
+  // cloning a facet is synchronous for the actor that asks. The checkpoint needs no sync, for the
+  // reasons the namespace's VFS needs none.
   if (actors->replicated()) {
-    SqliteDatabase::Vfs vfs(dir);
+    SqliteDatabase::Vfs vfs(dir, {.sync = false});
     SqliteDatabase(vfs, getSqlitePath(rootKey, dstId), kj::WriteMode::MODIFY)
         .run("PRAGMA wal_checkpoint(TRUNCATE);");
     dir.tryRemove(getSqlitePath(rootKey, dstId, "-wal"));
@@ -306,13 +323,16 @@ void ActorStorage::Impl::clear(const kj::Directory& dir, kj::StringPtr rootKey) 
     return true;
   };
   // Without an index there are no facets' databases, and only the root's are removed: a facet's
-  // ID comes from `FacetTreeIndex::getId`, which syncs the index before it returns, and the index
-  // is removed last. With one, the facets' databases are found by their files' names,
+  // ID comes from `FacetTreeIndex::getId`, which writes the index before it returns, and the index
+  // is removed last. Outside a cluster `getId` also syncs the index; a cluster's directory is
+  // emptied at each start (`clear_directory` in actor.rs), so no crash leaves it a facet's
+  // database without the index. With one, the facets' databases are found by their files' names,
   // `<rootKey>.<id>.sqlite[-wal|-shm]` (`getSqlitePath`), not through the index, so that a
   // damaged index, unreadable or cut short, leaves no facet's database behind. No other object's
   // file has the prefix `<rootKey>.`: the root key of an object with a directory is its hex ID,
   // with no '.'. That of an ephemeral object may be any string, but its namespace has no directory
-  // (`ActorNamespace::link` in actor.rs), so `actor_storage_clear` never gets here with it.
+  // (`ActorNamespace::link` in actor.rs), so neither `actor_storage_clear` nor
+  // `actor_storage_clear_at` gets here with it.
   //
   // Only the names are listed: listing the types too may stat every entry in the directory, and
   // fail on one that goes meanwhile. `removeFile` looks at only the names that match, and one that
@@ -364,6 +384,13 @@ void actor_storage_clear(const ActorStorage& storage, ::rust::Str rootKey) {
   ActorStorage::Impl::clear(dir, kj::str(rootKey));
 }
 
+void actor_storage_clear_at(::rust::Str directory, ::rust::Str rootKey) {
+  auto fs = kj::newDiskFilesystem();
+  auto dir = fs->getRoot().openSubdir(
+      fs->getCurrentPath().evalNative(kj::str(directory)), kj::WriteMode::MODIFY);
+  ActorStorage::Impl::clear(*dir, kj::str(rootKey));
+}
+
 void actor_storage_clone_facet(const ActorStorage& storage,
     ::rust::Str rootKey,
     kj::Maybe<uint32_t> parentFacetId,
@@ -391,7 +418,8 @@ kj::Maybe<uint32_t> actor_storage_facet_id(const ActorStorage& storage,
   // The index is read from disk for this one lookup; the server keeps the number it yields.
   auto file = dir.openFile(
       kj::Path({kj::str(rootKey, ".facets")}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
-  return FacetTreeIndex(kj::mv(file)).getId(parentFacetId.orDefault(0), kj::str(name));
+  return FacetTreeIndex(kj::mv(file), storage.getImpl().syncFacetIndex())
+      .getId(parentFacetId.orDefault(0), kj::str(name));
 }
 
 // =======================================================================================

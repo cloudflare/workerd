@@ -1375,17 +1375,30 @@ impl Committer {
     }
 }
 
+/// What dropping `Led` does with the object's local leadership state.
+#[derive(Clone, Copy)]
+enum LedDrop {
+    /// Clean container drop: close capture and evict into dormancy.
+    Evict,
+    /// Caller runs handoff or eviction itself: only close capture on drop.
+    CloseOnly,
+    /// Aborted or broken actor: discard capture and dormancy so the next request recovers from
+    /// the bucket.
+    Discard,
+}
+
 /// This instance's leadership of one Durable Object at an epoch.
 ///
-/// Its container holds it while the container is in its namespace's map. Dropping it stops capturing the object and keeps it
-/// dormant here, uploading what the bucket lacks; the next request wakes it.
+/// Its container holds it while the container is in its namespace's map. Dropping it stops
+/// capturing the object and keeps it dormant here, uploading what the bucket lacks; the next
+/// request wakes it. Aborted or broken containers call `discard` instead, so a failed local
+/// database is never reused as dormant.
 pub struct Led {
     node: Rc<ClusterNode>,
     namespace: String,
     actor: String,
     epoch: u64,
-    /// Whether dropping it keeps the object dormant here; not once it is handed off.
-    evict: Cell<bool>,
+    on_drop: Cell<LedDrop>,
     /// The takeover, shared by the requests that wait for it.
     restore: RefCell<Option<futures::future::Shared<LocalBoxFuture<'static, Result<()>>>>>,
 }
@@ -1397,15 +1410,70 @@ impl Led {
             namespace: namespace.to_owned(),
             actor: actor.to_owned(),
             epoch,
-            evict: Cell::new(true),
+            on_drop: Cell::new(LedDrop::Evict),
             restore: RefCell::new(None),
         }
+    }
+
+    /// Whether the object has captured records not yet uploaded to the bucket.
+    pub fn has_pending(&self) -> bool {
+        self.node
+            .cluster
+            .has_pending_actor(&self.namespace, &self.actor)
+    }
+
+    /// Discards this instance's capture and any dormant state for the object without evicting it
+    /// into dormancy, so the next request purges local files and recovers from the bucket.
+    pub fn discard(self) {
+        self.on_drop.set(LedDrop::Discard);
+    }
+
+    /// Closes capture and runs `action` in a server-owned detached task so cancelling the caller's
+    /// future cannot leave the object stranded in `retiring`.
+    fn retire_detached<F: Future<Output = ()> + 'static>(
+        self,
+        action: impl FnOnce(Rc<Cluster>, String, String, u64) -> F + 'static,
+    ) -> impl Future<Output = ()> + 'static {
+        self.on_drop.set(LedDrop::CloseOnly);
+        let cluster = Rc::clone(&self.node.cluster);
+        let factory = Rc::clone(&self.node.factory);
+        let (namespace, actor, epoch) = (self.namespace.clone(), self.actor.clone(), self.epoch);
+        drop(self);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        factory.spawn_detached(async move {
+            action(cluster, namespace, actor, epoch).await;
+            let _ = tx.send(());
+        });
+        async move {
+            let _ = rx.await;
+        }
+    }
+
+    /// Closes capture and awaits eviction into dormancy (used by the test eviction hook).
+    /// Runs in a server-owned detached task so cancelling the caller's future cannot leave the
+    /// object stranded in `retiring`.
+    pub fn evict(self) -> impl Future<Output = ()> + use<> {
+        self.retire_detached(|cluster, namespace, actor, epoch| async move {
+            cluster.evict_actor(&namespace, &actor, epoch).await;
+        })
+    }
+
+    /// Closes capture, uploads pending records (such as a `deleteAllDurableObjects()` reset or
+    /// queued facet ops) to the bucket, and discards retiring/dormant state so the next request
+    /// recovers cleanly from the bucket. Runs in a server-owned detached task so cancelling the
+    /// caller cannot strand the object in `retiring`.
+    pub fn flush_and_discard(self) -> impl Future<Output = ()> + use<> {
+        self.retire_detached(|cluster, namespace, actor, epoch| async move {
+            cluster
+                .flush_and_discard_actor(&namespace, &actor, epoch)
+                .await;
+        })
     }
 
     /// Hands the object off as this instance drains, once it stopped: uploads what the bucket
     /// lacks, then releases it to the next claim. Answers whether it was released.
     pub fn hand_off(self) -> impl Future<Output = bool> + use<> {
-        self.evict.set(false);
+        self.on_drop.set(LedDrop::CloseOnly);
         let cluster = Rc::clone(&self.node.cluster);
         let (namespace, actor, epoch) = (self.namespace.clone(), self.actor.clone(), self.epoch);
         drop(self);
@@ -1445,44 +1513,27 @@ impl Led {
     }
 }
 
-impl Led {
-    /// What dropping this does, to run again for an object a restore opened after the drop.
-    pub fn retire(&self) -> Retire {
-        Retire {
-            node: Rc::clone(&self.node),
-            namespace: self.namespace.clone(),
-            actor: self.actor.clone(),
-            epoch: self.epoch,
-        }
-    }
-}
-
 impl Drop for Led {
     fn drop(&mut self) {
-        if self.evict.get() {
-            self.retire().run();
-        } else {
-            self.node.cluster.close_actor(&self.namespace, &self.actor);
+        match self.on_drop.get() {
+            LedDrop::Evict => {
+                let cluster = Rc::clone(&self.node.cluster);
+                cluster.close_actor(&self.namespace, &self.actor);
+                let (namespace, actor, epoch) =
+                    (self.namespace.clone(), self.actor.clone(), self.epoch);
+                self.node.factory.spawn_detached(async move {
+                    cluster.evict_actor(&namespace, &actor, epoch).await;
+                });
+            }
+            LedDrop::CloseOnly => {
+                self.node.cluster.close_actor(&self.namespace, &self.actor);
+            }
+            LedDrop::Discard => {
+                self.node
+                    .cluster
+                    .discard_actor(&self.namespace, &self.actor);
+            }
         }
-    }
-}
-
-/// Stops capturing an object that left this node, and evicts it (`Led::retire`).
-pub struct Retire {
-    node: Rc<ClusterNode>,
-    namespace: String,
-    actor: String,
-    epoch: u64,
-}
-
-impl Retire {
-    pub fn run(self) {
-        let cluster = Rc::clone(&self.node.cluster);
-        cluster.close_actor(&self.namespace, &self.actor);
-        let (namespace, actor, epoch) = (self.namespace, self.actor, self.epoch);
-        self.node.factory.spawn_detached(async move {
-            cluster.evict_actor(&namespace, &actor, epoch).await;
-        });
     }
 }
 

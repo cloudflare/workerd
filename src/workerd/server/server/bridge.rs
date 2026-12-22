@@ -847,7 +847,12 @@ pub mod ffi {
             name: &str,
         ) -> Result<KjMaybe<u32>>;
         /// Removes the root actor `root_key`'s databases, its facets', and their index.
+        /// Called on the event loop, through the namespace's storage handle, whereas a takeover
+        /// calls `actor_storage_clear_at` on the blocking pool, by the directory's path.
         fn actor_storage_clear(storage: &ActorStorage, root_key: &str) -> Result<()>;
+        /// `actor_storage_clear` on the namespace directory at `directory`, which it opens
+        /// itself: callable from any thread.
+        fn actor_storage_clear_at(directory: &str, root_key: &str) -> Result<()>;
 
         /// A channel a Worker gave a container's egress, decoded from its token.
         type EgressChannel;

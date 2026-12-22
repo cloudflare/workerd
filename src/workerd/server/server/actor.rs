@@ -54,7 +54,6 @@ use crate::actor_alarms::NamespaceAlarmEnv;
 use crate::alarm_elsewhere::AlarmElsewhere;
 use crate::alarm_elsewhere::AlarmLedElsewhere;
 use crate::alarm_scheduler::AlarmScheduler;
-use crate::alarm_scheduler::AlarmStorage;
 use crate::alarm_store::AlarmStore;
 use crate::bindings::ActorConfig;
 use crate::bridge::ffi;
@@ -155,6 +154,9 @@ pub struct ActorNamespace {
     multithread: OnceCell<MultithreadRole>,
     /// The namespace's directory, once linked on disk.
     directory: OnceCell<String>,
+    /// Exclusive lock on `<directory>/.cluster` in cluster mode, held by the single-loop or
+    /// coordinator namespace so another process cannot start over the same directory.
+    directory_lock: OnceCell<std::fs::File>,
     /// Actors being resolved in the cluster, each woken when its first resolution ends.
     resolving: RefCell<HashMap<String, Rc<Notify>>>,
     /// Set for the namespace of a worker that cannot handle requests (`set_broken`).
@@ -168,6 +170,11 @@ pub struct ActorNamespace {
     aborts_done: Cell<u64>,
     /// Notified as `finish_aborts` aborts them.
     aborted: Notify,
+    /// In-flight bucket flushes of discarded actors with pending captured records (such as queued
+    /// facet deletions/clones or `deleteAllDurableObjects()` resets), keyed by actor key.
+    /// `resolve` waits for a key's flushes before claiming or advancing an epoch so flushed
+    /// records reach the bucket first.
+    flushing: RefCell<HashMap<String, (usize, Rc<Notify>)>>,
 }
 
 /// The first resolution of an actor: its end, however it ends, wakes the requests that waited.
@@ -180,6 +187,34 @@ impl Drop for Resolving<'_> {
     fn drop(&mut self) {
         if let Some(done) = self.pending.borrow_mut().remove(&self.key) {
             done.notify_waiters();
+        }
+    }
+}
+
+/// Decrements a key's in-flight flush count in `ActorNamespace::flushing` on drop and wakes
+/// waiters once the last pending flush for that key finishes.
+struct PendingFlush {
+    namespace: Weak<ActorNamespace>,
+    key: String,
+}
+
+impl Drop for PendingFlush {
+    fn drop(&mut self) {
+        if let Some(ns) = self.namespace.upgrade() {
+            let notify = {
+                let mut flushing = ns.flushing.borrow_mut();
+                match flushing.get_mut(&self.key) {
+                    Some((count, _)) if *count > 1 => {
+                        *count -= 1;
+                        None
+                    }
+                    Some(_) => flushing.remove(&self.key).map(|(_, notify)| notify),
+                    None => None,
+                }
+            };
+            if let Some(notify) = notify {
+                notify.notify_waiters();
+            }
         }
     }
 }
@@ -214,6 +249,7 @@ impl ActorNamespace {
             cluster: OnceCell::new(),
             multithread: OnceCell::new(),
             directory: OnceCell::new(),
+            directory_lock: OnceCell::new(),
             resolving: RefCell::new(HashMap::new()),
             broken: Cell::new(false),
             left_behind: RefCell::new(Vec::new()),
@@ -221,6 +257,7 @@ impl ActorNamespace {
             aborts_queued: Cell::new(0),
             aborts_done: Cell::new(0),
             aborted: Notify::new(),
+            flushing: RefCell::new(HashMap::new()),
         })
     }
 
@@ -353,7 +390,7 @@ impl ActorNamespace {
                 return Box::pin(async { Err(invalid_config_error()) });
             }
             if let Some(container) = self.led_container(&key) {
-                return Box::pin(async move { container.evict_for_test(hibernate).await });
+                return container.evict_for_test(hibernate);
             }
             let cluster = Rc::clone(cluster);
             let unique_key = self.unique_key().unwrap_or_default().to_owned();
@@ -381,7 +418,7 @@ impl ActorNamespace {
                 ))
             });
         };
-        Box::pin(async move { container.evict_for_test(hibernate).await })
+        container.evict_for_test(hibernate)
     }
 
     /// Applies an alarm update forwarded from a Durable Object thread on the coordinator.
@@ -463,6 +500,7 @@ impl ActorNamespace {
         }
         self.actor_class.start_recycle();
         let key = ffi::actor_id_key(&id);
+        self.flushes_finished(&key).await;
         if let Some(container) = self.led_container(&key) {
             return Ok(Resolved::Here(Client(container)));
         }
@@ -474,6 +512,7 @@ impl ActorNamespace {
         let pending = self.resolving.borrow().get(&key).cloned();
         let _first = if let Some(done) = pending {
             done.notified().await;
+            self.flushes_finished(&key).await;
             if let Some(container) = self.led_container(&key) {
                 return Ok(Resolved::Here(Client(container)));
             }
@@ -777,7 +816,9 @@ impl ActorNamespace {
     /// actor ran in are dropped now: there is nothing of theirs to abort, or to wait for.
     fn defer(&self, mut aborted: Aborted) {
         aborted.close_storage();
-        drop(aborted.led.take());
+        if let Some(led) = aborted.led.take() {
+            self.discard_led(&aborted.key, led);
+        }
         if aborted.is_empty() {
             return;
         }
@@ -878,19 +919,58 @@ impl ActorNamespace {
         handoffs.collect()
     }
 
+    /// Releases `led` for an aborted, broken, or reset actor `key`: discards immediately if no
+    /// captured records are pending, or flushes pending records to the bucket before discarding
+    /// and tracks the in-flight flush under `key` so `resolve` waits for it.
+    fn discard_led(&self, key: &str, led: Led) {
+        if !led.has_pending() {
+            led.discard();
+            return;
+        }
+        {
+            let mut flushing = self.flushing.borrow_mut();
+            let entry = flushing
+                .entry(key.to_owned())
+                .or_insert_with(|| (0, Rc::new(Notify::new())));
+            entry.0 += 1;
+        }
+        let pending = PendingFlush {
+            namespace: Weak::clone(&self.this),
+            key: key.to_owned(),
+        };
+        // Starts synchronously moving the slot from `objects` to `retiring` before yielding.
+        let flush = led.flush_and_discard();
+        self.factory.spawn_detached(async move {
+            let _pending = pending;
+            flush.await;
+        });
+    }
+
+    /// Resolves once every pending bucket flush for `key` has finished.
+    async fn flushes_finished(&self, key: &str) {
+        loop {
+            let Some(notify) = self
+                .flushing
+                .borrow()
+                .get(key)
+                .map(|(_, notify)| Rc::clone(notify))
+            else {
+                return;
+            };
+            notify.notified().await;
+        }
+    }
+
     /// Aborts every actor and deletes the namespace's storage and alarms.
     pub fn delete_all(&self, reason: Option<&crate::Error>) -> Result<()> {
         // The databases are reset while their connections are open, before the abort closes
         // them: Windows releases file locks late.
-        let unreset: Vec<(String, crate::Error)> = self
-            .actors
-            .borrow()
-            .values()
-            .filter_map(|container| {
-                let reset = container.reset_storage();
-                reset.err().map(|e| (container.key.clone(), e))
-            })
-            .collect();
+        let mut unreset = Vec::new();
+        for container in self.actors.borrow().values() {
+            if let Err(e) = container.reset_storage() {
+                unreset.push((container.key.clone(), e));
+            }
+        }
         self.abort_all(reason);
         for (key, error) in unreset {
             self.clear_closed_storage(&key, &error);
@@ -947,12 +1027,27 @@ impl ActorNamespace {
         if self.is_linked() {
             return Err(kj::failed!("already called link()"));
         }
-        let (path, unique_key) = match &self.config {
+        let (raw_path, unique_key) = match &self.config {
             ActorConfig::Durable { unique_key, .. } => {
                 (storage_path.unwrap_or_default(), unique_key.as_str())
             }
             ActorConfig::Ephemeral { .. } => ("", ""),
         };
+        // Normalize lexically (matching `kj::Path::evalNative()` in `factory_new_actor_storage`)
+        // so claiming, locking, clearing, and SQLite always target the same directory.
+        let normalized_path = if raw_path.is_empty() {
+            String::new()
+        } else {
+            let root = crate::services::disk::storage_root(std::path::Path::new(raw_path))
+                .ok_or_else(|| kj::failed!("invalid Durable Object storage path: {raw_path:?}"))?;
+            root.to_str()
+                .ok_or_else(|| {
+                    kj::failed!("Durable Object storage path is not UTF-8: {raw_path:?}")
+                })?
+                .to_owned()
+        };
+        let path = normalized_path.as_str();
+        let mut directory_lock = None;
         if !path.is_empty() {
             let directory = format!("{path}/{unique_key}");
             if self.cluster.get().is_some() {
@@ -964,7 +1059,19 @@ impl ActorNamespace {
                          component"
                     ));
                 }
-                claim_directory(&directory)?;
+                // Once per process: under `--multithreaded` every thread links the namespace, but
+                // only the coordinator, which links it before the other threads start, claims,
+                // locks, and empties it. Another thread's clear would remove what was opened there
+                // since (such as the coordinator's alarm database), and another thread's lock would
+                // contend with the coordinator's.
+                if self
+                    .multithread()
+                    .is_none_or(MultithreadRole::owns_alarm_store)
+                {
+                    let lock = claim_directory(&directory)?;
+                    clear_directory(&directory)?;
+                    directory_lock = Some(lock);
+                }
             }
             let _ = self.directory.set(directory);
         }
@@ -984,12 +1091,8 @@ impl ActorNamespace {
             return Ok(());
         }
         let vfs = Vfs::from_kj(ffi::actor_storage_vfs(&storage));
-        let store = Rc::new(AlarmStore::open(&vfs, "metadata.sqlite")?);
-        if self.cluster().is_some() {
-            // An earlier process's alarms: its objects may live elsewhere now, and peers adopt
-            // its alarms from the bucket.
-            store.clear()?;
-        }
+        // In a cluster, an earlier process's alarms went with its files (`clear_directory`).
+        let store = Rc::new(AlarmStore::open(&vfs, ALARM_DATABASE)?);
         let env = NamespaceAlarmEnv {
             factory: Rc::clone(&self.factory),
             namespace: Weak::clone(&self.this),
@@ -1000,6 +1103,9 @@ impl ActorNamespace {
         let _ = self.storage.set(storage);
         let _ = self.alarm_store.set(store);
         let _ = self.alarms.set(alarms);
+        if let Some(lock) = directory_lock {
+            let _ = self.directory_lock.set(lock);
+        }
         Ok(())
     }
 
@@ -1053,30 +1159,141 @@ impl ActorNamespace {
     }
 }
 
-/// Marks a namespace's `directory` as the cluster's. The cluster replaces an
-/// object's database with the bucket's copy, so a directory holding Durable
-/// Objects from before cluster mode is refused rather than deleted.
-fn claim_directory(directory: &str) -> Result<()> {
+/// The alarm scheduler's database in a namespace's directory (`AlarmStore`).
+const ALARM_DATABASE: &str = "metadata.sqlite";
+
+/// Empties a cluster namespace's `directory` but for its `.cluster` marker, as the process starts.
+/// What an earlier process left there goes unread: the bucket holds the objects, a takeover
+/// restores each from it, and peers adopt the earlier process's alarms from it. Those files were
+/// written with no syncs, so after a crash of the machine any of them may be torn, a facet index
+/// or the alarm scheduler's database included, and none can be trusted to clean up the rest. The
+/// files this process writes it reads only while the OS has kept them for it.
+///
+/// Only what a cluster writes there goes: regular files, and the directories it keeps beside an
+/// object's database (`cluster::is_cluster_directory`). Anything else, such as another namespace's
+/// directory nested in it or a symlink, refuses the start before anything is removed.
+fn clear_directory(directory: &str) -> Result<()> {
+    let failed = |e: std::io::Error| kj::failed!("{directory}: {e}");
+    let (mut files, mut directories, mut foreign) = (Vec::new(), Vec::new(), Vec::new());
+    for entry in std::fs::read_dir(directory).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let kind = entry.file_type().map_err(failed)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if kind.is_file() {
+            // The marker stays.
+            if name != ".cluster" {
+                files.push(entry.path());
+            }
+        } else if kind.is_dir() && cluster::is_cluster_directory(&entry.path()).map_err(failed)? {
+            directories.push(entry.path());
+        } else {
+            foreign.push(name);
+        }
+    }
+    if !foreign.is_empty() {
+        foreign.sort();
+        return Err(kj::failed!(
+            "{directory} holds files that are not a cluster's, which it would delete: {}; move \
+             them away",
+            foreign.join(", ")
+        ));
+    }
+    let removed = |path: &std::path::Path, removal: std::io::Result<()>| match removal {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(kj::failed!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    };
+    for path in &files {
+        removed(path, std::fs::remove_file(path))?;
+    }
+    for path in &directories {
+        removed(path, std::fs::remove_dir_all(path))?;
+    }
+    Ok(())
+}
+
+/// Opens `marker` (`<directory>/.cluster`), creating it if absent, and acquires a non-blocking
+/// exclusive lock on it so no second process can start over the same cluster directory and wipe a
+/// running node's files.
+fn lock_cluster_marker(
+    directory: &std::path::Path,
+    marker: &std::path::Path,
+) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(marker)
+        .map_err(|e| kj::failed!("{}: {e}", marker.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(kj::failed!(
+            "{}: directory is in use by another cluster node",
+            directory.display()
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(kj::failed!("{}: {e}", marker.display())),
+    }
+}
+
+/// Marks a namespace's `directory` as the cluster's and locks its `.cluster` marker, after which
+/// `clear_directory` empties it at each start. The cluster replaces an object's database with the
+/// bucket's copy, so a directory holding Durable Objects from before cluster mode is refused rather
+/// than deleted, and so is one holding anything else but the alarm scheduler's database of a
+/// namespace with no objects, which is all workerd would have left there: regular files of its
+/// names, not directories nor symlinks.
+fn claim_directory(directory: &str) -> Result<std::fs::File> {
     let directory = std::path::Path::new(directory);
     let marker = directory.join(".cluster");
-    if marker.exists() {
-        return Ok(());
+    // A regular file, as the alarm scheduler's database below must be.
+    if std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
+        return lock_cluster_marker(directory, &marker);
     }
-    let databases = std::fs::read_dir(directory).into_iter().flatten().flatten();
-    let held = databases.map(|e| e.file_name()).any(|name| {
-        let name = name.to_string_lossy();
-        name.ends_with(".sqlite") && name != "metadata.sqlite"
-    });
-    if held {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries.collect::<std::io::Result<Vec<_>>>(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    };
+    let entries = entries.map_err(|e| kj::failed!("{}: {e}", directory.display()))?;
+    // Each entry's name, and whether it is a regular file: not a directory, nor a symlink.
+    let mut names: Vec<(String, bool)> = entries
+        .iter()
+        .map(|e| {
+            let file = e.file_type().is_ok_and(|t| t.is_file());
+            (e.file_name().to_string_lossy().into_owned(), file)
+        })
+        .collect();
+    names.sort();
+    let scheduler = |name: &str| {
+        ["", "-wal", "-shm", "-journal"]
+            .iter()
+            .any(|suffix| name == format!("{ALARM_DATABASE}{suffix}"))
+    };
+    if names
+        .iter()
+        .any(|(name, _)| name.ends_with(".sqlite") && !scheduler(name))
+    {
         return Err(kj::failed!(
             "{} holds Durable Objects from before cluster mode, which the cluster would \
              replace: move them away",
             directory.display()
         ));
     }
-    std::fs::create_dir_all(directory)
-        .and_then(|()| std::fs::write(&marker, ""))
-        .map_err(|e| kj::failed!("{}: {e}", marker.display()))
+    let foreign: Vec<&str> = names
+        .iter()
+        .filter(|(name, file)| !(*file && scheduler(name)))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !foreign.is_empty() {
+        return Err(kj::failed!(
+            "{} holds files that are not a cluster's, which it would delete: {}; move them away",
+            directory.display(),
+            foreign.join(", ")
+        ));
+    }
+    std::fs::create_dir_all(directory).map_err(|e| kj::failed!("{}: {e}", directory.display()))?;
+    lock_cluster_marker(directory, &marker)
 }
 
 impl ActorAlarms {
@@ -1637,6 +1854,9 @@ impl Channel for RoutedChannel {
 
     fn evict_for_test(&self, hibernate: bool) -> LocalBoxFuture<'_, Result<()>> {
         Box::pin(async move {
+            if !hibernate {
+                *self.bound.borrow_mut() = None;
+            }
             let namespace = self
                 .namespace
                 .upgrade()
@@ -2025,13 +2245,33 @@ impl ActorContainer {
                 if !class.is_ready() {
                     continue;
                 }
-                self.start(&class)?;
+                if let Err(e) = self.start(&class) {
+                    self.discard_clustered_root(&e);
+                    return Err(e);
+                }
             }
             return self
                 .actor
                 .borrow()
                 .clone()
                 .ok_or_else(|| kj::failed!("the actor did not start"));
+        }
+    }
+
+    /// Aborts and removes this actor's clustered root container so dormancy is discarded after a
+    /// root or facet SQLite open/start failure (such as a corrupt local SQLite database) and the
+    /// next request clears local files and restores cleanly from the bucket.
+    fn discard_clustered_root(self: &Rc<Self>, error: &crate::Error) {
+        if let Some(ns) = self.namespace.upgrade()
+            && ns.cluster().is_some()
+        {
+            let root = self.root();
+            if let Some(aborted) = root.begin_abort(Some(error.clone()), None) {
+                ns.defer(aborted);
+            }
+            if root.is_root() {
+                ns.remove_container(&root);
+            }
         }
     }
 
@@ -2048,12 +2288,8 @@ impl ActorContainer {
                 ns: Rc::clone(&ns),
                 root_key: self.root_key.clone(),
             });
-            let restoring = self
-                .led
-                .borrow()
-                .as_ref()
-                .map(|o| (o.restore(layout), o.retire()));
-            let Some((restore, retire)) = restoring else {
+            let restoring = self.led.borrow().as_ref().map(|o| o.restore(layout));
+            let Some(restore) = restoring else {
                 return Err(kj::failed!("a clustered actor without leadership"));
             };
             if let Err(e) = restore.await {
@@ -2064,7 +2300,8 @@ impl ActorContainer {
             // Released meanwhile: its leadership went before the restore opened the object here.
             // Unless another container serves the object now, what the restore opened goes too.
             if self.broken_reason.borrow().is_some() && ns.led_container(&self.key).is_none() {
-                retire.run();
+                let unique_key = ns.unique_key().unwrap_or_default();
+                node.cluster.discard_actor(unique_key, &self.key);
             }
         } else {
             // A facet runs once its root has taken the object over: its database is a lane of
@@ -2275,7 +2512,9 @@ impl ActorContainer {
             self.detach_facet();
         }
         drop(manager);
-        drop(self.release(actor.as_deref()));
+        if let Some(led) = self.release(actor.as_deref()) {
+            discard_led(&self.namespace, &self.root_key, led);
+        }
         drop(actor);
     }
 
@@ -2309,7 +2548,9 @@ impl ActorContainer {
 
     /// `abort`, with `later`, if given, the error of every request after it.
     fn abort_then(&self, reason: Option<crate::Error>, later: Option<crate::Error>) {
-        drop(self.stop(reason, later));
+        if let Some(led) = self.stop(reason, later) {
+            discard_led(&self.namespace, &self.root_key, led);
+        }
     }
 
     /// `abort_then`, which gives the leadership the actor held to the caller.
@@ -2359,6 +2600,8 @@ impl ActorContainer {
         );
         let closes_storage = actor.is_some() && self.closes_storage();
         Some(Aborted {
+            namespace: Weak::clone(&self.namespace),
+            key: self.root_key.clone(),
             actor,
             reason: actor_reason,
             facets,
@@ -2427,10 +2670,10 @@ impl ActorContainer {
     /// closes it. Fails if it cannot: a transaction is open, such as the one the actor's latest
     /// writes opened, which only the close rolls back.
     fn reset_storage(&self) -> Result<()> {
-        let Some(actor) = &*self.actor.borrow() else {
-            return Ok(());
-        };
-        Ok(ffi::actor_reset_storage(actor)?)
+        if let Some(actor) = &*self.actor.borrow() {
+            ffi::actor_reset_storage(actor)?;
+        }
+        Ok(())
     }
 
     /// Test hook: evicts the actor now, bypassing the idle delay. Fails if the actor is not
@@ -2448,7 +2691,33 @@ impl ActorContainer {
                     "jsg.Error: Cannot evict Durable Object: it is not currently running."
                 ));
             }
-            this.evict_when_idle(hibernate).await
+            this.evict_when_idle(hibernate).await?;
+            // A non-hibernating test eviction of an otherwise unreferenced clustered root also
+            // drops its container and runs its cluster eviction into dormancy, matching what idle
+            // container expiration does after `CONTAINER_EXPIRATION`.
+            if !hibernate
+                && this.is_root()
+                && this.led.borrow().is_some()
+                && !this.is_running()
+                && this.broken_reason.borrow().is_none()
+                && let Some(ns) = this.namespace.upgrade()
+                && ns
+                    .actors
+                    .borrow()
+                    .get(&this.key)
+                    .is_some_and(|c| Rc::ptr_eq(c, &this))
+                // The only strong references left are `ns.actors` and `this`.
+                && Weak::strong_count(&this.this) <= 2
+                && !this.facets.borrow().values().any(|f| f.has_clients())
+            {
+                let led = this.led.borrow_mut().take();
+                ns.remove_container(&this);
+                drop(this);
+                if let Some(led) = led {
+                    led.evict().await;
+                }
+            }
+            Ok(())
         })
     }
 
@@ -2748,6 +3017,8 @@ async fn resolve_facet_start(
 /// dropped: the actor is aborted, which cancels its requests, then its facets, and the actor's
 /// database is closed where its container closes it (`release`) before the leadership goes.
 struct Aborted {
+    namespace: Weak<ActorNamespace>,
+    key: String,
     actor: Option<Rc<KjOwn<ffi::ActorHandle>>>,
     /// The error the actor's requests fail with; none to shut it down instead.
     reason: Option<crate::Error>,
@@ -2801,7 +3072,19 @@ impl Drop for Aborted {
             ffi::actor_close_storage(actor);
         }
         self.actor = None;
-        self.led = None;
+        if let Some(led) = self.led.take() {
+            discard_led(&self.namespace, &self.key, led);
+        }
+    }
+}
+
+/// Discards a clustered actor's leadership, flushing any pending captured records through
+/// `namespace` when it is still alive so subsequent claims wait for the flush.
+fn discard_led(namespace: &Weak<ActorNamespace>, key: &str, led: Led) {
+    if let Some(ns) = namespace.upgrade() {
+        ns.discard_led(key, led);
+    } else {
+        led.discard();
     }
 }
 
@@ -3047,10 +3330,16 @@ impl cluster::Layout for Databases {
         Ok(path.into())
     }
 
-    fn clear(&self) -> cluster::Result<()> {
-        let storage = self.ns.storage().map_err(|e| layout_error(&e))?;
-        ffi::actor_storage_clear(storage, &self.root_key)
-            .map_err(|e| layout_error(&crate::Error::from(e)))
+    fn clear(&self) -> cluster::Result<cluster::Removal> {
+        // Storage in memory, with no directory, keeps no object's files.
+        let Some(directory) = self.ns.directory.get().cloned() else {
+            return Ok(Box::new(|| Ok(())));
+        };
+        let root_key = self.root_key.clone();
+        Ok(Box::new(move || {
+            ffi::actor_storage_clear_at(&directory, &root_key)
+                .map_err(|e| layout_error(&crate::Error::from(e)))
+        }))
     }
 }
 

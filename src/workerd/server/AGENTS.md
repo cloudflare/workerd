@@ -160,6 +160,21 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   advances while it makes progress (`kj_rs_tokio::watch_progress`, which misses the busy
   stretches that `progress.rs` names) that stands still for three leases (`Timing::stall_ms`,
   `cluster_logic::watchdog`) fences the node the same way.
+- Cluster file work: a cluster node writes its namespaces' SQLite files with no syncs, as the bucket
+  holds each commit, holds an exclusive cross-process lock on `<namespace_dir>/.cluster` for the
+  lifetime of the namespace, and empties each namespace's directory of what it writes there as it
+  starts, refusing to start over anything else (`claim_directory` / `clear_directory` in
+  `server/actor.rs`, using `cluster::is_cluster_directory`; under `--multithreaded`, only the
+  coordinator claims, locks, and empties it). Local SQLite files are an ephemeral cache reused only
+  on same-epoch dormant resumes within the same process: advancing epochs discards dormant local
+  files and restores from the bucket so un-fsynced files never feed into a bucket snapshot, and
+  broken, aborted, reset, or failed-to-start actors (including facet SQLite open failures) discard
+  dormancy (flushing any pending captured records first via `flush_and_discard`) so the next
+  takeover clears local files and restores from the bucket. A takeover's file work (removing the
+  object's files, its restore's spool and replay, moving restored databases into place, writing the
+  epoch's snapshot) runs on tokio's blocking pool, each task keeping a share of the object's `Hold`
+  (`cluster/leader.rs`), so a cancelled takeover holds the object until its last task ends. SQLite
+  opening the files, numbering a restored facet and cloning a facet stay on the loop.
 - A worker with a `moduleFallback` has a fallback-service thread: `FallbackServiceClient`
   (`fallback-client/fallback-client.h`) starts it as a `kj::Thread`, so it logs as the thread
   that created it does (the JSON logger included), and runs the crate's worker

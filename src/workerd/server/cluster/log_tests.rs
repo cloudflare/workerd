@@ -28,6 +28,8 @@ use crate::Sequence;
 use crate::capture::Capture;
 use crate::leader::Layout;
 use crate::leader::Leaders;
+use crate::leader::Removal;
+use crate::leader::Share;
 use crate::leadership::Claim;
 use crate::leadership::Leadership;
 use crate::log::DB;
@@ -214,7 +216,7 @@ fn upload_snapshot(store: &Bucket, to: Sequence) {
 /// Restores the log's lanes into a spool, moving the root's to `out`.
 fn restore_db(store: &Bucket, out: &Path) -> crate::Result<Sequence> {
     let spool = crate::log::with_suffix(out, ".spool");
-    let (end, lanes) = runtime().block_on(restore(&log(store), 0, &spool))?;
+    let (end, lanes) = runtime().block_on(restore(&log(store), 0, &spool, &Share::none()))?;
     for (lane, path) in lanes {
         if lane == DB {
             std::fs::rename(path, out)?;
@@ -815,11 +817,14 @@ impl Layout for Root {
         Ok(self.0.clone())
     }
 
-    fn clear(&self) -> crate::Result<()> {
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(crate::log::with_suffix(&self.0, suffix));
-        }
-        Ok(())
+    fn clear(&self) -> crate::Result<Removal> {
+        let path = self.0.clone();
+        Ok(Box::new(move || {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(crate::log::with_suffix(&path, suffix));
+            }
+            Ok(())
+        }))
     }
 }
 
@@ -843,7 +848,7 @@ fn remove(path: &Path) {
 /// Every lane the log restores, with its rows.
 fn restored_lanes(store: &Bucket, name: &str) -> BTreeMap<String, (i64, i64, i64)> {
     let (_, lanes) = runtime()
-        .block_on(restore(&log(store), 0, &scratch(name)))
+        .block_on(restore(&log(store), 0, &scratch(name), &Share::none()))
         .unwrap();
     let open = |path: PathBuf| rows(&Connection::open(&path));
     lanes.into_iter().map(|(l, path)| (l, open(path))).collect()

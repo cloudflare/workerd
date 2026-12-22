@@ -430,9 +430,16 @@ impl Cluster {
         self.leaders.commit(&self.leadership, ns, actor).await
     }
 
-    /// Stop capturing an object that left this node.
+    /// Stop capturing an object that left this node cleanly, keeping it for
+    /// its eviction.
     pub fn close_actor(&self, ns: &str, actor: &str) {
         self.leaders.retire(ns, actor);
+    }
+
+    /// Stop capturing an object that broke or was aborted, discarding it so it
+    /// is not kept dormant and the next request restores from the bucket.
+    pub fn discard_actor(&self, ns: &str, actor: &str) {
+        self.leaders.close(ns, actor);
     }
 
     /// Capture the database at `path` of an object's facet, lane
@@ -485,6 +492,18 @@ impl Cluster {
         if let Some(tiered) = self.leaders.evict(ns, actor, epoch).await {
             tracing::info!("cluster: {ns}/{actor} epoch {epoch} dormant at {tiered}");
         }
+    }
+
+    /// Whether an object has captured records not yet uploaded to the bucket.
+    pub fn has_pending_actor(&self, ns: &str, actor: &str) -> bool {
+        self.leaders.has_pending(ns, actor)
+    }
+
+    /// Upload pending captured records for an object (such as a
+    /// `deleteAllDurableObjects()` reset or queued facet ops) and discard its
+    /// retiring and dormant state.
+    pub async fn flush_and_discard_actor(&self, ns: &str, actor: &str, epoch: u64) {
+        self.leaders.flush_and_discard(ns, actor, epoch).await;
     }
 
     /// Index an object's alarm, `None` once cleared, so that peers

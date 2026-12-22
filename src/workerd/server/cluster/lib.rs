@@ -105,6 +105,8 @@ pub use keeper::Within;
 pub use leader::Layout;
 pub use leader::LeaderLimits;
 pub use leader::Leaders;
+pub use leader::Removal;
+pub use leader::is_cluster_directory;
 pub use leadership::Claim;
 pub use leadership::Leadership;
 pub use log::DB;
