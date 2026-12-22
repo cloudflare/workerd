@@ -117,23 +117,16 @@ build --copt=-Wno-nontrivial-memaccess
 # causing compile errors. Undefine DEBUG to match Linux behavior.
 build:macos --copt=-UDEBUG
 
-# Keep workerd and V8's Perfetto build configurations in sync.
+# Keep workerd and V8's Perfetto build configurations in sync. Both default to enabled on Unix
+# (gated on is_unix / is_posix) and disabled on Windows; V8's other default flags
+# (v8_use_openssl=True, v8_enable_temporal_support=True,
+# v8_temporal_capi=@workerd//deps/rust:temporal_capi, v8_embedder_data_array_size=10) are set
+# directly in V8's BUILD.bazel so default builds pass no --@v8//* Starlark flags and avoid
+# fetching @v8 serially before parallel analysis starts.
 build:perfetto --//src/workerd/util:use_perfetto=True
 build:perfetto --@v8//:v8_use_perfetto=True
 build:no-perfetto --//src/workerd/util:use_perfetto=False
 build:no-perfetto --@v8//:v8_use_perfetto=False
-build:unix --config=perfetto
-
-# V8's OpenSSL API calls for SHA-256 resolve to workerd's pinned BoringSSL via @ssl//:crypto.
-build --@v8//:v8_use_openssl=True
-
-# Build V8's Temporal implementation on the temporal_capi crate from crates_vendor.
-# NOTE: Temporal is still disabled at runtime for now
-build --@v8//:v8_enable_temporal_support=True
-build --@v8//:v8_temporal_capi=//deps/rust:temporal_capi
-
-# Room for every jsg::ContextDataSlot; V8 does not grow a context's embedder-data array.
-build --@v8//:v8_embedder_data_array_size=10
 
 # Increasing the optimization level of V8 significantly speeds up tests using V8 a lot, especially
 # python tests. This is useful for both CI and local development and enabled by default, but still
@@ -150,7 +143,7 @@ build:v8-codegen-opt --per_file_copt=external/boringssl@-O3
 build:v8-codegen-opt --per_file_copt=external/+http+simdutf@-O3
 # ICU and perfetto are generally updated with V8 and rarely need to be updated, optimize them too.
 build:v8-codegen-opt --per_file_copt=external/.*com_googlesource_chromium_icu@-O3
-build:v8-codegen-opt --per_file_copt=external/perfetto@-O3
+build:v8-codegen-opt --per_file_copt=external/.*perfetto@-O3
 
 build:v8-codegen-opt-windows --per_file_copt=v8/src@/O2,/clang:-O3
 build:v8-codegen-opt-windows --per_file_copt=external/abseil-cpp@/O2,/clang:-O3
@@ -158,20 +151,20 @@ build:v8-codegen-opt-windows --per_file_copt=external/zlib@/O2,/clang:-O3
 build:v8-codegen-opt-windows --per_file_copt=external/boringssl@/O2,/clang:-O3
 build:v8-codegen-opt-windows --per_file_copt=external/+http+simdutf@/O2,/clang:-O3
 build:v8-codegen-opt-windows --per_file_copt=external/.*com_googlesource_chromium_icu@/O2,/clang:-O3
-build:v8-codegen-opt-windows --per_file_copt=external/perfetto@/O2,/clang:-O3
+build:v8-codegen-opt-windows --per_file_copt=external/.*perfetto@/O2,/clang:-O3
 
 build:unix --config=v8-codegen-opt
 build:windows  --config=v8-codegen-opt-windows
 
 # In Google projects, exceptions are not used as a rule. Disabling them is more consistent with the
-# canonical V8 build and improves code size. Paths are adjusted for bzlmod mangling – V8 and ICU use
+# canonical V8 build and improves code size. Paths are adjusted for bzlmod mangling – V8, ICU, and Perfetto use
 # a wildcard for this as the prefix is some variation of +_repo_rules3+ where the number can change
 # when refactoring MODULE.bazel – setting this directly would be too brittle
 build:unix --per_file_copt=external/abseil-cpp@-fno-exceptions
 build:unix --per_file_copt=external/protobuf@-fno-exceptions
 build:unix --per_file_copt=external/tcmalloc@-fno-exceptions
 build:unix --per_file_copt=external/.*com_googlesource_chromium_icu@-fno-exceptions
-build:unix --per_file_copt=external/perfetto@-fno-exceptions
+build:unix --per_file_copt=external/.*perfetto@-fno-exceptions
 build:unix --per_file_copt=external/boringssl@-fno-exceptions
 build:unix --per_file_copt=external/.*v8@-fno-exceptions
 build:unix --per_file_copt=external/ada-url@-fno-exceptions
@@ -180,7 +173,7 @@ build:windows --per_file_copt=external/abseil-cpp@/clang:-fno-exceptions
 build:windows --per_file_copt=external/protobuf@/clang:-fno-exceptions
 build:windows --per_file_copt=external/tcmalloc@/clang:-fno-exceptions
 build:windows --per_file_copt=external/.*com_googlesource_chromium_icu@/clang:-fno-exceptions
-build:windows --per_file_copt=external/perfetto@/clang:-fno-exceptions
+build:windows --per_file_copt=external/.*perfetto@/clang:-fno-exceptions
 build:windows --per_file_copt=external/boringssl@/clang:-fno-exceptions
 build:windows --per_file_copt=external/.*v8@/clang:-fno-exceptions
 build:windows --per_file_copt=external/ada-url@/clang:-fno-exceptions

@@ -14,10 +14,7 @@
     },
     {
       "name": "boringssl",
-      "type": "github_release",
-      "use_bazel_dep": true,
-      "owner": "google",
-      "repo": "boringssl",
+      "type": "bazel_dep",
       "repo_name": "ssl",
       "patches": [
         "//:patches/boringssl/0001-Expose-libdecrepit-so-NodeJS-can-use-it-for-ncrypto.patch",
@@ -118,7 +115,6 @@
     {
       "name": "perfetto",
       "type": "github_release",
-      "use_bazel_dep": true,
       "owner": "google",
       "repo": "perfetto",
       "freeze_version": "v58.2",

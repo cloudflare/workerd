@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dan <dlapid@cloudflare.com>
+Date: Tue, 22 Dec 2026 00:23:37 +0000
+Subject: [PATCH] Allow caching generated_inspector_files
+
+Remove local = 1 from generated_inspector_files so Bazel can execute it
+remotely and cache its outputs across builds. code_generator already
+declares all inspector protocol templates in data and loads them via
+__file__, and both protocol inputs are declared in srcs.
+---
+ BUILD.bazel | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/BUILD.bazel b/BUILD.bazel
+index fa5b26b..0f208f6 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -4932,7 +4932,6 @@ genrule(
+            --config $(location :src/inspector/inspector_protocol_config.json) \
+            --config_value protocol.path=$(location :include/js_protocol.pdl) \
+            --output_base $(@D)/src/inspector",
+-    local = 1,
+     message = "Generating inspector files",
+     tools = [
+         ":code_generator",
+-- 
+2.47.3
+

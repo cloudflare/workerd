@@ -18,18 +18,14 @@ archive_override(
 )
 
 # boringssl
-bazel_dep(name = "boringssl", repo_name = "ssl")
-archive_override(
+bazel_dep(name = "boringssl", version = "0.20261105.0", repo_name = "ssl")
+single_version_override(
     module_name = "boringssl",
     patch_strip = 1,
     patches = [
         "//:patches/boringssl/0001-Expose-libdecrepit-so-NodeJS-can-use-it-for-ncrypto.patch",
         "//:patches/boringssl/0002-Export-include-for-bindgen.patch",
     ],
-    sha256 = "b301de6e58c730c36cf64781306c1b576be49f8b2197cb533279667e021e2598",
-    strip_prefix = "google-boringssl-5e7f779",
-    type = "tgz",
-    url = "https://github.com/google/boringssl/tarball/refs/tags/0.20261105.0",
 )
 
 # brotli
@@ -126,9 +122,8 @@ http.archive(
 use_repo(http, "ncrypto")
 
 # perfetto
-bazel_dep(name = "perfetto")
-archive_override(
-    module_name = "perfetto",
+http.archive(
+    name = "perfetto",
     patch_strip = 1,
     patches = [
         "//:patches/perfetto/0001-Don-t-attempt-to-use-rules_android.patch",
@@ -140,6 +135,7 @@ archive_override(
     type = "tgz",
     url = "https://github.com/google/perfetto/tarball/refs/tags/v58.2",
 )
+use_repo(http, "perfetto")
 
 # simdutf
 http.archive(

@@ -38,12 +38,13 @@ git_repository(
 )
 
 # For use with perfetto, see https://github.com/google/perfetto/blob/main/bazel/standalone/README.md
+bazel_dep(name = "perfetto_cfg")
 local_path_override(
     module_name = "perfetto_cfg",
     path = "build/perfetto",
 )
 
-# perfetto is managed in deps.jsonc with use_bazel_dep: true
+# perfetto is managed in deps.jsonc as a lazy http.archive.
 
 bazel_dep(name = "workerd-v8")
 

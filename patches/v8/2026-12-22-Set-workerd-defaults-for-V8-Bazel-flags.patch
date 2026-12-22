@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dan <dlapid@cloudflare.com>
+Date: Tue, 22 Dec 2026 00:23:37 +0000
+Subject: [PATCH] Set default V8 Bazel flags for workerd
+
+Default v8_enable_temporal_support to True, v8_temporal_capi to
+@workerd//deps/rust:temporal_capi, v8_embedder_data_array_size to 10,
+and v8_use_perfetto to True (gated on @v8//bazel/config:is_posix via
+:enable_perfetto, matching workerd's //src/workerd/util:really_use_perfetto).
+This lets .bazelrc drop unconditional --@v8//* flags so Bazel does not
+fetch and patch @v8 serially during Starlark flag parsing.
+---
+ BUILD.bazel | 34 ++++++++++++++++++++++++++--------
+ 1 file changed, 26 insertions(+), 8 deletions(-)
+
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 0f208f6..88dbc78 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -217,18 +217,32 @@ v8_flag(
+     default = True,
+ )
+ 
+-v8_flag(name = "v8_use_perfetto")
++v8_flag(
++    name = "v8_use_perfetto",
++    default = True,
++)
++
++selects.config_setting_group(
++    name = "enable_perfetto",
++    match_all = [
++        ":is_v8_use_perfetto",
++        "@v8//bazel/config:is_posix",
++    ],
++)
+ 
+ # Builds Temporal. Temporal is implemented on top of the temporal_capi Rust
+ # crate (https://github.com/boa-dev/temporal), which the embedder provides
+ # by pointing :v8_temporal_capi at a target that links the crate and exports
+ # its diplomat-generated C++ headers (bindings/cpp, so they are included as
+ # "temporal_rs/*.hpp").
+-v8_flag(name = "v8_enable_temporal_support")
++v8_flag(
++    name = "v8_enable_temporal_support",
++    default = True,
++)
+ 
+ label_flag(
+     name = "v8_temporal_capi",
+-    build_setting_default = ":temporal_capi_not_configured",
++    build_setting_default = "@workerd//deps/rust:temporal_capi",
+ )
+ 
+ cc_library(name = "temporal_capi_not_configured")
+@@ -454,7 +468,7 @@ v8_int(
+ 
+ v8_int(
+     name = "v8_embedder_data_array_size",
+-    default = 5,
++    default = 10,
+ )
+ 
+ # We use a string flag to create a 3 value-logic.
+@@ -686,7 +700,6 @@ v8_config(
+         "v8_enable_descriptor_array_lookup_table": "V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE",
+         "v8_dict_property_const_tracking": "V8_DICT_PROPERTY_CONST_TRACKING",
+         "v8_dict_prototypes": "V8_DICT_PROTOTYPES",
+-        "v8_use_perfetto": "V8_USE_PERFETTO",
+         "v8_enable_temporal_support": "V8_TEMPORAL_SUPPORT",
+         "v8_use_zlib": "V8_USE_ZLIB",
+     },
+@@ -715,6 +728,11 @@ v8_config(
+             "V8_USE_OPENSSL",
+         ],
+         "//conditions:default": [],
++    }) + select({
++        ":enable_perfetto": [
++            "V8_USE_PERFETTO",
++        ],
++        "//conditions:default": [],
+     }) + select({
+         "@v8//bazel/config:is_debug": [
+             "DEBUG",
+@@ -1238,7 +1256,7 @@ filegroup(
+         "src/libplatform/worker-thread.cc",
+         "src/libplatform/worker-thread.h",
+     ] + select({
+-        ":is_v8_use_perfetto": [
++        ":enable_perfetto": [
+             "src/libplatform/tracing/trace-event-listener.h",
+         ],
+         "//conditions:default": [
+@@ -2971,7 +2989,7 @@ filegroup(
+             "src/baseline/baseline-compiler.cc",
+         ],
+     }) + select({
+-        ":is_v8_use_perfetto": [
++        ":enable_perfetto": [
+             "include/v8-trace-categories.h",
+             "src/tracing/code-data-source.cc",
+             "src/tracing/code-data-source.h",
+@@ -5169,7 +5187,7 @@ v8_library(
+         ":enable_openssl": ["@ssl//:crypto"],
+         "//conditions:default": [],
+     }) + select({
+-        ":is_v8_use_perfetto": ["@perfetto//:libperfetto_client_experimental"],
++        ":enable_perfetto": ["@perfetto//:libperfetto_client_experimental"],
+         "//conditions:default": [],
+     }) + select({
+         ":is_v8_enable_temporal_support": [":v8_temporal_capi"],
+-- 
+2.47.3
+

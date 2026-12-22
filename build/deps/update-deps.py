@@ -104,10 +104,16 @@ def format_attr_list(attrs, single_line=False):
     if not attrs:
         return ""
 
-    # buildifier (Bazel build file formatter) requires keys to be sorted, except name and module_name go first
-    attr_list = sorted(
-        attrs.items(), key=lambda kv: "" if kv[0] in {"name", "module_name"} else kv[0]
-    )
+    # buildifier (Bazel build file formatter) requires keys to be sorted, except name/module_name
+    # and version go first.
+    def sort_key(kv):
+        if kv[0] in {"name", "module_name"}:
+            return (0, kv[0])
+        if kv[0] == "version":
+            return (1, kv[0])
+        return (2, kv[0])
+
+    attr_list = sorted(attrs.items(), key=sort_key)
     attr_strs = (f"{k} = {format_attr(v)}" for k, v in attr_list)
 
     if single_line:
@@ -622,12 +628,14 @@ def gen_bazel_dep(repo):
         print(latest_version, end="")
         version = latest_version
 
+    bazel_dep_attrs = dict(name=name, version=version)
+    if "repo_name" in repo:
+        bazel_dep_attrs["repo_name"] = repo["repo_name"]
+
     if "patches" in repo:
         return BAZEL_DEP_OVERRIDE_TEMPLATE.format(
             name=name,
-            bazel_dep_attrs=format_attr_list(
-                dict(name=name, version=version), single_line=True
-            ),
+            bazel_dep_attrs=format_attr_list(bazel_dep_attrs, single_line=True),
             override_type="single_version_override",
             override_attrs=format_attr_list(
                 {
@@ -640,7 +648,7 @@ def gen_bazel_dep(repo):
 
     return BAZEL_DEP_TEMPLATE.format(
         name=name,
-        attrs=format_attr_list(dict(name=name, version=version), single_line=True),
+        attrs=format_attr_list(bazel_dep_attrs, single_line=True),
     )
 
 

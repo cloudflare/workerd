@@ -112,6 +112,9 @@
     "https://bcr.bazel.build/modules/bazel_worker_api/0.0.8/source.json": "abaf8ac9d2ab2f47bda9af4c0c080ff7907378888e1f4bc62a0539dd13ba61e8",
     "https://bcr.bazel.build/modules/bazel_worker_java/0.0.8/MODULE.bazel": "e76479eae70bd4e8f5f4c2dfc5d03ab971cfb18750246c7b3f3454c5c2ee6629",
     "https://bcr.bazel.build/modules/bazel_worker_java/0.0.8/source.json": "9395c4679444bc47bf7e51a710366a4480aa371c6f6bed01868e2fabcf11acec",
+    "https://bcr.bazel.build/modules/boringssl/0.20260413.0/MODULE.bazel": "f10930bd8ebc5f571be21f6c3503b8bec48bae852fda7958b1181c2ff7cb4fa0",
+    "https://bcr.bazel.build/modules/boringssl/0.20261105.0/MODULE.bazel": "92702a4277d67308643a228441406745258ba0eb397332bd45ad6b51aa4da580",
+    "https://bcr.bazel.build/modules/boringssl/0.20261105.0/source.json": "5c045394c7b4603acbc9231e649f0d4c399ab3f3e670fbc396d969c9e27cdf79",
     "https://bcr.bazel.build/modules/brotli/1.2.1/MODULE.bazel": "ce3c97b27b82537e9f2c6b59856f802ac188321c0f8129c0716ef3c5e3e64af4",
     "https://bcr.bazel.build/modules/brotli/1.2.1/source.json": "9c44fb6bad9b2fe5dc1b89b79c23470ff7a327768b372b1169d3ed2861828a36",
     "https://bcr.bazel.build/modules/buildozer/8.5.1/MODULE.bazel": "a35d9561b3fc5b18797c330793e99e3b834a473d5fbd3d7d7634aafc9bdb6f8f",
@@ -394,7 +397,6 @@
     "https://bcr.bazel.build/modules/yq.bzl/0.1.1/MODULE.bazel": "9039681f9bcb8958ee2c87ffc74bdafba9f4369096a2b5634b88abc0eaefa072",
     "https://bcr.bazel.build/modules/yq.bzl/0.3.4/MODULE.bazel": "d3a270662f5d766cd7229732d65a5a5bc485240c3007343dd279edfb60c9ae27",
     "https://bcr.bazel.build/modules/yq.bzl/0.3.4/source.json": "786dafdc2843722da3416e4343ee1a05237227f068590779a6e8496a2064c0f9",
-    "https://bcr.bazel.build/modules/zstd/1.5.7.bcr.1/MODULE.bazel": "c5977176dd8555be7a9d598512ae0cae11831259c06f00a5e5e0037d5db4e3f5",
     "https://bcr.bazel.build/modules/zstd/1.5.7.bcr.3/MODULE.bazel": "031c2f61e3f30853704948e722b6c3c7f7989780ee37bc431747cf3dc6cbe0b3",
     "https://bcr.bazel.build/modules/zstd/1.5.7.bcr.3/source.json": "92e3cd6613957216e9954b59e7c944766cdd7e55e5684862a1434bd5132663de"
   },
@@ -403,7 +405,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "qa6xFYJT0ArVBNWSlNhJU+yDygX16ndfmwvtvJ4Ywhs=",
+        "usagesDigest": "My3dlTKtj7XWkzuj9v7rnjsJhMnjQe2lIRw/hF/f/z0=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -526,6 +528,40 @@
               "strip_prefix": "nodejs-ncrypto-027d1e4",
               "type": "tgz",
               "url": "https://github.com/nodejs/ncrypto/tarball/refs/tags/v1.1.4",
+              "urls": [],
+              "workspace_file_content": ""
+            }
+          },
+          "perfetto": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "add_prefix": "",
+              "auth_patterns": {},
+              "build_file_content": "",
+              "canonical_id": "",
+              "files": {},
+              "integrity": "",
+              "netrc": "",
+              "patch_args": [],
+              "patch_cmds": [],
+              "patch_cmds_win": [],
+              "patch_strip": 1,
+              "patch_tool": "",
+              "patches": [
+                "@@//:patches/perfetto/0001-Don-t-attempt-to-use-rules_android.patch",
+                "@@//:patches/perfetto/0002-disable-info-level-logging-re2.patch",
+                "@@//:patches/perfetto/0003-Load-rules-removed-from-Bazel-9-builtins.patch"
+              ],
+              "remote_file_integrity": {},
+              "remote_file_urls": {},
+              "remote_module_file_integrity": "",
+              "remote_module_file_urls": [],
+              "remote_patch_strip": 0,
+              "remote_patches": {},
+              "sha256": "4fcc98fe4754269a70e297f6caba429420039c89a1c6cb561dffb4057de63abb",
+              "strip_prefix": "google-perfetto-9e9bdaf",
+              "type": "tgz",
+              "url": "https://github.com/google/perfetto/tarball/refs/tags/v58.2",
               "urls": [],
               "workspace_file_content": ""
             }

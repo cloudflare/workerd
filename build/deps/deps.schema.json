@@ -253,6 +253,9 @@
               "freeze_version": {
                 "type": "string"
               },
+              "repo_name": {
+                "type": "string"
+              },
               "patches": {
                 "type": "array",
                 "items": {
