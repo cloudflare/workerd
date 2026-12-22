@@ -149,7 +149,9 @@ const otlp::common::v1::AnyValue& attribute(
   KJ_FAIL_ASSERT("missing attribute", key);
 }
 
-bool hasAttribute(const otlp::trace::v1::Span& span, kj::StringPtr key) {
+// `T` is a span or a log record.
+template <typename T>
+bool hasAttribute(const T& span, kj::StringPtr key) {
   for (auto& kv: span.attributes()) {
     if (kv.key() == key.cStr()) return true;
   }
@@ -1008,6 +1010,52 @@ KJ_TEST("an invocation whose spans are not exported still exports its logs and i
   KJ_EXPECT(out[1].event_name() == "cloudflare.invocation");
   KJ_EXPECT(out[1].body().string_value() == "scheduled");
   KJ_EXPECT(attribute(out[1].attributes(), "faas.trigger").string_value() == "timer");
+}
+
+KJ_TEST("log tags set later go on the logs from then on, with the query redacted") {
+  setPredictableModeForTest();
+  NoEntropySource entropy;
+  auto exporter = kj::rc<RecordingExporter>();
+  Span::Tag logTags[] = {Span::Tag{"cloudflare.sample_interval"_kjc, 2.0}};
+  {
+    auto started = startExportedInvocationSpan(entropy, exporter.addRef(),
+        tracing::SpanContext(TRACE_ID, kj::none, tracing::TraceFlags(1)),
+        {
+          .serviceName = "my-worker",
+          .logTags = logTags,
+          .redactQueryString = RedactQueryString::YES,
+          .exportLogs = ExportLogs::YES,
+          .exportInvocationLog = ExportInvocationLog::YES,
+        },
+        tracing::SpanId(INVOCATION_SPAN_ID));
+    auto& submitter = *KJ_ASSERT_NONNULL(started.logs);
+    auto log = [&](kj::StringPtr message) {
+      submitter.submitLog(tracing::SpanId(INVOCATION_SPAN_ID), kj::UNIX_EPOCH, LogLevel::LOG,
+          message, tracing::LogTruncated::NO, kj::none);
+    };
+    log("[\"before\"]"_kj);
+    Span::Tag tags[] = {
+      Span::Tag{"url.full"_kjc, kj::ConstString("https://example.com/path?token=secret"_kjc)}};
+    submitter.setLogTags(tags);
+    log("[\"after\"]"_kj);
+    started.span.setTag("url.full"_kjc, "https://example.com/span"_kj);
+  }
+  KJ_ASSERT(exporter->logRequests.size() == 1);
+  LogsRequest request;
+  KJ_ASSERT(
+      request.ParseFromArray(exporter->logRequests[0].begin(), exporter->logRequests[0].size()));
+  auto& out = records(request);
+  KJ_ASSERT(out.size() == 3);
+  KJ_EXPECT(!hasAttribute(out[0], "url.full"));
+  KJ_EXPECT(
+      attribute(out[1].attributes(), "url.full").string_value() == "https://example.com/path");
+  for (auto& record: out) {
+    KJ_EXPECT(attribute(record.attributes(), "cloudflare.sample_interval").double_value() == 2);
+  }
+  // The invocation's record keeps what its span has.
+  KJ_EXPECT(out[2].event_name() == "cloudflare.invocation");
+  KJ_EXPECT(
+      attribute(out[2].attributes(), "url.full").string_value() == "https://example.com/span");
 }
 
 // `tags` one per line, strings quoted.

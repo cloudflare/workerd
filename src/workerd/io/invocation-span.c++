@@ -136,8 +136,8 @@ void setCfTags(SpanBuilder& span, kj::StringPtr cfJson) {
   }
 }
 
+// A fetch's tags besides its method, which forEachTriggerTag() gives.
 void setFetchTags(SpanBuilder& span, const tracing::FetchEventInfo& fetch) {
-  span.setTag("http.request.method"_kjc, kj::str(fetch.method));
   setUrlTags(span, fetch.url);
   span.setTag("network.protocol.name"_kjc, "http"_kjc);
   // Header names are lower-cased when the event info is built (see buildFetchEventInfo()). Only
@@ -182,37 +182,41 @@ kj::String isoDateString(kj::Date date) {
   return kj::str(kj::arrayPtr(buffer, size));
 }
 
-// Tags specific to the handler type. Mirrors the Onset event, which reports the epoch as the
-// scheduled time in predictable mode.
-void setEventTags(SpanBuilder& span, const tracing::EventInfo& info) {
+// Calls `setTag(key, value)` with the handler type and the tags specific to it, except a fetch's
+// URL, headers and `cf`. A value is a kj::ConstString or an int64_t. Mirrors the Onset event, which
+// reports the epoch as the scheduled time in predictable mode.
+template <typename SetTag>
+void forEachTriggerTag(const tracing::EventInfo& info, SetTag&& setTag) {
   bool predictable = isPredictableModeForTest();
+  auto text = [](auto&& value) { return kj::ConstString(kj::str(value)); };
+  setTag("cloudflare.handler_type"_kjc, handlerType(info));
   KJ_SWITCH_ONEOF(info) {
     KJ_CASE_ONEOF(fetch, tracing::FetchEventInfo) {
-      setFetchTags(span, fetch);
+      setTag("http.request.method"_kjc, text(fetch.method));
     }
     KJ_CASE_ONEOF(scheduled, tracing::ScheduledEventInfo) {
-      span.setTag("faas.cron"_kjc, kj::str(scheduled.cron));
+      setTag("faas.cron"_kjc, text(scheduled.cron));
       // The scheduled time is JavaScript's milliseconds since the epoch.
-      span.setTag("cloudflare.scheduled_time"_kjc,
-          isoDateString(predictable ? kj::UNIX_EPOCH
-                                    : kj::UNIX_EPOCH +
-                      static_cast<int64_t>(scheduled.scheduledTime) * kj::MILLISECONDS));
+      setTag("cloudflare.scheduled_time"_kjc,
+          kj::ConstString(isoDateString(predictable ? kj::UNIX_EPOCH
+                                                    : kj::UNIX_EPOCH +
+                      static_cast<int64_t>(scheduled.scheduledTime) * kj::MILLISECONDS)));
     }
     KJ_CASE_ONEOF(alarm, tracing::AlarmEventInfo) {
-      span.setTag("cloudflare.scheduled_time"_kjc,
-          isoDateString(predictable ? kj::UNIX_EPOCH : alarm.scheduledTime));
+      setTag("cloudflare.scheduled_time"_kjc,
+          kj::ConstString(isoDateString(predictable ? kj::UNIX_EPOCH : alarm.scheduledTime)));
     }
     KJ_CASE_ONEOF(queue, tracing::QueueEventInfo) {
-      span.setTag("cloudflare.queue.name"_kjc, kj::str(queue.queueName));
-      span.setTag("cloudflare.queue.batch_size"_kjc, static_cast<int64_t>(queue.batchSize));
+      setTag("cloudflare.queue.name"_kjc, text(queue.queueName));
+      setTag("cloudflare.queue.batch_size"_kjc, static_cast<int64_t>(queue.batchSize));
     }
     KJ_CASE_ONEOF(email, tracing::EmailEventInfo) {
-      span.setTag("cloudflare.email.from"_kjc, kj::str(email.mailFrom));
-      span.setTag("cloudflare.email.to"_kjc, kj::str(email.rcptTo));
-      span.setTag("cloudflare.email.size"_kjc, static_cast<int64_t>(email.rawSize));
+      setTag("cloudflare.email.from"_kjc, text(email.mailFrom));
+      setTag("cloudflare.email.to"_kjc, text(email.rcptTo));
+      setTag("cloudflare.email.size"_kjc, static_cast<int64_t>(email.rawSize));
     }
     KJ_CASE_ONEOF(trace, tracing::TraceEventInfo) {
-      span.setTag("cloudflare.trace.count"_kjc, static_cast<int64_t>(trace.traces.size()));
+      setTag("cloudflare.trace.count"_kjc, static_cast<int64_t>(trace.traces.size()));
     }
     KJ_CASE_ONEOF_DEFAULT {}
   }
@@ -228,8 +232,21 @@ void describeInvocationSpan(SpanBuilder& span, const tracing::EventInfo& info) {
     span.setOperationName(handlerType(info));
   }
   span.setTag("faas.trigger"_kjc, faasTrigger(info));
-  span.setTag("cloudflare.handler_type"_kjc, handlerType(info));
-  setEventTags(span, info);
+  forEachTriggerTag(
+      info, [&](kj::ConstString key, auto value) { span.setTag(kj::mv(key), kj::mv(value)); });
+  KJ_IF_SOME(fetch, info.tryGet<tracing::FetchEventInfo>()) {
+    setFetchTags(span, fetch);
+  }
+}
+
+kj::Array<Span::Tag> makeTriggerLogTags(const tracing::EventInfo& info) {
+  kj::Vector<Span::Tag> tags(4);
+  forEachTriggerTag(info,
+      [&](kj::ConstString key, auto value) { tags.add(Span::Tag{kj::mv(key), kj::mv(value)}); });
+  KJ_IF_SOME(fetch, info.tryGet<tracing::FetchEventInfo>()) {
+    tags.add(Span::Tag{"url.full"_kjc, kj::ConstString(kj::str(fetch.url))});
+  }
+  return tags.releaseAsArray();
 }
 
 void setInvocationResponseStatus(SpanBuilder& span, uint statusCode) {
@@ -240,6 +257,10 @@ void setInvocationRpcMethod(SpanBuilder& span, kj::StringPtr methodName) {
   span.setTag("jsrpc.method"_kjc, kj::str(methodName));
   // Also under the key the streaming tail worker's OTel conversion uses for the same value.
   span.setTag("cloudflare.rpcMethod"_kjc, kj::str(methodName));
+}
+
+kj::Array<Span::Tag> makeRpcMethodLogTags(kj::StringPtr methodName) {
+  return kj::arr(Span::Tag{"jsrpc.method"_kjc, kj::ConstString(kj::str(methodName))});
 }
 
 void setInvocationOutcome(

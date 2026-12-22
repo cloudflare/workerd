@@ -90,12 +90,25 @@ fn redaction_cuts_the_query_from_url_full_and_drops_url_query() {
 }
 
 #[test]
+fn redaction_cuts_the_query_of_a_url_that_is_not_absolute() {
+    for (url, redacted) in [
+        ("/relative/path?secret=1#f", "/relative/path"),
+        ("not a url?secret=1?2", "not a url"),
+        ("?secret=1", ""),
+    ] {
+        let mut attributes = with(&[("url.full", string(url))]);
+        redact_url_query(&mut attributes);
+        assert_eq!(attributes, with(&[("url.full", string(redacted))]), "{url}");
+    }
+}
+
+#[test]
 fn redaction_leaves_a_url_full_without_a_query_alone() {
     for url in [
         "https://user:pass@example.com/p#f",
         "https://example.com/p?",
         "http://[::1]",
-        // Not an absolute URL, so not parsed.
+        // Not absolute URLs, so not parsed.
         "/relative/path",
         "not a url",
     ] {
