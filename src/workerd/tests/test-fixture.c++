@@ -621,7 +621,8 @@ TestFixture::Response TestFixture::runRequest(
   return {.statusCode = response.statusCode, .body = response.body->str()};
 }
 
-kj::Own<WorkerInterface> TestFixture::makeWorkerEntrypoint() {
+kj::Own<WorkerInterface> TestFixture::makeWorkerEntrypoint(
+    kj::Maybe<kj::Rc<BaseTracer>> workerTracer) {
   kj::Rc<IoChannelFactory> channelFactory;
   KJ_IF_SOME(factory, ioChannelFactory) {
     channelFactory = factory(*timerChannel);
@@ -645,8 +646,8 @@ kj::Own<WorkerInterface> TestFixture::makeWorkerEntrypoint() {
       kj::mv(actorRef),
       kj::heap<MockLimitEnforcer>(kj::none, topUpCount, actorCallReplayMemoryReserver,
           kvRequestCheck, limitsExceeded, limitsExceededOnLeavingJs),
-      kj::Own<void>(), kj::mv(channelFactory), kj::mv(observer), waitUntilTasks, false, kj::none,
-      kj::none, kj::none);
+      kj::Own<void>(), kj::mv(channelFactory), kj::mv(observer), waitUntilTasks, false,
+      kj::mv(workerTracer), kj::none, kj::none);
 }
 
 bool TestFixture::isInStartupLimitScope() {

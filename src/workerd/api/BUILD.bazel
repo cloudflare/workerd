@@ -1278,6 +1278,16 @@ kj_test(
 )
 
 kj_test(
+    src = "jsrpc-entrypoint-session-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
+        "//src/workerd/jsg",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
     src = "jsrpc-session-hang-test.c++",
     deps = [
         "//src/workerd/io",

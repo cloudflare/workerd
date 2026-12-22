@@ -153,6 +153,9 @@ class IoContext_IncomingRequest final: public kj::PtrTarget {
   kj::Weak<IoContext_IncomingRequest> addWeak() {
     return addWeakToThis();
   }
+  kj::Ptr<IoContext_IncomingRequest> addPtr() {
+    return addPtrToThis();
+  }
   ~IoContext_IncomingRequest() noexcept(false);
 
   IoContext& getContext() {

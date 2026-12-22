@@ -174,8 +174,10 @@ struct TestFixture {
   // Performs HTTP request on the default module handler, and waits for full response.
   Response runRequest(kj::HttpMethod method, kj::StringPtr url, kj::StringPtr body);
 
-  // Constructs the same WorkerEntrypoint wrapper used in production.
-  kj::Own<WorkerInterface> makeWorkerEntrypoint();
+  // Constructs the same WorkerEntrypoint wrapper used in production. Its request reports to
+  // `workerTracer`, if given.
+  kj::Own<WorkerInterface> makeWorkerEntrypoint(
+      kj::Maybe<kj::Rc<BaseTracer>> workerTracer = kj::none);
 
   // Whether the calling thread is inside the startup CPU limit scope (enterStartupJs() or
   // enterStartupPython()) of a fixture's isolate.

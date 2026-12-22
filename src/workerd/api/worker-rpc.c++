@@ -2236,25 +2236,12 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
         }),
         externalPusher(ctx.getExternalPusher()) {}
 
-  struct EnvCtx {
-    v8::Local<v8::Value> env;
-    jsg::JsObject ctx;
-  };
-
-  struct TargetInfo {
-    // The object on which the RPC method should be invoked.
-    jsg::JsObject target;
-
-    // If `env` and `ctx` need to be delivered as arguments to the method, these are the values
-    // to deliver.
-    kj::Maybe<EnvCtx> envCtx;
-
-    bool allowInstanceProperties;
-  };
-
-  // Get the object on which the method is to be invoked. This is virtual so that we can have
-  // separate subclasses handling the case of an entrypoint vs. a transient RPC object.
-  virtual TargetInfo getTargetInfo(Worker::Lock& lock, IoContext& ioCtx) = 0;
+  // Get the object on which the method of the call with `params` is to be invoked. This is
+  // virtual so that we can have separate subclasses handling the case of an entrypoint vs. a
+  // transient RPC object. The entrypoint's override also claims the session's retry token, which
+  // must happen before tryGetProperty() can run user code.
+  virtual JsRpcTargetInfo getTargetInfo(
+      Worker::Lock& lock, rpc::JsRpcTarget::CallParams::Reader params) = 0;
 
   // Handles the delivery of JS RPC method calls.
   kj::Promise<void> call(CallContext callContext) override {
@@ -2287,12 +2274,7 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
   KJ_DISALLOW_COPY_AND_MOVE(JsRpcTargetBase);
 
  private:
-  virtual void maybeSetJsRpcInfo(IoContext& ctx, const kj::ConstString& methodNameForTrace) = 0;
-
-  // Called after the target is resolved, and so after actor construction, but before the requested
-  // method is looked up.
-  virtual void maybeClaimRetryToken(
-      jsg::Lock& js, const TargetInfo& targetInfo, rpc::JsRpcTarget::CallParams::Reader params) = 0;
+  virtual void maybeSetJsRpcInfo(const kj::ConstString& methodNameForTrace) = 0;
 
   kj::Maybe<kj::String> durableObjectId;
 
@@ -2367,7 +2349,7 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
       }
     }
 
-    maybeSetJsRpcInfo(ctx, methodNameForTrace);
+    maybeSetJsRpcInfo(methodNameForTrace);
 
     auto handleResult = [&](InvocationResult&& invocationResult) {
       // Given a handle for the result, if it's a promise, await the promise, then serialize the
@@ -2482,10 +2464,8 @@ class JsRpcTargetBase: public rpc::JsRpcTarget::Server, public kj::PtrTarget {
     };
 
     auto dispatch = [&]() -> kj::Promise<void> {
-      auto targetInfo = getTargetInfo(lock, ctx);
-
       // Must precede tryGetProperty(), which can run user getters and Proxy traps.
-      maybeClaimRetryToken(lock, targetInfo, params);
+      auto targetInfo = getTargetInfo(lock, params);
 
       // Look up the requested property. If it is unavailable, tryGetProperty() throws an error
       // that is returned to the client.
@@ -2904,7 +2884,11 @@ class TransientJsRpcTarget final: public JsRpcTargetBase {
     }
   }
 
-  TargetInfo getTargetInfo(Worker::Lock& lock, IoContext& ioCtx) override {
+  // Calls on a returned stub or pipeline are covered by the session's top-level retry claim. They
+  // need no retryable() check even when that claim admitted a duplicate: the sender replays only
+  // the top-level call, and calling through its pending result commits the attempt so it is never
+  // replayed. A call made here therefore runs for the first time, even in a duplicate session.
+  JsRpcTargetInfo getTargetInfo(Worker::Lock& lock, rpc::JsRpcTarget::CallParams::Reader) override {
     return {
       .target = handles->object.getHandle(lock),
       .envCtx = kj::none,
@@ -3006,14 +2990,7 @@ class TransientJsRpcTarget final: public JsRpcTargetBase {
     return kj::none;
   }
 
-  void maybeSetJsRpcInfo(IoContext& ctx, const kj::ConstString& methodNameForTrace) override {}
-
-  // Calls on a returned stub or pipeline are covered by the session's top-level claim. They need
-  // no retryable() check even when that claim admitted a duplicate: the sender replays only the
-  // top-level call, and calling through its pending result commits the attempt so it is never
-  // replayed. A call made here therefore runs for the first time, even in a duplicate session.
-  void maybeClaimRetryToken(
-      jsg::Lock&, const TargetInfo&, rpc::JsRpcTarget::CallParams::Reader) override {}
+  void maybeSetJsRpcInfo(const kj::ConstString& methodNameForTrace) override {}
 };
 
 // See comment at call site for explanation.
@@ -3408,6 +3385,24 @@ kj::Maybe<kj::StringPtr> directMethodName(rpc::JsRpcTarget::CallParams::Reader p
   }
 }
 
+// Whether `name` cannot be called as a method of an entrypoint over RPC.
+bool isReservedEntrypointName(kj::StringPtr name) {
+  return  // "fetch" and "connect" are treated specially on entrypoints.
+      name == "fetch" || name == "connect" ||
+
+      // These methods are reserved by the Durable Objects implementation.
+      // TODO(someday): Should they be reserved only for Durable Objects, not WorkerEntrypoint?
+      name == "alarm" || name == "webSocketMessage" || name == "webSocketClose" ||
+      name == "webSocketError" ||
+
+      // dup() is reserved to duplicate the stub itself, pointing to the same object.
+      name == "dup" ||
+
+      // All JS classes define a method `constructor` on the prototype, but we don't actually
+      // want this to be callable over RPC!
+      name == "constructor";
+}
+
 struct OwnProperty {
   // None for an accessor, whose value only a user getter can produce.
   kj::Maybe<jsg::JsValue> dataValue;
@@ -3464,186 +3459,188 @@ kj::Maybe<jsg::JsObject> findMethodWithoutUserCode(
 
 }  // namespace
 
+EntrypointRpcSession::EntrypointRpcSession(Params params): params(kj::mv(params)) {}
+
+EntrypointRpcSession::~EntrypointRpcSession() noexcept(false) = default;
+
+kj::Promise<void> EntrypointRpcSession::trackCall(kj::Promise<void> call) {
+  topLevelCallStarted = true;
+  auto weakThis = addWeakToThis();
+  KJ_DEFER({
+    auto& self = KJ_UNWRAP_OR(weakThis.tryGet(), return);
+    auto& ioCtx = self.getIoContext();
+    if (ioCtx.getAbortReason() != kj::none) return;
+    auto& slot = KJ_UNWRAP_OR(self.params.postCallPendingEvent.tryGet(), return);
+    slot.get() = ioCtx.registerPendingEvent();
+  });
+  KJ_TRY {
+    co_await call;
+  }
+  KJ_CATCH(exception) {
+    auto& self = KJ_REQUIRE_NONNULL(weakThis.tryGet(), "RPC session destroyed before exception");
+    self.topLevelCallCompleted = true;
+    markJsRpcExceptionAsDelivered(self.getIoContext(), exception);
+    kj::throwException(kj::mv(exception));
+  }
+  auto& self = KJ_REQUIRE_NONNULL(weakThis.tryGet(), "RPC session destroyed before return");
+  self.topLevelCallCompleted = true;
+  KJ_IF_SOME(t, self.params.tracer) {
+    t->setReturn(self.getIoContext().now());
+  }
+}
+
+void EntrypointRpcSession::setTraceInfo(const kj::ConstString& methodName) {
+  KJ_IF_SOME(t, params.tracer) {
+    // The call runs without a user span in its async context, so the current request's context
+    // would use its root user span. Do the same for this session's request.
+    auto userSpan = params.incomingRequest->getRootUserTraceSpan();
+    t->setJsRpcInfo(params.incomingRequest->getInvocationSpanContextForUserSpan(userSpan),
+        getIoContext().now(), methodName);
+  }
+}
+
+JsRpcTargetInfo EntrypointRpcSession::resolve(
+    Worker::Lock& lock, rpc::JsRpcTarget::CallParams::Reader callParams) {
+  KJ_DASSERT(&IoContext::current() == &getIoContext());
+  auto methodName = directMethodName(callParams);
+  KJ_IF_SOME(name, methodName) {
+    // tryGetProperty() rejects a reserved name, so the call invokes no retryable() method.
+    if (isReservedEntrypointName(name)) methodName = kj::none;
+  }
+  auto targetInfo = getTargetInfo(lock);
+  claimRetryToken(lock, targetInfo, methodName);
+  return targetInfo;
+}
+
+JsRpcTargetInfo EntrypointRpcSession::getTargetInfo(Worker::Lock& lock) {
+  jsg::Lock& js = lock;
+
+  auto& ioCtx = getIoContext();
+  auto handler =
+      KJ_REQUIRE_NONNULL(lock.getExportedHandler(params.entrypointName, kj::mv(params.versionInfo),
+                             kj::mv(params.props), ioCtx.getActor(),
+                             params.incomingRequest->getAccess(), params.isDynamicDispatch),
+          "Failed to get handler to worker.");
+
+  if (handler->missingSuperclass && params.wrapperModule == kj::none) {
+    // JS RPC is not enabled on the server side, we cannot call any methods.
+    JSG_REQUIRE(FeatureFlags::get(js).getJsRpc(), TypeError,
+        "The receiving Durable Object does not support RPC, because its class was not declared "
+        "with `extends DurableObject`. In order to enable RPC, make sure your class "
+        "extends the special class `DurableObject`, which can be imported from the module "
+        "\"cloudflare:workers\".");
+  }
+
+  auto target = jsg::JsObject(handler->self.getHandle(lock));
+
+  KJ_IF_SOME(moduleName, params.wrapperModule) {
+    // We've been asked to apply a wrapper module to the handler. This is a builtin module whose
+    // default export is a class. The class is constructed with the constructor arguments being
+    // the ctx and env objects and the original DO instance.
+
+    // This mechanism probably won't work very well on anything other than Durable Objects, so
+    // block such usage for now. We could reconsider this if we have a use case in the future.
+    auto& actor = JSG_REQUIRE_NONNULL(
+        ioCtx.getActor(), Error, "Wrapper modules can only be applied to Durable Objects.");
+
+    auto module = JSG_REQUIRE_NONNULL(
+        js.resolveInternalModule(moduleName), Error, "Unknown internal module: ", moduleName);
+    v8::Local<v8::Value> defaultExport = module.get(js, "default"_kj);
+    JSG_REQUIRE(defaultExport->IsFunction(), TypeError,
+        "Internal module's default export is not a function.");
+    auto func = defaultExport.As<v8::Function>();
+
+    v8::Local<v8::Value> args[3] = {actor.getCtx(js), actor.getEnv(js), target};
+    auto jsContext = js.v8Context();
+    v8::Local<v8::Value> result = jsg::check(func->NewInstance(jsContext, 3, args));
+    JSG_REQUIRE(result->IsObject(), TypeError,
+        "Internal module wrapper function did not return an object.");
+    target = jsg::JsObject(result.As<v8::Object>());
+  }
+
+  // clang-format off
+  JsRpcTargetInfo targetInfo{
+    .target = target,
+    .envCtx = handler->ctx.map(
+        [&](exportedhandler::ExecutionContext& execCtx) -> JsRpcTargetInfo::EnvCtx {
+      return {
+        .env = handler->env.getHandle(js),
+        .ctx = execCtx.getHandle(js),
+      };
+    })
+  };
+  // clang-format on
+
+  // `targetInfo.envCtx` is present when we're invoking a freestanding function, and therefore
+  // `env` and `ctx` need to be passed as parameters. In that case, our method lookup
+  // should obviously permit instance properties, since we expect the export is a plain object.
+  // Otherwise, though, the export is a class. In that case, we have set the rule that we will
+  // only allow class properties (aka prototype properties) to be accessed, to avoid
+  // programmers shooting themselves in the foot by forgetting to make their members private.
+  targetInfo.allowInstanceProperties = targetInfo.envCtx != kj::none;
+
+  return targetInfo;
+}
+
+void EntrypointRpcSession::claimRetryToken(
+    jsg::Lock& js, const JsRpcTargetInfo& targetInfo, kj::Maybe<kj::StringPtr> methodName) {
+  KJ_IF_SOME(e, retryClaimRejection) {
+    kj::throwException(e.clone());
+  }
+  KJ_IF_SOME(claim, claimedRetryable) {
+    // A retryable claim may have admitted a duplicate, so it does not cover a later call to a
+    // method that is not retryable.
+    JSG_REQUIRE(claim == IsRetryableHandler::NO ||
+            isRetryableMethod(js, targetInfo, methodName) == IsRetryableHandler::YES,
+        Error,
+        "After calling a method marked with retryable(), a Durable Object RPC session can only "
+        "call methods marked with retryable().");
+    return;
+  }
+  auto retryable = isRetryableMethod(js, targetInfo, methodName);
+  claimedRetryable = retryable;
+  KJ_IF_SOME(e, kj::runCatchingExceptions([&]() {
+    params.metrics->claimRetryTokenBeforeUserCode(retryable);
+  })) {
+    auto rejection = disconnectRetryClaimRejection(kj::mv(e));
+    retryClaimRejection = rejection.clone();
+    kj::throwException(kj::mv(rejection));
+  }
+}
+
+IsRetryableHandler EntrypointRpcSession::isRetryableMethod(
+    jsg::Lock& js, const JsRpcTargetInfo& targetInfo, kj::Maybe<kj::StringPtr> methodName) {
+  auto name = KJ_UNWRAP_OR(methodName, return IsRetryableHandler::NO);
+  auto method = KJ_UNWRAP_OR(findMethodWithoutUserCode(js, targetInfo.target,
+                                 targetInfo.allowInstanceProperties, js.strIntern(name)),
+      return IsRetryableHandler::NO);
+  return IsRetryableHandler(method.hasPrivate(js, RETRYABLE_METHOD_PRIVATE_KEY));
+}
+
 // JsRpcTarget implementation specific to entrypoints. This is used to deliver the first, top-level
 // call of an RPC session.
 class EntrypointJsRpcTarget final: public JsRpcTargetBase {
  public:
-  EntrypointJsRpcTarget(IoContext& ioCtx,
-      kj::Own<RequestObserver> metrics,
-      kj::Maybe<kj::StringPtr> entrypointName,
-      kj::Maybe<Worker::VersionInfo> versionInfo,
-      Frankenvalue props,
-      kj::Maybe<kj::String> wrapperModule,
-      kj::Maybe<kj::Rc<BaseTracer>> tracer,
-      IoContext::IncomingRequest& incomingRequest,
-      bool isDynamicDispatch,
-      kj::Weak<WeakOwner<kj::Maybe<kj::Own<void>>>> postCallPendingEvent)
+  EntrypointJsRpcTarget(IoContext& ioCtx, kj::Ptr<EntrypointRpcSession> session)
       : JsRpcTargetBase(ioCtx, CantOutliveIncomingRequest()),
-        ioCtx(ioCtx),
-        metrics(kj::mv(metrics)),
-        // Most of the time we don't really have to clone this but it's hard to fully prove, so
-        // let's be safe.
-        entrypointName(entrypointName.map([](kj::StringPtr s) { return kj::str(s); })),
-        versionInfo(kj::mv(versionInfo)),
-        props(kj::mv(props)),
-        wrapperModule(kj::mv(wrapperModule)),
-        tracer(kj::mv(tracer)),
-        incomingRequest(incomingRequest),
-        isDynamicDispatch(isDynamicDispatch),
-        postCallPendingEvent(kj::mv(postCallPendingEvent)) {}
+        session(kj::mv(session)) {}
 
-  // Override call() to emit the Return event when the top-level RPC call completes, and to note
-  // whether it completed.
-  // The Return event marks when the handler returned a value, NOT when all data has been streamed
-  // or all capabilities released.
+  // The session tracks each call to the top-level capability: whether it completed, its Return
+  // event, and the PendingEvent held after it.
   kj::Promise<void> call(CallContext callContext) override {
-    topLevelCallStarted = true;
-    auto weakThis = addWeakToThis();
-    // Once the top-level call ends (returns, throws, or is canceled), hold a PendingEvent on the
-    // exported top-level capability until the caller releases it so waiting for Release does not
-    // look like a Worker hang. Nothing is held while the call is running (so hanging methods still
-    // abort) or once the capability is released (so leaked outbound stubs still abort).
-    KJ_DEFER({
-      auto& self = KJ_UNWRAP_OR(weakThis.tryGet(), return);
-      if (self.ioCtx.getAbortReason() != kj::none) return;
-      auto& slot = KJ_UNWRAP_OR(self.postCallPendingEvent.tryGet(), return);
-      slot.get() = self.ioCtx.registerPendingEvent();
-    });
-    KJ_TRY {
-      co_await JsRpcTargetBase::call(kj::mv(callContext));
-    }
-    KJ_CATCH(exception) {
-      auto& self = KJ_REQUIRE_NONNULL(weakThis.tryGet(), "RPC target destroyed before exception");
-      self.topLevelCallCompleted = true;
-      markJsRpcExceptionAsDelivered(self.ioCtx, exception);
-      kj::throwException(kj::mv(exception));
-    }
-    auto& self = KJ_REQUIRE_NONNULL(weakThis.tryGet(), "RPC target destroyed before return");
-    self.topLevelCallCompleted = true;
-    KJ_IF_SOME(t, self.tracer) {
-      t->setReturn(self.ioCtx.now());
-    }
+    return session->trackCall(JsRpcTargetBase::call(kj::mv(callContext)));
   }
 
-  // Whether the session's top-level call was canceled before it completed, for example because the
-  // caller disposed its promise. (If the caller goes away, the session's event is torn down rather
-  // than completing, so nothing asks.)
-  bool wasTopLevelCallCanceled() const {
-    return topLevelCallStarted && !topLevelCallCompleted;
-  }
-
-  TargetInfo getTargetInfo(Worker::Lock& lock, IoContext& ioCtx) override {
-    jsg::Lock& js = lock;
-
-    auto handler = KJ_REQUIRE_NONNULL(
-        lock.getExportedHandler(entrypointName, kj::mv(versionInfo), kj::mv(props),
-            ioCtx.getActor(), incomingRequest.getAccess(), isDynamicDispatch),
-        "Failed to get handler to worker.");
-
-    if (handler->missingSuperclass && wrapperModule == kj::none) {
-      // JS RPC is not enabled on the server side, we cannot call any methods.
-      JSG_REQUIRE(FeatureFlags::get(js).getJsRpc(), TypeError,
-          "The receiving Durable Object does not support RPC, because its class was not declared "
-          "with `extends DurableObject`. In order to enable RPC, make sure your class "
-          "extends the special class `DurableObject`, which can be imported from the module "
-          "\"cloudflare:workers\".");
-    }
-
-    auto target = jsg::JsObject(handler->self.getHandle(lock));
-
-    KJ_IF_SOME(moduleName, wrapperModule) {
-      // We've been asked to apply a wrapper module to the handler. This is a builtin module whose
-      // default export is a class. The class is constructed with the constructor arguments being
-      // the ctx and env objects and the original DO instance.
-
-      // This mechanism probably won't work very well on anything other than Durable Objects, so
-      // block such usage for now. We could reconsider this if we have a use case in the future.
-      auto& actor = JSG_REQUIRE_NONNULL(
-          ioCtx.getActor(), Error, "Wrapper modules can only be applied to Durable Objects.");
-
-      auto module = JSG_REQUIRE_NONNULL(
-          js.resolveInternalModule(moduleName), Error, "Unknown internal module: ", moduleName);
-      v8::Local<v8::Value> defaultExport = module.get(js, "default"_kj);
-      JSG_REQUIRE(defaultExport->IsFunction(), TypeError,
-          "Internal module's default export is not a function.");
-      auto func = defaultExport.As<v8::Function>();
-
-      v8::Local<v8::Value> args[3] = {actor.getCtx(js), actor.getEnv(js), target};
-      auto jsContext = js.v8Context();
-      v8::Local<v8::Value> result = jsg::check(func->NewInstance(jsContext, 3, args));
-      JSG_REQUIRE(result->IsObject(), TypeError,
-          "Internal module wrapper function did not return an object.");
-      target = jsg::JsObject(result.As<v8::Object>());
-    }
-
-    // clang-format off
-    TargetInfo targetInfo{
-      .target = target,
-      .envCtx = handler->ctx.map([&](exportedhandler::ExecutionContext& execCtx) -> EnvCtx {
-        return {
-          .env = handler->env.getHandle(js),
-          .ctx = execCtx.getHandle(js),
-        };
-      })
-    };
-    // clang-format on
-
-    // `targetInfo.envCtx` is present when we're invoking a freestanding function, and therefore
-    // `env` and `ctx` need to be passed as parameters. In that case, we our method lookup
-    // should obviously permit instance properties, since we expect the export is a plain object.
-    // Otherwise, though, the export is a class. In that case, we have set the rule that we will
-    // only allow class properties (aka prototype properties) to be accessed, to avoid
-    // programmers shooting themselves in the foot by forgetting to make their members private.
-    targetInfo.allowInstanceProperties = targetInfo.envCtx != kj::none;
-
-    return targetInfo;
+  JsRpcTargetInfo getTargetInfo(
+      Worker::Lock& lock, rpc::JsRpcTarget::CallParams::Reader params) override {
+    return session->resolve(lock, params);
   }
 
  private:
-  IoContext& ioCtx;
-
-  // The session's own observer. IoContext::getMetrics() may refer to a different request to the
-  // same actor.
-  kj::Own<RequestObserver> metrics;
-
-  // The protocol permits one top-level call per session, but this target does not enforce that.
-  // The observer can claim only once, so a rejection is kept to fail any later top-level call too.
-  // `claimedRetryable` records whether the claim was made for a retryable method.
-  kj::Maybe<IsRetryableHandler> claimedRetryable;
-  kj::Maybe<kj::Exception> retryClaimRejection;
-
-  kj::Maybe<kj::String> entrypointName;
-  kj::Maybe<Worker::VersionInfo> versionInfo;
-  Frankenvalue props;
-  kj::Maybe<kj::String> wrapperModule;
-  // The session's own tracer and incoming request. IoContext::getWorkerTracer() and
-  // IoContext::getInvocationSpanContext() may refer to a different request to the same actor. The
-  // incoming request outlives this target (see CantOutliveIncomingRequest).
-  kj::Maybe<kj::Rc<BaseTracer>> tracer;
-  IoContext::IncomingRequest& incomingRequest;
-  bool isDynamicDispatch;
-  bool topLevelCallStarted = false;
-  bool topLevelCallCompleted = false;
-  kj::Weak<WeakOwner<kj::Maybe<kj::Own<void>>>> postCallPendingEvent;
+  kj::Ptr<EntrypointRpcSession> session;
 
   bool isReservedName(kj::StringPtr name) override {
-    if (  // "fetch" and "connect" are treated specially on entrypoints.
-        name == "fetch" || name == "connect" ||
-
-        // These methods are reserved by the Durable Objects implementation.
-        // TODO(someday): Should they be reserved only for Durable Objects, not WorkerEntrypoint?
-        name == "alarm" || name == "webSocketMessage" || name == "webSocketClose" ||
-        name == "webSocketError" ||
-
-        // dup() is reserved to duplicate the stub itself, pointing to the same object.
-        name == "dup" ||
-
-        // All JS classes define a method `constructor` on the prototype, but we don't actually
-        // want this to be callable over RPC!
-        name == "constructor") {
-      return true;
-    }
-    return false;
+    return isReservedEntrypointName(name);
   }
 
   kj::LiteralStringConst getTargetKind() override {
@@ -3659,52 +3656,8 @@ class EntrypointJsRpcTarget final: public JsRpcTargetBase {
     return kj::none;
   }
 
-  void maybeSetJsRpcInfo(IoContext& ctx, const kj::ConstString& methodNameForTrace) override {
-    KJ_IF_SOME(t, tracer) {
-      // callImpl() runs without a user span in its async context, so the current request's
-      // context would use its root user span. Do the same for this session's request.
-      auto userSpan = incomingRequest.getRootUserTraceSpan();
-      t->setJsRpcInfo(incomingRequest.getInvocationSpanContextForUserSpan(userSpan), ctx.now(),
-          methodNameForTrace);
-    }
-  }
-
-  void maybeClaimRetryToken(jsg::Lock& js,
-      const TargetInfo& targetInfo,
-      rpc::JsRpcTarget::CallParams::Reader params) override {
-    KJ_IF_SOME(e, retryClaimRejection) {
-      kj::throwException(e.clone());
-    }
-    KJ_IF_SOME(claim, claimedRetryable) {
-      // A retryable claim may have admitted a duplicate, so it does not cover a later call to a
-      // method that is not retryable.
-      JSG_REQUIRE(claim == IsRetryableHandler::NO ||
-              isRetryableMethod(js, targetInfo, params) == IsRetryableHandler::YES,
-          Error,
-          "After calling a method marked with retryable(), a Durable Object RPC session can only "
-          "call methods marked with retryable().");
-      return;
-    }
-    auto retryable = isRetryableMethod(js, targetInfo, params);
-    claimedRetryable = retryable;
-    KJ_IF_SOME(e,
-        kj::runCatchingExceptions([&]() { metrics->claimRetryTokenBeforeUserCode(retryable); })) {
-      auto rejection = disconnectRetryClaimRejection(kj::mv(e));
-      retryClaimRejection = rejection.clone();
-      kj::throwException(kj::mv(rejection));
-    }
-  }
-
-  // YES if the call invokes a method marked with retryable(). This runs before the claim, so it
-  // must run no user code.
-  IsRetryableHandler isRetryableMethod(
-      jsg::Lock& js, const TargetInfo& targetInfo, rpc::JsRpcTarget::CallParams::Reader params) {
-    auto name = KJ_UNWRAP_OR(directMethodName(params), return IsRetryableHandler::NO);
-    if (isReservedName(name)) return IsRetryableHandler::NO;
-    auto method = KJ_UNWRAP_OR(findMethodWithoutUserCode(js, targetInfo.target,
-                                   targetInfo.allowInstanceProperties, js.strIntern(name)),
-        return IsRetryableHandler::NO);
-    return IsRetryableHandler(method.hasPrivate(js, RETRYABLE_METHOD_PRIVATE_KEY));
+  void maybeSetJsRpcInfo(const kj::ConstString& methodNameForTrace) override {
+    session->setTraceInfo(methodNameForTrace);
   }
 };
 
@@ -3786,10 +3739,21 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
 
   auto postCallPendingEvent = kj::heap<WeakOwner<kj::Maybe<kj::Own<void>>>>();
 
-  EntrypointJsRpcTarget target(ioctx, kj::addRef(incomingRequest->getMetrics()), entrypointName,
-      kj::mv(versionInfo), kj::mv(props), kj::mv(wrapperModule),
-      incomingRequest->getWorkerTracer().clone(), *incomingRequest, isDynamicDispatch,
-      postCallPendingEvent->addWeak());
+  // Destroyed after `target`, which refers to it, and before the drain above.
+  EntrypointRpcSession session(EntrypointRpcSession::Params{
+    .incomingRequest = incomingRequest->addPtr(),
+    .metrics = kj::addRef(incomingRequest->getMetrics()),
+    .tracer = incomingRequest->getWorkerTracer().clone(),
+    // Most of the time we don't really have to clone this but it's hard to fully prove, so let's be
+    // safe.
+    .entrypointName = entrypointName.map([](kj::StringPtr s) { return kj::str(s); }),
+    .versionInfo = kj::mv(versionInfo),
+    .props = kj::mv(props),
+    .wrapperModule = kj::mv(wrapperModule),
+    .isDynamicDispatch = isDynamicDispatch,
+    .postCallPendingEvent = postCallPendingEvent->addWeak(),
+  });
+  EntrypointJsRpcTarget target(ioctx, session.addPtr());
   capnp::RevocableServer<rpc::JsRpcTarget> revocableTarget(target);
 
   KJ_DEFER({
@@ -3820,7 +3784,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> JsRpcSessionCustomEvent::run(
     // Like a fetch handler whose client went away, a session that ended before its top-level call
     // completed reports a canceled outcome.
     co_return WorkerInterface::CustomEvent::Result{
-      .outcome = target.wasTopLevelCallCanceled() ? EventOutcome::CANCELED : EventOutcome::OK};
+      .outcome = session.wasTopLevelCallCanceled() ? EventOutcome::CANCELED : EventOutcome::OK};
   } catch (...) {
     // Make sure the top-level capability is revoked with the same exception that `run()` is
     // throwing, rather than some generic revocation exception.

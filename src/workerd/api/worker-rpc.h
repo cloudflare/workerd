@@ -783,6 +783,139 @@ class RpcStubDisposalGroup {
 // decision, and a disconnect keeps them from surfacing the rejection as an application error.
 kj::Exception disconnectRetryClaimRejection(kj::Exception e);
 
+// The object an incoming JS RPC call resolves its method path against. It holds v8::Locals, so
+// keep it on the stack, within the HandleScope of the isolate lock the call runs in.
+struct JsRpcTargetInfo {
+  struct EnvCtx {
+    v8::Local<v8::Value> env;
+    jsg::JsObject ctx;
+  };
+
+  // The object on which the RPC method should be invoked.
+  jsg::JsObject target;
+
+  // If `env` and `ctx` need to be delivered as arguments to the method, these are the values to
+  // deliver.
+  kj::Maybe<EnvCtx> envCtx;
+
+  // Whether the method may be an own property of `target`. If not, it must be a class (prototype)
+  // property.
+  bool allowInstanceProperties = false;
+};
+
+// A JS RPC session's top-level state. Not a capability itself: EntrypointJsRpcTarget serves the
+// session's top-level capability and dispatches its calls; this holds what the session knows
+// across them: the exported handler the calls resolve against, the session's retry claim, and
+// whether its top-level call completed.
+//
+// The server passes each call to the top-level capability through trackCall() as it arrives.
+// When the call runs, under the session's IoContext and in the isolate lock, the server calls
+// setTraceInfo() and then resolve(), and then looks up the method and invokes it.
+//
+// Lifetime: JsRpcSessionCustomEvent::run() owns this object. The server holds a kj::Ptr to it,
+// and this object holds a kj::Ptr to the session's incoming request, so run() destroys the server,
+// then this object, and only then drains the request. No call outlives the server: run() revokes
+// the capability before destroying the server, which cancels any call still in flight. It revokes
+// the capability explicitly when the IoContext was aborted or run() fails; otherwise
+// ~RevocableServer revokes it, if anything still refers to it, as a call in flight does.
+class EntrypointRpcSession final: public kj::PtrTarget {
+ public:
+  struct Params {
+    // The session's own incoming request, observer and tracer. IoContext::getMetrics(),
+    // IoContext::getWorkerTracer() and IoContext::getInvocationSpanContext() may refer to a
+    // different request to the same actor. The session's IoContext is the request's.
+    kj::Ptr<IoContext::IncomingRequest> incomingRequest;
+    kj::Own<RequestObserver> metrics;
+    kj::Maybe<kj::Rc<BaseTracer>> tracer;
+
+    kj::Maybe<kj::String> entrypointName;
+    kj::Maybe<Worker::VersionInfo> versionInfo;
+    Frankenvalue props;
+    kj::Maybe<kj::String> wrapperModule;
+    bool isDynamicDispatch;
+
+    // Where trackCall() holds the session's PendingEvent until the caller releases the capability.
+    kj::Weak<WeakOwner<kj::Maybe<kj::Own<void>>>> postCallPendingEvent;
+  };
+
+  explicit EntrypointRpcSession(Params params);
+  ~EntrypointRpcSession() noexcept(false);
+
+  kj::Ptr<EntrypointRpcSession> addPtr() {
+    return addPtrToThis();
+  }
+
+  // Tracks a top-level call whose dispatch is `call`, from when the call arrives. When `call`
+  // settles, marks the call completed: a failure is marked as delivered, and a success is reported
+  // to the session's tracer as the Return event, which marks when the handler returned a value,
+  // NOT when all data has been streamed or all capabilities released.
+  //
+  // Once the call ends, including when it is canceled, holds a PendingEvent on the session's
+  // capability until the caller releases it, unless the IoContext is aborting, so that waiting for
+  // the release does not look like a Worker hang. Nothing is held while the call is running (so a
+  // hanging method still aborts) or once the capability is released (so a leaked outbound stub
+  // still aborts).
+  kj::Promise<void> trackCall(kj::Promise<void> call);
+
+  // Reports the call's method to the session's tracer as its jsRpc info. `methodName` is the name
+  // used in trace and error messages: the dotted path, or "(this)" for a call to the target itself.
+  // Call it when the call runs, under the session's IoContext, which provides the timestamp. It
+  // does not need the isolate lock.
+  void setTraceInfo(const kj::ConstString& methodName);
+
+  // Finds the exported handler and applies the wrapper module. Then claims the session's retry
+  // token, before the method lookup can run user code such as a getter or a Proxy trap. Must run in
+  // the isolate lock, under the session's IoContext.
+  //
+  // A Durable Object is already constructed when this runs. IoContext::IncomingRequest::delivered()
+  // starts the constructor, which holds the actor's input lock until it completes, and the call
+  // waits for that lock. If the constructor throws, the IoContext is aborted and the failure is
+  // stored as a kj::Exception, so the call fails with the abort before this runs; if it did run,
+  // Worker::Actor::getHandler() would rethrow that exception here.
+  //
+  // A stateless entrypoint class (WorkerEntrypoint or WorkflowEntrypoint), however, is constructed
+  // here, anew on each call: the protocol allows one top-level call per session, but nothing here
+  // enforces it, so do not cache the instance. A JavaScript exception from its constructor, or from
+  // the wrapper module's constructor, is left pending, and thrown as jsg::JsExceptionThrown.
+  //
+  // The claim checks the method that the call invokes directly on the target for retryable(). A
+  // reserved name, which the method lookup then rejects, counts as no method, so the claim is made
+  // as not retryable.
+  JsRpcTargetInfo resolve(Worker::Lock& lock, rpc::JsRpcTarget::CallParams::Reader callParams);
+
+  // Whether the session's top-level call was canceled before it completed, for example because the
+  // caller disposed its promise. (If the caller goes away, the session's event is torn down rather
+  // than completing, so nothing asks.)
+  bool wasTopLevelCallCanceled() const {
+    return topLevelCallStarted && !topLevelCallCompleted;
+  }
+
+ private:
+  Params params;
+
+  // The protocol permits one top-level call per session, but this object does not enforce that.
+  // The observer can claim only once, so a rejection is kept to fail any later top-level call too.
+  // `claimedRetryable` records whether the claim was made for a retryable method.
+  kj::Maybe<IsRetryableHandler> claimedRetryable;
+  kj::Maybe<kj::Exception> retryClaimRejection;
+
+  bool topLevelCallStarted = false;
+  bool topLevelCallCompleted = false;
+
+  IoContext& getIoContext() {
+    return params.incomingRequest->getContext();
+  }
+
+  JsRpcTargetInfo getTargetInfo(Worker::Lock& lock);
+  void claimRetryToken(
+      jsg::Lock& js, const JsRpcTargetInfo& targetInfo, kj::Maybe<kj::StringPtr> methodName);
+
+  // YES if the call invokes a method marked with retryable(). This runs before the claim, so it
+  // must run no user code.
+  IsRetryableHandler isRetryableMethod(
+      jsg::Lock& js, const JsRpcTargetInfo& targetInfo, kj::Maybe<kj::StringPtr> methodName);
+};
+
 // `jsRpcSession` returns a capability that provides the client a way to call remote methods
 // over RPC. We drain the IncomingRequest after the capability is used to run the relevant JS.
 class JsRpcSessionCustomEvent final: public WorkerInterface::CustomEvent, public kj::Refcounted {

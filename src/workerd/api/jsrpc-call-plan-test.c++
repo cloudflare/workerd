@@ -1132,6 +1132,63 @@ KJ_TEST("after a retryable JSRPC claim, the session can only call retryable() me
   session.wait(test.fixture.getWaitScope());
 }
 
+// A Durable Object whose reserved methods are marked with retryable(). Marking the class marks its
+// prototype's `constructor`.
+constexpr kj::StringPtr RETRYABLE_RESERVED_JSRPC_ACTOR_SOURCE = R"JS(
+  import { DurableObject } from "cloudflare:workers";
+  import { retryable } from "cloudflare:durable-objects";
+  class Actor extends DurableObject {
+    retryableMethod() {}
+    alarm() {}
+    webSocketMessage() {}
+  }
+  retryable(Actor.prototype.retryableMethod, Actor.prototype.alarm,
+      Actor.prototype.webSocketMessage, Actor);
+  export default Actor;
+)JS"_kj;
+
+KJ_TEST("JSRPC claims a call to a reserved name as not retryable, even if retryable() marked it") {
+  RetryableClaimTest test(RETRYABLE_RESERVED_JSRPC_ACTOR_SOURCE);
+  KJ_EXPECT(
+      test.claimForMethod("retryableMethod", CallOutcome::SUCCEEDS) == IsRetryableHandler::YES);
+
+  for (const auto& name: {"alarm"_kj, "webSocketMessage"_kj, "constructor"_kj}) {
+    auto claimsBefore = test.observer->claimCount;
+    auto entrypoint = test.fixture.makeWorkerEntrypoint();
+    auto [cap, session] = startSession(*entrypoint);
+
+    // The method lookup rejects the name after the claim.
+    auto e = expectCallFailure(cap, name, test.fixture.getWaitScope());
+    KJ_EXPECT(e.getDescription().contains("is a reserved method and cannot be called over RPC"), e);
+    KJ_EXPECT(test.observer->claimCount == claimsBefore + 1, name);
+    KJ_EXPECT(test.observer->retryableAtClaim == IsRetryableHandler::NO, name);
+
+    cap = nullptr;
+    session.wait(test.fixture.getWaitScope());
+  }
+}
+
+KJ_TEST("after a retryable JSRPC claim, a call to a reserved name fails as not retryable") {
+  // The retryable() check of a later call precedes the method lookup, which would reject the name
+  // as reserved.
+  RetryableClaimTest test(RETRYABLE_RESERVED_JSRPC_ACTOR_SOURCE);
+  auto entrypoint = test.fixture.makeWorkerEntrypoint();
+  auto [cap, session] = startSession(*entrypoint);
+
+  call(cap, "retryableMethod", test.fixture.getWaitScope());
+  for (const auto& name: {"alarm"_kj, "constructor"_kj}) {
+    auto e = expectCallFailure(cap, name, test.fixture.getWaitScope());
+    KJ_EXPECT(e.getDescription().contains(
+                  "After calling a method marked with retryable(), a Durable Object RPC session "
+                  "can only call methods marked with retryable()."),
+        e);
+  }
+  KJ_EXPECT(test.observer->claimCount == 1);
+
+  cap = nullptr;
+  session.wait(test.fixture.getWaitScope());
+}
+
 KJ_TEST("JSRPC preserves not-delivered for a predecessor rejection") {
   // The caller retries a predecessor rejection against the replacement actor, but only while it is
   // marked not delivered. Session failures are otherwise marked delivered, so this one must be
