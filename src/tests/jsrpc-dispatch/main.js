@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
+// Entry point for the jsrpc-dispatch suite: the targets the cell's bindings
+// name, and the tests. Names are explicit (not `export *`) so a collision
+// between modules is a load-time SyntaxError instead of a silently dropped
+// test.
+
+export { Entry, Actor, Legacy, Factory, functional } from 'fixtures';
+export {
+  workerEntrypointMembers,
+  durableObjectMembers,
+  legacyDurableObjectMembers,
+  rpcTargetMembers,
+} from 'class-members';
+export {
+  functionalEntrypoint,
+  plainObjectStub,
+  pipelinedPlainObject,
+} from 'plain-objects';
+export { functionStub } from 'functions';
+export {
+  nestedPathsFromEntrypoint,
+  nestedPathsFromRpcTarget,
+} from 'nested-paths';
+export {
+  protoName,
+  protoNameValue,
+  symbolAndIndexNames,
+  indexNames,
+  thenName,
+} from 'names';
+export {
+  userCodeAtTargetCreation,
+  thisOfAClassMethod,
+  getters,
+  thisOfANestedMethod,
+  methodReadAsAProperty,
+  thisOfOtherTargets,
+  argumentsArrive,
+  functionalArguments,
+} from 'invocation';
+export {
+  proxyOfPlainObject,
+  proxyOfRpcTarget,
+  proxyOnThePath,
+  proxyFakingItsPrototype,
+} from 'proxies';
+export { legacyDurableObject } from 'legacy';
+export { refusalErrors, callingANonFunctionTarget } from 'errors';
+export { pipelinedNonPipelinable, pipelinedServiceBinding } from 'pipelining';
+export { objectPrototypePollution } from 'pollution';

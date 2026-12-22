@@ -1,0 +1,37 @@
+using Workerd = import "/workerd/workerd.capnp";
+using DispatchModules = import "jsrpc-dispatch-modules.capnp";
+
+# Runs the jsrpc-dispatch suite against the C++ server dispatch
+# (JsRpcTargetBase in api/worker-rpc.c++), with the flags the wd_test
+# variants' dates give.
+# Also experimental, for getRpcMethodForTestOnly(), and js_rpc, which
+# need --experimental.
+#
+# No compatibilityDate: the wd_test variants supply the date axis and the
+# tests must hold at both extremes. nodejs_compat is for node:assert, rpc
+# for RPC on service bindings under old dates.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "jsrpc-dispatch-experimental-cpp",
+      worker = (
+        modules = DispatchModules.modules,
+        compatibilityFlags = ["nodejs_compat", "rpc", "experimental", "js_rpc"],
+        durableObjectNamespaces = [
+          (className = "Actor", uniqueKey = "jsrpc-dispatch-experimental-cpp-actor"),
+          (className = "Legacy", uniqueKey = "jsrpc-dispatch-experimental-cpp-legacy"),
+        ],
+        durableObjectStorage = (inMemory = void),
+        bindings = [
+          (name = "DISPATCH_IMPL", text = "cpp"),
+          (name = "ENTRY", service = (name = "jsrpc-dispatch-experimental-cpp", entrypoint = "Entry")),
+          (name = "FACTORY", service = (name = "jsrpc-dispatch-experimental-cpp", entrypoint = "Factory")),
+          (name = "FUNCTIONAL",
+           service = (name = "jsrpc-dispatch-experimental-cpp", entrypoint = "functional")),
+          (name = "ACTOR", durableObjectNamespace = "Actor"),
+          (name = "LEGACY", durableObjectNamespace = "Legacy"),
+        ],
+      )
+    ),
+  ],
+);

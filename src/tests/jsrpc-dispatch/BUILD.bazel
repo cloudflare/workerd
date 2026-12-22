@@ -1,0 +1,19 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The jsrpc-dispatch suite runs the same test modules under a cell per
+# server dispatch implementation and flag combination. See AGENTS.md. The
+# experimental cell needs --experimental for the experimental and js_rpc
+# flags.
+
+jsrpc_dispatch_suite_srcs = glob(["*.js"]) + ["jsrpc-dispatch-modules.capnp"]
+
+wd_test(
+    src = "jsrpc-dispatch-cpp.wd-test",
+    data = jsrpc_dispatch_suite_srcs,
+)
+
+wd_test(
+    src = "jsrpc-dispatch-experimental-cpp.wd-test",
+    args = ["--experimental"],
+    data = jsrpc_dispatch_suite_srcs,
+)
