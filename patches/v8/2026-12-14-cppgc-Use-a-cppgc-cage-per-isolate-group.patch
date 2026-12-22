@@ -83,7 +83,7 @@ index f862740db65c654f0b220815670fc699d93a9404..bda1ade037e41f2b956993f59ff20d7d
  #undef CPPGC_CONST
  
 diff --git a/include/v8-cppgc.h b/include/v8-cppgc.h
-index 16d4ce5a8769be024f367ae6b52ac22c411be20f..67f6ad279a34caa2be3f3d35d63cfd461f78b528 100644
+index 8e76cfd1d939ff20473a535c0698501df431a4f9..0cd906278c446e5389841c3e547106e21bad8658 100644
 --- a/include/v8-cppgc.h
 +++ b/include/v8-cppgc.h
 @@ -25,6 +25,7 @@ class HeapHandle;
@@ -94,7 +94,7 @@ index 16d4ce5a8769be024f367ae6b52ac22c411be20f..67f6ad279a34caa2be3f3d35d63cfd46
  class Object;
  
  namespace internal {
-@@ -65,6 +66,14 @@ struct V8_EXPORT CppHeapCreateParams {
+@@ -77,6 +78,14 @@ struct V8_EXPORT CppHeapCreateParams {
     * Optional allocation sampler.
     */
    cppgc::AllocationSampler* allocation_sampler = nullptr;
@@ -110,10 +110,10 @@ index 16d4ce5a8769be024f367ae6b52ac22c411be20f..67f6ad279a34caa2be3f3d35d63cfd46
  
  /**
 diff --git a/include/v8-isolate.h b/include/v8-isolate.h
-index e57d48ca1e035288ba9d9925a3df6e5aad8af085..35048f9d85ec40068bbc5d01f1276a3708e57f84 100644
+index 6a80d0ecf3244c224dac8b4ad6b85973d06aaed0..c5851c49e8fcde1d2a865be1de0f913640edf78f 100644
 --- a/include/v8-isolate.h
 +++ b/include/v8-isolate.h
-@@ -287,6 +287,7 @@ class V8_EXPORT IsolateGroup {
+@@ -281,6 +281,7 @@ class V8_EXPORT IsolateGroup {
   private:
    friend class Isolate;
    friend class ArrayBuffer::Allocator;
@@ -121,24 +121,6 @@ index e57d48ca1e035288ba9d9925a3df6e5aad8af085..35048f9d85ec40068bbc5d01f1276a37
  
    // The isolate_group pointer should be already acquired.
    explicit IsolateGroup(internal::IsolateGroup*&& isolate_group);
-diff --git a/src/api/api.cc b/src/api/api.cc
-index 749344ceb0c7defad5bf47eb144bd69fae50dec4..8e0f4f9d4b1fe1ff429c2fc0b5ef4f91f8b4bbde 100644
---- a/src/api/api.cc
-+++ b/src/api/api.cc
-@@ -10406,9 +10406,11 @@ void Isolate::Initialize(Isolate* v8_isolate,
- 
-   CppHeap* cpp_heap = params.cpp_heap;
-   if (!cpp_heap) {
-+    CppHeapCreateParams cpp_heap_params{{}};
-+    const IsolateGroup group = v8_isolate->GetGroup();
-+    cpp_heap_params.isolate_group = &group;
-     cpp_heap =
--        CppHeap::Create(i::V8::GetCurrentPlatform(), CppHeapCreateParams{{}})
--            .release();
-+        CppHeap::Create(i::V8::GetCurrentPlatform(), cpp_heap_params).release();
-   }
- 
-   i_isolate->heap()->ConfigureHeap(params.constraints, *cpp_heap);
 diff --git a/src/common/ptr-compr-inl.h b/src/common/ptr-compr-inl.h
 index 05e9f8299008738a695eaba4c667e94e9e4cf4c6..3c3ed6f43d00d483b1b36c62e83463bdec9a06ea 100644
 --- a/src/common/ptr-compr-inl.h
@@ -191,11 +173,24 @@ index 0f744732931228f370d774906b3fae891f46feb4..18af6744ed708ddfe1b1be880aa0cef6
  #ifdef V8_ENABLE_SANDBOX
    const Address saved_trusted_cage_base_;
    Sandbox* saved_current_sandbox_;
+diff --git a/src/execution/isolate-data.h b/src/execution/isolate-data.h
+index b27cdde6bf29592a735415413c8d646bb9c0ac38..69941612a0ebd41f7395ca6fa22daa3711850fd1 100644
+--- a/src/execution/isolate-data.h
++++ b/src/execution/isolate-data.h
+@@ -104,7 +104,7 @@ class IsolateData final {
+ #ifdef V8_COMPRESS_POINTERS
+         ,
+ #ifdef CPPGC_CAGED_HEAP
+-        cpp_heap_cage_base_(cppgc::internal::CagedHeapBase::GetBase())
++        cpp_heap_cage_base_(group->GetCppHeapCageBase())
+ #else
+         cpp_heap_cage_base_(kNullAddress)
+ #endif
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index 9eabcb2c21ae6f06432b238fc7bc7fe1d70237b3..55998b7584bd9d7084fd248d9f3191b27d6ff7ae 100644
+index c62cdc543e723378952d4f4f6474fad0ebe96517..29b49cb912151bc3fe3e4ce5be2c9dc34f1bef3f 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
-@@ -5438,6 +5438,10 @@ void Isolate::SetIsolateThreadLocals(Isolate* isolate,
+@@ -5364,6 +5364,10 @@ void Isolate::SetIsolateThreadLocals(Isolate* isolate,
        isolate ? isolate->isolate_group()->GetTrustedPtrComprCageBase()
                : kNullAddress);
    IsolateGroup::set_current(isolate ? isolate->isolate_group() : nullptr);
@@ -366,7 +361,7 @@ index 4106b619835696349fe7825bba51bc83d10fa786..faaaf1331b311a41d546b4f3bde7a2a3
        concurrent_marker_.heap().stats_collector(),
        StatsCollector::kConcurrentMark);
 diff --git a/src/heap/cppgc-internal/heap-base.h b/src/heap/cppgc-internal/heap-base.h
-index 5780e82908c0d5f8442c604802cc6627fb8f85ac..b6de598f5b27402b40dd555c5c18f51dc3b1e7ac 100644
+index 47768bc40ea53f91e29c98c9386ba1f01a9dc866..837de648a78f03e7161cf9977521bb5b0e277d5e 100644
 --- a/src/heap/cppgc-internal/heap-base.h
 +++ b/src/heap/cppgc-internal/heap-base.h
 @@ -33,6 +33,10 @@
@@ -380,7 +375,7 @@ index 5780e82908c0d5f8442c604802cc6627fb8f85ac..b6de598f5b27402b40dd555c5c18f51d
  namespace v8 {
  namespace base {
  class LsanPageAllocator;
-@@ -147,6 +151,12 @@ class V8_EXPORT_PRIVATE HeapBase : public cppgc::HeapHandle,
+@@ -148,6 +152,12 @@ class V8_EXPORT_PRIVATE HeapBase : public cppgc::HeapHandle,
    PageBackend* page_backend() { return page_backend_.get(); }
    const PageBackend* page_backend() const { return page_backend_.get(); }
  
@@ -393,7 +388,7 @@ index 5780e82908c0d5f8442c604802cc6627fb8f85ac..b6de598f5b27402b40dd555c5c18f51d
    StatsCollector* stats_collector() { return stats_collector_.get(); }
    const StatsCollector* stats_collector() const {
      return stats_collector_.get();
-@@ -345,6 +355,10 @@ class V8_EXPORT_PRIVATE HeapBase : public cppgc::HeapHandle,
+@@ -346,6 +356,10 @@ class V8_EXPORT_PRIVATE HeapBase : public cppgc::HeapHandle,
    std::unique_ptr<v8::base::LsanPageAllocator> lsan_page_allocator_;
  #endif  // LEAK_SANITIZER
  
@@ -404,7 +399,7 @@ index 5780e82908c0d5f8442c604802cc6627fb8f85ac..b6de598f5b27402b40dd555c5c18f51d
    std::unique_ptr<PageBackend> page_backend_;
  
    // HeapRegistry requires access to page_backend_.
-@@ -416,6 +430,22 @@ class V8_NODISCARD V8_EXPORT_PRIVATE ClassNameAsHeapObjectNameScope final {
+@@ -417,6 +431,22 @@ class V8_NODISCARD V8_EXPORT_PRIVATE ClassNameAsHeapObjectNameScope final {
    const HeapObjectNameForUnnamedObject saved_heap_object_name_value_;
  };
  
@@ -462,7 +457,7 @@ index 34b66d38970d250493b8287f3e661325261d2175..f8dc6251dd505fe4e5c35b7de727b13b
  
  // Debugging helpers.
 diff --git a/src/heap/cppgc-internal/sweeper.cc b/src/heap/cppgc-internal/sweeper.cc
-index de735a97ed25bc8be36d446abc7c95d8a75a8747..d698c72741d2310951be0f5fa044f9d560fd5ad2 100644
+index ec9376b79c2f8456312ca2526a46b6d11621b4d5..e2f04ef7f4cc85d601d85ec27f45f0250911f4c7 100644
 --- a/src/heap/cppgc-internal/sweeper.cc
 +++ b/src/heap/cppgc-internal/sweeper.cc
 @@ -769,6 +769,7 @@ class ConcurrentSweepTask final : public cppgc::JobTask,
@@ -474,7 +469,7 @@ index de735a97ed25bc8be36d446abc7c95d8a75a8747..d698c72741d2310951be0f5fa044f9d5
          heap_.stats_collector(), StatsCollector::kConcurrentSweep);
  
 diff --git a/src/heap/cppgc-js/cpp-heap.cc b/src/heap/cppgc-js/cpp-heap.cc
-index 5509839bd99f00ca2f5550e1ccb1b7dd0d0782d7..268102a5ff8a13065c513eb3605b55dd0da046d7 100644
+index 2c6232de47e55928b541fab5c62eafc623688287..a4a42bda6a9437f76690dfb3d8866ff7cb8d1ef7 100644
 --- a/src/heap/cppgc-js/cpp-heap.cc
 +++ b/src/heap/cppgc-js/cpp-heap.cc
 @@ -104,6 +104,14 @@ class MinorGCHeapGrowing
@@ -491,8 +486,8 @@ index 5509839bd99f00ca2f5550e1ccb1b7dd0d0782d7..268102a5ff8a13065c513eb3605b55dd
 +#endif
    START_ALLOW_USE_DEPRECATED()
    return std::make_unique<internal::CppHeap>(
-       platform, params.custom_spaces, params.marking_support,
-@@ -554,6 +562,7 @@ CppHeap::~CppHeap() {
+       platform, params.custom_spaces, params.stack_support,
+@@ -561,6 +569,7 @@ CppHeap::~CppHeap() {
    // Must not be attached to a heap when invoking termination GCs.
    CHECK(!isolate_);
    // Gracefully terminate the C++ heap invoking destructors.
@@ -500,7 +495,7 @@ index 5509839bd99f00ca2f5550e1ccb1b7dd0d0782d7..268102a5ff8a13065c513eb3605b55dd
    HeapBase::Terminate();
  }
  
-@@ -656,6 +665,10 @@ void CppHeap::AttachIsolate(Isolate* isolate) {
+@@ -663,6 +672,10 @@ void CppHeap::AttachIsolate(Isolate* isolate) {
    is_detached_ = false;
    CHECK(!in_detached_testing_mode_);
    CHECK_NULL(isolate_);
@@ -512,26 +507,25 @@ index 5509839bd99f00ca2f5550e1ccb1b7dd0d0782d7..268102a5ff8a13065c513eb3605b55dd
    heap_ = isolate->heap();
    isolate_alive_token_ = std::make_shared<bool>(true);
 diff --git a/src/heap/heap.cc b/src/heap/heap.cc
-index d8212c3aabcce35f989e9ccb5926e04c12dd0a02..0a0d95959c77976a00f37b40ae58cc8ad642f724 100644
+index 8544e856491de8397c9504dd2cf25759eeca04fc..3f0ff7bfaab03c69a672ebd121c267c41da4b2af 100644
 --- a/src/heap/heap.cc
 +++ b/src/heap/heap.cc
-@@ -5075,9 +5075,12 @@ void Heap::GetFromRingBuffer(char* buffer) {
+@@ -4711,8 +4711,11 @@ void Heap::ConfigureHeap(const v8::ResourceConstraints& constraints,
+   heap_profiler_ = std::make_unique<HeapProfiler>(this);
  
- void Heap::ConfigureHeapDefault() {
-   v8::ResourceConstraints constraints;
-+  CppHeapCreateParams params{{}};
-+  const v8::IsolateGroup group =
-+      reinterpret_cast<v8::Isolate*>(isolate())->GetGroup();
-+  params.isolate_group = &group;
-   v8::CppHeap* cpp_heap =
--      v8::CppHeap::Create(i::V8::GetCurrentPlatform(), CppHeapCreateParams{{}})
--          .release();
-+      v8::CppHeap::Create(i::V8::GetCurrentPlatform(), params).release();
- 
-   ConfigureHeap(constraints, *cpp_heap);
- }
+   if (!cpp_heap) {
+-    cpp_heap = v8::CppHeap::Create(i::V8::GetCurrentPlatform(),
+-                                   CppHeapCreateParams{{}});
++    CppHeapCreateParams params{{}};
++    const v8::IsolateGroup group =
++        reinterpret_cast<v8::Isolate*>(isolate())->GetGroup();
++    params.isolate_group = &group;
++    cpp_heap = v8::CppHeap::Create(i::V8::GetCurrentPlatform(), params);
+   }
+   AttachCppHeap(std::unique_ptr<CppHeap>(CppHeap::From(cpp_heap.release())));
+   auto stack_start_marker = cpp_heap_->stack_start_marker();
 diff --git a/src/init/isolate-group.cc b/src/init/isolate-group.cc
-index ac5ada72cf33f371c3b9bf3a981b1d23a2c5387f..6e746aa7cc8580557b2ae59ce25b599c7306957b 100644
+index 8dab527fc73d82bd872032274ac3908276f42dd2..71930229201b734462f9d8f1f2470db25d68ff22 100644
 --- a/src/init/isolate-group.cc
 +++ b/src/init/isolate-group.cc
 @@ -23,6 +23,10 @@
@@ -545,7 +539,7 @@ index ac5ada72cf33f371c3b9bf3a981b1d23a2c5387f..6e746aa7cc8580557b2ae59ce25b599c
  namespace v8 {
  namespace internal {
  
-@@ -36,6 +40,32 @@ void IsolateGroup::set_current_non_inlined(IsolateGroup* group) {
+@@ -36,6 +40,45 @@ void IsolateGroup::set_current_non_inlined(IsolateGroup* group) {
    current_ = group;
  }
  
@@ -574,12 +568,25 @@ index ac5ada72cf33f371c3b9bf3a981b1d23a2c5387f..6e746aa7cc8580557b2ae59ce25b599c
 +  cppgc::internal::CagedHeap::SetCurrent(previous);
 +}
 +#endif  // CPPGC_CAGED_HEAP
++#endif  // V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
 +
++#ifdef CPPGC_CAGED_HEAP
++Address IsolateGroup::GetCppHeapCageBase() {
++#ifdef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
++  if (cppgc::internal::CagedHeap* cage = cpp_heap_cage()) {
++    return cage->cage_base();
++  }
++#endif  // V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
++  return cppgc::internal::CagedHeapBase::GetBase();
++}
++#endif  // CPPGC_CAGED_HEAP
++
++#ifdef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
  class IsolateGroupAccessScope final {
   public:
    explicit IsolateGroupAccessScope(IsolateGroup* group)
 diff --git a/src/init/isolate-group.h b/src/init/isolate-group.h
-index 4e975800fdf9fc2dd07b4b1b14ac4287f21ef007..e670bd87a86105fb2bbe1a3021e3ecbdbcafaed6 100644
+index 78df9ae095ffd19a61c93a2f31ceefba91e26acf..03a50200b29b21596a6e1ee416c4f34f1754dc4d 100644
 --- a/src/init/isolate-group.h
 +++ b/src/init/isolate-group.h
 @@ -28,6 +28,12 @@
@@ -595,7 +602,7 @@ index 4e975800fdf9fc2dd07b4b1b14ac4287f21ef007..e670bd87a86105fb2bbe1a3021e3ecbd
  namespace v8 {
  
  namespace base {
-@@ -172,6 +178,20 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
+@@ -200,10 +206,30 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
    static IsolateGroup* current() { return current_; }
    static void set_current(IsolateGroup* group) { current_ = group; }
  #endif  // USING_V8_SHARED_PRIVATE
@@ -616,7 +623,17 @@ index 4e975800fdf9fc2dd07b4b1b14ac4287f21ef007..e670bd87a86105fb2bbe1a3021e3ecbd
  #else   // !V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
    static IsolateGroup* current() { return GetDefault(); }
  #endif  // V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
-@@ -313,6 +333,10 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
+ 
++#ifdef CPPGC_CAGED_HEAP
++  // The base of the cage that the CppHeaps of the isolates in this group live
++  // in, which IsolateData records to decompress CppHeap pointers.
++  Address GetCppHeapCageBase();
++#endif  // CPPGC_CAGED_HEAP
++
+   std::span<Address> external_ref_table() { return external_ref_table_; }
+ 
+   bool has_shared_space_isolate() const {
+@@ -341,6 +367,10 @@ class V8_EXPORT_PRIVATE IsolateGroup final {
  
  #ifdef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
    thread_local static IsolateGroup* current_;
@@ -627,39 +644,11 @@ index 4e975800fdf9fc2dd07b4b1b14ac4287f21ef007..e670bd87a86105fb2bbe1a3021e3ecbd
  #endif  // V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
  
    std::unique_ptr<MemoryPool> memory_pool_;
-diff --git a/src/snapshot/snapshot.cc b/src/snapshot/snapshot.cc
-index 1840c845ca7478be7d316dba05f5e86f6f9393fa..874d21bc3f73f7f4bfe9b9545a6ac8006370ec1e 100644
---- a/src/snapshot/snapshot.cc
-+++ b/src/snapshot/snapshot.cc
-@@ -951,8 +951,11 @@ SnapshotCreatorImpl::SnapshotCreatorImpl(
-   isolate_->set_api_external_references(params.external_references);
-   v8::CppHeap* cpp_heap = params.cpp_heap;
-   if (!cpp_heap) {
--    cpp_heap = v8::CppHeap::Create(i::V8::GetCurrentPlatform(),
--                                   CppHeapCreateParams{{}})
-+    CppHeapCreateParams cpp_heap_params{{}};
-+    const v8::IsolateGroup group =
-+        reinterpret_cast<v8::Isolate*>(isolate_)->GetGroup();
-+    cpp_heap_params.isolate_group = &group;
-+    cpp_heap = v8::CppHeap::Create(i::V8::GetCurrentPlatform(), cpp_heap_params)
-                    .release();
-   }
-   isolate_->heap()->ConfigureHeap(params.constraints, *cpp_heap);
 diff --git a/test/unittests/heap/cppgc-js/unified-heap-unittest.cc b/test/unittests/heap/cppgc-js/unified-heap-unittest.cc
-index 70c22934b6045df2cdedb7ab3fbdd002d58a9cab..49ff8ff30128720aed636d8e00d98b3cca278513 100644
+index 52e05c4e38212c422ab532f47aeb7ea936b17a23..a5b127b3d47ca2702289f35808d02fec7a451352 100644
 --- a/test/unittests/heap/cppgc-js/unified-heap-unittest.cc
 +++ b/test/unittests/heap/cppgc-js/unified-heap-unittest.cc
-@@ -2,7 +2,9 @@
- // Use of this source code is governed by a BSD-style license that can be
- // found in the LICENSE file.
- 
-+#include <atomic>
- #include <memory>
-+#include <thread>  // NOLINT(build/c++11)
- 
- #include "include/cppgc/allocation.h"
- #include "include/cppgc/explicit-management.h"
-@@ -30,6 +32,10 @@
+@@ -36,6 +36,10 @@
  #include "test/unittests/heap/cppgc-js/unified-heap-utils.h"
  #include "test/unittests/heap/heap-utils.h"
  
@@ -670,8 +659,8 @@ index 70c22934b6045df2cdedb7ab3fbdd002d58a9cab..49ff8ff30128720aed636d8e00d98b3c
  namespace v8::internal {
  
  namespace {
-@@ -994,4 +1000,186 @@ TEST_F(UnifiedHeapTest, TriggerGCWithNoIncrementalMarking) {
-          "even without incremental marking";
+@@ -1034,4 +1038,186 @@ TEST_F(UnifiedHeapTest,
+   mutator.join();
  }
  
 +#if defined(V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES) && defined(CPPGC_CAGED_HEAP)

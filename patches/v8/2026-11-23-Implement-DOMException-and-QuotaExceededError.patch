@@ -24,10 +24,10 @@ InitializeExperimentalGlobal(), which is skipped in an isolate that
 creates a snapshot: an embedder's snapshot would otherwise lack them.
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 4110eab58ff3064e453be2e1b664503d20707ee1..e36a7f03c421c5f112f44ce3a483551ca566a9ba 100644
+index 3ca44eb15fa16ebb51f3dc90fa7c0c7fbc46eed2..a91203297fbeafcb426d029b2bc34d493e387034 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -4159,6 +4159,7 @@ filegroup(
+@@ -4109,6 +4109,7 @@ filegroup(
          "src/builtins/builtins-microtask-queue-gen.cc",
          "src/builtins/builtins-number-gen.cc",
          "src/builtins/builtins-number-tsa.cc",
@@ -36,10 +36,10 @@ index 4110eab58ff3064e453be2e1b664503d20707ee1..e36a7f03c421c5f112f44ce3a483551c
          "src/builtins/builtins-object-gen.h",
          "src/builtins/builtins-promise-gen.cc",
 diff --git a/BUILD.gn b/BUILD.gn
-index d5beb03eab0ba300b316f76a9bd09d81d8864dd1..1bdb800dc8c30b06589078c5a735179e68a98403 100644
+index cfd7018411ab481ec1a7251f260d9dc1e1d64264..90176992f255edd77011dc1febe06d4d5ed54557 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -3853,6 +3853,7 @@ v8_cluster_source_set("v8_initializers") {
+@@ -3850,6 +3850,7 @@ v8_cluster_source_set("v8_initializers") {
      "src/builtins/builtins-conversion-gen.cc",
      "src/builtins/builtins-data-view-gen.h",
      "src/builtins/builtins-date-gen.cc",
@@ -164,10 +164,10 @@ index 4d6a0b0d41889d50474df54545991d13e89a5e32..c74a3ad8399d44b4999e1d6abf290d07
     * Returns true if this value is a RegExp.
     */
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 62f3219aa65c9dc06eca17392eebe9756bf45e93..dd348468b438374cdfe079bafc8489ad94ac1fcb 100644
+index 62bb287d4a6c67677f70f62f8e4ee9a50b514074..87be844688b24dc8f5a7452b06b55c27a38b6e92 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -4090,6 +4090,20 @@ bool Value::IsNativeError() const {
+@@ -4079,6 +4079,20 @@ bool Value::IsNativeError() const {
    return IsJSError(*Utils::OpenDirectHandle(this));
  }
  
@@ -188,7 +188,7 @@ index 62f3219aa65c9dc06eca17392eebe9756bf45e93..dd348468b438374cdfe079bafc8489ad
  bool Value::IsRegExp() const {
    return IsJSRegExp(*Utils::OpenDirectHandle(this));
  }
-@@ -4574,6 +4588,17 @@ void v8::BooleanObject::CheckCast(v8::Value* that) {
+@@ -4601,6 +4615,17 @@ void v8::BooleanObject::CheckCast(v8::Value* that) {
                    "Value is not a BooleanObject");
  }
  
@@ -206,7 +206,7 @@ index 62f3219aa65c9dc06eca17392eebe9756bf45e93..dd348468b438374cdfe079bafc8489ad
  void v8::RegExp::CheckCast(v8::Value* that) {
    auto obj = *Utils::OpenDirectHandle(that);
    Utils::ApiCheck(i::IsJSRegExp(obj), "v8::RegExp::Cast()",
-@@ -11534,6 +11559,128 @@ DEFINE_ERROR(Error, error)
+@@ -11726,6 +11751,128 @@ DEFINE_ERROR(Error, error)
  
  #undef DEFINE_ERROR
  
@@ -357,10 +357,10 @@ index 843d757ff4b8431da12660301ef9e07310671a2f..adf64bbbec3ba1a644b05a2331cea295
    V(Map, JSMap)                                 \
    V(Set, JSSet)                                 \
 diff --git a/src/builtins/builtins-definitions.h b/src/builtins/builtins-definitions.h
-index 74e88f45f1e2ea19313be9c0dd4d8ae439c5eefa..0bf597dd2afdf008462ad0c7c93b72acd93b643d 100644
+index 37bcdc29ba36040d314beeff142d97e6d1bd9e1d..eb15510a80af9cf54119313db8ee5e01e434cd94 100644
 --- a/src/builtins/builtins-definitions.h
 +++ b/src/builtins/builtins-definitions.h
-@@ -814,6 +814,16 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
+@@ -815,6 +815,16 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
    CPP(ErrorPrototypeToString, JSParameterCount(0))                             \
    CPP(ErrorIsError, JSParameterCount(1))                                       \
                                                                                 \
@@ -479,7 +479,7 @@ index 0000000000000000000000000000000000000000..07352b39cf8df77c302b3f39fd460d8d
 +}  // namespace internal
 +}  // namespace v8
 diff --git a/src/builtins/builtins-error.cc b/src/builtins/builtins-error.cc
-index 951802913d7c4d48504cc63f6e756e3f480fb3ec..2ad896629dae86dd5306c55ef94a9a60e3a97d53 100644
+index 397afbb681ddceace06da218c1b1016c11780dd6..e108a2ed542991751177c780285840d396c13095 100644
 --- a/src/builtins/builtins-error.cc
 +++ b/src/builtins/builtins-error.cc
 @@ -2,6 +2,8 @@
@@ -491,7 +491,7 @@ index 951802913d7c4d48504cc63f6e756e3f480fb3ec..2ad896629dae86dd5306c55ef94a9a60
  #include "src/builtins/accessors.h"
  #include "src/builtins/builtins-utils-inl.h"
  #include "src/builtins/builtins.h"
-@@ -77,5 +79,113 @@ BUILTIN(ErrorIsError) {
+@@ -87,5 +89,113 @@ BUILTIN(ErrorIsError) {
    }
  }
  
@@ -636,10 +636,10 @@ index 6620ea7f36e5d4b8ca7206d1ee3bd50eb3ed533e..0aa42096f41c61281d1834d288d3b677
  enum class MessageTemplate {
  #define TEMPLATE(NAME, STRING) k##NAME,
 diff --git a/src/debug/debug-evaluate.cc b/src/debug/debug-evaluate.cc
-index cb74c836c453ca3e43c7392a9eca955b99ccc870..9edd4742bb729c1c51a6a87aafc84cfbbee3b7f2 100644
+index adb14af33ced8be915bb4b3358bf1549aae34ad8..77d8888e02a61b44749ee4dde1f8cfdecb7550aa 100644
 --- a/src/debug/debug-evaluate.cc
 +++ b/src/debug/debug-evaluate.cc
-@@ -931,6 +931,13 @@ DebugInfo::SideEffectState BuiltinGetSideEffectState(Builtin id) {
+@@ -943,6 +943,13 @@ DebugInfo::SideEffectState BuiltinGetSideEffectState(Builtin id) {
      case Builtin::kFunctionPrototypeLegacyCallerSetter:
      // Error builtins.
      case Builtin::kErrorConstructor:
@@ -654,10 +654,10 @@ index cb74c836c453ca3e43c7392a9eca955b99ccc870..9edd4742bb729c1c51a6a87aafc84cfb
      case Builtin::kRegExpConstructor:
      // Reflect builtins.
 diff --git a/src/execution/messages.cc b/src/execution/messages.cc
-index 510b27d6052d29096399af02bd84e4f0e400f337..b780be14b9eb5711ddcd0a13e05d0340e19cb13a 100644
+index 57881a9ecc8864c99489142cd03ad0d0697db8c6..4c7d17cbe60e7983fe5966abab58811d6bd34dd2 100644
 --- a/src/execution/messages.cc
 +++ b/src/execution/messages.cc
-@@ -585,6 +585,199 @@ MaybeHandle<JSObject> ErrorUtils::Construct(
+@@ -591,6 +591,199 @@ MaybeHandle<JSObject> ErrorUtils::Construct(
  
  namespace {
  
@@ -907,10 +907,10 @@ index 274701acb9e78685b695d4d9705dc596c3103671..459d03394f383634e2333ca444e06762
      kPreferOriginalMessage,
      kCurrentMessageProperty
 diff --git a/src/heap/setup-heap-internal.cc b/src/heap/setup-heap-internal.cc
-index 7b27144ea2f3fa0ad90c67858242e5722202c618..3badd987310b7b698fc38f33280ce45d05ea4728 100644
+index cea42d0d542ff931259b5b85e21e36c28b93bd8f..1784d07acd7fe7ac62098c3e76e2d327d630a2f8 100644
 --- a/src/heap/setup-heap-internal.cc
 +++ b/src/heap/setup-heap-internal.cc
-@@ -1434,6 +1434,26 @@ void Heap::CreateInitialMutableObjects() {
+@@ -1426,6 +1426,26 @@ void Heap::CreateInitialMutableObjects() {
  
    set_detached_contexts(roots.empty_weak_array_list());
  
@@ -938,10 +938,10 @@ index 7b27144ea2f3fa0ad90c67858242e5722202c618..3badd987310b7b698fc38f33280ce45d
    set_functions_marked_for_manual_optimization(roots.undefined_value());
    set_functions_marked_for_disabled_eager_inlining(roots.undefined_value());
 diff --git a/src/init/bootstrapper.cc b/src/init/bootstrapper.cc
-index 5b4faa0da0f6c226999bff062b5cb03c8b19a0ff..2aa751c52bde09043a6ae2075e5573e9af3c66f3 100644
+index 383a92a944fbf47070d4b1259e62e9fffd8ef057..a0b51d77c71c391b166cbad6109e221a232e04f5 100644
 --- a/src/init/bootstrapper.cc
 +++ b/src/init/bootstrapper.cc
-@@ -1413,6 +1413,54 @@ static void InstallWithIntrinsicDefaultProto(Isolate* isolate,
+@@ -1411,6 +1411,54 @@ static void InstallWithIntrinsicDefaultProto(Isolate* isolate,
                                   kReleaseStore);
  }
  
@@ -996,7 +996,7 @@ index 5b4faa0da0f6c226999bff062b5cb03c8b19a0ff..2aa751c52bde09043a6ae2075e5573e9
  void InstallError(Isolate* isolate, DirectHandle<JSObject> global,
                    DirectHandle<String> name, int context_index,
                    Builtin error_constructor, int error_function_length) {
-@@ -1466,38 +1514,145 @@ void InstallError(Isolate* isolate, DirectHandle<JSObject> global,
+@@ -1464,38 +1512,145 @@ void InstallError(Isolate* isolate, DirectHandle<JSObject> global,
      }
    }
  
@@ -1169,7 +1169,7 @@ index 5b4faa0da0f6c226999bff062b5cb03c8b19a0ff..2aa751c52bde09043a6ae2075e5573e9
  #ifdef V8_TEMPORAL_SUPPORT
  
  namespace {
-@@ -3356,6 +3511,9 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
+@@ -3365,6 +3520,9 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
                 Context::SUPPRESSED_ERROR_FUNCTION_INDEX,
                 Builtin::kSuppressedErrorConstructor, 3);
  
@@ -1180,7 +1180,7 @@ index 5b4faa0da0f6c226999bff062b5cb03c8b19a0ff..2aa751c52bde09043a6ae2075e5573e9
      DirectHandle<JSGlobalProxy> global_proxy(native_context()->global_proxy(),
                                               isolate_);
 diff --git a/src/logging/runtime-call-stats.h b/src/logging/runtime-call-stats.h
-index 661bfb1be8986e998220f5f13842548ec027765c..db0acb7b5b5da023a2cffef560df232ffd5f50ee 100644
+index f4057c620ec5d950e192820ef7917be6700519d1..4913ca9fe1e5635a6b72acd90b621e463dd1f231 100644
 --- a/src/logging/runtime-call-stats.h
 +++ b/src/logging/runtime-call-stats.h
 @@ -63,6 +63,7 @@ namespace v8::internal {
@@ -1200,7 +1200,7 @@ index 661bfb1be8986e998220f5f13842548ec027765c..db0acb7b5b5da023a2cffef560df232f
    V(ReferenceError_New)                                    \
    V(RegExp_Exec)                                           \
 diff --git a/src/objects/contexts.h b/src/objects/contexts.h
-index f483c0a657dcd10e3887cabe9252902406360a5a..c0dfbda1f90fb48907ebda6a42b0711a0ef9e1dd 100644
+index 93d01d300a402d14b018ea646d260ed1571aa45f..9fa7a552e2971c0c28ff41a537249054a1ea0e6f 100644
 --- a/src/objects/contexts.h
 +++ b/src/objects/contexts.h
 @@ -159,6 +159,7 @@ enum ContextLookupFlags {
@@ -1211,7 +1211,7 @@ index f483c0a657dcd10e3887cabe9252902406360a5a..c0dfbda1f90fb48907ebda6a42b0711a
    V(DEBUG_CONTEXT_ID_INDEX, (UnionOf<Smi, Undefined>), debug_context_id)       \
    V(EMPTY_FUNCTION_INDEX, JSFunction, empty_function)                          \
    V(ERROR_MESSAGE_FOR_CODE_GEN_FROM_STRINGS_INDEX, Object,                     \
-@@ -420,6 +421,8 @@ enum ContextLookupFlags {
+@@ -423,6 +424,8 @@ enum ContextLookupFlags {
    V(SET_HAS_INDEX, JSFunction, set_has)                                        \
    V(SHADOW_REALM_IMPORT_VALUE_REJECTED_INDEX, JSFunction,                      \
      shadow_realm_import_value_rejected)                                        \
@@ -1221,10 +1221,10 @@ index f483c0a657dcd10e3887cabe9252902406360a5a..c0dfbda1f90fb48907ebda6a42b0711a
    V(SYNTAX_ERROR_FUNCTION_INDEX, JSFunction, syntax_error_function)            \
    V(TYPE_ERROR_FUNCTION_INDEX, JSFunction, type_error_function)                \
 diff --git a/src/objects/objects.cc b/src/objects/objects.cc
-index 866fa3f002d0457256a7c097313ef53c2f1212c7..629b25cc0a6a92c7e05ddb9f6700177d293f6077 100644
+index a23693d09a590006f169d779c0fe0a50e6991ed1..47c8c5900022ff7a852fa6e54ab5eb62a831242c 100644
 --- a/src/objects/objects.cc
 +++ b/src/objects/objects.cc
-@@ -530,11 +530,21 @@ DirectHandle<String> NoSideEffectsErrorToString(
+@@ -532,11 +532,21 @@ DirectHandle<String> NoSideEffectsErrorToString(
    DirectHandle<Name> name_key = isolate->factory()->name_string();
    DirectHandle<Object> name =
        JSReceiver::GetDataProperty(isolate, error, name_key);
@@ -1247,10 +1247,10 @@ index 866fa3f002d0457256a7c097313ef53c2f1212c7..629b25cc0a6a92c7e05ddb9f6700177d
  
    if (name_str->length() == 0) return msg_str;
 diff --git a/src/roots/roots.h b/src/roots/roots.h
-index e942103ab0cb522647d3b607365bcab11cdca21a..5cbee70ef553a6b3de02a62342999d1fdc6c88b4 100644
+index 1441e03cbcfadebc5212287573aa05f1e83b1c46..71d556d1ecb5ad0a776c8f75423497c3757d2501 100644
 --- a/src/roots/roots.h
 +++ b/src/roots/roots.h
-@@ -415,6 +415,15 @@ class RootVisitor;
+@@ -405,6 +405,15 @@ class RootVisitor;
    BUILTINS_WITH_SFI_ROOTS_LIST(V)                                              \
    TRUSTED_ROOT_LIST(V)
  
@@ -1266,7 +1266,7 @@ index e942103ab0cb522647d3b607365bcab11cdca21a..5cbee70ef553a6b3de02a62342999d1f
  // These root references can be updated by the mutator.
  #define STRONG_MUTABLE_MOVABLE_ROOT_LIST(V)                                  \
    /* Caches */                                                               \
-@@ -460,7 +469,8 @@ class RootVisitor;
+@@ -450,7 +459,8 @@ class RootVisitor;
      ErrorStackGetterSharedFun)                                               \
    V(FunctionTemplateInfo, error_stack_setter_fun_template,                   \
      ErrorStackSetterSharedFun)                                               \

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: svc_ew_v8_patches <ew-v8-patches@cloudflare.com>
+Date: Thu, 17 Dec 2026 09:30:00 +0000
+Subject: Act on a pending termination when the API calls a builtin
+
+V8 16.1 (acbc3440c1b, "[execution] Add JSBuiltinEntry and
+CallBuiltin(Builtin) on x64") makes v8::Promise::Then(),
+v8::Promise::Catch() and other API functions call their builtins
+through JSBuiltinEntry, rather than through a JSFunction whose
+JS-linkage builtin runs a stack check in its prologue.
+
+That stack check is where a TerminateExecution() that the embedder
+requests from a GC callback, for example after an allocation in an API
+callback takes an isolate over its memory limit, took effect once the
+script attached a continuation through the API. Without it the request
+stays pending until the next JavaScript function call or loop
+interrupt, so the script can run to completion, and keep allocating,
+after the embedder asked V8 to stop it.
+
+Check for a stack overflow or a termination request before entering
+the builtin, as the prologue did.
+
+diff --git a/src/execution/execution.cc b/src/execution/execution.cc
+index e41a57b28c158bf16901c31370e2f270c3a2329b..ea65a0d6023f1bc922e7099add3fa5ae9a6ffacd 100644
+--- a/src/execution/execution.cc
++++ b/src/execution/execution.cc
+@@ -593,13 +593,26 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
+                                       : Smi::zero().ptr();
+       };
+ 
+-      // Block the allocation of handles without explicit handle scopes.
+-      SealHandleScope shs(isolate);
++      // Calling the builtin through its JSFunction, as CallBuiltin() did
++      // before JSBuiltinEntry, ran the JS-linkage builtin's prologue stack
++      // check, which acts on a pending TerminateExecution(), for example one
++      // that an embedder's GC callback requested. Do the same here, so that
++      // v8::Promise::Then() and the other API functions that call builtins
++      // still stop at such a request instead of leaving it pending until the
++      // next JavaScript function call.
++      StackLimitCheck stack_check(isolate);
++      if (V8_UNLIKELY(stack_check.InterruptRequested()) &&
++          V8_UNLIKELY(stack_check.HandleStackOverflowAndTerminationRequest())) {
++        value = ReadOnlyRoots(isolate).exception();
++      } else {
++        // Block the allocation of handles without explicit handle scopes.
++        SealHandleScope shs(isolate);
+ 
+-      RCS_SCOPE(isolate, RuntimeCallCounterId::kJS_Execution);
+-      value = Tagged<Object>(
+-          stub_entry.Call(isolate->isolate_data()->isolate_root(),
+-                          builtin_entry, arg(0), arg(1), arg(2), arg(3)));
++        RCS_SCOPE(isolate, RuntimeCallCounterId::kJS_Execution);
++        value = Tagged<Object>(
++            stub_entry.Call(isolate->isolate_data()->isolate_root(),
++                            builtin_entry, arg(0), arg(1), arg(2), arg(3)));
++      }
+     }
+   }
+ 

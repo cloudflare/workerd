@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Dan <dlapid@cloudflare.com>
 Date: Tue, 22 Dec 2026 00:23:37 +0000
-Subject: [PATCH] Set default V8 Bazel flags for workerd
+Subject: Set default V8 Bazel flags for workerd
 
 Default v8_enable_temporal_support to True, v8_temporal_capi to
 @workerd//deps/rust:temporal_capi, v8_embedder_data_array_size to 10,
@@ -9,15 +9,12 @@ and v8_use_perfetto to True (gated on @v8//bazel/config:is_posix via
 :enable_perfetto, matching workerd's //src/workerd/util:really_use_perfetto).
 This lets .bazelrc drop unconditional --@v8//* flags so Bazel does not
 fetch and patch @v8 serially during Starlark flag parsing.
----
- BUILD.bazel | 34 ++++++++++++++++++++++++++--------
- 1 file changed, 26 insertions(+), 8 deletions(-)
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 0f208f6..88dbc78 100644
+index 729480e71f4d1cba2bd89cee233ad968b0bfbf60..81b68333e6d4e466d695c120af7d368c53ed74cc 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -217,18 +217,32 @@ v8_flag(
+@@ -216,18 +216,32 @@ v8_flag(
      default = True,
  )
  
@@ -91,7 +88,7 @@ index 0f208f6..88dbc78 100644
              "src/libplatform/tracing/trace-event-listener.h",
          ],
          "//conditions:default": [
-@@ -2971,7 +2989,7 @@ filegroup(
+@@ -2962,7 +2980,7 @@ filegroup(
              "src/baseline/baseline-compiler.cc",
          ],
      }) + select({
@@ -100,7 +97,7 @@ index 0f208f6..88dbc78 100644
              "include/v8-trace-categories.h",
              "src/tracing/code-data-source.cc",
              "src/tracing/code-data-source.h",
-@@ -5169,7 +5187,7 @@ v8_library(
+@@ -5109,7 +5127,7 @@ v8_library(
          ":enable_openssl": ["@ssl//:crypto"],
          "//conditions:default": [],
      }) + select({
@@ -109,6 +106,3 @@ index 0f208f6..88dbc78 100644
          "//conditions:default": [],
      }) + select({
          ":is_v8_enable_temporal_support": [":v8_temporal_capi"],
--- 
-2.47.3
-

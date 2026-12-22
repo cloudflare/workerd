@@ -29,10 +29,10 @@ SetIsLoading(false) at each idle point.
 With incremental marking enabled, behaviour is unchanged.
 
 diff --git a/include/v8-isolate.h b/include/v8-isolate.h
-index 9fe5569b9438e391d7edf3702e6ae8d263021c1f..e57d48ca1e035288ba9d9925a3df6e5aad8af085 100644
+index 10605a67feede125dbb7be23cf70085e644d226b..6a80d0ecf3244c224dac8b4ad6b85973d06aaed0 100644
 --- a/include/v8-isolate.h
 +++ b/include/v8-isolate.h
-@@ -1622,8 +1622,11 @@ class V8_EXPORT Isolate {
+@@ -1605,8 +1605,11 @@ class V8_EXPORT Isolate {
     * SetIsLoading(true) when loading starts and SetIsLoading(false) when it
     * ends.
     * It's valid to call SetIsLoading(true) again while loading, which will
@@ -47,10 +47,10 @@ index 9fe5569b9438e391d7edf3702e6ae8d263021c1f..e57d48ca1e035288ba9d9925a3df6e5a
     * This is an unfinished experimental feature. Semantics and implementation
     * may change frequently.
 diff --git a/src/heap/heap.cc b/src/heap/heap.cc
-index c8004027f24398b50153e74e92176fef596c594c..d8212c3aabcce35f989e9ccb5926e04c12dd0a02 100644
+index 1daf3f33efbffdda4cdca149d448c30ca3bdb23d..8544e856491de8397c9504dd2cf25759eeca04fc 100644
 --- a/src/heap/heap.cc
 +++ b/src/heap/heap.cc
-@@ -7681,6 +7681,18 @@ void Heap::NotifyLoadingEnded(LeaveHeapState context) {
+@@ -7320,6 +7320,18 @@ void Heap::NotifyLoadingEnded(LeaveHeapState context) {
        // and advance marking if incremental marking is active.
        job->ScheduleTask();
      }
@@ -70,10 +70,10 @@ index c8004027f24398b50153e74e92176fef596c594c..d8212c3aabcce35f989e9ccb5926e04c
      DCHECK_EQ(context, LeaveHeapState::kReachedTimeout);
      // Nothing to do here because we only trigger this from a GC.
 diff --git a/test/unittests/heap/heap-unittest.cc b/test/unittests/heap/heap-unittest.cc
-index 2098314e4292c9a8c21545e1c256d63b56f82f5a..89622585695c1424f5b713ff6ce9432590f30cf7 100644
+index 59b146020629a513bea2f51644c1e0126fbe5d79..198ea21585612d93c35210d8c13668f1f7b5db69 100644
 --- a/test/unittests/heap/heap-unittest.cc
 +++ b/test/unittests/heap/heap-unittest.cc
-@@ -768,6 +768,66 @@ TEST_F(HeapTest, CollectingAllAvailableGarbageShrinksNewSpace) {
+@@ -782,6 +782,66 @@ TEST_F(HeapTest, CollectingAllAvailableGarbageShrinksNewSpace) {
    CHECK_EQ(new_space->TotalCapacity(), new_space->MinimumCapacity());
  }
  

@@ -399,9 +399,9 @@ KJ_TEST("ArrayBuffers and their views survive a snapshot round trip beside a wra
 KJ_TEST("wrappers at every depth of the object graph survive a snapshot round trip") {
   // V8's serializer defers an object it reaches too deep in the graph and writes it later. A
   // wrapper must not be deferred: the API-wrapper serializer names it by its place in the blob
-  // as soon as it is reached. A wrapper has no internal fields, which is what upstream V8 exempts
-  // from deferral, so this relies on the V8 patch "[snapshot] Don't defer API wrapper objects".
-  // With a chain of every length, a wrapper is reached at every depth.
+  // as soon as it is reached. A wrapper has no internal fields, so this relies on V8 exempting API
+  // wrapper objects from deferral, not only objects with internal fields. With a chain of every
+  // length, a wrapper is reached at every depth.
   auto artifact = bakeSnapshot("globalThis.chains = [];"
                                "for (let length = 0; length < 100; ++length) {"
                                "  let chain = new StatefulThing(length);"

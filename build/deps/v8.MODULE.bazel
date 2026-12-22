@@ -18,9 +18,9 @@ v8_archive = use_repo_rule("//build/deps:v8_archive.bzl", "v8_archive")
 
 git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 
-VERSION = "16.0.141.12"
+VERSION = "16.1.169.4"
 
-INTEGRITY = "sha256-qnO8XGGI0NmwLaNa091gOXph0rMoUjOFgwHF6qsXqD4="
+INTEGRITY = "sha256-I6XUypRfPTBuSrVhg3Xm6flukr0QHR8Jj9YdiE8oto8="
 
 v8_archive(
     name = "v8",
@@ -33,7 +33,7 @@ v8_archive(
 git_repository(
     name = "llvm-libc",
     build_file = "//:build/BUILD.llvm-libc",
-    commit = "e729ea8b8892a6ad7274c685b5a20ac94a213d2f",
+    commit = "a2c6266803b7208fa36f443bac0fd40279ea35c8",
     remote = "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libc.git",
 )
 

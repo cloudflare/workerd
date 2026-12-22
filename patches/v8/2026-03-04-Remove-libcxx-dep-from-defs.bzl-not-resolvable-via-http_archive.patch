@@ -11,7 +11,7 @@ own toolchain that includes libc++.
 Author: Workerd Maintainers <workers-dev@cloudflare.com>
 
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index 8421a30876158889e39c45528e9ec973ef1059cf..486b28783dfd24e29d01a1f08724dbe43ebc4948 100644
+index 4b4904d3c49568f6f8c2e9ebd4cf5582e91eb647..dc09e1fa6ee9dda2de032043d7c170d6f29ba7c1 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
 @@ -125,7 +125,7 @@ v8_config = rule(

@@ -5,7 +5,7 @@ Subject: Add verify_write_barriers flag in V8's bazel config
 
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 5500310a13ca1a02513796a33c1b749aa656d23e..e1e73ce5df1eac8a67223a8e93b592db5bd16bb8 100644
+index 13a7e934cde2ce7cf3759a4ea241d8d995262081..9f8ba8c635731bdd1be34bbcf8a36a84839bcfaa 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
 @@ -697,6 +697,7 @@ v8_config(

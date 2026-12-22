@@ -14,10 +14,10 @@ ourselves, but this will make it easier to potentially upstream the
 patch to V8.
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 1ca37fa57ad93ec8a97fcfe3e813f6e471345f68..61cc962ae1b9f52bda516a65d5e90e99e7249eec 100644
+index d86f0f35463c0d5a67fdc0a4f2766f2ffaaa03e4..622a1ce8c6f1d2692fe0fdcfe65623631e57b786 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -219,6 +219,20 @@ v8_flag(
+@@ -218,6 +218,20 @@ v8_flag(
  
  v8_flag(name = "v8_use_perfetto")
  
@@ -55,7 +55,7 @@ index 1ca37fa57ad93ec8a97fcfe3e813f6e471345f68..61cc962ae1b9f52bda516a65d5e90e99
          "src/objects/js-weak-refs.tq",
          "src/objects/literal-objects.tq",
          "src/objects/managed.tq",
-@@ -1479,6 +1492,11 @@ filegroup(
+@@ -1477,6 +1490,11 @@ filegroup(
          "test/torque/test-torque.tq",
          "third_party/v8/builtins/array-sort.tq",
      ] + select({
@@ -67,7 +67,7 @@ index 1ca37fa57ad93ec8a97fcfe3e813f6e471345f68..61cc962ae1b9f52bda516a65d5e90e99
          ":is_v8_enable_webassembly": [
              "src/builtins/js-to-wasm.tq",
              "src/builtins/wasm.tq",
-@@ -1585,6 +1603,34 @@ filegroup(
+@@ -1583,6 +1601,34 @@ filegroup(
      }),
  )
  
@@ -102,7 +102,7 @@ index 1ca37fa57ad93ec8a97fcfe3e813f6e471345f68..61cc962ae1b9f52bda516a65d5e90e99
  filegroup(
      name = "v8_base_without_compiler_files",
      srcs = [
-@@ -1679,8 +1725,6 @@ filegroup(
+@@ -1677,8 +1723,6 @@ filegroup(
          "src/builtins/builtins-sharedarraybuffer.cc",
          "src/builtins/builtins-string.cc",
          "src/builtins/builtins-symbol.cc",
@@ -111,7 +111,7 @@ index 1ca37fa57ad93ec8a97fcfe3e813f6e471345f68..61cc962ae1b9f52bda516a65d5e90e99
          "src/builtins/builtins-trace.cc",
          "src/builtins/builtins-typed-array.cc",
          "src/builtins/builtins-utils.h",
-@@ -2396,10 +2440,6 @@ filegroup(
+@@ -2390,10 +2434,6 @@ filegroup(
          "src/objects/js-regexp-string-iterator-inl.h",
          "src/objects/js-shadow-realm.h",
          "src/objects/js-shadow-realm-inl.h",
@@ -122,18 +122,17 @@ index 1ca37fa57ad93ec8a97fcfe3e813f6e471345f68..61cc962ae1b9f52bda516a65d5e90e99
          "src/objects/js-temporal-helpers.h",
          "src/objects/js-temporal-helpers.cc",
          "src/objects/js-weak-refs.cc",
-@@ -4729,8 +4769,8 @@ filegroup(
- # includes src/objects/all-objects.h, whose feature-conditional groups
- # are selected by the normal V8 feature defines. Bazel always defines
- # V8_ENABLE_WEBASSEMBLY via :define_flags; V8_INTL_SUPPORT is added only by
--# the icu-prefixed action. Temporal is disabled because temporal_rs is not a
--# Bazel dependency.
-+# the icu-prefixed action. The action does not see the temporal_capi
-+# headers, so metagen does not support :v8_enable_temporal_support.
+@@ -4673,7 +4713,8 @@ filegroup(
+ # src/objects/all-objects.h, whose feature-specific groups depend on V8's
+ # feature defines. Bazel always defines V8_ENABLE_WEBASSEMBLY via
+ # :define_flags; V8_INTL_SUPPORT is added only by the icu-prefixed action.
+-# Temporal is disabled because temporal_rs is not a Bazel dependency.
++# The action does not see the temporal_capi headers, so metagen does not
++# support :v8_enable_temporal_support.
  #
- # The headers themselves reach the action through the
- # `metagen_sandbox_headers` glob below, which already covers src/**.
-@@ -5066,6 +5106,9 @@ v8_library(
+ # The headers are provided by `metagen_sandbox_headers`.
+ filegroup(
+@@ -5005,6 +5046,9 @@ v8_library(
              ":v8_compiler_files",
          ],
          "//conditions:default": [],
@@ -143,7 +142,7 @@ index 1ca37fa57ad93ec8a97fcfe3e813f6e471345f68..61cc962ae1b9f52bda516a65d5e90e99
      }),
      copts = ["-Wno-implicit-fallthrough"],
      icu_deps = [
-@@ -5103,6 +5146,9 @@ v8_library(
+@@ -5042,6 +5086,9 @@ v8_library(
      ] + select({
          ":is_v8_use_metagen": [":noicu/run_metagen"],
          "//conditions:default": [],
@@ -153,7 +152,7 @@ index 1ca37fa57ad93ec8a97fcfe3e813f6e471345f68..61cc962ae1b9f52bda516a65d5e90e99
      }),
      deps = [
          ":lib_dragonbox",
-@@ -5123,6 +5169,9 @@ v8_library(
+@@ -5062,6 +5109,9 @@ v8_library(
      }) + select({
          ":is_v8_use_perfetto": ["@perfetto//:libperfetto_client_experimental"],
          "//conditions:default": [],

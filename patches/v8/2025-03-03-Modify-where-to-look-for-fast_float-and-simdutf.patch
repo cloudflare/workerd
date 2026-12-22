@@ -12,18 +12,18 @@ include changes are needed.
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index cec9cb9de4b2d80ac02cba32654487974d602be2..0136351dcdba76b53bfc46ccf04cf11012db21f0 100644
+index 263ab7203065b99f3c84ea42f76e236e56a97faa..62b03bfa16f62723ca2e0595cdad79b325bf5324 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -4648,7 +4648,6 @@ filegroup(
-         # than a blanket third_party/**, which would also stage the
-         # large gclient trees.
+@@ -4596,7 +4596,6 @@ filegroup(
+         # because a third_party/** glob would add the large gclient
+         # checkouts.
          "third_party/utf8-decoder/**/*.h",
 -        "third_party/simdutf/**/*.h",
          "third_party/rapidhash-v8/**/*.h",
          "third_party/wasm-api/**/*.h",
          "third_party/siphash/**/*.h",
-@@ -4759,7 +4758,7 @@ run_metagen(
+@@ -4698,7 +4697,7 @@ run_metagen(
          ":define_flags",
          ":v8_libbase",
          ":lib_fp16",
@@ -32,7 +32,7 @@ index cec9cb9de4b2d80ac02cba32654487974d602be2..0136351dcdba76b53bfc46ccf04cf110
          "@abseil-cpp//absl/container:btree",
          "@abseil-cpp//absl/container:flat_hash_map",
          "@abseil-cpp//absl/container:flat_hash_set",
-@@ -4999,7 +4998,7 @@ cc_library(
+@@ -4938,7 +4937,7 @@ cc_library(
      }),
      features = ["-use_header_modules"],
      deps = [
@@ -41,7 +41,7 @@ index cec9cb9de4b2d80ac02cba32654487974d602be2..0136351dcdba76b53bfc46ccf04cf110
          ":torque_base_headers",
          ":v8_libbase",
          "@abseil-cpp//absl/container:node_hash_map",
-@@ -5007,18 +5006,20 @@ cc_library(
+@@ -4946,18 +4945,20 @@ cc_library(
      ],
  )
  
@@ -74,7 +74,7 @@ index cec9cb9de4b2d80ac02cba32654487974d602be2..0136351dcdba76b53bfc46ccf04cf110
  
  v8_library(
      name = "v8_libshared",
-@@ -5070,15 +5071,15 @@ v8_library(
+@@ -5009,15 +5010,15 @@ v8_library(
      }),
      deps = [
          ":lib_dragonbox",
@@ -92,7 +92,7 @@ index cec9cb9de4b2d80ac02cba32654487974d602be2..0136351dcdba76b53bfc46ccf04cf110
      ] + select({
          ":enable_openssl": ["@boringssl//:crypto"],
          "//conditions:default": [],
-@@ -5200,7 +5201,7 @@ v8_binary(
+@@ -5139,7 +5140,7 @@ v8_binary(
          "//conditions:default": [],
      }),
      deps = [

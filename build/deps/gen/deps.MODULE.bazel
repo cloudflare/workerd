@@ -71,10 +71,10 @@ bazel_dep(name = "fast_float")
 archive_override(
     module_name = "fast_float",
     build_file_content = "load(\"@rules_cc//cc:cc_library.bzl\", \"cc_library\")\ncc_library(name = 'fast_float', hdrs = glob(['include/fast_float/*.h']), visibility = ['//visibility:public'], include_prefix = 'third_party/fast_float/src')",
-    sha256 = "90173492830325e3b4b524d713d4326ab837d0b40a217c1de0a3bfc6da2056d5",
-    strip_prefix = "fastfloat-fast_float-517e6b8",
+    sha256 = "37056bad3072af6f2f6356cbb612b3f7d42ac900dd24dd82c5a7959fb2efe666",
+    strip_prefix = "fastfloat-fast_float-7b54629",
     type = "tgz",
-    url = "https://github.com/fastfloat/fast_float/tarball/517e6b8e008341fc4ebf80cc709d8b51610a888e",
+    url = "https://github.com/fastfloat/fast_float/tarball/7b546290044a3ad1f44ca7a36f42356048cc4f57",
 )
 
 # fp16

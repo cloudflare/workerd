@@ -19,10 +19,10 @@ that Maglev and TurboFan would otherwise allocate inline.
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
-index 0227b96fe05a9ef9d0335ec83999ebdd74fead67..fb86a6b0422255f0c91673da40ddb46159758c17 100644
+index 0b8abaefa7f8c4d3df36265329b2302091451e26..ce8073146481b09c3e9caac84c007196e2c62c70 100644
 --- a/include/v8-callbacks.h
 +++ b/include/v8-callbacks.h
-@@ -570,6 +570,14 @@ using FilterETWSessionByURL2Callback = FilterETWSessionByURLResult (*)(
+@@ -624,6 +624,14 @@ using FilterETWSessionByURL2Callback = FilterETWSessionByURLResult (*)(
      Local<Context> context, const std::string& etw_filter_payload);
  #endif  // V8_OS_WIN
  
@@ -38,7 +38,7 @@ index 0227b96fe05a9ef9d0335ec83999ebdd74fead67..fb86a6b0422255f0c91673da40ddb461
  
  #endif  // INCLUDE_V8_ISOLATE_CALLBACKS_H_
 diff --git a/include/v8-isolate.h b/include/v8-isolate.h
-index 09d546b5a7935164317decd429c8949ee7d3da74..e8f93807e90f1d2cc2deec08751d18e47f290e98 100644
+index cea855e025a66cd8a0ce15b77caf856d516ac4b6..8d170c0021abacfae122f27aef0f033fba5b5cfe 100644
 --- a/include/v8-isolate.h
 +++ b/include/v8-isolate.h
 @@ -1937,6 +1937,9 @@ class V8_EXPORT Isolate {
@@ -72,10 +72,10 @@ index 09d546b5a7935164317decd429c8949ee7d3da74..e8f93807e90f1d2cc2deec08751d18e4
  
  #endif  // INCLUDE_V8_ISOLATE_H_
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 1c8a8a7d07f7133cdfe68dad560854e19673a628..b6ae3c3ddccdd4a3c48db24fd4ea7df35c29a483 100644
+index ceb2e185c3bf7b5f6a6e9e602fa7df5a5ec9577d..c0d6c18de5ccff0f4fa031bbe88f96daeabca9f0 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -12723,6 +12723,25 @@ std::string SourceLocation::ToString() const {
+@@ -12929,6 +12929,25 @@ std::string SourceLocation::ToString() const {
        .str();
  }
  
@@ -180,10 +180,10 @@ index 833cd2a536802d0d76de0f9b7c22aab429d4081e..7132597c2da7513c7b0c23c95840d411
  }
  
 diff --git a/src/codegen/code-stub-assembler.h b/src/codegen/code-stub-assembler.h
-index 94d3322498b88eb8a754647ae30f4e59dafc27cb..0e1c06b7e0b38ad4cc570b8c8227c392bc6f4ab8 100644
+index 8eddcffd609ad4053b9790761008da034b362be7..f4fbf8bf2b16b702e5615783388c360683783f87 100644
 --- a/src/codegen/code-stub-assembler.h
 +++ b/src/codegen/code-stub-assembler.h
-@@ -4616,6 +4616,9 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
+@@ -4592,6 +4592,9 @@ class V8_EXPORT_PRIVATE CodeStubAssembler
  
    // Promise helpers
    TNode<Uint32T> PromiseHookFlags();
@@ -194,10 +194,10 @@ index 94d3322498b88eb8a754647ae30f4e59dafc27cb..0e1c06b7e0b38ad4cc570b8c8227c392
  #ifdef V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
    TNode<BoolT> IsContextPromiseHookEnabled(TNode<Uint32T> flags);
 diff --git a/src/compiler/js-create-lowering.cc b/src/compiler/js-create-lowering.cc
-index 73bf104f9c14b81c11464eaed17e50588ecf7aaf..57cea8122a9d4a692e8856a039d098c017bfda65 100644
+index f59eb176ae504746adffd40113e9a73e376a2ca1..cb786a2a38a6257e64e0603224d64c5bb000d8c8 100644
 --- a/src/compiler/js-create-lowering.cc
 +++ b/src/compiler/js-create-lowering.cc
-@@ -1105,10 +1105,12 @@ Reduction JSCreateLowering::ReduceJSCreatePromise(Node* node) {
+@@ -1106,10 +1106,12 @@ Reduction JSCreateLowering::ReduceJSCreatePromise(Node* node) {
    a.Store(AccessBuilder::ForJSObjectOffset(
                offsetof(JSPromise, reactions_or_result_)),
            jsgraph()->ZeroConstant());
@@ -212,10 +212,10 @@ index 73bf104f9c14b81c11464eaed17e50588ecf7aaf..57cea8122a9d4a692e8856a039d098c0
         offset < static_cast<int>(sizeof(JSPromise)) +
                      v8::Promise::kEmbedderFieldCount * kEmbedderDataSlotSize;
 diff --git a/src/diagnostics/objects-printer.cc b/src/diagnostics/objects-printer.cc
-index ad7ce7ad305a3809a71ab1781232c8bf2ff17cf6..c0cb49f0a93eb24792c3cb836f2b84466b2c5b2d 100644
+index 7e0a80c522d6b806581545abbd8b924c5608745e..f10a3ae7071b33b80fc62b79a49ea11fe99a7e0a 100644
 --- a/src/diagnostics/objects-printer.cc
 +++ b/src/diagnostics/objects-printer.cc
-@@ -1056,6 +1056,7 @@ void JSPromise::JSPromisePrint(std::ostream& os) {
+@@ -1047,6 +1047,7 @@ void JSPromise::JSPromisePrint(std::ostream& os) {
    }
    os << "\n - has_handler: " << has_handler();
    os << "\n - is_silent: " << is_silent();
@@ -224,7 +224,7 @@ index ad7ce7ad305a3809a71ab1781232c8bf2ff17cf6..c0cb49f0a93eb24792c3cb836f2b8446
  }
  
 diff --git a/src/execution/isolate-inl.h b/src/execution/isolate-inl.h
-index fd8f0874cbd5c56f2bec63e42f7b23d5b8a16f97..eacf7e87fd7d15294a25d83f278efcf4ca08d193 100644
+index 725d3065c59fc1191789fb3b5d6a73590de42a7c..1ead8c62c66cbe34eef49620e55fea010b3d8ad5 100644
 --- a/src/execution/isolate-inl.h
 +++ b/src/execution/isolate-inl.h
 @@ -129,6 +129,33 @@ bool Isolate::is_javascript_execution_allowed() const {
@@ -262,10 +262,10 @@ index fd8f0874cbd5c56f2bec63e42f7b23d5b8a16f97..eacf7e87fd7d15294a25d83f278efcf4
  Tagged<Object> Isolate::VerifyBuiltinsResult(Tagged<Object> result) {
    if (is_execution_terminating() && !v8_flags.strict_termination_checks) {
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index a44c7e56d4f0d148f626dc7d8160d18a8678bab0..aec394921ab20259a017da5f517647fe9d6c4446 100644
+index 64156ae987f2cc306fbaf97e29311bee437d0ac8..d000ad7be19900ac5be36bfa4bd44fdd86c11abc 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
-@@ -6554,6 +6554,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+@@ -6479,6 +6479,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
      shared_heap_object_cache_.push_back(ReadOnlyRoots(this).undefined_value());
    }
  
@@ -273,7 +273,7 @@ index a44c7e56d4f0d148f626dc7d8160d18a8678bab0..aec394921ab20259a017da5f517647fe
    InitializeThreadLocal();
  
    // Profiler has to be created after ThreadLocal is initialized
-@@ -8781,5 +8782,40 @@ void Isolate::MarkContextSlotNotAssignedIsUnreliable() {
+@@ -8681,5 +8682,40 @@ void Isolate::MarkContextSlotNotAssignedIsUnreliable() {
    Deoptimizer::DeoptimizeAll(this);
  }
  
@@ -315,10 +315,10 @@ index a44c7e56d4f0d148f626dc7d8160d18a8678bab0..aec394921ab20259a017da5f517647fe
  }  // namespace internal
  }  // namespace v8
 diff --git a/src/execution/isolate.h b/src/execution/isolate.h
-index ac8450a62637695b590e0a68bceb0d1ca119f594..da80aa2730139afa1f7ef78286ea8720275c131c 100644
+index c5a7a45ddef5ef282caa6205a23566c8c599964b..3edcc13af05b74e73937efca3d3f5c4ff1e9da20 100644
 --- a/src/execution/isolate.h
 +++ b/src/execution/isolate.h
-@@ -2517,6 +2517,15 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+@@ -2522,6 +2522,15 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
                                         v8::ExceptionContext callback_kind);
    void SetExceptionPropagationCallback(ExceptionPropagationCallback callback);
  
@@ -334,7 +334,7 @@ index ac8450a62637695b590e0a68bceb0d1ca119f594..da80aa2730139afa1f7ef78286ea8720
  #ifdef V8_ENABLE_WASM_SIMD256_REVEC
    void set_wasm_revec_verifier_for_test(
        compiler::turboshaft::WasmRevecVerifier* verifier) {
-@@ -3052,12 +3061,18 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+@@ -3055,12 +3064,18 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
    bool is_frozen_ = false;
  
    friend class HandleScopeImplementer;
@@ -354,10 +354,10 @@ index ac8450a62637695b590e0a68bceb0d1ca119f594..da80aa2730139afa1f7ef78286ea8720
  
  // The current entered Isolate and its thread data. Do not access these
 diff --git a/src/heap/factory.cc b/src/heap/factory.cc
-index 3d7eceaab3f9df82328b33b398e6d72543316e99..56c657bb8f3dd49714705e590fb3bbea8e9db9be 100644
+index d702821b0a2ff2a5796f98ffa6bcebf75702dee5..79eaff3576c41344bf65b008fbc46372c461ac6c 100644
 --- a/src/heap/factory.cc
 +++ b/src/heap/factory.cc
-@@ -4957,6 +4957,7 @@ Handle<JSPromise> Factory::NewJSPromiseWithoutHook() {
+@@ -4929,6 +4929,7 @@ Handle<JSPromise> Factory::NewJSPromiseWithoutHook() {
    DisallowGarbageCollection no_gc;
    Tagged<JSPromise> raw = *promise;
    raw->set_reactions_or_result(Smi::zero(), SKIP_WRITE_BARRIER);
@@ -366,10 +366,10 @@ index 3d7eceaab3f9df82328b33b398e6d72543316e99..56c657bb8f3dd49714705e590fb3bbea
    // TODO(v8) remove once embedder data slots are always zero-initialized.
    InitEmbedderFields(*promise, Smi::zero());
 diff --git a/src/maglev/maglev-reducer-inl.h b/src/maglev/maglev-reducer-inl.h
-index b8cd6cd6eb15e04f1c958a6baeb2bc97cd87c9a2..d00e7b51afa1334bf80d218a259e40a3f8cb30b2 100644
+index 954c9220a8f480d514737617c9c12772c45af2ab..8d9b78d5fcb53ea45063e75e635c53e31a1b6c0f 100644
 --- a/src/maglev/maglev-reducer-inl.h
 +++ b/src/maglev/maglev-reducer-inl.h
-@@ -6639,9 +6639,11 @@ VirtualObject* MaglevReducer<BaseT>::CreateJSPromiseObject() {
+@@ -7148,9 +7148,11 @@ VirtualObject* MaglevReducer<BaseT>::CreateJSPromiseObject() {
    vobj->set(offsetof(JSObject, elements_),
              GetRootConstant(RootIndex::kEmptyFixedArray));
    vobj->set(offsetof(JSPromise, reactions_or_result_), GetSmiConstant(0));
@@ -453,10 +453,10 @@ index 7bc9aed26d50a7052daaa4fa97fe6e5291549f64..e4cacb6942772e7934b5c89a2f93cd5a
  }
  
 diff --git a/src/profiler/heap-snapshot-generator.cc b/src/profiler/heap-snapshot-generator.cc
-index c87076523edaade0b4860568c11974d24b3f3755..871b05c27e13a8449add5c794dd160a791ee28cf 100644
+index de7184dc76f99cfac0194ea5383ca889198d937f..ddd8a43a35f1f5f1eb303fb0eb0d72da1e9d0d67 100644
 --- a/src/profiler/heap-snapshot-generator.cc
 +++ b/src/profiler/heap-snapshot-generator.cc
-@@ -2541,6 +2541,8 @@ void V8HeapExplorer::ExtractJSPromiseReferences(HeapEntry* entry,
+@@ -2544,6 +2544,8 @@ void V8HeapExplorer::ExtractJSPromiseReferences(HeapEntry* entry,
    SetInternalReference(entry, "reactions_or_result",
                         promise->reactions_or_result(),
                         offsetof(JSPromise, reactions_or_result_));
@@ -466,10 +466,10 @@ index c87076523edaade0b4860568c11974d24b3f3755..871b05c27e13a8449add5c794dd160a7
  
  void V8HeapExplorer::ExtractJSGeneratorObjectReferences(
 diff --git a/src/roots/roots.h b/src/roots/roots.h
-index 4b9ed68f7ac649a9be6f07386f84cc6ad72f5b92..e942103ab0cb522647d3b607365bcab11cdca21a 100644
+index b040300e70ffeb0f9477356203d0694e1b58fb0e..1441e03cbcfadebc5212287573aa05f1e83b1c46 100644
 --- a/src/roots/roots.h
 +++ b/src/roots/roots.h
-@@ -459,7 +459,8 @@ class RootVisitor;
+@@ -449,7 +449,8 @@ class RootVisitor;
    V(FunctionTemplateInfo, error_stack_getter_fun_template,                   \
      ErrorStackGetterSharedFun)                                               \
    V(FunctionTemplateInfo, error_stack_setter_fun_template,                   \
@@ -514,10 +514,10 @@ index e62386a38f2b6b7334bddac9d8684fa4574944c9..105a5e4c0a03ad4eaaa09c28bc844455
  }  // namespace internal
  }  // namespace v8
 diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
-index e2b92cb306fdeaf14fd48e9c6ff8009c52ada0f4..2162a5fbc1f98537886a83fbe3607c0600451cdb 100644
+index ae64649bb65b2b9966bcc13f78fd6828b860bee1..7981f413f2cd00f1d2c8b66cab11491b7173eb1f 100644
 --- a/src/runtime/runtime.h
 +++ b/src/runtime/runtime.h
-@@ -427,18 +427,19 @@ constexpr bool CanTriggerGC(T... properties) {
+@@ -416,18 +416,19 @@ constexpr bool CanTriggerGC(T... properties) {
    F(StrictNotEqual, 2, 1)                  \
    F(ReferenceEqual, 2, 1)
  
@@ -550,7 +550,7 @@ index e2b92cb306fdeaf14fd48e9c6ff8009c52ada0f4..2162a5fbc1f98537886a83fbe3607c06
  #define FOR_EACH_INTRINSIC_PROXY(F, I) \
    F(CheckProxyGetSetTrapResult, 4, 1)  \
 diff --git a/test/unittests/BUILD.gn b/test/unittests/BUILD.gn
-index 67bb94ab27aea7fc8ad3559cd393a0a39030fcce..104630a4fd32ee2c291431bfc0091463249bbaf2 100644
+index f4d88b70a51be25782bae88fcf9e4dbf370b1da6..69dd5bb1ba0fd3e93a8a95153bbf192a4ac4028f 100644
 --- a/test/unittests/BUILD.gn
 +++ b/test/unittests/BUILD.gn
 @@ -296,6 +296,7 @@ v8_cluster_source_set("v8_unittests_sources") {

@@ -14,10 +14,10 @@ method. This patch simply makes it public for embedder use.
 Signed-off-by: Aditya Tewari <adityaatewari@gmail.com>
 
 diff --git a/include/v8-isolate.h b/include/v8-isolate.h
-index e8f93807e90f1d2cc2deec08751d18e47f290e98..23577d36948b380ba60098642b4dfa735f1553a0 100644
+index 8d170c0021abacfae122f27aef0f033fba5b5cfe..6c136bf80c454e0a89a5bc2c8a414c936359c9f0 100644
 --- a/include/v8-isolate.h
 +++ b/include/v8-isolate.h
-@@ -1129,6 +1129,14 @@ class V8_EXPORT Isolate {
+@@ -1125,6 +1125,14 @@ class V8_EXPORT Isolate {
     */
    size_t GetHeapSize();
  

@@ -67,7 +67,11 @@ class SingleTenantIsolateLimitEnforcer final: public IsolateLimitEnforcer {
       isolate->AddNearHeapLimitCallback(&nearHeapLimit, this);
       // Last-resort GC runs between the callback and the allocation retry. Keep the
       // increase while the live heap is above V8's default restoration threshold (50%).
+      // TODO(cleanup): V8 16.1 deprecates this. Move to RemoveNearHeapLimitCallback() with an
+      //   explicit heap limit before V8 removes it.
+      START_ALLOW_USE_DEPRECATED()
       isolate->AutomaticallyRestoreInitialHeapLimit();
+      END_ALLOW_USE_DEPRECATED()
       installBackingStoreRetry(isolate);
       isolate->AddGCEpilogueCallback(&gcEpilogue, this, v8::kGCTypeMarkSweepCompact);
     }

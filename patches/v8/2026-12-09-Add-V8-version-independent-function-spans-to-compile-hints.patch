@@ -16,9 +16,10 @@ function with nested inner functions via
 Script::skipped_function_inner_info_bases.
 
 diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
+index 752954cfff485b801cf2038346d73ebbc7e111e0..994422562d8df95d900cf6643efb974c5dde5940 100644
 --- a/include/v8-callbacks.h
 +++ b/include/v8-callbacks.h
-@@ -473,6 +473,57 @@ using HostImportModuleWithPhaseDynamicallyCallback = MaybeLocal<Promise> (*)(
+@@ -511,6 +511,57 @@ using HostImportModuleWithPhaseDynamicallyCallback = MaybeLocal<Promise> (*)(
   */
  using CompileHintCallback = bool (*)(int, void*);
  
@@ -77,6 +78,7 @@ diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
   * HostInitializeImportMetaObjectCallback is called the first time import.meta
   * is accessed for a module. Subsequent access will reuse the same value.
 diff --git a/include/v8-script.h b/include/v8-script.h
+index 468433cb60993830cac6e92edb36a24a5a93ea85..d44f9bfee4263aed9cdf66f86510fa0db1ef3d8c 100644
 --- a/include/v8-script.h
 +++ b/include/v8-script.h
 @@ -447,6 +447,18 @@ class V8_EXPORT CompileHintsCollector : public Data {
@@ -161,9 +163,10 @@ diff --git a/include/v8-script.h b/include/v8-script.h
      const {
    return cached_data.get();
 diff --git a/src/api/api.cc b/src/api/api.cc
+index 58cedbdba488214af17cf2a991f7a6ffb9d52be3..2ccd1443c6e2e3b92b0001e9fb6c835aceb5ea01 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -2202,6 +2202,48 @@ std::vector<int> CompileHintsCollector::GetCompileHints(
+@@ -2179,6 +2179,48 @@ std::vector<int> CompileHintsCollector::GetCompileHints(
    return result;
  }
  
@@ -178,7 +181,7 @@ diff --git a/src/api/api.cc b/src/api/api.cc
 +  if (!IsUndefined(maybe_byte_array)) {
 +    i::Tagged<i::ByteArray> byte_array =
 +        i::Cast<i::ByteArray>(maybe_byte_array);
-+    size_t byte_len = byte_array->ulength().value();
++    size_t byte_len = byte_array->length().value();
 +    if (byte_len > sizeof(CompileHintsParseStats)) {
 +      size_t span_bytes = byte_len - sizeof(CompileHintsParseStats);
 +      DCHECK_EQ(span_bytes % sizeof(FunctionSpan), 0u);
@@ -202,7 +205,7 @@ diff --git a/src/api/api.cc b/src/api/api.cc
 +  if (!IsUndefined(maybe_byte_array)) {
 +    i::Tagged<i::ByteArray> byte_array =
 +        i::Cast<i::ByteArray>(maybe_byte_array);
-+    if (byte_array->ulength().value() >= sizeof(CompileHintsParseStats)) {
++    if (byte_array->length().value() >= sizeof(CompileHintsParseStats)) {
 +      std::memcpy(&stats, byte_array->begin(), sizeof(CompileHintsParseStats));
 +    }
 +  }
@@ -212,7 +215,7 @@ diff --git a/src/api/api.cc b/src/api/api.cc
  // static
  Local<PrimitiveArray> PrimitiveArray::New(Isolate* v8_isolate, int length) {
    i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
-@@ -2754,12 +2796,23 @@ MaybeLocal<UnboundScript> ScriptCompiler::CompileUnboundInternal(
+@@ -2731,12 +2773,23 @@ MaybeLocal<UnboundScript> ScriptCompiler::CompileUnboundInternal(
                &source->compilation_details);
        source->cached_data->rejected = cached_data->rejected();
      }
@@ -241,9 +244,10 @@ diff --git a/src/api/api.cc b/src/api/api.cc
      // Compile without any cache.
      maybe_function_info = i::Compiler::GetSharedFunctionInfoForScript(
 diff --git a/src/ast/scopes.cc b/src/ast/scopes.cc
+index 8d133bb2fac5386860142f575a9661128a61651a..dc8cd6c18d56575b1d5d7d7ddfc12a3857c81ce0 100644
 --- a/src/ast/scopes.cc
 +++ b/src/ast/scopes.cc
-@@ -3050,9 +3050,16 @@ void DeclarationScope::AllocateScopeInfos(ParseInfo* parse_info,
+@@ -3125,9 +3125,16 @@ void DeclarationScope::AllocateScopeInfos(ParseInfo* parse_info,
                                    : Tagged<ScopeInfo>();
      // Look at all inner functions whether they have scope infos that we should
      // reuse. Also look at the compiled function itself, and reuse its function
@@ -259,16 +263,17 @@ diff --git a/src/ast/scopes.cc b/src/ast/scopes.cc
 +    for (int i = literal_id; i == literal_id || i <= max_id;
 +         i = (inner_base != kInvalidInfoId && i == literal_id) ? inner_base
 +                                                               : i + 1) {
-+      if (static_cast<uint32_t>(i) >= infos->ulength().value()) break;
++      if (static_cast<uint32_t>(i) >= infos->length().value()) break;
        Tagged<MaybeObject> maybe_info = infos->get(i, kAcquireLoad);
        if (maybe_info.IsWeak()) {
          Tagged<Object> info = maybe_info.GetHeapObjectAssumeWeak();
 diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
+index 53add9009827422a8b83be6fe752518cf8598ae6..0bcd91fa5a6ac8d290550e934151588e21384f0f 100644
 --- a/src/codegen/compiler.cc
 +++ b/src/codegen/compiler.cc
 @@ -720,8 +720,13 @@ void EnsureInfosArrayOnScript(DirectHandle<Script> script,
    DCHECK(parse_info->flags().is_toplevel());
-   uint32_t script_infos_len = script->infos()->ulength().value();
+   const uint32_t script_infos_len = script->infos()->length().value();
    if (script_infos_len > 0) {
 -    DCHECK_EQ(script_infos_len,
 -              static_cast<uint32_t>(parse_info->max_info_id() + 1));
@@ -282,7 +287,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
      return;
    }
    DirectHandle<WeakFixedArray> infos(isolate->factory()->NewWeakFixedArray(
-@@ -2428,12 +2433,12 @@ void BackgroundMergeTask::SetUpOnMainThread(Isolate* isolate,
+@@ -2483,12 +2488,12 @@ void BackgroundMergeTask::SetUpOnMainThread(Isolate* isolate,
      return;
    }
  
@@ -301,7 +306,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
      state_ = kDone;
    } else {
      DCHECK(lookup_result.toplevel_sfi().is_null());
-@@ -2587,6 +2592,13 @@ void BackgroundMergeTask::BeginMergeInBackground(
+@@ -2642,6 +2647,13 @@ void BackgroundMergeTask::BeginMergeInBackground(
    local_heap->AttachPersistentHandles(std::move(persistent_handles_));
    LocalHandleScope handle_scope(local_heap);
    DirectHandle<Script> old_script = cached_script_.ToHandleChecked();
@@ -312,10 +317,20 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
 +    state_ = kDone;
 +    return;
 +  }
-   ConstantPoolPointerForwarder forwarder(local_heap, old_script);
+   ConstantPoolPointerForwarder forwarder(local_heap, old_script,
+                                          &pending_scope_reuses_);
    std::vector<std::pair<uint32_t, IndirectHandle<ScopeInfo>>> new_scope_infos;
+@@ -2973,7 +2985,8 @@ MaybeDirectHandle<SharedFunctionInfo> CompileScriptOnMainThread(
+     v8::Extension* extension, Isolate* isolate,
+     MaybeHandle<Script> maybe_script, IsCompiledScope* is_compiled_scope,
+     CompileHintCallback compile_hint_callback = nullptr,
+-    void* compile_hint_callback_data = nullptr);
++    void* compile_hint_callback_data = nullptr,
++    const FunctionSpanConsumer& function_span_consumer = {});
+ }  // namespace
  
-@@ -2933,7 +2945,8 @@ MaybeHandle<SharedFunctionInfo> BackgroundCompileTask::FinalizeScript(
+ MaybeHandle<SharedFunctionInfo> BackgroundCompileTask::FinalizeScript(
+@@ -3026,7 +3039,8 @@ MaybeHandle<SharedFunctionInfo> BackgroundCompileTask::FinalizeScript(
  #endif
  
    if (DirectHandle<Script> cached_script;
@@ -325,32 +340,36 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
      BackgroundMergeTask merge;
      merge.SetUpOnMainThread(isolate, cached_script);
      CHECK(merge.HasPendingBackgroundWork());
-@@ -4041,7 +4054,8 @@ MaybeDirectHandle<SharedFunctionInfo> CompileScriptOnMainThread(
+@@ -4315,7 +4329,8 @@ MaybeDirectHandle<SharedFunctionInfo> CompileScriptOnMainThread(
      v8::Extension* extension, Isolate* isolate,
      MaybeHandle<Script> maybe_script, IsCompiledScope* is_compiled_scope,
-     CompileHintCallback compile_hint_callback = nullptr,
--    void* compile_hint_callback_data = nullptr) {
-+    void* compile_hint_callback_data = nullptr,
-+    const FunctionSpanConsumer& function_span_consumer = {}) {
+     CompileHintCallback compile_hint_callback,
+-    void* compile_hint_callback_data) {
++    void* compile_hint_callback_data,
++    const FunctionSpanConsumer& function_span_consumer) {
    NestedTimedHistogramScope main_thread_timer(
        isolate->counters()->compile_script_main_thread());
    NestedTimedHistogramScope main_thread_script_type_timer(
-@@ -4056,9 +4070,13 @@ MaybeDirectHandle<SharedFunctionInfo> CompileScriptOnMainThread(
+@@ -4330,13 +4345,17 @@ MaybeDirectHandle<SharedFunctionInfo> CompileScriptOnMainThread(
                                             compile_hint_callback_data);
  
    Handle<Script> script;
 -  if (!maybe_script.ToHandle(&script)) {
 +  if (!maybe_script.ToHandle(&script) || script->HasSkippedFunctions()) {
      script = NewScript(isolate, &parse_info, source, script_details, natives);
+   } else if (isolate->NeedsSourcePositionsAndLineEnds()) {
+     // The cached Script may have been created before source positions and line
+     // ends were needed.
+     Script::InitLineEnds(isolate, script);
    }
 +  if (function_span_consumer.is_enabled() &&
-+      script->infos()->ulength().value() == 0) {
++      script->infos()->length().value() == 0) {
 +    parse_info.SetFunctionSpanConsumer(function_span_consumer);
 +  }
    DCHECK_EQ(parse_info.flags().is_repl_mode(), script->is_repl_mode());
  
    return Compiler::CompileToplevel(&parse_info, script, isolate,
-@@ -4215,6 +4233,7 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+@@ -4493,6 +4512,7 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
      AlignedCachedData* cached_data, BackgroundDeserializeTask* deserialize_task,
      v8::CompileHintCallback compile_hint_callback,
      void* compile_hint_callback_data,
@@ -358,7 +377,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
      ScriptCompiler::CompileOptions compile_options,
      ScriptCompiler::NoCacheReason no_cache_reason, NativesFlag natives,
      ScriptCompiler::CompilationDetails* compilation_details) {
-@@ -4242,6 +4261,15 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+@@ -4520,6 +4540,15 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
      DCHECK_NULL(compile_hint_callback_data);
    }
  
@@ -374,7 +393,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
    compilation_details->background_time_in_microseconds =
        deserialize_task ? deserialize_task->background_time_in_microseconds()
                         : 0;
-@@ -4353,6 +4381,8 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+@@ -4642,6 +4671,8 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
                script_details.repl_mode, script_type, v8_flags.lazy);
  
        flags.set_is_eager(compile_options & ScriptCompiler::kEagerCompile);
@@ -383,7 +402,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
        flags.set_compile_hints_magic_enabled(
            v8_flags.compile_hints_magic ||
            (compile_options & ScriptCompiler::kFollowCompileHintsMagicComment));
-@@ -4368,7 +4398,7 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+@@ -4657,7 +4688,7 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
        maybe_result = CompileScriptOnMainThread(
            flags, source, script_details, natives, extension, isolate,
            maybe_script, &is_compiled_scope, compile_hint_callback,
@@ -392,7 +411,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
      }
  
      // Add the result to the isolate cache.
-@@ -4399,7 +4429,8 @@ MaybeDirectHandle<SharedFunctionInfo> Compiler::GetSharedFunctionInfoForScript(
+@@ -4691,7 +4722,8 @@ MaybeDirectHandle<SharedFunctionInfo> Compiler::GetSharedFunctionInfoForScript(
      ScriptCompiler::CompilationDetails* compilation_details) {
    return GetSharedFunctionInfoForScriptImpl(
        isolate, source, script_details, nullptr, nullptr, nullptr, nullptr,
@@ -402,7 +421,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
  }
  
  MaybeDirectHandle<SharedFunctionInfo>
-@@ -4410,7 +4441,7 @@ Compiler::GetSharedFunctionInfoForScriptWithExtension(
+@@ -4702,7 +4734,7 @@ Compiler::GetSharedFunctionInfoForScriptWithExtension(
      ScriptCompiler::CompilationDetails* compilation_details) {
    return GetSharedFunctionInfoForScriptImpl(
        isolate, source, script_details, extension, nullptr, nullptr, nullptr,
@@ -411,7 +430,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
        natives, compilation_details);
  }
  
-@@ -4423,7 +4454,8 @@ Compiler::GetSharedFunctionInfoForScriptWithCachedData(
+@@ -4715,7 +4747,8 @@ Compiler::GetSharedFunctionInfoForScriptWithCachedData(
      ScriptCompiler::CompilationDetails* compilation_details) {
    return GetSharedFunctionInfoForScriptImpl(
        isolate, source, script_details, nullptr, cached_data, nullptr, nullptr,
@@ -421,7 +440,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
  }
  
  MaybeDirectHandle<SharedFunctionInfo>
-@@ -4436,7 +4468,7 @@ Compiler::GetSharedFunctionInfoForScriptWithDeserializeTask(
+@@ -4728,7 +4761,7 @@ Compiler::GetSharedFunctionInfoForScriptWithDeserializeTask(
      ScriptCompiler::CompilationDetails* compilation_details) {
    return GetSharedFunctionInfoForScriptImpl(
        isolate, source, script_details, nullptr, nullptr, deserialize_task,
@@ -430,7 +449,7 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
        compilation_details);
  }
  
-@@ -4446,13 +4478,14 @@ Compiler::GetSharedFunctionInfoForScriptWithCompileHints(
+@@ -4738,13 +4771,14 @@ Compiler::GetSharedFunctionInfoForScriptWithCompileHints(
      const ScriptDetails& script_details,
      v8::CompileHintCallback compile_hint_callback,
      void* compile_hint_callback_data,
@@ -448,9 +467,10 @@ diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
  
  // static
 diff --git a/src/codegen/compiler.h b/src/codegen/compiler.h
+index 30905f50ea52358e57d882de2a349292b25c395d..d0df3b9db468c3882a230e6bcf6f348bf04a5c20 100644
 --- a/src/codegen/compiler.h
 +++ b/src/codegen/compiler.h
-@@ -252,6 +252,7 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
+@@ -281,6 +281,7 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
        const ScriptDetails& script_details,
        v8::CompileHintCallback compile_hint_callback,
        void* compile_hint_callback_data,
@@ -459,9 +479,10 @@ diff --git a/src/codegen/compiler.h b/src/codegen/compiler.h
        ScriptCompiler::NoCacheReason no_cache_reason,
        NativesFlag is_natives_code,
 diff --git a/src/diagnostics/objects-debug.cc b/src/diagnostics/objects-debug.cc
+index f11ca82cdc9cdf2cb4d5904e1ebeab655e7eb52b..9c79781ed95b454a8a7432477a7e728971d67d2d 100644
 --- a/src/diagnostics/objects-debug.cc
 +++ b/src/diagnostics/objects-debug.cc
-@@ -3866,6 +3866,8 @@ void Script::ScriptVerify(Isolate* isolate) {
+@@ -3819,6 +3819,8 @@ void Script::ScriptVerify(Isolate* isolate) {
    Object::VerifyPointer(isolate, eval_from_scope_info());
    Object::VerifyPointer(isolate, infos_.load());
    Object::VerifyPointer(isolate, compiled_lazy_function_positions());
@@ -471,9 +492,10 @@ diff --git a/src/diagnostics/objects-debug.cc b/src/diagnostics/objects-debug.cc
    Object::VerifyPointer(isolate, source_mapping_url());
    Object::VerifyPointer(isolate, debug_id());
 diff --git a/src/diagnostics/objects-printer.cc b/src/diagnostics/objects-printer.cc
+index f10a3ae7071b33b80fc62b79a49ea11fe99a7e0a..cc27a9c732c3e2f6ae867fad22dcff15824398f0 100644
 --- a/src/diagnostics/objects-printer.cc
 +++ b/src/diagnostics/objects-printer.cc
-@@ -3968,6 +3968,9 @@ void Script::ScriptPrint(std::ostream& os) {
+@@ -3893,6 +3893,9 @@ void Script::ScriptPrint(std::ostream& os) {
    os << "\n - compilation kind: " << ToString(compilation_kind());
    os << "\n - compiled lazy function positions: "
       << compiled_lazy_function_positions();
@@ -484,6 +506,7 @@ diff --git a/src/diagnostics/objects-printer.cc b/src/diagnostics/objects-printe
  #if V8_ENABLE_WEBASSEMBLY
    if ((is_wasm = (type() == Type::kWasm))) {
 diff --git a/src/objects/script-inl.h b/src/objects/script-inl.h
+index 868bd422861e124e7d4af45fa0e7e6cd9516ea11..0ae2b25fe5b275f2e566b3a4fc7411c8836cc825 100644
 --- a/src/objects/script-inl.h
 +++ b/src/objects/script-inl.h
 @@ -38,6 +38,8 @@ Script::Script(const AllocationWitness& witness,
@@ -532,6 +555,7 @@ diff --git a/src/objects/script-inl.h b/src/objects/script-inl.h
    return source_url_.load();
  }
 diff --git a/src/objects/script.h b/src/objects/script.h
+index 968ea9a57e3ceb48f42fde836c4576610e7f2c37..d7e6dfee1db389ad78f4fb72280e317e96a65f5a 100644
 --- a/src/objects/script.h
 +++ b/src/objects/script.h
 @@ -267,6 +267,18 @@ V8_OBJECT class Script : public Struct {
@@ -564,6 +588,7 @@ diff --git a/src/objects/script.h b/src/objects/script.h
    TaggedMember<UnionOf<String, Undefined>> source_url_;
    TaggedMember<Object> source_mapping_url_;
 diff --git a/src/objects/script.tq b/src/objects/script.tq
+index d663fd0a9933b9676c64ef69f17f2b43ed9de5f0..e24647816df0e2c714379aaa8cf13cde52602d2f 100644
 --- a/src/objects/script.tq
 +++ b/src/objects/script.tq
 @@ -57,6 +57,17 @@ extern class Script extends Struct {
@@ -585,6 +610,7 @@ diff --git a/src/objects/script.tq b/src/objects/script.tq
    flags: SmiTagged<ScriptFlags>;
  
 diff --git a/src/parsing/parse-info.cc b/src/parsing/parse-info.cc
+index ae78b104a06ea1ff2015ee7e60aaed9ca1564cfa..d8a64268d03f79cfb0ee9964eb703c6771044784 100644
 --- a/src/parsing/parse-info.cc
 +++ b/src/parsing/parse-info.cc
 @@ -214,6 +214,7 @@ ParseInfo::ParseInfo(const UnoptimizedCompileFlags flags,
@@ -596,6 +622,7 @@ diff --git a/src/parsing/parse-info.cc b/src/parsing/parse-info.cc
        function_name_(nullptr),
        runtime_call_stats_(runtime_call_stats),
 diff --git a/src/parsing/parse-info.h b/src/parsing/parse-info.h
+index d62979f3f628487d9c0e59790123086561544484..9cf915f02adbd68f767d149ef772a23577af466b 100644
 --- a/src/parsing/parse-info.h
 +++ b/src/parsing/parse-info.h
 @@ -5,7 +5,9 @@
@@ -673,9 +700,10 @@ diff --git a/src/parsing/parse-info.h b/src/parsing/parse-info.h
    std::unique_ptr<Utf16CharacterStream> character_stream_;
    std::unique_ptr<ConsumedPreparseData> consumed_preparse_data_;
 diff --git a/src/parsing/parser-base.h b/src/parsing/parser-base.h
+index 8a0fb5af754f849b38f6eccae521ec3e42af6f8d..c4c1395e92b0331f06affd47cb19ed90729726ab 100644
 --- a/src/parsing/parser-base.h
 +++ b/src/parsing/parser-base.h
-@@ -5273,6 +5273,9 @@ ParserBase<Impl>::ParseArrowFunctionLiteral(
+@@ -5320,6 +5320,9 @@ ParserBase<Impl>::ParseArrowFunctionLiteral(
  
    impl()->RecordFunctionLiteralSourceRange(function_literal);
    impl()->AddFunctionForNameInference(function_literal);
@@ -686,12 +714,15 @@ diff --git a/src/parsing/parser-base.h b/src/parsing/parser-base.h
    if (V8_UNLIKELY(v8_flags.log_function_events)) {
      Scope* scope = formal_parameters.scope;
 diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
+index 11c5f01665e2dd0669bf423a96cfbfc35c182844..ce3148d43c3ec3536d9b984c3fe2e1db7530a7fd 100644
 --- a/src/parsing/parser.cc
 +++ b/src/parsing/parser.cc
-@@ -719,6 +719,18 @@ void MaybeProcessSourceRanges(ParseInfo* parse_info, Expression* root,
-   }
+@@ -723,6 +723,22 @@ Parser::SourceRangesResult Parser::MaybeProcessSourceRanges(
+   return SourceRangesResult::kSuccess;
  }
  
++namespace {
++
 +bool IsSimpleTopLevelSkippableScope(const Scope* outer) {
 +  while (outer != nullptr && outer->is_block_scope_for_object_literal()) {
 +    outer = outer->outer_scope();
@@ -704,10 +735,12 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
 +         IsSimpleTopLevelSkippableScope(outer->outer_scope());
 +}
 +
- }  // namespace
- 
++}  // namespace
++
  void Parser::ParseProgram(Isolate* isolate, DirectHandle<Script> script,
-@@ -768,6 +780,37 @@ void Parser::ParseProgram(Isolate* isolate, DirectHandle<Script> script,
+                           ParseInfo* info,
+                           MaybeDirectHandle<ScopeInfo> maybe_outer_scope_info) {
+@@ -772,6 +788,37 @@ void Parser::ParseProgram(Isolate* isolate, DirectHandle<Script> script,
    }
    PostProcessParseResult(isolate, info, result);
  
@@ -745,7 +778,7 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
    if (V8_UNLIKELY(v8_flags.log_function_events) && !flags().is_reparse()) {
      double ms = timer.Elapsed().InMillisecondsF();
      const char* event_name = "parse-eval";
-@@ -931,6 +974,19 @@ void Parser::PostProcessParseResult(IsolateT* isolate, ParseInfo* info,
+@@ -935,6 +982,19 @@ void Parser::PostProcessParseResult(IsolateT* isolate, ParseInfo* info,
            var->SetMaybeAssigned();
          }
        }
@@ -765,7 +798,7 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
      }
  
      bool has_stack_overflow = false;
-@@ -1165,6 +1221,8 @@ FunctionLiteral* Parser::DoParseFunction(Isolate* isolate, ParseInfo* info,
+@@ -1172,6 +1232,8 @@ FunctionLiteral* Parser::DoParseFunction(Isolate* isolate, ParseInfo* info,
    fni_.PushEnclosingName(raw_name);
  
    ResetInfoId(function_literal_id - 1);
@@ -774,7 +807,7 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
  
    ScopedModification<Mode> mode_scope(&mode_, PARSE_EAGERLY);
  
-@@ -2967,6 +3025,11 @@ FunctionLiteral* Parser::ParseFunctionLiteral(
+@@ -2974,6 +3036,11 @@ FunctionLiteral* Parser::ParseFunctionLiteral(
    int function_length = -1;
    bool has_duplicate_parameters = false;
    int function_literal_id = GetNextInfoId();
@@ -786,7 +819,7 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
    ProducedPreparseData* produced_preparse_data = nullptr;
  
    // Inner functions will be parsed using a temporary Zone. After parsing, we
-@@ -3007,6 +3070,11 @@ FunctionLiteral* Parser::ParseFunctionLiteral(
+@@ -3014,6 +3081,11 @@ FunctionLiteral* Parser::ParseFunctionLiteral(
                     function_syntax_kind, scope, &num_parameters,
                     &function_length, &produced_preparse_data);
  
@@ -798,7 +831,7 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
    if (!did_preparse_successfully) {
      // If skipping aborted, it rewound the scanner until before the lparen.
      // Consume it in that case.
-@@ -3123,6 +3191,19 @@ bool Parser::SkipFunction(int function_literal_id,
+@@ -3130,6 +3202,19 @@ bool Parser::SkipFunction(int function_literal_id,
      return true;
    }
  
@@ -818,7 +851,7 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
    Scanner::BookmarkScope bookmark(scanner());
    bookmark.Set(function_scope->start_position());
  
-@@ -3137,6 +3218,8 @@ bool Parser::SkipFunction(int function_literal_id,
+@@ -3144,6 +3229,8 @@ bool Parser::SkipFunction(int function_literal_id,
    // AST. This gathers the data needed to build a lazy function.
    TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"), "V8.PreParse");
  
@@ -827,7 +860,7 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
    reusable_preparser()->set_max_drift(this->max_drift());
    PreParser::PreParseResult result = reusable_preparser()->PreParseFunction(
        function_literal_id, function_name, kind, function_syntax_kind,
-@@ -3190,7 +3273,15 @@ bool Parser::SkipFunction(int function_literal_id,
+@@ -3197,7 +3284,15 @@ bool Parser::SkipFunction(int function_literal_id,
          function_scope->end_position() - function_scope->start_position();
      *num_parameters = logger->num_parameters();
      *function_length = logger->function_length();
@@ -844,7 +877,7 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
      if (!private_name_scope_iter.Done()) {
        private_name_scope_iter.GetScope()->MigrateUnresolvedPrivateNameTail(
            factory(), unresolved_private_tail);
-@@ -3201,6 +3292,110 @@ bool Parser::SkipFunction(int function_literal_id,
+@@ -3208,6 +3303,110 @@ bool Parser::SkipFunction(int function_literal_id,
    return true;
  }
  
@@ -956,9 +989,10 @@ diff --git a/src/parsing/parser.cc b/src/parsing/parser.cc
      const ParserFormalParameters& parameters) {
    DCHECK(!parameters.is_simple);
 diff --git a/src/parsing/parser.h b/src/parsing/parser.h
+index 9a77c804343cc1891681f83c8ff449fd6c4465ee..f52e28361e50cc4f0b4e0f9736fab97022612743 100644
 --- a/src/parsing/parser.h
 +++ b/src/parsing/parser.h
-@@ -492,6 +492,15 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
+@@ -501,6 +501,15 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
                      DeclarationScope* function_scope, int* num_parameters,
                      int* function_length,
                      ProducedPreparseData** produced_preparsed_scope_data);
@@ -974,7 +1008,7 @@ diff --git a/src/parsing/parser.h b/src/parsing/parser.h
  
    Block* BuildParameterInitializationBlock(
        const ParserFormalParameters& parameters);
-@@ -1154,6 +1163,20 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
+@@ -1172,6 +1181,20 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
    // After that ')' is encountered, this field is reset to kNoSourcePosition.
    int parameters_end_pos_;
    bool parsing_dynamic_function_declaration_;
@@ -996,6 +1030,7 @@ diff --git a/src/parsing/parser.h b/src/parsing/parser.h
  
  }  // namespace internal
 diff --git a/src/parsing/parsing.cc b/src/parsing/parsing.cc
+index 2acd5388a953539f0ec80ac4722e226272f636a4..1728b1417f47765c4c744c2f3aae77452e979e92 100644
 --- a/src/parsing/parsing.cc
 +++ b/src/parsing/parsing.cc
 @@ -30,6 +30,67 @@ void MaybeReportStatistics(ParseInfo* info, DirectHandle<Script> script,
@@ -1010,7 +1045,7 @@ diff --git a/src/parsing/parsing.cc b/src/parsing/parsing.cc
 +  static constexpr int kHeaderSlots = 1;
 +
 +  static int Count(Tagged<FixedArray> bases) {
-+    uint32_t len = bases->ulength().value();
++    uint32_t len = bases->length().value();
 +    DCHECK_GE(len, static_cast<uint32_t>(kHeaderSlots));
 +    DCHECK_EQ((len - kHeaderSlots) % 2, 0u);
 +    return static_cast<int>((len - kHeaderSlots) / 2);
@@ -1079,8 +1114,8 @@ diff --git a/src/parsing/parsing.cc b/src/parsing/parsing.cc
 +
    // Create a character stream for the parser.
    Handle<String> source(Cast<String>(script->source()), isolate);
-   std::unique_ptr<Utf16CharacterStream> stream(
-@@ -84,11 +152,48 @@ bool ParseFunction(ParseInfo* info,
+   std::unique_ptr<Utf16CharacterStream> stream(ScannerStream::For(
+@@ -85,11 +153,48 @@ bool ParseFunction(ParseInfo* info,
        ScannerStream::For(isolate, source, start_pos, end_pos));
    info->set_character_stream(std::move(stream));
  
@@ -1106,7 +1141,7 @@ diff --git a/src/parsing/parsing.cc b/src/parsing/parsing.cc
 +  if (info->literal() != nullptr && skipped_entry_index >= 0 &&
 +      info->max_info_id() >= info->inner_info_id_base()) {
 +    uint32_t needed_len = static_cast<uint32_t>(info->max_info_id() + 1);
-+    uint32_t current_len = script->infos()->ulength().value();
++    uint32_t current_len = script->infos()->length().value();
 +    if (needed_len > current_len) {
 +      uint32_t grown_len = std::min(
 +          static_cast<uint32_t>(WeakFixedArray::kMaxLength),
@@ -1130,6 +1165,7 @@ diff --git a/src/parsing/parsing.cc b/src/parsing/parsing.cc
    return info->literal() != nullptr;
  }
 diff --git a/src/parsing/preparser.h b/src/parsing/preparser.h
+index 6214f40c30d932d4aa2bbd1c77741a763a0eeee1..35230f15d4614a26ff24f1d0407256d4f210666c 100644
 --- a/src/parsing/preparser.h
 +++ b/src/parsing/preparser.h
 @@ -1006,6 +1006,9 @@ class PreParser : public ParserBase<PreParser> {
@@ -1143,6 +1179,7 @@ diff --git a/src/parsing/preparser.h b/src/parsing/preparser.h
        Identifier name, Scanner::Location function_name_location,
        FunctionNameValidity function_name_validity, FunctionKind kind,
 diff --git a/src/parsing/scanner.cc b/src/parsing/scanner.cc
+index 2db73a19c794d67d69acbdb1033560e2915376ee..e46e0b03cbff22e83b6af4896bfc9a004021330e 100644
 --- a/src/parsing/scanner.cc
 +++ b/src/parsing/scanner.cc
 @@ -539,6 +539,7 @@ void Scanner::TryToParseMagicComment(base::uc32 hash_or_at_sign) {
@@ -1154,6 +1191,7 @@ diff --git a/src/parsing/scanner.cc b/src/parsing/scanner.cc
    }
    LiteralBuffer value;
 diff --git a/src/parsing/scanner.h b/src/parsing/scanner.h
+index 23a05bc6857010dcfde30d63f710ee08be6d1846..886936cd603b1b4e943bf0fdaf0a1cf220f91812 100644
 --- a/src/parsing/scanner.h
 +++ b/src/parsing/scanner.h
 @@ -534,6 +534,9 @@ class V8_EXPORT_PRIVATE Scanner {
@@ -1175,9 +1213,10 @@ diff --git a/src/parsing/scanner.h b/src/parsing/scanner.h
    bool saw_magic_comment_compile_hints_all_ = false;
    bool saw_non_comment_ = false;
 diff --git a/src/profiler/heap-snapshot-generator.cc b/src/profiler/heap-snapshot-generator.cc
+index ddd8a43a35f1f5f1eb303fb0eb0d72da1e9d0d67..b853680b07df62dfbce543eccae1f660537e9c6e 100644
 --- a/src/profiler/heap-snapshot-generator.cc
 +++ b/src/profiler/heap-snapshot-generator.cc
-@@ -2320,6 +2320,12 @@ void V8HeapExplorer::ExtractScriptReferences(HeapEntry* entry,
+@@ -2325,6 +2325,12 @@ void V8HeapExplorer::ExtractScriptReferences(HeapEntry* entry,
    SetInternalReference(entry, "compiled_lazy_function_positions",
                         script->compiled_lazy_function_positions(),
                         offsetof(Script, compiled_lazy_function_positions_));
@@ -1191,9 +1230,10 @@ diff --git a/src/profiler/heap-snapshot-generator.cc b/src/profiler/heap-snapsho
                         offsetof(Script, source_url_));
    SetInternalReference(entry, "source_mapping_url",
 diff --git a/src/snapshot/code-serializer.cc b/src/snapshot/code-serializer.cc
+index 2fcbe5d2734401a9d1bfd02dcfaa21b025e5e5d3..4b4f0ec1f3b2a39adef9bcaa5ee4f23c49efcdd2 100644
 --- a/src/snapshot/code-serializer.cc
 +++ b/src/snapshot/code-serializer.cc
-@@ -582,16 +582,21 @@ MaybeDirectHandle<SharedFunctionInfo> CodeSerializer::Deserialize(
+@@ -583,16 +583,21 @@ MaybeDirectHandle<SharedFunctionInfo> CodeSerializer::Deserialize(
    // Check whether the newly deserialized data should be merged into an
    // existing Script from the Isolate compilation cache. If so, perform
    // the merge in a single-threaded manner since this deserialization was
@@ -1223,9 +1263,10 @@ diff --git a/src/snapshot/code-serializer.cc b/src/snapshot/code-serializer.cc
  
    Tagged<Script> script = Cast<Script>(result->script());
 diff --git a/src/snapshot/serializer.cc b/src/snapshot/serializer.cc
+index 86c4a809e453c5a96e08c3795e6ca081b4f59b9e..e6d70cd01f111de484ee5847181907755a0594f8 100644
 --- a/src/snapshot/serializer.cc
 +++ b/src/snapshot/serializer.cc
-@@ -1101,6 +1101,9 @@ void Serializer::ObjectSerializer::SerializeScript() {
+@@ -1113,6 +1113,9 @@ void Serializer::ObjectSerializer::SerializeScript() {
    static_assert(sizeof(Tagged_t) == kTaggedSize);
    static_assert(offsetof(Script, line_ends_) <
                  offsetof(Script, compiled_lazy_function_positions_));
@@ -1235,7 +1276,7 @@ diff --git a/src/snapshot/serializer.cc b/src/snapshot/serializer.cc
  
    DisallowGarbageCollection no_gc;
    Tagged<Script> script = Cast<Script>(*object_);
-@@ -1140,8 +1143,13 @@ void Serializer::ObjectSerializer::SerializeScript() {
+@@ -1152,8 +1155,13 @@ void Serializer::ObjectSerializer::SerializeScript() {
    OutputRawData(compile_hints_slot.address());
    serializer_->PutRoot(RootIndex::kUndefinedValue);
    bytes_processed_so_far_ += kTaggedSize;

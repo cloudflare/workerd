@@ -8,10 +8,10 @@ implementation dependency of v8_libbase instead of inputs to every
 dependent's compiles.
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 61cc962ae1b9f52bda516a65d5e90e99e7249eec..5139d90ca5ce32586fc94fb38c05ac13ba696dea 100644
+index 622a1ce8c6f1d2692fe0fdcfe65623631e57b786..a1501e712bed5f6a139a2a6c18acfaa8a846d880 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -5043,8 +5043,10 @@ v8_library(
+@@ -4983,8 +4983,10 @@ v8_library(
          ":v8_shared_internal_headers",
      ],
      copts = ["-Wno-implicit-fallthrough"],

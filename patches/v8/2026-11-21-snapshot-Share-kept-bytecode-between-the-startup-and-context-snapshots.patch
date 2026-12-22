@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Divy Srivastava <divy@cloudflare.com>
 Date: Sat, 21 Nov 2026 11:35:20 +0530
-Subject: [PATCH] [snapshot] Share kept bytecode between the startup and
- context snapshots
+Subject: [snapshot] Share kept bytecode between the startup and context
+ snapshots
 
 With FunctionCodeHandling::kKeep, a SharedFunctionInfo keeps its
 bytecode, and the startup serializer serializes it along with the
@@ -23,15 +23,12 @@ only its lazily collected source positions change after compilation.
 BigInts are immutable. With kClear, the SharedFunctionInfos drop their
 bytecode first, so an error's frames are the only holder and their
 bytecode moves from the context snapshot to the startup snapshot.
----
- src/snapshot/context-serializer.cc | 10 +++++++++-
- 1 file changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/src/snapshot/context-serializer.cc b/src/snapshot/context-serializer.cc
-index 3c2605a3588..9a472422238 100644
+index f8958b5aae28b2ebf6da77f28f0df41799346ba2..9b1cd34cb528bba4a616f5e2fc1ded4918d98c81 100644
 --- a/src/snapshot/context-serializer.cc
 +++ b/src/snapshot/context-serializer.cc
-@@ -251,8 +251,16 @@ bool ContextSerializer::ShouldBeInTheStartupObjectCache(Tagged<HeapObject> o) {
+@@ -245,8 +245,16 @@ bool ContextSerializer::ShouldBeInTheStartupObjectCache(Tagged<HeapObject> o) {
    // We can't allow scripts to be part of the context snapshot because they
    // contain a unique ID, and deserializing several context snapshots containing
    // script would cause dupes.
@@ -49,6 +46,3 @@ index 3c2605a3588..9a472422238 100644
           IsScopeInfo(o) || IsAccessorInfo(o) || IsInterceptorInfo(o) ||
           IsTemplateInfo(o) || IsClassPositions(o) ||
           o->map() == ReadOnlyRoots(isolate()).fixed_cow_array_map();
--- 
-2.54.0 (Apple Git-157)
-

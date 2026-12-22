@@ -145,8 +145,8 @@ all of these hold:
       counts aligned pointers, which the snapshot doesn't carry. V8 reports only pointers stored
       with the default tag, so a pointer stored with another tag is cleared from the snapshot
       without being counted. The API-wrapper serializer needs a wrapper written as soon as it is
-      reached, while V8 defers objects it reaches deep in the object graph; the V8 patch
-      `snapshot-Don-t-defer-API-wrapper-objects` exempts API wrappers from that. Afterwards
+      reached, while V8 defers objects it reaches deep in the object graph; V8 exempts API
+      wrapper objects from that. Afterwards
       `WrappablesSerializeMetadata::dropUnreachableWrappables()` raises what the callbacks found (an unknown shim, a type with no transfer) and drops the clones of
       objects that were recorded but not reachable at `CreateBlob()`.
 7. Back in `factory_new_worker()`: if the zygote threw or reported errors, the artifact is

@@ -23,7 +23,7 @@ index 767f2189b35041c25a5f28a476257bd13c6e322e..6620ea7f36e5d4b8ca7206d1ee3bd50e
      "Immutable prototype object '%' cannot have their prototype set")          \
    T(ImportAttributesDuplicateKey, "Import attribute has duplicate key '%'")    \
 diff --git a/test/unittests/api/api-unittest.cc b/test/unittests/api/api-unittest.cc
-index ec56f209d6dde7abb27522b69a7ac8b200fbce64..44a101b03f43b69101479eeda1bfe1aed39fa8af 100644
+index 92b890670f495c05f21613af95d34acb5033bddb..603fe6e44e0869b2dcfa91e8901f1021e97f312d 100644
 --- a/test/unittests/api/api-unittest.cc
 +++ b/test/unittests/api/api-unittest.cc
 @@ -274,6 +274,17 @@ THREADED_TEST(ApiTest, IsolateOfContext) {

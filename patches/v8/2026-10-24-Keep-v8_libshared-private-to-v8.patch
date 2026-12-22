@@ -9,10 +9,10 @@ compiles. v8_library takes implementation deps for each ICU variant, and
 v8 depends on v8_libshared through them.
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 5139d90ca5ce32586fc94fb38c05ac13ba696dea..4110eab58ff3064e453be2e1b664503d20707ee1 100644
+index a1501e712bed5f6a139a2a6c18acfaa8a846d880..3ca44eb15fa16ebb51f3dc90fa7c0c7fbc46eed2 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -5190,9 +5190,10 @@ v8_library(
+@@ -5130,9 +5130,10 @@ v8_library(
      }),
      hdrs = [":public_header_files"],
      copts = ["-Wno-implicit-fallthrough"],
@@ -26,7 +26,7 @@ index 5139d90ca5ce32586fc94fb38c05ac13ba696dea..4110eab58ff3064e453be2e1b664503d
      visibility = ["//visibility:public"],
  )
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index 486b28783dfd24e29d01a1f08724dbe43ebc4948..ee7158cf59e5bcaccfb37d4e8f59cac4dc02af30 100644
+index dc09e1fa6ee9dda2de032043d7c170d6f29ba7c1..5f6563f950124fd31d937f43b4dc091a2df7c3c7 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
 @@ -321,6 +321,8 @@ def v8_library(

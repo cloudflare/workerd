@@ -11,10 +11,10 @@ Use V8's standard v8_flag mechanism so the define, sources, and
 Perfetto dependency are controlled together.
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 3fdee85427213acdbe46df9ae354c21b20ffc837..6d45e30317d346b876d41403f5709f5dd976087f 100644
+index 5ab0dd26746b9ba830df4165c32f9ab8ff90f628..3e48b17d161975576e75dfc841bd96f95561fc4b 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -213,6 +213,8 @@ v8_flag(
+@@ -212,6 +212,8 @@ v8_flag(
      default = True,
  )
  
@@ -60,7 +60,7 @@ index 3fdee85427213acdbe46df9ae354c21b20ffc837..6d45e30317d346b876d41403f5709f5d
  )
  
  filegroup(
-@@ -2849,7 +2858,6 @@ filegroup(
+@@ -2840,7 +2849,6 @@ filegroup(
          "src/tracing/perfetto-sdk.h",
          "src/tracing/trace-event.cc",
          "src/tracing/trace-event.h",
@@ -68,7 +68,7 @@ index 3fdee85427213acdbe46df9ae354c21b20ffc837..6d45e30317d346b876d41403f5709f5d
          "src/tracing/trace-id.h",
          "src/tracing/traced-value.cc",
          "src/tracing/traced-value.h",
-@@ -2918,6 +2926,22 @@ filegroup(
+@@ -2909,6 +2917,22 @@ filegroup(
              "src/baseline/baseline-batch-compiler.cc",
              "src/baseline/baseline-compiler.cc",
          ],
@@ -91,7 +91,7 @@ index 3fdee85427213acdbe46df9ae354c21b20ffc837..6d45e30317d346b876d41403f5709f5d
      }) + select({
          "@v8//bazel/config:v8_target_ia32": [
              "src/baseline/ia32/baseline-assembler-ia32-inl.h",
-@@ -5092,6 +5116,9 @@ v8_library(
+@@ -5031,6 +5055,9 @@ v8_library(
      ] + select({
          ":enable_openssl": ["@boringssl//:crypto"],
          "//conditions:default": [],

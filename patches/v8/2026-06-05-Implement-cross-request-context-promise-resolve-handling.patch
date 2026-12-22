@@ -6,10 +6,10 @@ Subject: Implement cross-request context promise resolve handling
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
-index fb86a6b0422255f0c91673da40ddb46159758c17..7ab498a8e1d01138499192fc5550882af8b1a14a 100644
+index ce8073146481b09c3e9caac84c007196e2c62c70..752954cfff485b801cf2038346d73ebbc7e111e0 100644
 --- a/include/v8-callbacks.h
 +++ b/include/v8-callbacks.h
-@@ -578,6 +578,25 @@ using FilterETWSessionByURL2Callback = FilterETWSessionByURLResult (*)(
+@@ -632,6 +632,25 @@ using FilterETWSessionByURL2Callback = FilterETWSessionByURLResult (*)(
  using PromiseCrossContextCallback = MaybeLocal<Promise> (*)(
      Local<Context> context, Local<Promise> promise, Local<Object> tag);
  
@@ -36,7 +36,7 @@ index fb86a6b0422255f0c91673da40ddb46159758c17..7ab498a8e1d01138499192fc5550882a
  
  #endif  // INCLUDE_V8_ISOLATE_CALLBACKS_H_
 diff --git a/include/v8-isolate.h b/include/v8-isolate.h
-index 23577d36948b380ba60098642b4dfa735f1553a0..6f3cdedbccd06c2425287dc2cda77cde50f02acf 100644
+index 6c136bf80c454e0a89a5bc2c8a414c936359c9f0..a7eaff847bd8d5a7e2c5b3ef9fdb009c42ac7552 100644
 --- a/include/v8-isolate.h
 +++ b/include/v8-isolate.h
 @@ -1947,6 +1947,8 @@ class V8_EXPORT Isolate {
@@ -49,10 +49,10 @@ index 23577d36948b380ba60098642b4dfa735f1553a0..6f3cdedbccd06c2425287dc2cda77cde
    Isolate() = delete;
    ~Isolate() = delete;
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 834ab08d191bda7d32f502727a0f14efc3294aaa..720fcadf456cf908b80958087f845fda274be997 100644
+index 6e5350f209d078193c522d9e95364d4cc65c6d9a..5850286619c623619957c4f7e5e48b886b5f0d5b 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -12743,6 +12743,12 @@ void Isolate::SetPromiseCrossContextCallback(
+@@ -12949,6 +12949,12 @@ void Isolate::SetPromiseCrossContextCallback(
    isolate->set_promise_cross_context_callback(callback);
  }
  
@@ -102,7 +102,7 @@ index 93c61471d28aba8c2ae81ecbe13bed3eb998ce98..b51a87f36a22920e26365ac170da7be0
      return runtime::ResolvePromise(promise, resolution);
    }
 diff --git a/src/execution/isolate-inl.h b/src/execution/isolate-inl.h
-index eacf7e87fd7d15294a25d83f278efcf4ca08d193..ac9456f22243cb30c84636e14b26e25a55525d6f 100644
+index 1ead8c62c66cbe34eef49620e55fea010b3d8ad5..2d6878eac5f3e3b1a0c34de2ebcd95de9d11ad9a 100644
 --- a/src/execution/isolate-inl.h
 +++ b/src/execution/isolate-inl.h
 @@ -156,6 +156,15 @@ void Isolate::set_promise_cross_context_callback(
@@ -122,10 +122,10 @@ index eacf7e87fd7d15294a25d83f278efcf4ca08d193..ac9456f22243cb30c84636e14b26e25a
  Tagged<Object> Isolate::VerifyBuiltinsResult(Tagged<Object> result) {
    if (is_execution_terminating() && !v8_flags.strict_termination_checks) {
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index aec394921ab20259a017da5f517647fe9d6c4446..b6e0833d593efcfba8dc34bb918804bbf993dd1f 100644
+index d000ad7be19900ac5be36bfa4bd44fdd86c11abc..c62cdc543e723378952d4f4f6474fad0ebe96517 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
-@@ -8817,5 +8817,23 @@ MaybeHandle<JSPromise> Isolate::RunPromiseCrossContextCallback(
+@@ -8717,5 +8717,23 @@ MaybeHandle<JSPromise> Isolate::RunPromiseCrossContextCallback(
    return v8::Utils::OpenHandle(*result);
  }
  
@@ -150,7 +150,7 @@ index aec394921ab20259a017da5f517647fe9d6c4446..b6e0833d593efcfba8dc34bb918804bb
  }  // namespace internal
  }  // namespace v8
 diff --git a/src/execution/isolate.h b/src/execution/isolate.h
-index da80aa2730139afa1f7ef78286ea8720275c131c..e2f41fc3e5f37654f68598a1dabe030ed36feb84 100644
+index 3edcc13af05b74e73937efca3d3f5c4ff1e9da20..9229b447dfe4944ece0e02957e467343ff631af8 100644
 --- a/src/execution/isolate.h
 +++ b/src/execution/isolate.h
 @@ -48,6 +48,7 @@
@@ -161,7 +161,7 @@ index da80aa2730139afa1f7ef78286ea8720275c131c..e2f41fc3e5f37654f68598a1dabe030e
  #include "src/objects/tagged.h"
  #include "src/runtime/runtime.h"
  #include "src/sandbox/external-pointer-table.h"
-@@ -2523,9 +2524,18 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+@@ -2528,9 +2529,18 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
    inline void set_promise_context_tag(Handle<Object> tag);
    inline void set_promise_cross_context_callback(
        PromiseCrossContextCallback callback);
@@ -180,7 +180,7 @@ index da80aa2730139afa1f7ef78286ea8720275c131c..e2f41fc3e5f37654f68598a1dabe030e
  #ifdef V8_ENABLE_WASM_SIMD256_REVEC
    void set_wasm_revec_verifier_for_test(
        compiler::turboshaft::WasmRevecVerifier* verifier) {
-@@ -3062,7 +3072,10 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+@@ -3065,7 +3075,10 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
  
    friend class HandleScopeImplementer;
    PromiseCrossContextCallback promise_cross_context_callback_ = nullptr;
@@ -210,10 +210,10 @@ index 5c7d9e94e27c39b511aa7ba4161ecfea2a3eec1c..76d91a3f26c4bb5311ba28f5ffb5829a
    // Smi 0 terminated list of PromiseReaction objects in case the JSPromise
    // was not settled yet, otherwise the result.
 diff --git a/src/objects/objects.cc b/src/objects/objects.cc
-index dcf49bf8a659081cc19149e62b09586e58a55e3c..866fa3f002d0457256a7c097313ef53c2f1212c7 100644
+index a12d39d0fd7f861bf25c6aea46f1ff4ed1326cb1..a23693d09a590006f169d779c0fe0a50e6991ed1 100644
 --- a/src/objects/objects.cc
 +++ b/src/objects/objects.cc
-@@ -4725,6 +4725,27 @@ Handle<Object> JSPromise::Fulfill(DirectHandle<JSPromise> promise,
+@@ -4677,6 +4677,27 @@ Handle<Object> JSPromise::Fulfill(DirectHandle<JSPromise> promise,
    }
  #endif
  
@@ -241,7 +241,7 @@ index dcf49bf8a659081cc19149e62b09586e58a55e3c..866fa3f002d0457256a7c097313ef53c
    // 1. Assert: The value of promise.[[PromiseState]] is "pending".
    CHECK_EQ(Promise::kPending, promise->status());
  
-@@ -4781,6 +4802,24 @@ MaybeHandle<Object> JSPromise::Reject(DirectHandle<JSPromise> promise,
+@@ -4733,6 +4754,24 @@ MaybeHandle<Object> JSPromise::Reject(DirectHandle<JSPromise> promise,
                                isolate->factory()->undefined_value());
    if (isolate->CheckTerminationAfterCallback()) return kNullMaybeHandle;
  
@@ -266,7 +266,7 @@ index dcf49bf8a659081cc19149e62b09586e58a55e3c..866fa3f002d0457256a7c097313ef53c
    // 1. Assert: The value of promise.[[PromiseState]] is "pending".
    CHECK_EQ(Promise::kPending, promise->status());
  
-@@ -4911,6 +4950,33 @@ MaybeHandle<Object> JSPromise::Resolve(DirectHandle<JSPromise> promise,
+@@ -4863,6 +4902,33 @@ MaybeHandle<Object> JSPromise::Resolve(DirectHandle<JSPromise> promise,
  }
  
  // static

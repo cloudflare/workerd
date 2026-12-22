@@ -23,10 +23,10 @@ index b19de5021168c71ff978b2945e1494d58fdf3de8..45a42d7c2f378d10b86b2902577ab80a
     * Writes out a header, which includes the format version.
     */
 diff --git a/src/api/api.cc b/src/api/api.cc
-index ffb23890e70839c1ddb958c83aa804a8545db1ba..1c8a8a7d07f7133cdfe68dad560854e19673a628 100644
+index 9dfeba8873a222f801d3ad43290eb051e8350096..ceb2e185c3bf7b5f6a6e9e602fa7df5a5ec9577d 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -3672,6 +3672,10 @@ ValueSerializer::ValueSerializer(
+@@ -3662,6 +3662,10 @@ ValueSerializer::ValueSerializer(
  
  ValueSerializer::~ValueSerializer() { delete private_; }
  
@@ -38,7 +38,7 @@ index ffb23890e70839c1ddb958c83aa804a8545db1ba..1c8a8a7d07f7133cdfe68dad560854e1
  
  void ValueSerializer::SetTreatArrayBufferViewsAsHostObjects(bool mode) {
 diff --git a/src/objects/value-serializer.cc b/src/objects/value-serializer.cc
-index fb4dcf118b020c4f0aaadcfd9bf25599b56b3545..cdbefc6aa23fa713bc27ebc7c8dd2ce9272c49c9 100644
+index 4b9751ede51b14cf8175e9498ff4f1ce98dc55d0..202483610738f4672fee6b0ffcd5c6d08877e6f9 100644
 --- a/src/objects/value-serializer.cc
 +++ b/src/objects/value-serializer.cc
 @@ -372,6 +372,7 @@ ValueSerializer::ValueSerializer(

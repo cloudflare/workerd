@@ -10,7 +10,7 @@ both target and exec configurations as generator tools depend on them.
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 3c5144831d51624109ec6e8eae761a6143693177..967a083af88ad597f76787efae919b181cf56583 100644
+index 274c5d68025f8a52c903b6edb2aca8d445be9b7b..7f3edb3dba2e9280005a6d18f52e9aeee16823e4 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
 @@ -19,6 +19,7 @@ load(
@@ -21,7 +21,7 @@ index 3c5144831d51624109ec6e8eae761a6143693177..967a083af88ad597f76787efae919b18
  )
  load(":bazel/v8-generators.bzl", "v8_torque_files")
  
-@@ -4886,22 +4887,20 @@ filegroup(
+@@ -4825,22 +4826,20 @@ filegroup(
      ],
  )
  
@@ -50,7 +50,7 @@ index 3c5144831d51624109ec6e8eae761a6143693177..967a083af88ad597f76787efae919b18
  )
  
  v8_mksnapshot(
-@@ -5161,7 +5160,6 @@ v8_binary(
+@@ -5100,7 +5099,6 @@ v8_binary(
      srcs = [
          "src/regexp/gen-regexp-special-case.cc",
          "src/regexp/special-case.h",
@@ -59,7 +59,7 @@ index 3c5144831d51624109ec6e8eae761a6143693177..967a083af88ad597f76787efae919b18
      copts = ["-Wno-implicit-fallthrough"],
      defines = [
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index ff737ee9e29a9a825d478daee3b36e2e84922ce0..57f84e40bab4c42a03eb8800757711061d70f407 100644
+index 09b21b265635fd7f3a01da0f937380d375e2c508..09f63da58d724691b6909a669669135d154ba8a0 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
 @@ -375,6 +375,15 @@ def v8_library(
@@ -99,7 +99,7 @@ index ff737ee9e29a9a825d478daee3b36e2e84922ce0..57f84e40bab4c42a03eb880075771106
  )
  
  def v8_mksnapshot(name, args, suffix = ""):
-@@ -913,3 +925,34 @@ def v8_build_config(name, arch):
+@@ -892,3 +904,34 @@ def v8_build_config(name, arch):
          outs = ["icu/" + name + ".json"],
          cmd = "echo '" + build_config_content(cpu, "true") + "' > \"$@\"",
      )
