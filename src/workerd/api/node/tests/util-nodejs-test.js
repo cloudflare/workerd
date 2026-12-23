@@ -1840,10 +1840,7 @@ export const utilInspect = {
         }
       }
 
-      assert.throws(
-        () => util.inspect(new ThrowingClass()),
-        /toStringTag error/
-      );
+      assert.strictEqual(util.inspect(new ThrowingClass()), 'ThrowingClass {}');
 
       class NotStringClass {
         get [Symbol.toStringTag]() {
@@ -3317,23 +3314,22 @@ export const utilInspect = {
           showHidden: true,
           getters: true,
         }),
-        '<ref *1> Foo [Map] {\n' +
-          '    [constructor]: [class Bar extends Foo] {\n' +
-          '      [length]: 0,\n' +
-          "      [name]: 'Bar',\n" +
-          '      [prototype]: [Circular *1],\n' +
-          '      [Symbol(Symbol.species)]: [Getter: <Inspection threw ' +
-          "(Symbol.prototype.toString requires that 'this' be a Symbol)>]\n" +
-          '    },\n' +
-          "    [xyz]: [Getter: 'YES!'],\n" +
-          '    [Symbol(nodejs.util.inspect.custom)]: ' +
+        '<ref *2> Foo [Map] {\n' +
+          '  [constructor]: <ref *1> [class Bar extends Foo] {\n' +
+          '    [length]: 0,\n' +
+          "    [name]: 'Bar',\n" +
+          '    [prototype]: [Circular *2],\n' +
+          '    [Symbol(Symbol.species)]: [Getter] [Circular *1]\n' +
+          '  },\n' +
+          "  [xyz]: [Getter: 'YES!'],\n" +
+          '  [Symbol(nodejs.util.inspect.custom)]: ' +
           '[Function: [nodejs.util.inspect.custom]] {\n' +
-          '      [length]: 0,\n' +
-          "      [name]: '[nodejs.util.inspect.custom]'\n" +
-          '    },\n' +
-          '    [abc]: [Getter: true],\n' +
-          '    [def]: [Getter/Setter: false]\n' +
-          '  }'
+          '    [length]: 0,\n' +
+          "    [name]: '[nodejs.util.inspect.custom]'\n" +
+          '  },\n' +
+          '  [abc]: [Getter: true],\n' +
+          '  [def]: [Getter/Setter: false]\n' +
+          '}'
       );
 
       assert.strictEqual(inspect(Object.getPrototypeOf(bar)), 'Foo [Map] {}');
@@ -6658,5 +6654,83 @@ export const toUSVString = {
       name: 'TypeError',
       message: 'Cannot convert a Symbol value to a string',
     });
+  },
+};
+
+// Ref: https://github.com/nodejs/node/blob/main/test/parallel/test-util-primordial-monkeypatching.js
+export const inspectWithPatchedObjectStatics = {
+  test() {
+    for (const name of [
+      'keys',
+      'getOwnPropertyNames',
+      'getOwnPropertySymbols',
+      'getOwnPropertyDescriptor',
+      'getPrototypeOf',
+      'is',
+    ]) {
+      const withHidden = Object.defineProperty({ a: 1 }, 'h', { value: 2 });
+      const original = Object[name];
+      Object[name] = () => {
+        throw new Error('fhqwhgads');
+      };
+      let empty, nested, hidden;
+      try {
+        empty = util.inspect({});
+        nested = util.inspect({ a: -0, b: [1], c: new Map([[1, 2]]) });
+        hidden = util.inspect(withHidden, { showHidden: true });
+      } finally {
+        Object[name] = original;
+      }
+      assert.strictEqual(empty, '{}', name);
+      assert.strictEqual(hidden, '{ a: 1, [h]: 2 }', name);
+      assert.strictEqual(
+        nested,
+        '{ a: -0, b: [ 1 ], c: Map(1) { 1 => 2 } }',
+        name
+      );
+    }
+  },
+};
+
+// Ref: https://github.com/nodejs/node/blob/main/test/parallel/test-util-inspect.js
+export const inspectPrivateFieldToStringTag = {
+  test() {
+    class PrivateTag {
+      #tag = 'Private';
+      get [Symbol.toStringTag]() {
+        return this.#tag;
+      }
+    }
+    assert.strictEqual(
+      util.inspect(new PrivateTag()),
+      'PrivateTag [Private] {}'
+    );
+    assert.strictEqual(util.inspect(PrivateTag.prototype), '{}');
+  },
+};
+
+// Ref: https://github.com/nodejs/node/blob/main/test/parallel/test-util-inspect.js
+export const inspectGetterReturningFunction = {
+  test() {
+    const obj = {
+      get foo() {
+        return function bar() {};
+      },
+    };
+    assert.strictEqual(
+      util.inspect(obj, { getters: true }),
+      '{ foo: [Getter] [Function: bar] }'
+    );
+
+    const withSetter = {
+      get foo() {
+        return class Baz {};
+      },
+      set foo(_) {},
+    };
+    assert.strictEqual(
+      util.inspect(withSetter, { getters: true }),
+      '{ foo: [Getter/Setter] [class Baz] }'
+    );
   },
 };
