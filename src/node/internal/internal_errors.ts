@@ -659,8 +659,11 @@ export class ERR_INVALID_FILE_URL_HOST extends NodeTypeError {
 }
 
 export class ERR_INVALID_FILE_URL_PATH extends NodeTypeError {
-  constructor(input: string) {
-    super('ERR_INVALID_FILE_URL_PATH', `File URL path ${input}`);
+  input: URL | undefined;
+
+  constructor(reason: string, input?: URL) {
+    super('ERR_INVALID_FILE_URL_PATH', `File URL path ${reason}`);
+    this.input = input;
   }
 }
 

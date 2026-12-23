@@ -645,6 +645,37 @@ export const testFileURLToPathBuffer = {
   },
 };
 
+// Ref: https://github.com/nodejs/node/blob/v24.22.0/test/parallel/test-url-invalid-file-url-path-input.js
+export const testInvalidFileURLPathInput = {
+  test() {
+    const cases = [
+      [fileURLToPath, 'file:///a%2F/', {}],
+      [fileURLToPath, 'file:///C:/a%2F/', { windows: true }],
+      [fileURLToPath, 'file:///C:/a%5C/', { windows: true }],
+      [fileURLToPath, 'file:///?:/', { windows: true }],
+      [fileURLToPathBuffer, 'file:///?:/', { windows: true }],
+    ];
+    for (const [fn, input, options] of cases) {
+      throws(
+        () => fn(input, options),
+        (err) => {
+          strictEqual(err.code, 'ERR_INVALID_FILE_URL_PATH');
+          assert(err.input instanceof URL);
+          strictEqual(err.input.href, input);
+          return true;
+        }
+      );
+    }
+
+    // A URL passed in is the error's input as is.
+    const input = new URL('file:///a%2F/');
+    throws(
+      () => fileURLToPath(input),
+      (err) => err.input === input
+    );
+  },
+};
+
 // Regression test for: https://github.com/cloudflare/workerd/issues/5144
 export const testUrlPattern = {
   async test(ctrl, env) {
