@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Divy Srivastava <divy@cloudflare.com>
+Date: Wed, 16 Dec 2026 22:00:00 +0100
+Subject: Add --wasm-compilation-priority-hints
+
+--wasm-compilation-hints does more than read compilation priorities.
+A finite optimization priority queues a TurboFan compile of the
+function in the background as soon as the module is compiled, and
+the instruction-frequency and call-target sections steer TurboFan's
+inlining. An embedder that only wants a module to name the functions
+it calls first, so they don't compile lazily on first call, has to
+take all of that with the experimental feature.
+
+The new flag decodes only the compilation priority section. Each
+listed function is compiled eagerly with Liftoff, and its
+optimization priority is ignored, so no TurboFan work is queued for
+it; it still tiers up through dynamic tiering like any other
+function. Without Liftoff the hint is ignored. The instruction
+frequency and call target sections are skipped as before.
+The compilation_hints feature is still reported as detected only
+when --wasm-compilation-hints is set.
+--wasm-compilation-hints keeps its behaviour.
+
+The flag is left out of the flag hash on code caches, like
+--profile-deserialization, so an embedder can turn it on without
+invalidating caches built without it. It only changes when listed
+functions are compiled, not the code generated for them.
+
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -2496,6 +2496,10 @@ DEFINE_IMPLICATION(wasm_code_coverage, wasm_opt)
+ 
+ DEFINE_DEVELOPER_FLAG(trace_wasm_compilation_hints,
+                       "trace compilation hints parsing and usage")
++DEFINE_BOOL(wasm_compilation_priority_hints, false,
++            "compile the functions listed in a module's compilation priority "
++            "section eagerly with Liftoff; ignore optimization priorities and "
++            "the other compilation hints sections")
+ DEFINE_UNSAFE_FLAG(
+     wasm_generate_compilation_hints,
+     "enable emitting compilation-hints sections for Wasm to a file")
+diff --git a/src/flags/flags.cc b/src/flags/flags.cc
+--- a/src/flags/flags.cc
++++ b/src/flags/flags.cc
+@@ -660,6 +660,9 @@
+     // We want to be able to flip --profile-deserialization without
+     // causing the code cache to get invalidated by this hash.
+     if (flag.PointsTo(&v8_flags.profile_deserialization)) continue;
++    // Compilation priority hints only change when listed Wasm functions are
++    // compiled, not the code generated for them.
++    if (flag.PointsTo(&v8_flags.wasm_compilation_priority_hints)) continue;
+     // Changes which globals a serialized context has, not generated code or
+     // cache layout.
+     if (flag.PointsTo(&v8_flags.snapshot_flag_dependent_globals)) continue;
+diff --git a/src/wasm/module-compiler.cc b/src/wasm/module-compiler.cc
+--- a/src/wasm/module-compiler.cc
++++ b/src/wasm/module-compiler.cc
+@@ -3659,6 +3659,12 @@ void CompilationStateImpl::ApplyCompilationPriorityToInitialProgress(
+   uint8_t& progress = compilation_progress_[hint_idx];
+   ExecutionTier old_blocking_tier = RequiredBlockingTierField::decode(progress);
+ 
++  // With only --wasm-compilation-priority-hints, compile hinted functions
++  // eagerly with Liftoff and nothing else: leave the function alone without
++  // Liftoff, and ignore its optimization priority.
++  bool full_hints = native_module_->enabled_features().has_compilation_hints();
++  if (!full_hints && !v8_flags.liftoff) return;
++
+   // Compute new information.
+   // Always compile eagerly (blockingly) with Liftoff if a compilation-priority
+   // hint is present. Then, if optimization_priority is present and the function
+@@ -3671,7 +3677,7 @@ void CompilationStateImpl::ApplyCompilationPriorityToInitialProgress(
+   ExecutionTier new_blocking_tier =
+       v8_flags.liftoff ? ExecutionTier::kLiftoff : ExecutionTier::kTurbofan;
+   ExecutionTier new_nonblocking_tier =
+-      (optimization_priority_not_finite || !v8_flags.liftoff ||
++      (!full_hints || optimization_priority_not_finite || !v8_flags.liftoff ||
+        v8_flags.liftoff_only)
+           ? ExecutionTier::kNone
+           : ExecutionTier::kTurbofan;
+@@ -3821,7 +3827,8 @@ void CompilationStateImpl::InitializeCompilationProgress(
+       }
+     }
+ 
+-    if (native_module_->enabled_features().has_compilation_hints()) {
++    if (native_module_->enabled_features().has_compilation_hints() ||
++        v8_flags.wasm_compilation_priority_hints) {
+       for (auto [function_index, compilation_priority] :
+            module->compilation_priorities) {
+         // If an imported function has a compilation hint, ignore it.
+@@ -4328,7 +4335,8 @@ void CompilationStateImpl::OnDetectedFeatures(
+               native_module_->num_imported_functions() &&
+           static_cast<uint32_t>(v8_flags.wasm_eager_tier_up_function) <
+               native_module_->num_functions()) ||
+-         (native_module_->enabled_features().has_compilation_hints() &&
++         ((native_module_->enabled_features().has_compilation_hints() ||
++           v8_flags.wasm_compilation_priority_hints) &&
+           !native_module_->module()->compilation_priorities.empty()));
+ }
+ 
+diff --git a/src/wasm/module-decoder-impl.h b/src/wasm/module-decoder-impl.h
+--- a/src/wasm/module-decoder-impl.h
++++ b/src/wasm/module-decoder-impl.h
+@@ -487,7 +487,8 @@ class ModuleDecoderImpl : public Decoder {
+         DecodeBranchHintsSection();
+         break;
+       case kCompilationPrioritySectionCode:
+-        if (enabled_features_.has_compilation_hints()) {
++        if (enabled_features_.has_compilation_hints() ||
++            v8_flags.wasm_compilation_priority_hints) {
+           DecodeCompilationPrioritySection();
+         } else {
+           // Ignore this section when feature was disabled. It is an optional
+@@ -1904,7 +1905,11 @@ class ModuleDecoderImpl : public Decoder {
+     // safety; see DecodeBranchHintsSection).
+     if (!has_seen_unordered_section(kCompilationPrioritySectionCode) &&
+         next_ordered_section_ <= kCodeSectionCode) {
+-      detected_features_->add_compilation_hints();
++      // With only --wasm-compilation-priority-hints the feature is not
++      // enabled, so don't report it as detected.
++      if (enabled_features_.has_compilation_hints()) {
++        detected_features_->add_compilation_hints();
++      }
+       set_seen_unordered_section(kCompilationPrioritySectionCode);
+       // Use an inner decoder so that errors don't fail the outer decoder.
+       Decoder inner(start_, pc_, end_, buffer_offset_);

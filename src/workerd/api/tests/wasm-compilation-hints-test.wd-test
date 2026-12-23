@@ -1,0 +1,20 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "wasm-compilation-hints-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "wasm-compilation-hints-test.js"),
+          (name = "compilation-hints", wasm = embed "compilation-hints.wasm"),
+          (name = "compilation-hints-optimize", wasm = embed "compilation-hints-optimize.wasm"),
+          (name = "compilation-hints-unordered", wasm = embed "compilation-hints-unordered.wasm"),
+          (name = "compilation-hints-out-of-range", wasm = embed "compilation-hints-out-of-range.wasm"),
+        ],
+        compatibilityFlags = ["nodejs_compat"],
+      ),
+    ),
+  ],
+  v8Flags = ["--allow-natives-syntax"],
+  autogates = ["workerd-autogate-wasm-compilation-priority-hints"],
+);

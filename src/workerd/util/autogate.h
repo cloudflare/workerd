@@ -220,7 +220,12 @@ namespace workerd::util {
      enabled; turning it off alone returns to that state. Signals the runtime sends over RPC are   \
      the same bytes either way. A startup snapshot holds the signals of the process that made it,  \
      which never uses it under other autogates. */                                                 \
-  V(TS_ABORT_SIGNAL)
+  V(TS_ABORT_SIGNAL)                                                                               \
+  /* V8 compiles the functions a Wasm module lists in its metadata.code.compilation_priority       \
+     section with Liftoff while the module compiles, instead of on their first call. When          \
+     disabled, V8 ignores the section. The gate is read when V8 is initialized, so a toggle        \
+     applies after the process restarts. See V8System::init(). */                                  \
+  V(WASM_COMPILATION_PRIORITY_HINTS)
 // clang-format on
 // --------------------------------------------------------------------------------------
 
