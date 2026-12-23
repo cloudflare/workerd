@@ -403,6 +403,9 @@ class WebSocket: public EventTarget {
   void setPeer(jsg::WeakRef<WebSocket> peer);
 
  private:
+  // Maximum size of a WebSocket attachment.
+  inline static const size_t MAX_ATTACHMENT_SIZE = 1024 * 16;
+
   // The operational implementation. Today this is always a `LegacyWebSocketAdapter` (created
   // in each `WebSocket` constructor below); a follow-up commit introduces a
   // `HibernatableWebSocketAdapter` swapped in at `acceptAsHibernatable()` and on revival.
@@ -419,16 +422,6 @@ class WebSocket: public EventTarget {
           Next  // The list of websocket.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 
 // Abstract base for the operational implementation of an `api::WebSocket`.
-//
-// The eventual plan: `api::WebSocket` becomes a thin JSG-facing shell that owns a
-// `kj::Own<WebSocketAdapter> impl` and forwards every method to it. The current
-// `WebSocket` body — state machine, outgoing-message queue, pump, auto-response, read
-// loop, couple(), peer-tracking, identity — will move into a `LegacyWebSocketAdapter`
-// implementation in a follow-up commit. A future `HibernatableWebSocketAdapter` will
-// live as a sibling implementation, swapped into the shell's impl slot at
-// `acceptAsHibernatable()` (and on revival from hibernation).
-//
-// This commit just adds the abstract base; no behavior changes.
 class WebSocketAdapter {
  public:
   WebSocketAdapter() = default;
@@ -450,15 +443,13 @@ class WebSocketAdapter {
   };
 
   // -------------------------------------------------------------------------
-  // JSG-exposed surface (what JS code calls). The shell will forward verbatim.
+  // Operations the shell forwards directly from JavaScript.
   // -------------------------------------------------------------------------
 
   virtual void accept(jsg::Lock& js, jsg::Optional<WebSocket::AcceptOptions> options) = 0;
   virtual void send(jsg::Lock& js, kj::OneOf<kj::Array<byte>, kj::String> message) = 0;
   virtual void close(
       jsg::Lock& js, jsg::Optional<int> code, jsg::Optional<jsg::USVString> reason) = 0;
-  virtual void serializeAttachment(jsg::Lock& js, jsg::JsValue attachment) = 0;
-  virtual kj::Maybe<jsg::JsValue> deserializeAttachment(jsg::Lock& js) = 0;
   virtual int getReadyState() = 0;
   virtual double getBufferedAmount() = 0;
   virtual kj::Maybe<kj::StringPtr> getUrl() = 0;
@@ -466,6 +457,10 @@ class WebSocketAdapter {
   virtual kj::Maybe<kj::StringPtr> getExtensions() = 0;
   virtual kj::StringPtr getBinaryType() = 0;
   virtual void setBinaryType(kj::String value) = 0;
+
+  // The shell serializes and deserializes attachments. The adapter owns the bytes.
+  virtual void setSerializedAttachment(kj::Array<byte> attachment) = 0;
+  virtual kj::Maybe<kj::ArrayPtr<const byte>> getSerializedAttachment() = 0;
 
   // -------------------------------------------------------------------------
   // Internal-but-forwarded surface (called from C++ across the codebase).
@@ -549,6 +544,10 @@ class WebSocketAdapter {
 
   virtual void visitForGc(jsg::GcVisitor& visitor) = 0;
   virtual void visitForMemoryInfo(jsg::MemoryTracker& tracker) const = 0;
+
+ protected:
+  static void validateClose(
+      jsg::Lock& js, const jsg::Optional<int>& code, const jsg::Optional<jsg::USVString>& reason);
 };
 
 // LegacyWebSocketAdapter holds the operational implementation of an `api::WebSocket` using the
@@ -589,8 +588,8 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   void accept(jsg::Lock& js, jsg::Optional<WebSocket::AcceptOptions> options) override;
   void send(jsg::Lock& js, kj::OneOf<kj::Array<byte>, kj::String> message) override;
   void close(jsg::Lock& js, jsg::Optional<int> code, jsg::Optional<jsg::USVString> reason) override;
-  void serializeAttachment(jsg::Lock& js, jsg::JsValue attachment) override;
-  kj::Maybe<jsg::JsValue> deserializeAttachment(jsg::Lock& js) override;
+  void setSerializedAttachment(kj::Array<byte> attachment) override;
+  kj::Maybe<kj::ArrayPtr<const byte>> getSerializedAttachment() override;
   int getReadyState() override;
   double getBufferedAmount() override;
   kj::Maybe<kj::StringPtr> getUrl() override;
@@ -902,9 +901,6 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
 
   // Maximum allowed size for WebSocket messages
   inline static const size_t SUGGESTED_MAX_MESSAGE_SIZE = 1u << 20;
-
-  // Maximum size of a WebSocket attachment.
-  inline static const size_t MAX_ATTACHMENT_SIZE = 1024 * 16;
 
   // ---------------------------------------------------------------------------
   // Internal helpers (private).

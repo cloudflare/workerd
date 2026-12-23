@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-#include <workerd/io/legacy-hibernation-manager.h>
+#include <workerd/io/hibernation-manager.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/tests/forwarding-web-socket.h>
 #include <workerd/tests/test-fixture.h>
@@ -498,7 +498,7 @@ class HibernatableWebSocketRequest {
     loopback->fixture = fixture;
     auto& actor = fixture.getActor();
     actor.setHibernationManager(
-        kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
+        kj::rc<HibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
     entrypoint = fixture.makeWorkerEntrypoint();
 
     headers.setPtr(kj::HttpHeaderId::UPGRADE, "websocket");
@@ -602,7 +602,7 @@ void checkDisconnect(DisconnectCase scenario) {
   });
   loopback->fixture = fixture;
   auto& actor = fixture.getActor();
-  auto hm = kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), 0);
+  auto hm = kj::rc<HibernationManagerImpl>(actor.getLoopback(), 0);
   actor.setHibernationManager(hm.addRef());
   auto context = fixture.newIoContext();
   actor.setIoContext(kj::addRef(*context));

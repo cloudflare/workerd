@@ -107,8 +107,7 @@ kj::StringPtr KJ_STRINGIFY(const LegacyWebSocketAdapter::NativeState& state) {
 // }  // namespace
 
 // =============================================================================
-// WebSocket — JSG-facing shell. Constructors and destructor live here; every
-// other method is a one-line delegator to `impl->method(...)` further down.
+// WebSocket — JSG-facing shell.
 // =============================================================================
 
 WebSocket::WebSocket(
@@ -162,11 +161,34 @@ void WebSocket::close(
 }
 
 void WebSocket::serializeAttachment(jsg::Lock& js, jsg::JsValue attachment) {
-  impl->serializeAttachment(js, attachment);
+  jsg::Serializer serializer(js,
+      jsg::Serializer::Options{
+        .version = 15,
+        .omitHeader = false,
+      });
+  serializer.write(js, attachment);
+  auto released = serializer.release();
+  JSG_REQUIRE(released.data.size() <= MAX_ATTACHMENT_SIZE, Error,
+      "A WebSocket 'attachment' cannot be larger than ", MAX_ATTACHMENT_SIZE,
+      " bytes."
+      "'attachment' was ",
+      released.data.size(), " bytes.");
+  // A getter can call acceptWebSocket() during serialization. Look up impl afterwards
+  // so that if acceptance replaces the adapter, the new adapter receives the bytes.
+  impl->setSerializedAttachment(kj::mv(released.data));
 }
 
 kj::Maybe<jsg::JsValue> WebSocket::deserializeAttachment(jsg::Lock& js) {
-  return impl->deserializeAttachment(js);
+  return impl->getSerializedAttachment().map(
+      [&](kj::ArrayPtr<const byte> attachment) -> jsg::JsValue {
+    jsg::Deserializer deserializer(js, attachment, kj::none, kj::none,
+        jsg::Deserializer::Options{
+          .version = 15,
+          .readHeader = true,
+        });
+
+    return deserializer.readValue(js);
+  });
 }
 
 int WebSocket::getReadyState() {
@@ -307,7 +329,7 @@ void WebSocket::visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
 // The most non-hibernatable WebSockets a single Durable Object instance can have open at once,
 // whether accepted with accept() or opened with `new WebSocket(url)`. Enabling the
 // DURABLE_OBJECT_WEBSOCKET_LIMIT_KILLSWITCH autogate removes this limit. Hibernatable WebSockets
-// have their own limit of the same size (LegacyHibernationManagerImpl::ACTIVE_CONNECTION_LIMIT) and
+// have their own limit of the same size (HibernationManagerImpl::ACTIVE_CONNECTION_LIMIT) and
 // don't count toward this one.
 static constexpr uint32_t MAX_NON_HIBERNATABLE_WEBSOCKETS_PER_ACTOR = 1024 * 32;
 
@@ -1110,10 +1132,8 @@ void LegacyWebSocketAdapter::send(jsg::Lock& js, kj::OneOf<kj::Array<byte>, kj::
   ensurePumping(js);
 }
 
-void LegacyWebSocketAdapter::close(
-    jsg::Lock& js, jsg::Optional<int> code, jsg::Optional<jsg::USVString> reason) {
-  auto& native = *farNative;
-
+void WebSocketAdapter::validateClose(
+    jsg::Lock& js, const jsg::Optional<int>& code, const jsg::Optional<jsg::USVString>& reason) {
   // Per the spec, close code and reason validation must happen before any readyState checks.
   // See https://websockets.spec.whatwg.org/#dom-websocket-close step 1.
   KJ_IF_SOME(c, code) {
@@ -1148,6 +1168,14 @@ void LegacyWebSocketAdapter::close(
   // then there must be a code, too.
   JSG_REQUIRE(reason == kj::none || code != kj::none, DOMInvalidAccessError,
       "If you specify a WebSocket close reason, you must also specify a code.");
+}
+
+void LegacyWebSocketAdapter::close(
+    jsg::Lock& js, jsg::Optional<int> code, jsg::Optional<jsg::USVString> reason) {
+  // Check the I/O context before validating arguments so a cross-context call
+  // reports the context error even if the close code or reason is invalid.
+  auto& native = *farNative;
+  validateClose(js, code, reason);
 
   // Handle close before connection is established for websockets obtained through `new WebSocket()`.
   KJ_IF_SOME(pending, native.state.tryGet<AwaitingConnection>()) {
@@ -1268,32 +1296,12 @@ kj::Maybe<kj::StringPtr> LegacyWebSocketAdapter::getExtensions() {
   return extensions;
 }
 
-kj::Maybe<jsg::JsValue> LegacyWebSocketAdapter::deserializeAttachment(jsg::Lock& js) {
-  return serializedAttachment.map([&](kj::ArrayPtr<byte> attachment) -> jsg::JsValue {
-    jsg::Deserializer deserializer(js, attachment, kj::none, kj::none,
-        jsg::Deserializer::Options{
-          .version = 15,
-          .readHeader = true,
-        });
-
-    return deserializer.readValue(js);
-  });
+kj::Maybe<kj::ArrayPtr<const byte>> LegacyWebSocketAdapter::getSerializedAttachment() {
+  return serializedAttachment;
 }
 
-void LegacyWebSocketAdapter::serializeAttachment(jsg::Lock& js, jsg::JsValue attachment) {
-  jsg::Serializer serializer(js,
-      jsg::Serializer::Options{
-        .version = 15,
-        .omitHeader = false,
-      });
-  serializer.write(js, attachment);
-  auto released = serializer.release();
-  JSG_REQUIRE(released.data.size() <= MAX_ATTACHMENT_SIZE, Error,
-      "A WebSocket 'attachment' cannot be larger than ", MAX_ATTACHMENT_SIZE,
-      " bytes."
-      "'attachment' was ",
-      released.data.size(), " bytes.");
-  serializedAttachment = kj::mv(released.data);
+void LegacyWebSocketAdapter::setSerializedAttachment(kj::Array<byte> attachment) {
+  serializedAttachment = kj::mv(attachment);
 }
 
 void LegacyWebSocketAdapter::setAutoResponseStatus(

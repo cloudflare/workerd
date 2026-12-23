@@ -44,11 +44,11 @@ void HibernatableWebSocketAdapter::close(
   unimplemented();
 }
 
-void HibernatableWebSocketAdapter::serializeAttachment(jsg::Lock&, jsg::JsValue) {
+void HibernatableWebSocketAdapter::setSerializedAttachment(kj::Array<byte>) {
   unimplemented();
 }
 
-kj::Maybe<jsg::JsValue> HibernatableWebSocketAdapter::deserializeAttachment(jsg::Lock&) {
+kj::Maybe<kj::ArrayPtr<const byte>> HibernatableWebSocketAdapter::getSerializedAttachment() {
   unimplemented();
 }
 

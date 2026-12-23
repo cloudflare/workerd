@@ -6,7 +6,7 @@
 
 #include <workerd/api/worker-rpc.h>
 #include <workerd/io/bench.capnp.h>
-#include <workerd/io/legacy-hibernation-manager.h>
+#include <workerd/io/hibernation-manager.h>
 #include <workerd/io/on-hibernate-event.h>
 #include <workerd/io/timer-test-fixture.h>
 #include <workerd/jsg/util.h>
@@ -1540,8 +1540,7 @@ KJ_TEST("hibernatable WebSocket clean close is reported as a stream disconnect")
   });
   loopback->fixture = fixture;
   auto& actor = fixture.getActor();
-  actor.setHibernationManager(
-      kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
+  actor.setHibernationManager(kj::rc<HibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
 
   auto entrypoint = fixture.makeWorkerEntrypoint();
   recordRequests = false;
@@ -1619,8 +1618,7 @@ KJ_TEST("a promise settled from another context while an actor idles with a hibe
   loopback->fixture = fixture;
   auto& waitScope = fixture.getWaitScope();
   auto& actor = fixture.getActor();
-  actor.setHibernationManager(
-      kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
+  actor.setHibernationManager(kj::rc<HibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
 
   auto entrypoint = fixture.makeWorkerEntrypoint();
   kj::HttpHeaderTable headerTable;
@@ -2777,7 +2775,7 @@ KJ_TEST(
   loopback->fixture = fixture;
   auto& waitScope = fixture.getWaitScope();
   auto& actor = fixture.getActor();
-  auto hm = kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0);
+  auto hm = kj::rc<HibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0);
   actor.setHibernationManager(hm.addRef());
 
   auto upgrade = test.startWebSocketUpgrade();

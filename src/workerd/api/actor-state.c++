@@ -18,7 +18,7 @@
 #include <workerd/io/actor-id.h>
 #include <workerd/io/actor-sqlite.h>
 #include <workerd/io/features.h>
-#include <workerd/io/legacy-hibernation-manager.h>
+#include <workerd/io/hibernation-manager.h>
 #include <workerd/io/stored-value.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/ser.h>
@@ -1300,12 +1300,9 @@ void DurableObjectState::abort(
 kj::Rc<Worker::Actor::HibernationManager> DurableObjectState::maybeInitHibernationManager(
     Worker::Actor& actor) {
   if (actor.getHibernationManager() == kj::none) {
-    // TODO(EW-10817): When the new HibernationManagerImpl path is functional, gate this
-    // construction on `util::Autogate::isEnabled(util::AutogateKey::HIBERNATABLE_WEBSOCKET_REFACTOR)`
-    // and dispatch to either LegacyHibernationManagerImpl (autogate off) or the new
-    // HibernationManagerImpl (autogate on). For now the autogate is unconsulted and only the
-    // legacy path is reachable.
-    actor.setHibernationManager(kj::rc<LegacyHibernationManagerImpl>(
+    // TODO(EW-10994): Configure HibernationManagerImpl here to use NativeConnection when
+    // HIBERNATABLE_WEBSOCKET_REFACTOR is enabled and LegacyConnection otherwise.
+    actor.setHibernationManager(kj::rc<HibernationManagerImpl>(
         actor.getLoopback(), KJ_REQUIRE_NONNULL(actor.getHibernationEventType())));
   }
   return KJ_REQUIRE_NONNULL(actor.getHibernationManager());

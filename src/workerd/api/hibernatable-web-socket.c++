@@ -5,7 +5,7 @@
 #include "hibernatable-web-socket.h"
 
 #include <workerd/api/global-scope.h>
-#include <workerd/io/legacy-hibernation-manager.h>
+#include <workerd/io/hibernation-manager.h>
 #include <workerd/io/limit-enforcer.h>
 #include <workerd/io/tracer.h>
 #include <workerd/jsg/ser.h>
@@ -27,7 +27,7 @@ HibernatableWebSocketEvent::HibernatableWebSocketEvent(): ExtendableEvent("webSo
 
 HibernatableWebSocketEvent::ItemsForRelease HibernatableWebSocketEvent::prepareForRelease(
     jsg::Lock& lock, kj::StringPtr websocketId) {
-  auto& hibernatableWebSocket = LegacyHibernationManagerImpl::takeWebSocketForEvent(websocketId);
+  auto& hibernatableWebSocket = HibernationManagerImpl::takeWebSocketForEvent(websocketId);
   auto websocketRef = hibernatableWebSocket.getActiveOrUnhibernate(lock);
   auto tags = hibernatableWebSocket.getTags();
 
@@ -37,7 +37,7 @@ HibernatableWebSocketEvent::ItemsForRelease HibernatableWebSocketEvent::prepareF
 jsg::Ref<WebSocket> HibernatableWebSocketEvent::claimWebSocket(
     jsg::Lock& lock, kj::StringPtr websocketId) {
   // Should only be called once per event since it deregisters the event's HibernatableWebSocket.
-  auto& hibernatableWebSocket = LegacyHibernationManagerImpl::takeWebSocketForEvent(websocketId);
+  auto& hibernatableWebSocket = HibernationManagerImpl::takeWebSocketForEvent(websocketId);
   return hibernatableWebSocket.getActiveOrUnhibernate(lock);
 }
 
@@ -121,12 +121,12 @@ void HibernatableWebSocketCustomEvent::ensureHibernationManagerForEvent(
     Worker::Actor& actor, kj::StringPtr websocketId) {
   // Resolved before any JS runs, so an event that cannot be routed fails here rather than from
   // inside a handler that has already observed it.
-  auto manager = KJ_REQUIRE_NONNULL(LegacyHibernationManagerImpl::findManagerForEvent(websocketId),
+  auto manager = KJ_REQUIRE_NONNULL(HibernationManagerImpl::findManagerForEvent(websocketId),
       "hibernatable WebSocket event manager was not found for this event ID");
 
   // The adopt branch below has no manager of its own to compare against, so these checks are what
   // stop an actor adopting a manager another actor is still using. Both are needed, for the reasons
-  // given on LegacyHibernationManagerImpl::takeWebSocketForEvent().
+  // given on HibernationManagerImpl::takeWebSocketForEvent().
   KJ_IF_SOME(ownerId, manager->getOwningActorId()) {
     KJ_REQUIRE(Worker::Actor::idsEqual(ownerId, actor.getId()),
         "hibernatable WebSocket event names a hibernation manager owned by a different actor");
