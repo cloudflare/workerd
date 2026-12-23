@@ -49,6 +49,6 @@ js_library(
         "js-test",
     ],
 ) for name, tests, config, shards in [
-    ("cluster-test", "^(?!cluster: a cron)", "cluster-test.wd-test", 16),
+    ("cluster-test", "^(?!cluster: a cron)", "cluster-test.wd-test", 24),
     ("cluster-cron-test", "^cluster: a cron", "cluster-cron.wd-test", 2),
 ]]

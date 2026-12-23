@@ -137,6 +137,7 @@ function test(name, ...rest) {
 // costs 1.
 const COSTS = new Map([
   ['cluster: the nodes share one Cache API cache', 11],
+  ['cluster: a directory holding files of its own is refused, not cleared', 10],
   ['cluster: a rolling restart under load loses and replays no request', 9],
   ['cluster: killing the leader allows another node to take over', 9],
   [
@@ -153,6 +154,11 @@ const COSTS = new Map([
   ['cluster: a draining node serves the requests sent to it for its DOs', 7],
   ['cluster: a node whose event loop makes no progress fences', 7],
   ['cluster: a KV namespace survives its leader', 7],
+  ['cluster: a KV namespace is an object, seen from every node', 7],
+  [
+    'cluster: a directory in use by a running node is refused until it exits',
+    7,
+  ],
   [
     "cluster: a stopping node's DOs finish calls to themselves and across nodes",
     7,
@@ -165,6 +171,11 @@ const COSTS = new Map([
     'cluster: a DO whose node drains while restoring it does not start there',
     6,
   ],
+  [
+    'cluster: facet delete and clone survive abort and takeover when commit is interrupted',
+    6,
+  ],
+  ['cluster: a node opening many DOs at once keeps its lease', 6],
   [
     'cluster: a gs:// bucket holds the cluster, with tokens from the metadata server',
     5,
@@ -191,7 +202,16 @@ const COSTS = new Map([
     5,
   ],
   ['cluster: an R2 bucket is an object, seen from every node', 5],
+  [
+    'cluster: deleteAllDurableObjects persists resets to the bucket across reads and takeover',
+    5,
+  ],
   ["cluster: an alarm runs once on its object's leader", 4],
+  ['cluster: a node starts over the torn files of an earlier process', 4],
+  [
+    'cluster: a broken DO or corrupt dormant file discards dormancy and recovers from the bucket',
+    4,
+  ],
   ['cluster: under structured logging, a fenced node says why on stderr', 4],
   [
     'serve: a SIGTERM while the server starts drains it without the shutdown delay',
@@ -918,6 +938,38 @@ async function withCluster(
     );
     await rm(root, { recursive: true, force: true });
   }
+}
+
+// Run `fn({ local, start })` with a fresh cluster bucket and one shared local
+// directory. `start(nodeId)` creates a ClusterNode pointing at `local` and
+// registers it for SIGKILL cleanup on exit.
+async function withSharedLocalDir(fn, { configName = 'config' } = {}) {
+  await withCluster(0, async ({ bucket }) => {
+    const local = await mkdtemp(join(tmpdir(), 'workerd-cluster-'));
+    const started = [];
+    const start = (nodeId) => {
+      const node = new ClusterNode({
+        binary: env.WORKERD_BINARY,
+        config: env.WD_TEST_CONFIG,
+        configName,
+        localPath: local,
+        s3Port: bucket.port,
+        nodeId,
+      });
+      started.push(node);
+      return node;
+    };
+    try {
+      await fn({ local, start });
+    } finally {
+      await Promise.all(
+        started.map((node) =>
+          node.stop({ signal: 'SIGKILL', timeoutMs: 5000 }).catch(() => {})
+        )
+      );
+      await rm(local, { recursive: true, force: true });
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2197,110 +2249,101 @@ test('cluster: OTEL_EXPORTER_OTLP_ENDPOINT posts spans and logs to the collector
 });
 
 test('cluster: a directory holding files of its own is refused, not cleared', async () => {
-  await withCluster(0, async ({ bucket }) => {
-    const local = await mkdtemp(join(tmpdir(), 'workerd-cluster-'));
-    const started = [];
-    const start = (nodeId) => {
-      const node = new ClusterNode({
-        binary: env.WORKERD_BINARY,
-        config: env.WD_TEST_CONFIG,
-        configName: 'config',
-        localPath: local,
-        s3Port: bucket.port,
-        nodeId,
-      });
-      started.push(node);
-      return node;
-    };
-    try {
+  await withSharedLocalDir(async ({ local, start }) => {
+    const dir = join(local, 'counter-test-namespace');
+    await mkdir(dir);
+    await writeFile(join(dir, 'notes.txt'), 'keep me');
+    await writeFile(join(dir, 'metadata.sqlite'), '');
+    const refused = start('foreign');
+    await assert.rejects(refused.start(), /exited before listening/);
+    // Its stderr may arrive after its exit.
+    await refused.waitForStderr(
+      /holds files that are not a cluster's.*notes\.txt/,
+      5000
+    );
+    assert.deepStrictEqual((await readdir(dir)).sort(), [
+      'metadata.sqlite',
+      'notes.txt',
+    ]);
+    // Nor a directory of the scheduler database's name, which would go with
+    // what it holds.
+    await rm(join(dir, 'notes.txt'));
+    await rm(join(dir, 'metadata.sqlite'));
+    await mkdir(join(dir, 'metadata.sqlite'));
+    await writeFile(join(dir, 'metadata.sqlite', 'notes.txt'), 'keep me');
+    const nested = start('nested');
+    await assert.rejects(nested.start(), /exited before listening/);
+    await nested.waitForStderr(
+      /holds files that are not a cluster's.*metadata\.sqlite/,
+      5000
+    );
+    assert.deepStrictEqual(await readdir(join(dir, 'metadata.sqlite')), [
+      'notes.txt',
+    ]);
+    // What workerd leaves in a namespace with no objects, it claims.
+    await rm(join(dir, 'metadata.sqlite'), { recursive: true });
+    await writeFile(join(dir, 'metadata.sqlite'), '');
+    const claimed = start('claimed');
+    await claimed.start();
+    await claimed.stop({ signal: 'SIGKILL', timeoutMs: 5000 });
+    assert((await readdir(dir)).includes('.cluster'));
+    // Marked, it is emptied at each start, but never of another namespace's
+    // directory nested in it: the node refuses before it removes anything,
+    // a torn file of its own included.
+    await mkdir(join(dir, 'other-ns'));
+    await writeFile(join(dir, 'other-ns', 'foo.sqlite'), 'keep me');
+    await writeFile(join(dir, 'torn.sqlite'), 'torn');
+    const marked = start('marked');
+    await assert.rejects(marked.start(), /exited before listening/);
+    await marked.waitForStderr(
+      /holds files that are not a cluster's.*other-ns/,
+      5000
+    );
+    assert.deepStrictEqual(await readdir(join(dir, 'other-ns')), [
+      'foo.sqlite',
+    ]);
+    assert((await readdir(dir)).includes('torn.sqlite'));
+    await rm(join(dir, 'other-ns'), { recursive: true });
+
+    // A foreign directory whose name ends with `.sqlite.log` (not a 64-char
+    // hex id) is also refused before anything is deleted.
+    await mkdir(join(dir, 'foo.sqlite.log'));
+    await writeFile(join(dir, 'foo.sqlite.log', 'bar.sqlite'), 'keep me');
+    const foreignSuffix = start('foreign-suffix');
+    await assert.rejects(foreignSuffix.start(), /exited before listening/);
+    await foreignSuffix.waitForStderr(
+      /holds files that are not a cluster's.*foo\.sqlite\.log/,
+      5000
+    );
+    assert.deepStrictEqual(await readdir(join(dir, 'foo.sqlite.log')), [
+      'bar.sqlite',
+    ]);
+    assert((await readdir(dir)).includes('torn.sqlite'));
+    await rm(join(dir, 'foo.sqlite.log'), { recursive: true });
+
+    // Even a 64-char hex `.sqlite.log` directory holding a non-`e<N>` entry
+    // is refused before anything is deleted.
+    const hexLog = `${'a'.repeat(64)}.sqlite.log`;
+    await mkdir(join(dir, hexLog, 'other-ns'), { recursive: true });
+    await writeFile(join(dir, hexLog, 'other-ns', 'bar.sqlite'), 'keep me');
+    const foreignInside = start('foreign-inside');
+    await assert.rejects(foreignInside.start(), /exited before listening/);
+    await foreignInside.waitForStderr(
+      new RegExp(`holds files that are not a cluster's.*${hexLog}`),
+      5000
+    );
+    assert.deepStrictEqual(await readdir(join(dir, hexLog, 'other-ns')), [
+      'bar.sqlite',
+    ]);
+    assert((await readdir(dir)).includes('torn.sqlite'));
+    await rm(join(dir, hexLog), { recursive: true });
+  });
+});
+
+test('cluster: a directory in use by a running node is refused until it exits', async () => {
+  await withSharedLocalDir(
+    async ({ local, start }) => {
       const dir = join(local, 'counter-test-namespace');
-      await mkdir(dir);
-      await writeFile(join(dir, 'notes.txt'), 'keep me');
-      await writeFile(join(dir, 'metadata.sqlite'), '');
-      const refused = start('foreign');
-      await assert.rejects(refused.start(), /exited before listening/);
-      // Its stderr may arrive after its exit.
-      await refused.waitForStderr(
-        /holds files that are not a cluster's.*notes\.txt/,
-        5000
-      );
-      assert.deepStrictEqual((await readdir(dir)).sort(), [
-        'metadata.sqlite',
-        'notes.txt',
-      ]);
-      // Nor a directory of the scheduler database's name, which would go with
-      // what it holds.
-      await rm(join(dir, 'notes.txt'));
-      await rm(join(dir, 'metadata.sqlite'));
-      await mkdir(join(dir, 'metadata.sqlite'));
-      await writeFile(join(dir, 'metadata.sqlite', 'notes.txt'), 'keep me');
-      const nested = start('nested');
-      await assert.rejects(nested.start(), /exited before listening/);
-      await nested.waitForStderr(
-        /holds files that are not a cluster's.*metadata\.sqlite/,
-        5000
-      );
-      assert.deepStrictEqual(await readdir(join(dir, 'metadata.sqlite')), [
-        'notes.txt',
-      ]);
-      // What workerd leaves in a namespace with no objects, it claims.
-      await rm(join(dir, 'metadata.sqlite'), { recursive: true });
-      await writeFile(join(dir, 'metadata.sqlite'), '');
-      const claimed = start('claimed');
-      await claimed.start();
-      await claimed.stop({ signal: 'SIGKILL', timeoutMs: 5000 });
-      assert((await readdir(dir)).includes('.cluster'));
-      // Marked, it is emptied at each start, but never of another namespace's
-      // directory nested in it: the node refuses before it removes anything,
-      // a torn file of its own included.
-      await mkdir(join(dir, 'other-ns'));
-      await writeFile(join(dir, 'other-ns', 'foo.sqlite'), 'keep me');
-      await writeFile(join(dir, 'torn.sqlite'), 'torn');
-      const marked = start('marked');
-      await assert.rejects(marked.start(), /exited before listening/);
-      await marked.waitForStderr(
-        /holds files that are not a cluster's.*other-ns/,
-        5000
-      );
-      assert.deepStrictEqual(await readdir(join(dir, 'other-ns')), [
-        'foo.sqlite',
-      ]);
-      assert((await readdir(dir)).includes('torn.sqlite'));
-      await rm(join(dir, 'other-ns'), { recursive: true });
-
-      // A foreign directory whose name ends with `.sqlite.log` (not a 64-char
-      // hex id) is also refused before anything is deleted.
-      await mkdir(join(dir, 'foo.sqlite.log'));
-      await writeFile(join(dir, 'foo.sqlite.log', 'bar.sqlite'), 'keep me');
-      const foreignSuffix = start('foreign-suffix');
-      await assert.rejects(foreignSuffix.start(), /exited before listening/);
-      await foreignSuffix.waitForStderr(
-        /holds files that are not a cluster's.*foo\.sqlite\.log/,
-        5000
-      );
-      assert.deepStrictEqual(await readdir(join(dir, 'foo.sqlite.log')), [
-        'bar.sqlite',
-      ]);
-      assert((await readdir(dir)).includes('torn.sqlite'));
-      await rm(join(dir, 'foo.sqlite.log'), { recursive: true });
-
-      // Even a 64-char hex `.sqlite.log` directory holding a non-`e<N>` entry
-      // is refused before anything is deleted.
-      const hexLog = `${'a'.repeat(64)}.sqlite.log`;
-      await mkdir(join(dir, hexLog, 'other-ns'), { recursive: true });
-      await writeFile(join(dir, hexLog, 'other-ns', 'bar.sqlite'), 'keep me');
-      const foreignInside = start('foreign-inside');
-      await assert.rejects(foreignInside.start(), /exited before listening/);
-      await foreignInside.waitForStderr(
-        new RegExp(`holds files that are not a cluster's.*${hexLog}`),
-        5000
-      );
-      assert.deepStrictEqual(await readdir(join(dir, hexLog, 'other-ns')), [
-        'bar.sqlite',
-      ]);
-      assert((await readdir(dir)).includes('torn.sqlite'));
-      await rm(join(dir, hexLog), { recursive: true });
-
       // Starting a second node against the same do-storage directory while a
       // node is running fails cleanly via the `.cluster` lock without deleting
       // the running node's files; once the first node exits, a new node starts
@@ -2345,20 +2388,14 @@ test('cluster: a directory holding files of its own is refused, not cleared', as
           ).catch(() => ({ status: 0 }));
           return afterRestart.status === 200;
         },
-        2 * LEASE_MS + 10_000,
+        20_000,
         'successor never took over locked DO after owner SIGKILL'
       );
       assert.strictEqual(afterRestart.body.count, 2);
       await successor.stop({ signal: 'SIGKILL', timeoutMs: 5000 });
-    } finally {
-      await Promise.all(
-        started.map((node) =>
-          node.stop({ signal: 'SIGKILL', timeoutMs: 5000 }).catch(() => {})
-        )
-      );
-      await rm(local, { recursive: true, force: true });
-    }
-  });
+    },
+    { configName: 'shortLease' }
+  );
 });
 
 test('cluster: each running instance holds a lease record', async () => {
