@@ -15831,6 +15831,13 @@ export interface FlagshipEvaluationError extends Error {}
 /**
  * Feature flags binding for evaluating feature flags from a Cloudflare Workers script.
  *
+ * On compatibility dates on or after `2027-01-12` (or with
+ * `flagship_use_caller_default_for_disabled`), disabled flags return the caller's
+ * `defaultValue` when provided, and typed accessors require `defaultValue` on
+ * all evaluations (throwing if omitted at runtime). On earlier compatibility
+ * dates or with `no_flagship_use_caller_default_for_disabled`, disabled flags return
+ * the flag's configured default variation.
+ *
  * @example
  * ```typescript
  * // Get a boolean flag value with a default
@@ -15851,7 +15858,7 @@ export declare abstract class Flagship {
   /**
    * Get a flag value without type checking.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Optional default value returned when evaluation fails.
+   * @param defaultValue Optional default value returned on evaluation failure or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    * @deprecated Use getValue() instead.
    */
@@ -15863,7 +15870,7 @@ export declare abstract class Flagship {
   /**
    * Get a flag value, inferring its expected type from the default value.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getValue<
@@ -15876,7 +15883,7 @@ export declare abstract class Flagship {
   /**
    * Get a flag value with full evaluation details, inferring its expected type from the default value.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getDetails<
@@ -15889,7 +15896,7 @@ export declare abstract class Flagship {
   /**
    * Get a boolean flag value.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getBooleanValue(
@@ -15900,7 +15907,7 @@ export declare abstract class Flagship {
   /**
    * Get a string flag value.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getStringValue(
@@ -15911,7 +15918,7 @@ export declare abstract class Flagship {
   /**
    * Get a number flag value.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getNumberValue(
@@ -15922,7 +15929,7 @@ export declare abstract class Flagship {
   /**
    * Get an object flag value.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getObjectValue<T extends object>(
@@ -15933,7 +15940,7 @@ export declare abstract class Flagship {
   /**
    * Get a boolean flag value with full evaluation details.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getBooleanDetails(
@@ -15944,7 +15951,7 @@ export declare abstract class Flagship {
   /**
    * Get a string flag value with full evaluation details.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getStringDetails(
@@ -15955,7 +15962,7 @@ export declare abstract class Flagship {
   /**
    * Get a number flag value with full evaluation details.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getNumberDetails(
@@ -15966,7 +15973,7 @@ export declare abstract class Flagship {
   /**
    * Get an object flag value with full evaluation details.
    * @param flagKey The key of the flag to evaluate.
-   * @param defaultValue Default value returned when evaluation fails or the flag type does not match.
+   * @param defaultValue Default value returned on evaluation failure, type mismatch, or disabled flags (see {@link Flagship}).
    * @param context Optional evaluation context for targeting rules.
    */
   getObjectDetails<T extends object>(
