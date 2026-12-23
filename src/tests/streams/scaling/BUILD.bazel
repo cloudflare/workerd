@@ -4,9 +4,10 @@ load("//:build/wd_test.bzl", "wd_test")
 # scaling-cpp against the C++ implementation, scaling-ts against the
 # TypeScript implementation. Each test times a shape at n and at a
 # multiple of n. The assertion is a ratio, so it holds on slow machines,
-# but the runs themselves are long: the cells get the longest timeout and
-# have no @gc-stress variant (a GC per continuation would drown the
-# timing). They skip the sanitizer builds, which slow C++ far more than
+# but the runs themselves are long: the cells get the longest timeout,
+# run each case in its own Bazel shard (`shard_count = 7`), and have no
+# @gc-stress variant (a GC per continuation would drown the timing).
+# They skip the sanitizer builds, which slow C++ far more than
 # JIT-compiled JavaScript, so a run's time no longer tracks the queue's
 # cost.
 #
@@ -26,6 +27,8 @@ wd_test(
     all_autogates_variant_excludes = ["ts-web-streams"],
     data = scaling_suite_srcs,
     generate_gc_stress_variant = False,
+    shard_count = 7,
+    supports_sharding = True,
     tags = [
         "no-asan",
         "no-tsan",
@@ -40,6 +43,8 @@ wd_test(
     args = ["--experimental"],
     data = scaling_suite_srcs,
     generate_gc_stress_variant = False,
+    shard_count = 7,
+    supports_sharding = True,
     tags = [
         "no-asan",
         "no-tsan",

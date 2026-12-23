@@ -21,6 +21,11 @@ const unitTests :Workerd.Config = (
           "streams_byob_reader_detaches_buffer",
           "experimental",
         ],
+        bindings = [
+          # Which of the cases to run, when Bazel shards the test (see main.js).
+          (name = "TEST_TOTAL_SHARDS", fromEnvironment = "TEST_TOTAL_SHARDS"),
+          (name = "TEST_SHARD_INDEX", fromEnvironment = "TEST_SHARD_INDEX"),
+        ],
       )
     ),
   ],

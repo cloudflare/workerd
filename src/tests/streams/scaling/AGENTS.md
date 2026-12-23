@@ -16,13 +16,16 @@ reorder data as they grow and wrap.
 ## Cells
 
 `scaling-cpp.wd-test` and `scaling-ts.wd-test` share `scaling-modules.capnp`.
-Both run with `size = "enormous"`, are tagged `no-asan`, `no-tsan`,
-and `no-ubsan`, and have no `@gc-stress` variant: a GC per continuation
-would drown the timing. Sanitizers slow C++ far more than JIT-compiled
-JavaScript, so under them a run's time stops tracking the queue. The
-assertion is a ratio and holds on slow machines, but the runs are long:
-on CI the TS cell takes up to ~30 s and the C++ cell 35-60 s per variant
-(an identity write costs ~375 µs there; locally 4 s and 16 s).
+Both run with `size = "enormous"` and `shard_count = 7` (one case per shard),
+are tagged `no-asan`, `no-tsan`, and `no-ubsan`, and have no `@gc-stress`
+variant: a GC per continuation would drown the timing. Sanitizers slow C++
+far more than JIT-compiled JavaScript, so under them a run's time stops
+tracking the queue. The assertion is a ratio and holds on slow machines, but
+the runs are long: running all 7 cases sequentially can exceed the 60 s CI
+test timeout under arm64 debug + `@all-autogates` (the slowest case alone
+takes ~20 s there), and the C++ cell takes 35-60 s per variant (an identity
+write costs ~375 µs there; locally 4 s and 16 s), so Bazel runs each case in
+its own shard.
 
 The C++ cell is `off-by-default`: it is the control, not the subject
 (the suite guards the TypeScript queues), so it does not run in CI. Run
