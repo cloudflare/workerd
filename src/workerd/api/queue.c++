@@ -361,8 +361,10 @@ jsg::Promise<WorkerQueue::SendBatchResponse> WorkerQueue::sendBatch(jsg::Lock& j
     }
 
     KJ_IF_SOME(contentType, message.contentType) {
-      item.contentType = validateContentType(contentType);
-      item.body = serialize(js, body, contentType, SerializeArrayBufferBehavior::SHALLOW_REFERENCE);
+      auto validatedType = validateContentType(contentType);
+      item.contentType = validatedType;
+      item.body =
+          serialize(js, body, validatedType, SerializeArrayBufferBehavior::SHALLOW_REFERENCE);
     } else if (workerd::FeatureFlags::get(js).getQueuesJsonMessages()) {
       item.contentType = IncomingQueueMessage::ContentType::JSON;
       item.body = serialize(js, body, IncomingQueueMessage::ContentType::JSON,

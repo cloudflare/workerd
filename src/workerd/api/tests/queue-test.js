@@ -116,7 +116,7 @@ export default {
       [
         { body: 'def', contentType: 'text' },
         { body: new Uint8Array([4, 5, 6]), contentType: 'bytes' },
-        { body: [7, 8, { b: 9 }], contentType: 'json' },
+        { body: [7, 8, { b: 9 }], contentType: 'JSON' },
         { body: new Set(['value']), contentType: 'v8', delaySeconds: 1 },
       ],
       { delaySeconds: 2 }
