@@ -995,8 +995,6 @@ kj_test(
 
 kj_test(
     src = "async-trace-io-test.c++",
-    # Most cases start an isolate. Running them all in one process can exceed 15s on ARM64.
-    shard_count = 2,
     deps = [
         ":io",
         "//src/workerd/tests:test-fixture",
@@ -1013,9 +1011,9 @@ kj_test(
 
 kj_test(
     src = "worker-entrypoint-test.c++",
-    # Each case creates a fresh TestFixture isolate; running them all in one process can exceed
-    # the 15s medium-test timeout in debug builds with all autogates enabled.
-    shard_count = 4,
+    # Each case creates a fresh TestFixture isolate. Two shards keep each run well within the 15s
+    # medium-test timeout on loaded ARM64 debug executors.
+    shard_count = 2,
     deps = [
         ":bench_capnp",
         ":timer-test-fixture",
@@ -1044,7 +1042,8 @@ kj_test(
     # push a shard past the 15s medium-test timeout on loaded executors.
     size = "large",
     src = "incoming-request-test.c++",
-    shard_count = 4,
+    # Two shards keep each run well within the timeout on loaded ARM64 debug executors.
+    shard_count = 2,
     deps = [
         ":io",
         ":on-hibernate-event",
@@ -1126,9 +1125,9 @@ kj_test(
 
 kj_test(
     src = "io-context-timer-test.c++",
-    # Each case creates a fresh TestFixture isolate; running them all in one process can exceed
-    # the 15s medium-test timeout in debug builds with all autogates enabled.
-    shard_count = 8,
+    # Each case creates a fresh TestFixture isolate. Two shards keep each run well within the 15s
+    # medium-test timeout on loaded ARM64 debug executors.
+    shard_count = 2,
     deps = [":timer-test-fixture"],
 )
 

@@ -2319,8 +2319,8 @@ wd_test(
     data = ["request-signal-passthrough.js"],
 )
 
-# The 28 cases start ~35 dynamic worker isolates; under @all-autogates in debug builds,
-# per-isolate bootstrap compilation makes a single process exceed the 15s medium timeout.
+# The 28 cases start ~35 dynamic worker isolates. Two shards keep each run well within the 15s
+# medium timeout under @all-autogates in debug builds.
 wd_test(
     src = "worker-loader-test.wd-test",
     args = ["--experimental"],
@@ -2328,7 +2328,7 @@ wd_test(
         "worker-loader-test.js",
         "worker-loader-wasm-add.js",
     ],
-    shard_count = 4,
+    shard_count = 2,
     supports_sharding = True,
 )
 
