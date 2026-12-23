@@ -52,14 +52,13 @@ void DeleteQueue::drainDeletions(OwnedObjectList& ownedObjects) const {
   drainOwnedObjects(ownedObjects, [&]() { return it == pending.end() ? nullptr : *it++; });
 }
 
-void DeleteQueue::scheduleAction(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& action) const {
-  if (tryScheduleAction(kj::mv(action))) {
+void DeleteQueue::scheduleAction(
+    jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& action, uint64_t generation) const {
+  if (tryScheduleAction(kj::mv(action), generation)) {
     return;
   }
 
-  // The queue was deleted, likely because the IoContext was destroyed and the
-  // DeleteQueuePtr was invalidated. We are going to emit a warning and drop the
-  // actions on the floor without scheduling them.
+  // The owning context was destroyed or retired before the action could be queued.
   KJ_IF_SOME(ioContext, IoContext::tryCurrent()) {
     // We are creating an error here just so we can include the JavaScript stack
     // with the warning if it exists. We are not going to throw this error.
@@ -77,14 +76,17 @@ void DeleteQueue::scheduleAction(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&&
     jsg::check(err->Set(js.v8Context(), js.str("name"_kj), js.str("Warning"_kj)));
     auto stack = jsg::check(err->Get(js.v8Context(), js.str("stack"_kj)));
 
-    // Safe to mutate here since we have the exclusive lock on the queue above.
     ioContext.logWarning(kj::str(stack));
   }
 }
 
-bool DeleteQueue::tryScheduleAction(kj::Function<void(jsg::Lock&)>&& action) const {
+bool DeleteQueue::tryScheduleAction(
+    kj::Function<void(jsg::Lock&)>&& action, uint64_t generation) const {
   auto lock = crossThreadDeleteQueue.lockExclusive();
   KJ_IF_SOME(state, *lock) {
+    if (state.actionGeneration != generation) {
+      return false;
+    }
     state.actions.add(kj::mv(action));
     KJ_REQUIRE_NONNULL(state.crossThreadFulfiller)->fulfill();
     return true;
@@ -133,6 +135,19 @@ kj::Array<kj::Function<void(jsg::Lock&)>> DeleteQueue::takeActions() const {
     return state.actions.releaseAsArray();
   }
   return nullptr;
+}
+
+uint64_t DeleteQueue::advanceActionGeneration() const {
+  kj::Array<kj::Function<void(jsg::Lock&)>> dropped;
+  uint64_t newGeneration = 0;
+  {
+    auto lock = crossThreadDeleteQueue.lockExclusive();
+    KJ_IF_SOME(state, *lock) {
+      newGeneration = ++state.actionGeneration;
+      dropped = state.actions.releaseAsArray();
+    }
+  }
+  return newGeneration;
 }
 
 bool DeleteQueue::hasQueuedActions() const {
@@ -247,7 +262,7 @@ void OwnedObjectList::unlink(OwnedObject& object) {
 }
 
 void IoCrossContextExecutor::execute(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& func) {
-  deleteQueue->scheduleAction(js, kj::mv(func));
+  deleteQueue->scheduleAction(js, kj::mv(func), generation);
 }
 
 bool IoCrossContextExecutor::isCurrent() const {
@@ -255,7 +270,7 @@ bool IoCrossContextExecutor::isCurrent() const {
 }
 
 bool IoCrossContextExecutor::tryExecute(kj::Function<void(jsg::Lock&)>&& func) const {
-  return deleteQueue->tryScheduleAction(kj::mv(func));
+  return deleteQueue->tryScheduleAction(kj::mv(func), generation);
 }
 
 bool IoCrossContextExecutor::isTargetDestroyed() const {

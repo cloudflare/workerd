@@ -342,6 +342,35 @@ kj::Maybe<kj::Arc<const jsg::ExternalMemoryTarget>> getOutgoingMemoryTarget(jsg:
 
 }  // namespace
 
+class LegacyWebSocketAdapter::DisconnectHook final: public IoContext::OrdinaryWebSocketHook {
+ public:
+  DisconnectHook(Native& native, IoContext& context): native(native) {
+    attach(context);
+  }
+
+  static kj::Maybe<kj::Own<DisconnectHook>> attachIfActor(Native& native, IoContext& context) {
+    if (context.getActor() == kj::none) return kj::none;
+    return kj::heap<DisconnectHook>(native, context);
+  }
+
+ protected:
+  void disconnectForOnHibernate() override {
+    // `IoContext::prepareForOnHibernate()` already detached us before calling. Leave
+    // `disconnectHook` owned by `Native` until `~Native()` rather than self-destroying here.
+    native.incoming.markClosed();
+    native.outgoingAborted = true;
+    native.state.init<Released>(Released{.disconnectedForOnHibernate = true});
+  }
+
+ private:
+  Native& native;
+};
+
+void LegacyWebSocketAdapter::Native::release() {
+  disconnectHook = kj::none;
+  state.init<Released>();
+}
+
 IoOwn<LegacyWebSocketAdapter::Native> LegacyWebSocketAdapter::initNative(IoContext& ioContext,
     kj::Rc<kj::WebSocket> ws,
     kj::Array<kj::String> tags,
@@ -393,9 +422,11 @@ LegacyWebSocketAdapter::LegacyWebSocketAdapter(
       outgoingMessages(IoContext::current().createObject<OutgoingMessagesMap>()),
       autoResponseStatus(IoContext::current().createObject<AutoResponse>()),
       farNative(nullptr) {
+  auto& context = IoContext::current();
   auto nativeObj = kj::heap<Native>();
+  nativeObj->disconnectHook = DisconnectHook::attachIfActor(*nativeObj, context);
   nativeObj->state.init<AwaitingAcceptanceOrCoupling>(kj::mv(native));
-  farNative = IoContext::current().addObject(kj::mv(nativeObj));
+  farNative = context.addObject(kj::mv(nativeObj));
 }
 
 LegacyWebSocketAdapter::LegacyWebSocketAdapter(jsg::Lock& js, WebSocket& shell, kj::String url)
@@ -408,9 +439,11 @@ LegacyWebSocketAdapter::LegacyWebSocketAdapter(jsg::Lock& js, WebSocket& shell, 
       outgoingMessages(IoContext::current().createObject<OutgoingMessagesMap>()),
       autoResponseStatus(IoContext::current().createObject<AutoResponse>()),
       farNative(nullptr) {
+  auto& context = IoContext::current();
   auto nativeObj = kj::heap<Native>();
+  nativeObj->disconnectHook = DisconnectHook::attachIfActor(*nativeObj, context);
   nativeObj->state.init<AwaitingConnection>();
-  farNative = IoContext::current().addObject(kj::mv(nativeObj));
+  farNative = context.addObject(kj::mv(nativeObj));
 }
 
 void LegacyWebSocketAdapter::initConnection(jsg::Lock& js, kj::Promise<PackedWebSocket> prom) {
@@ -424,6 +457,7 @@ void LegacyWebSocketAdapter::initConnection(jsg::Lock& js, kj::Promise<PackedWeb
           [this, self = jsg::Ref<WebSocket>(kj::addRef(shell))](
               jsg::Lock& js, PackedWebSocket packedSocket) mutable {
     auto& native = *farNative;
+    if (native.isDisconnectedForOnHibernate()) return;
     KJ_IF_SOME(pending, native.state.tryGet<AwaitingConnection>()) {
       // We've successfully established our web socket, we do not need to cancel anything.
       pending.canceler.release();
@@ -458,6 +492,7 @@ void LegacyWebSocketAdapter::initConnection(jsg::Lock& js, kj::Promise<PackedWeb
       .catch_(js,
           [this, self = jsg::Ref<WebSocket>(kj::addRef(shell))](
               jsg::Lock& js, jsg::Value&& e) mutable {
+    if (farNative->isDisconnectedForOnHibernate()) return;
     // Mark the read side closed so reportError() can release the native socket if the pump is idle.
     farNative->incoming.markClosed();
     reportError(js, jsg::JsValue(e.getHandle(js)).addRef(js));
@@ -818,7 +853,7 @@ kj::Promise<DeferredProxy<void>> LegacyWebSocketAdapter::couple(
   };
 
   auto self = kj::mv(KJ_ASSERT_NONNULL(native.state.tryGet<AwaitingAcceptanceOrCoupling>()).ws);
-  native.state.init<Released>();
+  native.release();
   return coupleImpl(
       kj::mv(self), kj::mv(other), kj::mv(maybePeerRef), kj::mv(peerDispatchFailed), request);
 }
@@ -908,7 +943,7 @@ kj::Promise<void> LegacyWebSocketAdapter::Accepted::createAbortTask(
       //   currently executing, which will crash. We know we're at the end of the task here
       //   so detach it as a work-around.
       whenAbortedTask.detach([](auto&&) {});
-      native.state.init<Released>();
+      native.release();
     } else {
       // Either we haven't received the incoming disconnect yet, or there are writes
       // in-flight. In either case, we need to wait for those to happen before we destroy the
@@ -995,6 +1030,7 @@ void LegacyWebSocketAdapter::startReadLoop(
           .then(js,
               [self = kj::mv(self)](jsg::Lock& js, kj::Maybe<kj::Exception>&& maybeError) mutable {
     auto& native = *self->farNative;
+    if (native.isDisconnectedForOnHibernate()) return;
     KJ_IF_SOME(e, maybeError) {
       if (!native.incoming.isClosed() && e.getType() == kj::Exception::Type::DISCONNECTED) {
         // Report premature disconnect or cancel as a close event.
@@ -1126,7 +1162,7 @@ void LegacyWebSocketAdapter::close(
 
     // Strictly speaking, we might not be all the way released by now, but we definitely shouldn't
     // worry about canceling again.
-    native.state.init<Released>();
+    native.release();
     return;
   }
 
@@ -1164,7 +1200,8 @@ void LegacyWebSocketAdapter::enqueueClose(jsg::Lock& js, kj::WebSocket::Close cl
 
 int LegacyWebSocketAdapter::getReadyState() {
   auto& native = *farNative;
-  if ((native.incoming.isClosed() && native.shouldIgnoreClose()) || error != kj::none) {
+  if ((native.incoming.isClosed() && native.shouldIgnoreClose()) ||
+      native.isDisconnectedForOnHibernate() || error != kj::none) {
     return WebSocket::READY_STATE_CLOSED;
   } else if (native.incoming.isClosed() || native.outgoing.hasQueuedClose()) {
     // Bizarrely, the spec uses the same state for a close message having been sent *or* received,
@@ -1334,6 +1371,7 @@ void LegacyWebSocketAdapter::ensurePumping(jsg::Lock& js) {
       auto& native = *farNative;
       // A newer pump owns disconnect reporting and release, even if it has already finished.
       if (generation != native.pumpGeneration) return;
+      if (native.isDisconnectedForOnHibernate()) return;
 
       if (native.shouldReportWriteAbort()) {
         // The peer stopped accepting writes before we sent a Close frame.
@@ -1347,6 +1385,7 @@ void LegacyWebSocketAdapter::ensurePumping(jsg::Lock& js) {
             // TODO(soon): Use a direct strong or weak ref to `this` instead.
             [this, thisHandle = jsg::Ref<WebSocket>(kj::addRef(shell))](
                 jsg::Lock& js, jsg::Value&& exception) mutable {
+      if (farNative->isDisconnectedForOnHibernate()) return;
       if (awaitingHibernatableRelease()) {
         // We have a hibernatable websocket -- we don't want to dispatch a regular error event.
         tryReleaseNative(js);
@@ -1543,7 +1582,7 @@ void LegacyWebSocketAdapter::tryReleaseNative(jsg::Lock& js) {
   if ((native.outgoing.hasQueuedClose() || native.outgoingAborted) && !native.isPumping) {
     // Native WebSocket no longer needed; release.
     KJ_ASSERT(native.state.is<Accepted>());
-    native.state.init<Released>();
+    native.release();
   }
 }
 
@@ -1713,7 +1752,7 @@ void LegacyWebSocketAdapter::reportError(jsg::Lock& js, jsg::JsRef<jsg::JsValue>
     }
 
     // We're no longer pumping so let's make sure we release the native connection here.
-    native.state.init<Released>();
+    native.release();
   }
 }
 
@@ -1731,6 +1770,7 @@ kj::Rc<kj::WebSocket> LegacyWebSocketAdapter::acceptAsHibernatable(kj::Array<kj:
   KJ_IF_SOME(hibernatable, farNative->state.tryGet<AwaitingAcceptanceOrCoupling>()) {
     // We can only request hibernation if we have not called accept.
     auto ws = kj::Rc<kj::WebSocket>(kj::mv(hibernatable.ws));
+    farNative->disconnectHook = kj::none;
     farNative->state.init<Accepted>(Accepted::Hibernatable{.ws = ws.addRef(), .tags = kj::mv(tags)},
         *farNative, IoContext::current());
     return ws;

@@ -124,25 +124,8 @@ LegacyHibernationManagerImpl::~LegacyHibernationManagerImpl() noexcept(false) {
   // Drop our outstanding tasks, the `readLoopTasks` have weak references to the
   // `HibernatableWebSockets` in `allWs`, and since we're about to drop all of those WebSockets,
   // we can't allow any more events to be delivered.
-  //
-  // Cancelling those tasks also deregisters the events they were delivering, which is why
-  // `registeredEventCount` is normally zero below.
-  readLoopTasks.clear();
-
-  while (!loopbackWaiters.empty()) {
-    auto& waiter = static_cast<LoopbackWaiterAdapter&>(loopbackWaiters.front());
-    waiter.fulfiller.reject(KJ_EXCEPTION(
-        DISCONNECTED, "hibernation manager destroyed while waiting for its replacement loopback"));
-    waiter.unlink();
-  }
-
-  if (registeredEventCount > 0) {
-    // The registry holds non-owning pointers, so anything still naming this manager has to go: a
-    // surviving entry would route the next event with that ID into freed memory.
-    getEventRegistry().eraseAll(
-        [this](kj::StringPtr, RegisteredEvent& registered) { return registered.manager == this; });
-    registeredEventCount = 0;
-  }
+  clearInboundEventState(
+      "hibernation manager destroyed while waiting for its replacement loopback"_kj);
 
   // Note that the HibernatableWebSocket destructor handles removing any references to itself in
   // `tagToWs`, and even removes the hashmap entry if there are no more entries in the bucket.
@@ -201,11 +184,13 @@ void LegacyHibernationManagerImpl::acceptWebSocket(
 
   // Finally, we initiate the readloop for this HibernatableWebSocket and
   // give the task to the HibernationManager so it lives long.
-  readLoopTasks.add(handleReadLoop(refToHibernatable).catch_([](kj::Exception&& e) {
-    if (isInterestingException(e)) {
-      LOG_EXCEPTION_IF_INTERNAL("LegacyHibernationManagerImpl::handleReadLoop", e);
-    }
-  }));
+  if (!inboundStopped) {
+    readLoopTasks.add(handleReadLoop(refToHibernatable).catch_([](kj::Exception&& e) {
+      if (isInterestingException(e)) {
+        LOG_EXCEPTION_IF_INTERNAL("LegacyHibernationManagerImpl::handleReadLoop", e);
+      }
+    }));
+  }
 }
 
 kj::Promise<void> LegacyHibernationManagerImpl::handleReadLoop(
@@ -311,6 +296,7 @@ class LoopbackHandoff {
 };
 
 kj::Own<void> LegacyHibernationManagerImpl::beginLoopbackHandoff() {
+  KJ_REQUIRE(!inboundStopped, "cannot hand off a hibernation manager after stopInboundEvents()");
   KJ_REQUIRE(loopbackHandoffGeneration == 0, "a loopback handoff is already in progress");
   loopbackHandoffGeneration = nextLoopbackHandoffGeneration++;
   handoffLoopback = kj::mv(loopback);
@@ -335,6 +321,7 @@ void LegacyHibernationManagerImpl::setTimerChannel(TimerChannel& timerChannel) {
 }
 
 void LegacyHibernationManagerImpl::setOwningActor(Worker::Actor& actor) {
+  KJ_REQUIRE(!inboundStopped, "cannot attach a hibernation manager after stopInboundEvents()");
   owningActor = actor.getWeakRef();
   owningActorId = actor.cloneId();
   owningHolderToken = actor.getHolderToken();
@@ -384,6 +371,31 @@ void LegacyHibernationManagerImpl::setEventTimeout(kj::Maybe<uint32_t> timeoutMs
 
 kj::Maybe<uint32_t> LegacyHibernationManagerImpl::getEventTimeout() {
   return eventTimeoutMs;
+}
+
+void LegacyHibernationManagerImpl::clearInboundEventState(kj::StringPtr waiterDisconnectMessage) {
+  // Canceling `readLoopTasks` also deregisters the events they were delivering, which is why
+  // `registeredEventCount` is normally zero below.
+  readLoopTasks.clear();
+
+  while (!loopbackWaiters.empty()) {
+    auto& waiter = static_cast<LoopbackWaiterAdapter&>(loopbackWaiters.front());
+    waiter.fulfiller.reject(KJ_EXCEPTION(DISCONNECTED, waiterDisconnectMessage));
+    waiter.unlink();
+  }
+
+  if (registeredEventCount > 0) {
+    // The registry holds non-owning pointers, so anything still naming this manager has to go: a
+    // surviving entry would route the next event with that ID into freed memory.
+    getEventRegistry().eraseAll(
+        [this](kj::StringPtr, RegisteredEvent& registered) { return registered.manager == this; });
+    registeredEventCount = 0;
+  }
+}
+
+void LegacyHibernationManagerImpl::stopInboundEvents() {
+  inboundStopped = true;
+  clearInboundEventState("hibernation manager stopped inbound events for shutdown"_kj);
 }
 
 kj::Maybe<kj::Rc<Worker::Actor::HibernationManager>> LegacyHibernationManagerImpl::

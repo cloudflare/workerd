@@ -492,6 +492,10 @@ IoContext::IncomingRequest::~IoContext_IncomingRequest() noexcept(false) {
       // The abort has already been reported, so a destructor that throws during this cleanup
       // adds nothing: it is dropped.
       context->cancelPendingWork([&]() { return e.clone(); }, ClearTasks::YES);
+    } else if (context->cancelingForOnHibernate) {
+      // Clear any cleanup tasks (such as request.signal abort tasks) queued while canceling this
+      // event, while the request is still current so span destructors can access its timer.
+      context->cancelPendingWorkForHibernation();
     }
   }
 
@@ -529,17 +533,86 @@ kj::Maybe<kj::Exception> IoContext::cancelPendingWork(
   return firstException;
 }
 
+kj::Maybe<kj::Exception> IoContext::cancelPendingWorkForHibernation() {
+  return cancelPendingWork(
+      []() { return JSG_KJ_EXCEPTION(FAILED, Error, HIBERNATING_ERROR_MESSAGE); }, ClearTasks::NO);
+}
+
+IoContext::OrdinaryWebSocketHook::~OrdinaryWebSocketHook() noexcept(false) {
+  detach();
+}
+
+void IoContext::OrdinaryWebSocketHook::attach(IoContext& ctx) {
+  KJ_REQUIRE(context == kj::none, "OrdinaryWebSocketHook is already attached");
+  context = ctx;
+  ctx.ordinaryWebSockets.add(*this);
+}
+
+void IoContext::OrdinaryWebSocketHook::detach() {
+  KJ_IF_SOME(ctx, context) {
+    ctx.ordinaryWebSockets.remove(*this);
+    context = kj::none;
+  }
+}
+
+void IoContext::prepareForOnHibernate(kj::FunctionParam<void()> cancelEvents) {
+  // Reject any reentry callback created before retirement, while letting the onHibernate handler
+  // itself create and use new ones.
+  ++reentryGeneration;
+
+  // Cancel any in-flight cross-context action run (which may be waiting on the input gate or
+  // isolate lock), advance the action generation to drop queued actions and invalidate existing
+  // IoCrossContextExecutors / promise context tags, and restart the signal task so actions
+  // queued for onHibernate itself still run.
+  deleteQueueSignalTask = nullptr;
+  actionGeneration = deleteQueue.queue->advanceActionGeneration();
+  promiseContextTag = kj::none;
+  deleteQueueSignalTask = startDeleteQueueSignalTask(this);
+
+  auto cancelPending = [&]() {
+    KJ_IF_SOME(exception, cancelPendingWorkForHibernation()) {
+      LOG_EXCEPTION("prepareForOnHibernateCleanup", exception);
+    }
+  };
+
+  auto disconnectOrdinaryWebSockets = [&]() {
+    while (!ordinaryWebSockets.empty()) {
+      auto& hook = ordinaryWebSockets.front();
+      hook.detach();
+      KJ_IF_SOME(exception, kj::runCatchingExceptions([&]() { hook.disconnectForOnHibernate(); })) {
+        LOG_EXCEPTION("prepareForOnHibernateWebSocketDisconnect", exception);
+      }
+    }
+  };
+
+  // Cancel pending work (reentry callbacks, subrequests with trace spans, timers, waitUntilTasks)
+  // while in-flight IncomingRequests are still current so span destructors can access their clock,
+  // then disconnect non-hibernatable WebSockets after their read loops and pumps are canceled.
+  cancelPending();
+  disconnectOrdinaryWebSockets();
+
+  // Cancel the actor's in-flight events. ~IncomingRequest() checks `cancelingForOnHibernate` to
+  // clear any cleanup tasks queued by event destructors before unlinking each request.
+  {
+    cancelingForOnHibernate = true;
+    KJ_DEFER(cancelingForOnHibernate = false);
+    cancelEvents();
+  }
+
+  // Sweep any remaining work if no IncomingRequest was active when cancelEvents() ran.
+  cancelPending();
+  disconnectOrdinaryWebSockets();
+}
+
 void IoContext::IncomingRequest::cancelPendingWorkForHibernation() {
   // This request must still be current: canceled work may have spans that read its timer.
   waitedForWaitUntil = true;
-  context->reentryDisabled = true;
+  ++context->reentryGeneration;
   // Cross-context promise reactions queued for this context would run on its next turn. The
   // context is about to be destroyed, which drops them anyway; drop them now. The task only runs
   // on its own event-loop turns, never within this call, so it is safe to destroy here.
   context->deleteQueueSignalTask = nullptr;
-  KJ_IF_SOME(exception, context->cancelPendingWork([]() {
-    return JSG_KJ_EXCEPTION(FAILED, Error, "The Durable Object is hibernating.");
-  }, ClearTasks::NO)) {
+  KJ_IF_SOME(exception, context->cancelPendingWorkForHibernation()) {
     LOG_EXCEPTION("onHibernateCleanup", exception);
   }
 }
@@ -1025,6 +1098,9 @@ class IoContext::PendingEvent: public kj::Refcounted {
 IoContext::~IoContext() noexcept(false) {
   // These references can outlive the context, even if canceling pending work throws.
   auto detachBeforeMemberDestruction = kj::defer([this]() {
+    while (!ordinaryWebSockets.empty()) {
+      ordinaryWebSockets.front().detach();
+    }
     KJ_IF_SOME(pe, pendingEvent) {
       pe.maybeContext = kj::none;
     }
@@ -2168,7 +2244,7 @@ void IoContext::throwNotCurrentJsError(kj::Maybe<const std::type_info&> maybeTyp
 
 jsg::JsObject IoContext::getPromiseContextTag(jsg::Lock& js) {
   if (promiseContextTag == kj::none) {
-    auto deferral = kj::heap<IoCrossContextExecutor>(deleteQueue.queue.addRef());
+    auto deferral = kj::heap<IoCrossContextExecutor>(getCrossContextExecutor());
     promiseContextTag = jsg::JsRef(js, js.opaque(kj::mv(deferral)));
   }
   return KJ_REQUIRE_NONNULL(promiseContextTag).getHandle(js);

@@ -717,7 +717,7 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // IoContext) can later check whether this context is current, still alive, or defer work
   // into it. Safe to retain beyond this context's lifetime.
   IoCrossContextExecutor getCrossContextExecutor() {
-    return IoCrossContextExecutor(deleteQueue.queue.addRef());
+    return IoCrossContextExecutor(deleteQueue.queue.addRef(), actionGeneration);
   }
 
   // A WeakRef is a weak reference to a IoContext. Note that because IoContext is not
@@ -775,6 +775,32 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   kj::Promise<void> drainWebSocketPumps() {
     return webSocketPumpTasks.onEmpty();
   }
+
+  // Registered by ordinary (non-hibernatable) WebSockets so prepareForOnHibernate() can disconnect
+  // them without destroying the IoContext or touching hibernatable WebSockets.
+  class OrdinaryWebSocketHook {
+   public:
+    OrdinaryWebSocketHook() = default;
+    ~OrdinaryWebSocketHook() noexcept(false);
+    KJ_DISALLOW_COPY_AND_MOVE(OrdinaryWebSocketHook);
+
+    void attach(IoContext& context);
+    void detach();
+
+   protected:
+    virtual void disconnectForOnHibernate() = 0;
+
+   private:
+    kj::Maybe<IoContext&> context;
+    kj::ListLink<OrdinaryWebSocketHook> link;
+    friend class IoContext;
+  };
+
+  // Cancels pending background work, invalidates pre-existing reentry callbacks, drops queued
+  // cross-context actions, disconnects non-hibernatable WebSockets, and runs `cancelEvents` to
+  // cancel the actor's in-flight events while keeping the context usable for the final onHibernate
+  // handler and its subsequent storage/WebSocket flush.
+  void prepareForOnHibernate(kj::FunctionParam<void()> cancelEvents);
 
   template <typename T, typename Func>
   jsg::PromiseForResult<Func, T, true> awaitIo(jsg::Lock& js, kj::Promise<T> promise, Func&& func);
@@ -1532,6 +1558,10 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   kj::Maybe<PendingEvent&> pendingEvent;
   kj::Maybe<kj::Promise<void>> abortFromHangTask;
 
+  // Non-hibernatable WebSockets attached to this context. Declared before `ownedObjects` so that
+  // WebSocket native states owned there unlink themselves while this list is still alive.
+  kj::List<OrdinaryWebSocketHook, &OrdinaryWebSocketHook::link> ordinaryWebSockets;
+
   // Objects pointed to by IoOwn<T>s.
   // NOTE: This must live below `deleteQueue`, as some of these OwnedObjects may own attachctx()'ed
   //   objects which reference `deleteQueue` in their destructors.
@@ -1576,6 +1606,9 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // for `makeReentryCallback()` in particular.
   kj::Canceler canceler;
 
+  static constexpr kj::StringPtr HIBERNATING_ERROR_MESSAGE =
+      "The Durable Object is hibernating."_kj;
+
   // Cancels the work that could still run JavaScript: reentry callbacks, timers, wait-until tasks
   // and, if `clearTasks`, `tasks` and `webSocketPumpTasks`. A canceled promise's destructor may
   // throw; this keeps canceling and returns the first exception, so the caller decides whether to
@@ -1584,10 +1617,26 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   kj::Maybe<kj::Exception> cancelPendingWork(
       kj::FunctionParam<kj::Exception()> makeReason, ClearTasks clearTasks);
 
-  // Set by IncomingRequest::cancelPendingWorkForHibernation(). Reentry callbacks created earlier
-  // may still be held, e.g. by RPC targets; once this is set, invoking one rejects instead of
-  // running JavaScript.
-  bool reentryDisabled = false;
+  // Cancels pending work for hibernation/retirement (with `HIBERNATING_ERROR_MESSAGE` and
+  // `ClearTasks::NO`).
+  kj::Maybe<kj::Exception> cancelPendingWorkForHibernation();
+
+  // Incremented by prepareForOnHibernate() and IncomingRequest::cancelPendingWorkForHibernation()
+  // to reject reentry callbacks created earlier, while still allowing onHibernate itself to create
+  // and use new callbacks before final hibernation cleanup.
+  uint64_t reentryGeneration = 0;
+
+  // Mirrors DeleteQueue::State::actionGeneration on this thread so getCrossContextExecutor() and
+  // getPromiseContextTag() tag new executors with the current generation without taking a lock.
+  // Kept separate from `reentryGeneration` because `DeleteQueue` guards its counter with a mutex
+  // for cross-thread `tryScheduleAction()`, and only `prepareForOnHibernate()` needs to advance it
+  // (since it restarts `deleteQueueSignalTask`, whereas `cancelPendingWorkForHibernation()` stops
+  // the signal task permanently before context teardown).
+  uint64_t actionGeneration = 0;
+
+  // True while prepareForOnHibernate() is canceling in-flight events so ~IncomingRequest() clears
+  // any cleanup tasks queued during cancellation before unlinking the request.
+  bool cancelingForOnHibernate = false;
 
   kj::Own<WorkerInterface> getSubrequestChannelImpl(uint channel,
       bool isInHouse,
@@ -2320,11 +2369,11 @@ auto IoContext::makeReentryCallbackImpl(Func func, kj::Own<void> attachment) {
   auto reentry = kj::refcountedWrapper<ReverseIoOwn<Reentry>>(
       addObjectReverse(kj::heap(Reentry{kj::fwd<Func>(func), getCriticalSection()})));
 
-  return [self = getWeakRef(), attachment = kj::mv(attachment), reentry = kj::mv(reentry)](
-             auto&&... params) mutable {
+  return [self = getWeakRef(), attachment = kj::mv(attachment), reentry = kj::mv(reentry),
+             generation = reentryGeneration](auto&&... params) mutable {
     auto& ctx = JSG_REQUIRE_NONNULL(self->tryGet(), Error,
         "The execution context which hosts this callback is no longer running.");
-    JSG_REQUIRE(!ctx.reentryDisabled, Error, "The Durable Object is hibernating.");
+    JSG_REQUIRE(generation == ctx.reentryGeneration, Error, HIBERNATING_ERROR_MESSAGE);
 
     if constexpr (topUp == TOP_UP) {
       ctx.getLimitEnforcer().topUpActor();

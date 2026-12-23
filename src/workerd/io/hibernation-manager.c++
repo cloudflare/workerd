@@ -86,4 +86,8 @@ kj::Maybe<uint32_t> HibernationManagerImpl::getEventTimeout() {
   KJ_UNIMPLEMENTED("HibernationManagerImpl::getEventTimeout not yet implemented (EW-10817)");
 }
 
+void HibernationManagerImpl::stopInboundEvents() {
+  KJ_UNIMPLEMENTED("HibernationManagerImpl::stopInboundEvents not yet implemented (EW-10817)");
+}
+
 }  // namespace workerd

@@ -152,14 +152,17 @@ class DeleteQueue: public kj::AtomicRefcounted {
   // alive on its heap, so coalesce actions holding just a weak reference, and count native copies
   // of JS data as external memory.
   //
-  // If the context is destroyed first, the action is dropped; if it already was, a cross-request
-  // promise resolution warning is logged to the current context, if any.
-  void scheduleAction(jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& action) const;
+  // If the context is destroyed first, or its action generation advances (e.g. during
+  // prepareForOnHibernate()), the action is dropped; if it already was, a cross-request promise
+  // resolution warning is logged to the current context, if any.
+  void scheduleAction(
+      jsg::Lock& js, kj::Function<void(jsg::Lock&)>&& action, uint64_t generation) const;
 
-  // Like scheduleAction(), but for callers where a destroyed target context is an expected,
-  // benign outcome: returns true if the action was queued, or false — dropping the action
-  // silently — if the owning IoContext has already been destroyed.
-  bool tryScheduleAction(kj::Function<void(jsg::Lock&)>&& action) const;
+  // Like scheduleAction(), but for callers where a destroyed or retired target context is an
+  // expected, benign outcome: returns true if the action was queued, or false — dropping the
+  // action silently — if the owning IoContext has already been destroyed or advanced past
+  // `generation`.
+  bool tryScheduleAction(kj::Function<void(jsg::Lock&)>&& action, uint64_t generation) const;
 
   // True if the IoContext that owns this queue is the calling thread's current IoContext.
   bool isCurrentIoContext() const;
@@ -188,6 +191,9 @@ class DeleteQueue: public kj::AtomicRefcounted {
     //
     // In particular, these actions are used to implement cross-context promise resolution.
     kj::Vector<kj::Function<void(jsg::Lock&)>> actions;
+    // Incremented when pre-existing IoCrossContextExecutors are invalidated (e.g. when an actor
+    // prepares for onHibernate) so stale executors cannot queue actions into the next phase.
+    uint64_t actionGeneration = 0;
     kj::Maybe<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> crossThreadFulfiller;
     // Fulfilled when the owning IoContext is destroyed. See whenDefunct().
     kj::Vector<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> defunctFulfillers;
@@ -230,6 +236,10 @@ class DeleteQueue: public kj::AtomicRefcounted {
   // Moves the queued actions out of the queue, so they can run without its lock held.
   kj::Array<kj::Function<void(jsg::Lock&)>> takeActions() const;
 
+  // Advances the action generation and drops any actions queued for the previous generation.
+  // Returns the new generation.
+  uint64_t advanceActionGeneration() const;
+
   // True if any actions are queued.
   bool hasQueuedActions() const;
 
@@ -245,7 +255,9 @@ class DeleteQueue: public kj::AtomicRefcounted {
 // just deletions.
 class IoCrossContextExecutor {
  public:
-  IoCrossContextExecutor(kj::Arc<DeleteQueue> deleteQueue): deleteQueue(kj::mv(deleteQueue)) {}
+  IoCrossContextExecutor(kj::Arc<DeleteQueue> deleteQueue, uint64_t generation)
+      : deleteQueue(kj::mv(deleteQueue)),
+        generation(generation) {}
 
   // Schedules the specified action to run in the target IoContext. See
   // DeleteQueue::scheduleAction() for when it runs.
@@ -256,12 +268,11 @@ class IoCrossContextExecutor {
   // tryExecute().
   bool isCurrent() const;
 
-  // Like execute(), but for callers where a destroyed target context is an expected, benign
-  // outcome: returns true if the action was queued, or false — dropping the action silently —
-  // if the target IoContext has already been destroyed.
+  // Like execute(), but silently returns false if the target IoContext was destroyed or
+  // prepareForOnHibernate() invalidated this executor.
   bool tryExecute(kj::Function<void(jsg::Lock&)>&& action) const;
 
-  // True if the target IoContext has been destroyed, i.e. tryExecute() would drop the action.
+  // True only if the target IoContext was destroyed. Retirement keeps the context alive.
   bool isTargetDestroyed() const;
 
   // Resolves once the target IoContext has been destroyed. See DeleteQueue::whenDefunct().
@@ -275,6 +286,7 @@ class IoCrossContextExecutor {
   friend class DeleteQueue;
 
   kj::Arc<DeleteQueue> deleteQueue;
+  uint64_t generation;
 };
 
 template <typename T>

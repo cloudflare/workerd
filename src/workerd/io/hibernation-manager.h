@@ -38,6 +38,7 @@ class HibernationManagerImpl final: public Worker::Actor::HibernationManager {
   void forgetOwningHolder() override;
   void setEventTimeout(kj::Maybe<uint32_t> timeoutMs) override;
   kj::Maybe<uint32_t> getEventTimeout() override;
+  void stopInboundEvents() override;
 };
 
 }  // namespace workerd

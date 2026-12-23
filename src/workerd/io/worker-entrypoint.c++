@@ -13,6 +13,7 @@
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/limit-enforcer.h>
+#include <workerd/io/on-hibernate-event.h>
 #include <workerd/io/tracer.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/util/autogate.h>
@@ -30,6 +31,7 @@
 namespace workerd {
 
 WD_STRONG_BOOL(IsActor);
+WD_STRONG_BOOL(AllowRetiring);
 
 namespace {
 
@@ -148,7 +150,8 @@ class WorkerEntrypoint final: public WorkerInterface, public kj::PtrTarget {
     IsActor isActor;
   };
 
-  kj::Promise<void> requestImpl(kj::HttpMethod method,
+  kj::Promise<void> requestImpl(kj::Own<IoContext::IncomingRequest> incomingRequest,
+      kj::HttpMethod method,
       kj::StringPtr url,
       const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody,
@@ -185,6 +188,27 @@ class WorkerEntrypoint final: public WorkerInterface, public kj::PtrTarget {
   template <typename T>
   kj::Promise<T> wrapWithDeferredProxyCanceler(kj::Promise<T> promise) {
     return wrapWith(deferredProxyCanceler, kj::mv(promise));
+  }
+
+  void requireActorAdmitting(
+      Worker::Actor& actor, AllowRetiring allowRetiring = AllowRetiring::NO) {
+    actor.requireNotAborted();
+    if (!allowRetiring) {
+      actor.requireNotRetiring();
+    }
+  }
+
+  // Takes the one-shot IncomingRequest and checks actor admission before wrapping with a canceler,
+  // so refused events fail as NOT_DELIVERED even if abort() runs before the caller polls them.
+  // Not used by prewarm() (which doesn't run user code) or runScheduled() (which asserts non-actor).
+  kj::Own<IoContext::IncomingRequest> takeIncomingRequest(
+      kj::StringPtr methodName, AllowRetiring allowRetiring = AllowRetiring::NO) {
+    auto req = kj::mv(KJ_REQUIRE_NONNULL(incomingRequest, methodName, " can only be called once"));
+    incomingRequest = kj::none;
+    KJ_IF_SOME(actor, req->getContext().getActor()) {
+      requireActorAdmitting(actor, allowRetiring);
+    }
+    return req;
   }
 
  public:  // For kj::heap() only; pretend this is private.
@@ -441,14 +465,24 @@ kj::Promise<void> WorkerEntrypoint::request(kj::HttpMethod method,
     const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody,
     Response& response) {
+  kj::Own<IoContext::IncomingRequest> incomingRequest;
+  KJ_TRY {
+    incomingRequest = takeIncomingRequest("request()"_kj);
+  }
+  KJ_CATCH(exception) {
+    return kj::mv(exception);
+  }
   // Wrap the whole requestImpl() promise in deferredProxyCanceler before returning to the event
   // loop (with the actor ref held inside the wrapped promise), and wrap Stage 1+2 separately in
-  // abortCanceler inside requestImpl(). This ensures Stage 3 deferred proxies are covered
-  // continuously with no handoff gap; abort() cancels both.
-  return wrapWithDeferredProxyCanceler(requestImpl(method, url, headers, requestBody, response));
+  // abortCanceler inside requestImpl(). This ensures Stage 3 deferred proxies (such as
+  // hibernatable WebSocket pipes) are covered continuously with no handoff gap and survive
+  // prepareForOnHibernate(), while abort() cancels both.
+  return wrapWithDeferredProxyCanceler(
+      requestImpl(kj::mv(incomingRequest), method, url, headers, requestBody, response));
 }
 
-kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
+kj::Promise<void> WorkerEntrypoint::requestImpl(kj::Own<IoContext::IncomingRequest> incomingRequest,
+    kj::HttpMethod method,
     kj::StringPtr url,
     const kj::HttpHeaders& headers,
     kj::AsyncInputStream& requestBody,
@@ -456,9 +490,6 @@ kj::Promise<void> WorkerEntrypoint::requestImpl(kj::HttpMethod method,
   TRACE_EVENT("workerd", "WorkerEntrypoint::request()", "url", url.cStr(),
       PERFETTO_FLOW_FROM_POINTER(this));
 
-  auto incomingRequest =
-      kj::mv(KJ_REQUIRE_NONNULL(this->incomingRequest, "request() can only be called once"));
-  this->incomingRequest = kj::none;
   auto wrappedResponse = kj::heap<ResponseSentTracker>(response);
   HttpRequestParams params{
     .method = method,
@@ -812,9 +843,13 @@ kj::Promise<void> WorkerEntrypoint::connect(kj::StringPtr host,
     ConnectResponse& response,
     kj::HttpConnectSettings settings) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::connect()");
-  auto incomingRequest =
-      kj::mv(KJ_REQUIRE_NONNULL(this->incomingRequest, "connect() can only be called once"));
-  this->incomingRequest = kj::none;
+  kj::Own<IoContext::IncomingRequest> incomingRequest;
+  KJ_TRY {
+    incomingRequest = takeIncomingRequest("connect()"_kj);
+  }
+  KJ_CATCH(exception) {
+    return kj::mv(exception);
+  }
   auto& context = incomingRequest->getContext();
   auto featureFlags = context.getWorker().getIsolate().getApi().getFeatureFlags();
 
@@ -1166,9 +1201,7 @@ kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarmImpl(
 kj::Promise<WorkerInterface::AlarmResult> WorkerEntrypoint::runAlarm(
     kj::Date scheduledTime, uint32_t retryCount) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::runAlarm()");
-  auto incomingRequest =
-      kj::mv(KJ_REQUIRE_NONNULL(this->incomingRequest, "runAlarm() can only be called once"));
-  this->incomingRequest = kj::none;
+  auto incomingRequest = takeIncomingRequest("runAlarm()"_kj);
 
   auto& context = incomingRequest->getContext();
   auto result =
@@ -1196,6 +1229,12 @@ kj::Promise<kj::Maybe<kj::Date>> WorkerEntrypoint::abandonAlarm(kj::Date schedul
   auto& context = req->getContext();
   auto& actor =
       KJ_REQUIRE_NONNULL(context.getActor(), "abandonAlarm() should only work with actors");
+  KJ_TRY {
+    requireActorAdmitting(actor);
+  }
+  KJ_CATCH(exception) {
+    return kj::mv(exception);
+  }
   KJ_REQUIRE(
       actor.getPersistent() != kj::none, "abandonAlarm() requires actor with persistent storage");
   return wrapWithCanceler(
@@ -1205,9 +1244,7 @@ kj::Promise<kj::Maybe<kj::Date>> WorkerEntrypoint::abandonAlarm(kj::Date schedul
 kj::Promise<void> WorkerEntrypoint::bench(
     bench::BenchParams::Reader params, bench::BenchReport::Group::Builder report) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::bench()");
-  auto incomingRequest =
-      kj::mv(KJ_REQUIRE_NONNULL(this->incomingRequest, "bench() can only be called once"));
-  this->incomingRequest = kj::none;
+  auto incomingRequest = takeIncomingRequest("bench()"_kj);
 
   // Rust reports the event to the tracer, delivers it, calls the handler's bench() in
   // IoContext::run() and waits for its group, then drains the request (see entrypoint/bench.rs).
@@ -1239,9 +1276,13 @@ kj::Promise<void> WorkerEntrypoint::bench(
 
 kj::Promise<bool> WorkerEntrypoint::test() {
   TRACE_EVENT("workerd", "WorkerEntrypoint::test()");
-  auto incomingRequest =
-      kj::mv(KJ_REQUIRE_NONNULL(this->incomingRequest, "test() can only be called once"));
-  this->incomingRequest = kj::none;
+  kj::Own<IoContext::IncomingRequest> incomingRequest;
+  KJ_TRY {
+    incomingRequest = takeIncomingRequest("test()"_kj);
+  }
+  KJ_CATCH(exception) {
+    return kj::mv(exception);
+  }
 
   // Rust reports the event to the tracer, delivers it, calls the handler's test() in a waitUntil
   // task and waits for the request to finish (see entrypoint/test.rs).
@@ -1257,9 +1298,14 @@ kj::Promise<bool> WorkerEntrypoint::test() {
 kj::Promise<WorkerInterface::CustomEvent::Result> WorkerEntrypoint::customEvent(
     kj::Own<CustomEvent> event) {
   TRACE_EVENT("workerd", "WorkerEntrypoint::customEvent()", "type", event->getType());
-  auto incomingRequest =
-      kj::mv(KJ_REQUIRE_NONNULL(this->incomingRequest, "customEvent() can only be called once"));
-  this->incomingRequest = kj::none;
+  kj::Own<IoContext::IncomingRequest> incomingRequest;
+  KJ_TRY {
+    incomingRequest = takeIncomingRequest(
+        "customEvent()"_kj, AllowRetiring(event->getType() == OnHibernateCustomEvent::TYPE));
+  }
+  KJ_CATCH(exception) {
+    return kj::mv(exception);
+  }
 
   // Set event info BEFORE calling run() to ensure onset event is reported before
   // any user code executes (particularly important for actors whose constructors may run

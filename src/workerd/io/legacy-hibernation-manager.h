@@ -65,6 +65,8 @@ class LegacyHibernationManagerImpl final: public Worker::Actor::HibernationManag
   // Gets the event timeout if set.
   kj::Maybe<uint32_t> getEventTimeout() override;
 
+  void stopInboundEvents() override;
+
   // Returns the manager that registered `websocketId`, or kj::none if no manager on this event loop
   // registered that ID.
   //
@@ -219,6 +221,10 @@ class LegacyHibernationManagerImpl final: public Worker::Actor::HibernationManag
   kj::Promise<void> handleSocketTermination(
       HibernatableWebSocket& hib, kj::Maybe<kj::Exception>& maybeError) KJ_WARN_UNUSED_RESULT;
 
+  // Drops all read-loop tasks, rejects any pending loopback waiters with `waiterDisconnectMessage`,
+  // and removes all event-registry entries belonging to this manager.
+  void clearInboundEventState(kj::StringPtr waiterDisconnectMessage);
+
   // Like the api::WebSocket readLoop(), but we dispatch different types of events.
   kj::Promise<void> readLoop(HibernatableWebSocket& hib);
 
@@ -296,6 +302,9 @@ class LegacyHibernationManagerImpl final: public Worker::Actor::HibernationManag
   // destructor skip the registry when nothing is registered, which is the only case reachable
   // without a current event loop.
   size_t registeredEventCount = 0;
+
+  // Set by stopInboundEvents() to prevent new read loops from starting once the actor is retiring.
+  bool inboundStopped = false;
 
   // The maximum number of Hibernatable WebSocket connections a single LegacyHibernationManagerImpl
   // instance can manage.

@@ -1426,6 +1426,13 @@ Worker::Isolate::Isolate(kj::Own<Api> apiParam,
             "Unable to wait on a promise created within a request when not running within a "
             "request.");
 
+        // If the promise belongs to the current IoContext under an earlier promise context tag
+        // (for example, created before prepareForOnHibernate() reset the tag), follow it directly.
+        auto& owner = jsg::unwrapOpaqueRef<kj::Own<IoCrossContextExecutor>>(js.v8Isolate, tag);
+        if (owner->isCurrent()) {
+          return promise;
+        }
+
         return js.wrapSimplePromise(
             addCrossThreadPromiseWaiter(js, promise, tag)
                 .then(js, [promise = js.v8Ref(promise.As<v8::Value>())](jsg::Lock& js) mutable {
@@ -1516,6 +1523,13 @@ Worker::Isolate::Isolate(kj::Own<Api> apiParam,
           // for when it runs, and for what happens if the IoContext is
           // destroyed first.
           auto& ref = jsg::unwrapOpaqueRef<kj::Own<IoCrossContextExecutor>>(isolate, tag);
+          if (ref->isCurrent()) {
+            // Same IoContext under an earlier promise context tag (e.g. onHibernate settling a
+            // promise created before prepareForOnHibernate() reset the tag): settle inline rather
+            // than routing through DeleteQueue, which drops stale generations.
+            callback(isolate, reactions, argument);
+            return v8::JustVoid();
+          }
           ref->execute(js,
               [reactions = jsg::Data(isolate, reactions), argument = jsg::V8Ref(isolate, argument),
                   callback = kj::mv(callback)](jsg::Lock& js) mutable {
@@ -4438,6 +4452,10 @@ struct Worker::Actor::Impl {
       LOG_EXCEPTION("alarmPreviewTaskCleanup", exception);
     }
 
+    void cancelAlarmPreviewTask() {
+      maybeAlarmPreviewTask = kj::none;
+    }
+
    private:
     kj::Own<Loopback> loopback;  // only for updateAlarmInMemory()
     TimerChannel& timerChannel;  // only for afterLimitTimeout() and updateAlarmInMemory()
@@ -4477,6 +4495,14 @@ struct Worker::Actor::Impl {
   // The exception abort() stopped the actor with, unless the actor had already aborted itself, in
   // which case its IoContext has the reason. See requireNotAborted().
   kj::Maybe<kj::Exception> abortedWith;
+
+  // The exception prepareForOnHibernate() closed admission with while the actor retires to run
+  // its final onHibernate handler. See requireNotRetiring().
+  kj::Maybe<kj::Exception> retiringWith;
+
+  // Set once runOnHibernate() begins so onHibernate runs at most once per actor instance and
+  // prepareForOnHibernate() cannot cancel an already-running idle hook.
+  bool onHibernateStarted = false;
 
   // Task which periodically flushes metrics. Initialized after `ioContext` is initialized.
   kj::Maybe<kj::Promise<void>> metricsFlushLoopTask;
@@ -4813,14 +4839,25 @@ kj::Exception makeInFlightActorError(const kj::Exception& error) {
   return inFlightError;
 }
 
+[[noreturn]] void throwActorRefusal(const kj::Exception& reason) {
+  // A new exception, so that the events already failing with the abort keep their own.
+  auto refusal = kj::Exception(
+      kj::Exception::Type::DISCONNECTED, __FILE__, __LINE__, kj::str(reason.getDescription()));
+  jsg::setActorDeliveryPosition(refusal, jsg::ActorDeliveryPosition::NOT_DELIVERED);
+  kj::throwException(kj::mv(refusal));
+}
+
 }  // namespace
 
 void Worker::Actor::abort(const kj::Exception& error, uint16_t reasonCode) {
   KJ_IF_SOME(ctx, impl->ioContext) {
-    if (ctx->getAbortReason() != kj::none) {
-      // The actor already aborted its execution, and its in-flight events are failing with their
-      // own outcomes. They end on their own as abort unwinds them, and IoContext is released with
-      // the actor.
+    KJ_IF_SOME(reason, ctx->getAbortReason()) {
+      // Let in-flight events unwind with their own failures. During forced retirement we already
+      // canceled the HTTP handlers, but the proxies we kept for onHibernate don't observe the
+      // IoContext abort. Stop them here even if the hook itself called ctx.abort().
+      if (impl->retiringWith != kj::none) {
+        impl->deferredProxyCanceler.cancel(makeInFlightActorError(reason));
+      }
       impl->shutdownFlag.signal();
       return;
     }
@@ -4853,6 +4890,49 @@ void Worker::Actor::abort(const kj::Exception& error, uint16_t reasonCode) {
       impl->ioContext = kj::none;
     }
   }
+}
+
+bool Worker::Actor::prepareForOnHibernate(const kj::Exception& error) {
+  if (!hasOnHibernateHandler() || impl->abortedWith != kj::none || impl->retiringWith != kj::none) {
+    return false;
+  }
+
+  IoContext& ctx = KJ_UNWRAP_OR(getIoContext(), return false);
+  if (ctx.getAbortReason() != kj::none || impl->inputGate.isBroken() ||
+      impl->outputGate.isBroken()) {
+    return false;
+  }
+
+  // Close admission to new non-onHibernate events before canceling anything, so no destructor or
+  // read loop triggered during cancellation can re-enter this actor.
+  impl->retiringWith = error.clone();
+
+  ctx.prepareForOnHibernate([&]() {
+    // Stop hibernatable WebSocket read loops and alarm preview tasks inside cancelEvents (after
+    // IoContext's first cancelPending() pass and while cancelingForOnHibernate is active) so any
+    // suspended webSocketMessage() or preview-alarm event has its pending subrequests and spans
+    // canceled while its IncomingRequest is still current, and canceling the read loop does not
+    // trigger handleSocketTermination() and drop the socket.
+    KJ_IF_SOME(hm, impl->hibernationManager) {
+      hm->stopInboundEvents();
+    }
+    impl->hooks.cancelAlarmPreviewTask();
+    impl->abortCanceler.cancel(makeInFlightActorError(error));
+    impl->maybeScheduledAlarm = kj::none;
+  });
+
+  if (ctx.hasCurrentIncomingRequest()) {
+    DEBUG_FATAL_RELEASE_LOG(
+        ERROR, "prepareForOnHibernate wasn't able to cancel all IncomingRequests");
+    return false;
+  }
+
+  if (ctx.getAbortReason() != kj::none || impl->inputGate.isBroken() ||
+      impl->inputGate.isLocked() || impl->outputGate.isBroken()) {
+    return false;
+  }
+
+  return true;
 }
 
 kj::Promise<void> Worker::Actor::onShutdown() {
@@ -5189,12 +5269,18 @@ void Worker::Actor::requireNotAborted() {
   }
 
   KJ_IF_SOME(e, reason) {
-    // A new exception, so that the events already failing with the abort keep their own.
-    auto refusal = kj::Exception(
-        kj::Exception::Type::DISCONNECTED, __FILE__, __LINE__, kj::str(e.getDescription()));
-    jsg::setActorDeliveryPosition(refusal, jsg::ActorDeliveryPosition::NOT_DELIVERED);
-    kj::throwException(kj::mv(refusal));
+    throwActorRefusal(e);
   }
+}
+
+void Worker::Actor::requireNotRetiring() {
+  KJ_IF_SOME(e, impl->retiringWith) {
+    throwActorRefusal(e);
+  }
+}
+
+kj::Maybe<kj::Exception> Worker::Actor::getRetireReason() {
+  return impl->retiringWith.map([](kj::Exception& e) { return e.clone(); });
 }
 
 kj::Maybe<IoContext&> Worker::Actor::getIoContext() {
@@ -5348,12 +5434,15 @@ EventOutcome onHibernateFailureOutcome(
 
 bool Worker::Actor::hasOnHibernateHandler() {
   // A handler implies the instance was constructed in an IoContext, so if there is none, the
-  // actor has already been shut down, e.g. by an abort.
-  return impl->onHibernateHandler != kj::none && impl->ioContext != kj::none;
+  // actor has already been shut down, e.g. by an abort. Once runOnHibernate() has started, the
+  // handler cannot run again on this actor instance.
+  return impl->onHibernateHandler != kj::none && impl->ioContext != kj::none &&
+      !impl->onHibernateStarted;
 }
 
 kj::Promise<EventOutcome> Worker::Actor::runOnHibernate(
     kj::Own<IoContext::IncomingRequest> incomingRequest, HibernationReason reason) {
+  impl->onHibernateStarted = true;
   IoContext& context = incomingRequest->getContext();
   // Cross-context actions queued while the actor was idle are dropped rather than run with the
   // handler: they would use up its CPU budget, and the cleanup below would cancel whatever they

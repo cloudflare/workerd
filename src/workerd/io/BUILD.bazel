@@ -547,6 +547,7 @@ wd_cc_library(
     srcs = ["worker-entrypoint.c++"],
     hdrs = ["worker-entrypoint.h"],
     implementation_deps = [
+        ":on-hibernate-event",
         "//src/workerd/io/entrypoint",
         "//src/workerd/io/entrypoint:ffi",
         "//src/workerd/util:autogate",
@@ -1016,6 +1017,7 @@ kj_test(
     shard_count = 2,
     deps = [
         ":bench_capnp",
+        ":on-hibernate-event",
         ":timer-test-fixture",
         ":worker-entrypoint",
         "//src/workerd/tests:test-fixture",

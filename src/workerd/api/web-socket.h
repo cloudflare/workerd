@@ -650,6 +650,8 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
 
   enum class BinaryType { BLOB, ARRAYBUFFER };
 
+  class DisconnectHook;
+
   struct AwaitingConnection {
     // A canceler associated with the pending websocket connection for `new WebSocket()`.
     kj::Canceler canceler;
@@ -742,7 +744,12 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     kj::Canceler canceler;
   };
 
-  struct Released {};
+  struct Released {
+    // Set when IoContext::prepareForOnHibernate() tore down this non-hibernatable socket.
+    // Suppresses late read-loop/pump/connect JS events and reports CLOSED readyState without
+    // changing readyState semantics for unrelated peer disconnects.
+    bool disconnectedForOnHibernate = false;
+  };
   using NativeState =
       kj::OneOf<AwaitingConnection, AwaitingAcceptanceOrCoupling, Accepted, Released>;
   friend kj::StringPtr KJ_STRINGIFY(const NativeState&);
@@ -830,6 +837,12 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
       return !incoming.isClosed() || incoming.receivedCloseInHalfOpenMode();
     }
 
+    bool isDisconnectedForOnHibernate() const {
+      KJ_IF_SOME(released, state.tryGet<Released>()) {
+        return released.disconnectedForOnHibernate;
+      }
+      return false;
+    }
     // Payload bytes passed to send() and not yet written. See WebSocket::getBufferedAmount(). As
     // the standard requires, this never goes down for messages that are dropped rather than
     // written, such as when the connection fails, so it keeps growing if the application keeps
@@ -847,6 +860,14 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     // Lives inside `IoOwn<Native>` so `pump()` has no references into the V8-heap adapter when it
     // continues draining after `cancelPendingWorkForHibernation()`.
     kj::Maybe<kj::Own<WebSocketObserver>> observer;
+
+    // Attached for ordinary (non-hibernatable) WebSockets in Durable Objects so
+    // `IoContext::prepareForOnHibernate()` can disconnect them without destroying the IoContext.
+    // Cleared on `release()` and when transitioning to a hibernatable WebSocket.
+    kj::Maybe<kj::Own<DisconnectHook>> disconnectHook;
+
+    // Detaches `disconnectHook` and transitions `state` to `Released`.
+    void release();
 
     // Declared last so `Accepted::canceler` cancels any active `pump()` / `receive()` before the
     // fields above are destroyed.

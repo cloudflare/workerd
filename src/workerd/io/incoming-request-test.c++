@@ -1309,5 +1309,111 @@ KJ_TEST("OnHibernateCustomEvent::sendRpc() delivers the reason, outcome and canc
   KJ_EXPECT(canceled);
 }
 
+KJ_TEST("prepareForOnHibernate() invalidates old reentry callbacks while allowing new ones") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async [onHibernate](info) {
+        globalThis.events += `onHibernate-start:${info.reason};`;
+        await new Promise((resolve) => { globalThis.finishHook = resolve; });
+        globalThis.events += "onHibernate-end;";
+      }
+    }
+  )SCRIPT"_kj;
+
+  // Declared before fixture so they outlive the IoContext that holds the task and watcher.
+  bool taskCanceled = false;
+  bool watcherCanceled = false;
+  withOnHibernateActor(source, "prepare-reentry-test"_kj,
+      [&](TestFixture& fixture, IoContext& context, Worker::Actor& actor) {
+    auto& waitScope = fixture.getWaitScope();
+    auto req = fixture.newIncomingRequest(context);
+
+    context.addWaitUntil(
+        kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([&]() { taskCanceled = true; })));
+    context.abortWhen(
+        kj::Promise<void>(kj::NEVER_DONE).attach(kj::defer([&]() { watcherCanceled = true; })));
+
+    kj::Function<kj::Promise<void>()> oldInFlight;
+    kj::Function<kj::Promise<void>()> oldStrong;
+    kj::Function<kj::Promise<void>()> oldWeak;
+    context
+        .run([&](Worker::Lock&, IoContext& ctx) {
+      oldInFlight = ctx.makeReentryCallback(
+          [](Worker::Lock&, IoContext&) { return kj::Promise<void>(kj::NEVER_DONE); });
+      auto unexpected = [](Worker::Lock&, IoContext&) {
+        KJ_FAIL_EXPECT("pre-retirement callback ran during onHibernate");
+      };
+      oldStrong = ctx.makeReentryCallback(unexpected);
+      oldWeak = ctx.makeReentryCallbackWeak(unexpected);
+    }).wait(waitScope);
+
+    auto pendingOld = oldInFlight();
+    KJ_EXPECT(!pendingOld.poll(waitScope));
+
+    // Keep the active request inside abortCanceler (as WorkerEntrypoint does) and queue a
+    // cross-context action right before prepareForOnHibernate().
+    auto inFlightReq =
+        actor.getAbortCanceler().wrap(kj::Promise<void>(kj::NEVER_DONE).attach(kj::mv(req)));
+    KJ_EXPECT(!inFlightReq.poll(waitScope));
+
+    bool prePrepareActionRan = false;
+    auto executor = context.getCrossContextExecutor();
+    KJ_ASSERT(executor.tryExecute([&](jsg::Lock&) { prePrepareActionRan = true; }));
+
+    KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+    KJ_EXPECT(taskCanceled);
+    KJ_EXPECT(!watcherCanceled);
+    KJ_EXPECT(kj::runCatchingExceptions([&]() { inFlightReq.wait(waitScope); }) != kj::none);
+    KJ_EXPECT_THROW_MESSAGE("The Durable Object is hibernating.", pendingOld.wait(waitScope));
+
+    // Start onHibernate (using CODE_UPDATED) and suspend inside it.
+    auto hookReq = fixture.newUndeliveredIncomingRequest(context);
+    auto hookPromise = actor.getAbortCanceler().wrap(
+        actor.runOnHibernate(kj::mv(hookReq), Worker::Actor::HibernationReason::CODE_UPDATED));
+    KJ_EXPECT(!hookPromise.poll(waitScope));
+    KJ_EXPECT(readEvents(fixture) == "onHibernate-start:codeUpdated;");
+    KJ_EXPECT(!prePrepareActionRan);
+
+    // Pre-retirement retained callbacks and cross-context executors must be rejected during
+    // onHibernate.
+    KJ_EXPECT_THROW_MESSAGE("The Durable Object is hibernating.", oldStrong());
+    KJ_EXPECT_THROW_MESSAGE("The Durable Object is hibernating.", oldWeak());
+    bool staleActionRan = false;
+    KJ_EXPECT(!executor.tryExecute([&](jsg::Lock&) { staleActionRan = true; }));
+
+    // New callbacks and cross-context actions created during onHibernate must still work.
+    kj::Function<kj::Promise<bool>()> hookCallback;
+    context
+        .run([&](Worker::Lock&, IoContext& ctx) {
+      hookCallback = ctx.makeReentryCallback([](Worker::Lock&, IoContext&) { return true; });
+    }).wait(waitScope);
+    KJ_EXPECT(hookCallback().wait(waitScope));
+
+    bool hookActionRan = false;
+    auto hookExecutor = context.getCrossContextExecutor();
+    KJ_ASSERT(hookExecutor.tryExecute([&](jsg::Lock&) { hookActionRan = true; }));
+    fixture.pollEventLoop();
+    KJ_EXPECT(hookActionRan);
+    KJ_EXPECT(!staleActionRan);
+
+    // Finish onHibernate and verify the hook's own callback is now rejected too.
+    context
+        .run([](Worker::Lock& lock) {
+      jsg::Lock& js = lock;
+      js.withinHandleScope([&]() {
+        KJ_ASSERT_NONNULL(js.global().get(js, "finishHook"_kj).tryCast<jsg::JsFunction>())
+            .call(js, js.undefined());
+      });
+    }).wait(waitScope);
+    KJ_EXPECT(hookPromise.wait(waitScope) == EventOutcome::OK);
+    KJ_EXPECT(readEvents(fixture) == "onHibernate-start:codeUpdated;onHibernate-end;");
+    KJ_EXPECT_THROW_MESSAGE("The Durable Object is hibernating.", hookCallback());
+    actor.flushAfterOnHibernate().wait(waitScope);
+  });
+}
+
 }  // namespace
 }  // namespace workerd
