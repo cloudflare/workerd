@@ -2034,6 +2034,16 @@ void IoContext::runImpl(Runnable& runnable,
           }
         }
       }
+
+      if ((gotTermination || limitEnforcer->getLimitsExceeded() != kj::none) &&
+          abortException == kj::none) {
+        limiterScope = nullptr;
+        auto maybeLimitError =
+            kj::runCatchingExceptions([&]() { limitEnforcer->requireLimitsNotExceeded(); });
+        if (maybeLimitError != kj::none) {
+          abort(kj::mv(KJ_ASSERT_NONNULL(maybeLimitError)));
+        }
+      }
     });
 
     // With --gc-stress, force a full GC before each awaitIo continuation. This helps detect
@@ -2055,8 +2065,14 @@ void IoContext::runImpl(Runnable& runnable,
         gotTermination = true;
         limiterScope = nullptr;
 
-        // Check if we hit a limit.
-        limitEnforcer->requireLimitsNotExceeded();
+        // Check if we hit a limit. Abort synchronously before unwinding to the event loop so
+        // ActorCache / ActorSqlite is shut down before any queued kj::yield() commit can run
+        // ahead of an async onLimitsExceeded() notification.
+        KJ_IF_SOME(e,
+            kj::runCatchingExceptions([&]() { limitEnforcer->requireLimitsNotExceeded(); })) {
+          abort(e.clone());
+          kj::throwException(kj::mv(e));
+        }
 
         // Check if we were aborted. TerminateExecution() may be called after abort() in order
         // to prevent any more JavaScript from executing.

@@ -73,5 +73,71 @@ KJ_TEST("abort notifies current and future observers") {
   fixture.drainAndDestroy(kj::mv(request));
 }
 
+KJ_TEST("limit termination in run() aborts before a queued yield continuation runs") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  auto& context = request->getContext();
+  auto& waitScope = fixture.getWaitScope();
+
+  bool yieldRan = false;
+  bool abortedBeforeYield = false;
+  kj::Maybe<kj::Promise<void>> yieldPromise;
+
+  auto runPromise = context.run([&](Worker::Lock& lock, IoContext& ctx) {
+    yieldPromise = kj::yield().then([&]() {
+      yieldRan = true;
+      abortedBeforeYield = ctx.getAbortReason() != kj::none;
+    });
+
+    // TestFixture's onLimitsExceeded() never resolves, mirroring an async/cross-thread limit
+    // notification that has not yet been dispatched onto the local event loop.
+    fixture.setLimitsExceeded(EventOutcome::EXCEEDED_MEMORY);
+    lock.getIsolate()->TerminateExecution();
+    auto script = jsg::check(
+        v8::Script::Compile(lock.getContext(), jsg::v8StrIntern(lock.getIsolate(), "1 + 1")));
+    jsg::check(script->Run(lock.getContext()));
+  });
+
+  KJ_EXPECT_THROW_MESSAGE("the test exceeded its limits", runPromise.wait(waitScope));
+  KJ_ASSERT_NONNULL(yieldPromise).wait(waitScope);
+  KJ_EXPECT(yieldRan);
+  KJ_EXPECT(abortedBeforeYield);
+
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("limit termination in microtasks aborts before a queued yield continuation runs") {
+  TestFixture fixture;
+  auto request = fixture.newIncomingRequest();
+  auto& context = request->getContext();
+  auto& waitScope = fixture.getWaitScope();
+
+  bool yieldRan = false;
+  bool abortedBeforeYield = false;
+  kj::Maybe<kj::Promise<void>> yieldPromise;
+
+  auto runPromise = context.run([&](Worker::Lock& lock, IoContext& ctx) {
+    yieldPromise = kj::yield().then([&]() {
+      yieldRan = true;
+      abortedBeforeYield = ctx.getAbortReason() != kj::none;
+    });
+
+    jsg::Lock& js = lock;
+    auto fn = js.wrapSimpleFunction(
+        lock.getContext(), [&fixture](jsg::Lock& js, const v8::FunctionCallbackInfo<v8::Value>&) {
+      fixture.setLimitsExceeded(EventOutcome::EXCEEDED_MEMORY);
+      js.v8Isolate->TerminateExecution();
+    }, jsg::Once::YES);
+    lock.getContext()->GetMicrotaskQueue()->EnqueueMicrotask(lock.getIsolate(), fn);
+  });
+
+  runPromise.wait(waitScope);
+  KJ_ASSERT_NONNULL(yieldPromise).wait(waitScope);
+  KJ_EXPECT(yieldRan);
+  KJ_EXPECT(abortedBeforeYield);
+
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
 }  // namespace
 }  // namespace workerd
