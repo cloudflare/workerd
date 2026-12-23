@@ -1285,9 +1285,9 @@ kj_test(
 
 kj_test(
     src = "jsrpc-call-plan-test.c++",
-    # Most cases start one or two TestFixture isolates. Two shards keep each run well within the
-    # 15s medium-test timeout on loaded ARM64 debug executors.
-    shard_count = 2,
+    # Most cases start one or two TestFixture isolates. Four shards keep each run well within the
+    # 15s medium-test timeout on loaded ARM64 debug executors with all autogates enabled.
+    shard_count = 4,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
