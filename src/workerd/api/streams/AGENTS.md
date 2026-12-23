@@ -63,8 +63,9 @@ These rules MUST be followed when modifying stream code:
    Move pending requests to local ownership and remove them from the live queue before resolving
    or rejecting them. A live ring buffer must retain usable storage for reentrant operations.
 7. **No dangling captures**: Retain an owner or weak identity across callbacks, not raw state
-   references. A pending native read owns its source and non-sandbox buffer in its KJ promise;
-   source transfers move the existing shared claim without nesting ownership adapters.
+   references. A pending native read or pipe pump owns its source (and any non-sandbox read buffer)
+   in its KJ promise; source transfers move the existing shared claim without nesting ownership
+   adapters.
 
 See `README.md` §Safety Pattern Catalog for detailed When/Why/How for each pattern.
 

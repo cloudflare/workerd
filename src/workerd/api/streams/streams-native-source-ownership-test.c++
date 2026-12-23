@@ -9,6 +9,8 @@
 #include <workerd/api/js-writable-stream.h>
 #include <workerd/tests/test-fixture.h>
 
+#include <kj/sticky-flag.h>
+
 namespace workerd::api {
 namespace {
 
@@ -128,6 +130,131 @@ KJ_TEST("native pipe read retains its source until the read is destroyed") {
       return kj::mv(pipeDone);
     });
   });
+}
+
+KJ_TEST("native pipe pump retains its source across controller terminal transitions") {
+  struct State {
+    bool emittedChunk = false;
+    bool readAfterControllerTerminal = false;
+    bool controllerTerminal = false;
+    bool sinkEnded = false;
+    bool sourceDestroyed = false;
+  };
+
+  class OneChunkSource final: public ReadableStreamSource {
+   public:
+    explicit OneChunkSource(State& state): state(state) {}
+    ~OneChunkSource() noexcept(false) {
+      state.sourceDestroyed = true;
+    }
+
+    kj::Maybe<size_t> tryReadSync(kj::ArrayPtr<kj::byte> buffer, size_t minBytes) override {
+      if (!state.emittedChunk) {
+        return kj::none;
+      }
+      if (state.controllerTerminal) {
+        state.readAfterControllerTerminal = true;
+      }
+      return static_cast<size_t>(0);
+    }
+
+    kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
+      KJ_ASSERT(minBytes <= 1 && maxBytes >= 1);
+      if (!state.emittedChunk) {
+        state.emittedChunk = true;
+        static_cast<kj::byte*>(buffer)[0] = 0x42;
+        return static_cast<size_t>(1);
+      }
+      if (state.controllerTerminal) {
+        state.readAfterControllerTerminal = true;
+      }
+      return static_cast<size_t>(0);
+    }
+
+   private:
+    State& state;
+  };
+
+  class GatedSink final: public WritableStreamSink {
+   public:
+    GatedSink(State& state, kj::StickyFlag& writeStarted, kj::StickyFlag& releaseWrite)
+        : state(state),
+          writeStarted(writeStarted),
+          releaseWrite(releaseWrite) {}
+
+    kj::Promise<void> write(kj::ArrayPtr<const byte> buffer) override {
+      KJ_ASSERT(buffer.size() == 1 && buffer[0] == 0x42);
+      writeStarted.signal();
+      return releaseWrite.whenSignaled();
+    }
+
+    kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const byte>>) override {
+      KJ_UNREACHABLE;
+    }
+
+    kj::Promise<void> end() override {
+      state.sinkEnded = true;
+      return kj::READY_NOW;
+    }
+
+    void abort(kj::Exception) override {}
+
+   private:
+    State& state;
+    kj::StickyFlag& writeStarted;
+    kj::StickyFlag& releaseWrite;
+  };
+
+  // Free-standing coroutine so parameters live in the coroutine frame across suspension points
+  // after runInIoContext()'s setup callback returns.
+  auto runCase = +[](IoContext& context, State& state, kj::StickyFlag& writeStarted,
+                      kj::StickyFlag& releaseWrite, bool errorController) -> kj::Promise<void> {
+    auto controller = newReadableStreamInternalController(context, kj::heap<OneChunkSource>(state));
+    auto sink = kj::heap<GatedSink>(state, writeStarted, releaseWrite);
+    auto pipeLock = KJ_ASSERT_NONNULL(controller->tryPipeLock());
+    auto pump = KJ_ASSERT_NONNULL(pipeLock->tryPumpTo(sink->getPtr(), true));
+
+    // Wait until pumpTo() has read the first chunk and is suspended at co_await output->write().
+    co_await writeStarted.whenSignaled();
+
+    // Transition the controller out of Readable while pumpTo() is suspended on the sink write.
+    // Without tryPumpTo() holding its own Rc<ReadableStreamSource>, this frees OneChunkSource
+    // while pumpTo()'s coroutine frame still holds a raw Ptr to it.
+    co_await context.run([&](Worker::Lock& lock) {
+      jsg::Lock& js = lock;
+      if (errorController) {
+        pipeLock->error(js, js.typeError("source errored"_kj));
+      } else {
+        pipeLock->close(js);
+      }
+      state.controllerTerminal = true;
+      KJ_ASSERT(controller->isClosedOrErrored());
+      KJ_ASSERT(!state.sourceDestroyed);
+    });
+
+    // Resuming the sink write makes pumpTo() loop back and call input->tryReadSync(ptr, 1).
+    releaseWrite.signal();
+    co_await kj::mv(pump);
+    KJ_ASSERT(state.readAfterControllerTerminal);
+    KJ_ASSERT(state.sinkEnded);
+    KJ_ASSERT(state.sourceDestroyed);
+
+    co_await context.run([&](Worker::Lock& lock) {
+      pipeLock = nullptr;
+      controller->releasePipeLock(lock);
+    });
+  };
+
+  for (bool errorController: {true, false}) {
+    State state;
+    kj::StickyFlag writeStarted;
+    kj::StickyFlag releaseWrite;
+
+    TestFixture fixture;
+    fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      return runCase(env.context, state, writeStarted, releaseWrite, errorController);
+    });
+  }
 }
 
 }  // namespace

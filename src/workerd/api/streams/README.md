@@ -591,12 +591,15 @@ void doClose(jsg::Lock& js) {
 
 ### Pattern: Native Read Ownership
 
-- **When**: An Internal controller starts an asynchronous native read
+- **When**: An Internal controller starts an asynchronous native read or pipe pump
 - **Why**: A pipe can release its lock and transfer or cancel its source while the read is pending
 - **How**: The KJ read promise owns both a `kj::Rc<ReadableStreamSource>` and its non-sandbox
   destination buffer until completion or cancellation. JS-heap continuations do not own the
   pending read's buffer. Copy bytes into JS buffers only under the isolate lock after validating
   the destination. A retained BackingStore alone does not grant sandbox memory access.
+- **Pumps**: `PipeLocked::tryPumpTo()` attaches a shared source claim to the KJ promise until
+  the pump completes or is canceled. The controller can close or error and drop its own claim
+  while the pump is waiting for a sink write.
 - **Transfers**: Move the existing shared source claim directly when detaching a controller.
   Round-tripping it through `Own` and another `Rc` would add a recursively destroyed ownership
   layer on every transfer. `preventCancel` preserves the native read and source; ownership must
