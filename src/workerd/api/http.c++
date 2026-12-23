@@ -24,6 +24,7 @@
 #include <workerd/util/autogate.h>
 #include <workerd/util/entropy.h>
 #include <workerd/util/mimetype.h>
+#include <workerd/util/sentry.h>
 #include <workerd/util/stream-utils.h>
 #include <workerd/util/strings.h>
 #include <workerd/util/thread-scopes.h>
@@ -2036,6 +2037,10 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
   auto [headers, url] = prepareFetchRequest(*jsRequest, urlList.asPtr(), traceContext);
 
   if (headers.isWebSocket()) {
+    auto method = jsRequest->getMethodEnum();
+    if (method != kj::HttpMethod::GET) {
+      LOG_WARNING_PERIODICALLY("NOSENTRY fetch() WebSocket upgrade with non-GET method", method);
+    }
     if (!FeatureFlags::get(js).getWebSocketCompression()) {
       // If we haven't enabled the websocket compression compatibility flag, strip the header from the
       // subrequest.
