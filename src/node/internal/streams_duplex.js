@@ -229,8 +229,10 @@ export function fromWeb(pair, options) {
   return newStreamDuplexFromReadableWritablePair(pair, options);
 }
 
-export function toWeb(duplex) {
-  return newReadableWritablePairFromDuplex(duplex);
+// `type` is Node.js' older name for `readableType` (DEP0201).
+export function toWeb(duplex, options) {
+  const readableType = options?.readableType ?? options?.type;
+  return newReadableWritablePairFromDuplex(duplex, readableType === 'bytes');
 }
 
 export function toBYOBWeb(duplex) {
@@ -695,9 +697,11 @@ export function newReadableWritablePairFromDuplex(
     throw new ERR_INVALID_ARG_TYPE('duplex', 'stream.Duplex', duplex);
   }
 
+  const readableOptions = createTypeBytes ? { type: 'bytes' } : {};
+
   if (isDestroyed(duplex)) {
     const writable = new WritableStream();
-    const readable = new ReadableStream();
+    const readable = new ReadableStream(readableOptions);
     writable.close();
     readable.cancel();
     return { readable, writable };
@@ -709,7 +713,6 @@ export function newReadableWritablePairFromDuplex(
 
   if (!isWritable(duplex)) writable.close();
 
-  const readableOptions = createTypeBytes ? { type: 'bytes' } : {};
   const readable = isReadable(duplex)
     ? newReadableStreamFromStreamReadable(duplex, {}, createTypeBytes)
     : new ReadableStream(readableOptions);

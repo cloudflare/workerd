@@ -1735,7 +1735,11 @@ export function fromWeb(readableStream, options) {
 }
 
 export function toWeb(streamReadable, options) {
-  return newReadableStreamFromStreamReadable(streamReadable, options);
+  return newReadableStreamFromStreamReadable(
+    streamReadable,
+    options,
+    options?.type === 'bytes'
+  );
 }
 
 export function wrap(src, options) {
@@ -2354,7 +2358,9 @@ export function newReadableStreamFromStreamReadable(
   }
 
   if (isDestroyed(streamReadable) || !isReadable(streamReadable)) {
-    const readable = new globalThis.ReadableStream();
+    const readable = new globalThis.ReadableStream(
+      createTypeBytes ? { type: 'bytes' } : {}
+    );
     readable.cancel();
     return readable;
   }

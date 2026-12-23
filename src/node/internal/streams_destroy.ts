@@ -370,7 +370,6 @@ export function destroyer(
 
   // TODO: Remove isRequest branches.
   if (isServerRequest(stream)) {
-    // @ts-expect-error TS2540 - socket is read-only but we need to set it to null for cleanup
     stream.socket = null;
     stream.destroy(err);
   } else if (isRequest(stream)) {
