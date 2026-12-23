@@ -490,6 +490,10 @@ build:linux --linkopt="-Wl,--threads=8"
 startup --windows_enable_symlinks
 build:windows --workspace_status_command=./tools/windows/workspace-status.cmd
 build:windows --enable_runfiles
+# Launch js_binary targets through rules_js's native launcher, not bazel_lib's .bat wrapper around a
+# bash script. When the bash script is present next to the .bat, which Bazel 9.4 ensures, the .bat
+# runs it without setting RUNFILES_MANIFEST_FILE, and the script then fails to find its runfiles.
+build:windows --@aspect_rules_js//js:use_hermetic_launcher
 # We use LLVM's MSVC-compatible compiler driver to compile our code on Windows,
 # as opposed to using MSVC directly. This enables us to use the "same" compiler
 # frontend on Linux, macOS, and Windows, massively reducing the effort required

@@ -18,6 +18,9 @@
     "./**/generated/**/*",
     "./bundle/**/*",
     "node_modules",
-    "**/*.mjs"
+    "**/*.mjs",
+    // The launchers that rules_js generates for js_binary targets, which tsc sees on Windows,
+    // where actions aren't sandboxed.
+    "**/*.cjs"
   ]
 }
