@@ -63,7 +63,7 @@ fi
 
 # Use the actual dependency macros, including their switch labels and implicit breaks.
 readonly ONEOF="${ROOT}/tools/clang-tidy/use-after-move-oneof-test.c++"
-kj_headers=("${TEST_SRCDIR}"/*/src/kj/_virtual_includes/kj/kj/one-of.h)
+kj_headers=("${TEST_SRCDIR}"/*/src/kj/one-of.h)
 [[ ${#kj_headers[@]} -eq 1 && -f "${kj_headers[0]}" ]]
 if ! oneof_output=$("${CLANG_TIDY}" "--load=${PLUGIN}" --checks="${CHECKS}" --config="${CONFIG}" \
   "${ONEOF}" -- "${TOOLCHAIN_FLAGS[@]}" -std=c++23 \

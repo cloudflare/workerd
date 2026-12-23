@@ -20,7 +20,7 @@ bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
 
 # bazel_lib
-bazel_dep(name = "bazel_lib", version = "3.7.2")
+bazel_dep(name = "bazel_lib", version = "3.9.0")
 
 # bazel_skylib
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
@@ -93,7 +93,7 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", version = "37.0-rc3")
 
 # rules_cc
-bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_cc", version = "0.2.31")
 
 # rules_foreign_cc
 bazel_dep(name = "rules_foreign_cc", version = "0.17.0")
@@ -108,7 +108,7 @@ bazel_dep(name = "rules_nodejs", version = "6.7.7")
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
 # rules_python
-bazel_dep(name = "rules_python", version = "2.5.1")
+bazel_dep(name = "rules_python", version = "2.5.2")
 
 # rules_rust
 bazel_dep(name = "rules_rust", version = "0.76.2")
@@ -154,10 +154,10 @@ use_repo(http, "rust_nightly_src")
 http.archive(
     name = "wasm_tools_linux_arm64",
     build_file_content = "exports_files([\"wasm-tools\"])",
-    sha256 = "773b5e6bf957f0d93a9a337c9c5fc4c35509706301a80799f57a76fa367fd1ca",
-    strip_prefix = "wasm-tools-1.263.0-aarch64-linux",
+    sha256 = "1646cc35fb7c740c466595608588ee82e98b09f46b3976c6c79340c942df5bda",
+    strip_prefix = "wasm-tools-1.264.0-aarch64-linux",
     type = "tgz",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-aarch64-linux.tar.gz",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-linux.tar.gz",
 )
 use_repo(http, "wasm_tools_linux_arm64")
 
@@ -165,10 +165,10 @@ use_repo(http, "wasm_tools_linux_arm64")
 http.archive(
     name = "wasm_tools_linux_x64",
     build_file_content = "exports_files([\"wasm-tools\"])",
-    sha256 = "21c036c1740a0552124c79c6e2170cb61c5b016005671a6d5bc06cf642165431",
-    strip_prefix = "wasm-tools-1.263.0-x86_64-linux",
+    sha256 = "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1",
+    strip_prefix = "wasm-tools-1.264.0-x86_64-linux",
     type = "tgz",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-x86_64-linux.tar.gz",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz",
 )
 use_repo(http, "wasm_tools_linux_x64")
 
@@ -176,10 +176,10 @@ use_repo(http, "wasm_tools_linux_x64")
 http.archive(
     name = "wasm_tools_macos_arm64",
     build_file_content = "exports_files([\"wasm-tools\"])",
-    sha256 = "b568f04746a699c4068b8d751779b60b501cf2cab6d259a3bc973eb5eeb1f62b",
-    strip_prefix = "wasm-tools-1.263.0-aarch64-macos",
+    sha256 = "d62e818727b3ee2d7c90835ab8cf6f0c5aea3eb14e02ea883dc8332b8ee6a3f1",
+    strip_prefix = "wasm-tools-1.264.0-aarch64-macos",
     type = "tgz",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-aarch64-macos.tar.gz",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-macos.tar.gz",
 )
 use_repo(http, "wasm_tools_macos_arm64")
 
@@ -187,10 +187,10 @@ use_repo(http, "wasm_tools_macos_arm64")
 http.archive(
     name = "wasm_tools_macos_x64",
     build_file_content = "exports_files([\"wasm-tools\"])",
-    sha256 = "909061aba8c069aeed8cb0933e50973a9c8e869bbd6a7819176b49871a338424",
-    strip_prefix = "wasm-tools-1.263.0-x86_64-macos",
+    sha256 = "e020bcf6662325d98a3d95ada4650e8195aad2e466458b08d967b75ca02e8192",
+    strip_prefix = "wasm-tools-1.264.0-x86_64-macos",
     type = "tgz",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-x86_64-macos.tar.gz",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-macos.tar.gz",
 )
 use_repo(http, "wasm_tools_macos_x64")
 
@@ -198,9 +198,9 @@ use_repo(http, "wasm_tools_macos_x64")
 http.archive(
     name = "wasm_tools_windows_x64",
     build_file_content = "exports_files([\"wasm-tools.exe\"])",
-    sha256 = "0803df158b4dbea6b029d11f4206c414f432f0447af91542817061e4f0bd912e",
-    strip_prefix = "wasm-tools-1.263.0-x86_64-windows/",
+    sha256 = "6426c58f28d0b835967e68a82f3b0d34e73371b5095df0c58d4b374731fc2d45",
+    strip_prefix = "wasm-tools-1.264.0-x86_64-windows/",
     type = "zip",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-x86_64-windows.zip",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-windows.zip",
 )
 use_repo(http, "wasm_tools_windows_x64")

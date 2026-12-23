@@ -18,7 +18,7 @@ archive_override(
 )
 
 # boringssl
-bazel_dep(name = "boringssl", version = "0.20261105.0", repo_name = "ssl")
+bazel_dep(name = "boringssl", version = "0.20261208.0", repo_name = "ssl")
 single_version_override(
     module_name = "boringssl",
     patch_strip = 1,
@@ -34,10 +34,10 @@ bazel_dep(name = "brotli", version = "1.2.1")
 # capnp-cpp
 http.archive(
     name = "capnp-cpp",
-    sha256 = "7e9c2421f91d891c11b9e3d2923c38c022350469f60ae533ebf36b53dbde533b",
-    strip_prefix = "capnproto-capnproto-628059e/c++",
+    sha256 = "1f8270bfe38baa8517dff2db81216d8de383457afe369db120a858689127f01b",
+    strip_prefix = "capnproto-capnproto-b1dd448/c++",
     type = "tgz",
-    url = "https://github.com/capnproto/capnproto/tarball/628059e9954ebd4715fd453ff29d9222419b963a",
+    url = "https://github.com/capnproto/capnproto/tarball/b1dd448f0d1df967b8381e1976d8592876c706db",
 )
 use_repo(http, "capnp-cpp")
 
@@ -141,10 +141,10 @@ use_repo(http, "perfetto")
 http.archive(
     name = "simdutf",
     build_file = "//:build/BUILD.simdutf",
-    sha256 = "d780c2576f3baeb8e2f24c63a117be90cd130e7ce1a487f5855ac38e1b7f6004",
+    sha256 = "80f15da5e637e1adf215a06771708eefed34924da2df1928b9d121d72e7b01ba",
     strip_prefix = "",
     type = "zip",
-    url = "https://github.com/simdutf/simdutf/releases/download/v9.4.0/singleheader.zip",
+    url = "https://github.com/simdutf/simdutf/releases/download/v9.6.0/singleheader.zip",
 )
 use_repo(http, "simdutf")
 
@@ -163,7 +163,7 @@ bazel_dep(name = "zlib")
 git_override(
     module_name = "zlib",
     build_file = "//:build/BUILD.zlib",
-    commit = "401d1853956d408bfd327ee5e54c1c7b67086f87",
+    commit = "2ca6c6d74020a2b02b80741c68843ff121490186",
     patch_strip = 1,
     patches = [
         "//:patches/zlib/0001-Add-dummy-MODULE.bazel.patch",
@@ -172,4 +172,4 @@ git_override(
 )
 
 # zstd
-bazel_dep(name = "zstd", version = "1.5.7.bcr.3")
+bazel_dep(name = "zstd", version = "1.6.0")

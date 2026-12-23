@@ -172,6 +172,10 @@ crate.annotation(
 )
 
 # Bind against the headers of the same @ssl that workerd links.
+# Upstream boringssl's Bazel build prefixes all symbols with bssl_bzl
+# (`defines = ["BORINGSSL_PREFIX=bssl_bzl"]` on @ssl//:crypto), so each
+# platform's BINDGEN_EXTRA_CLANG_ARGS below passes -DBORINGSSL_PREFIX=bssl_bzl
+# so bindgen emits `#[link_name = "..."]` matching libcrypto.
 crate.annotation(
     build_script_data = ["@ssl//:include"],
     build_script_env = {
@@ -207,7 +211,7 @@ crate.annotation_select(
         "@sysroot_linux_aarch64//sysroot",
     ],
     build_script_env = {
-        "BINDGEN_EXTRA_CLANG_ARGS": "-isystem $(execpath @llvm_linux_aarch64_llvm//:lib/clang/23/include)",
+        "BINDGEN_EXTRA_CLANG_ARGS": "-DBORINGSSL_PREFIX=bssl_bzl -isystem $(execpath @llvm_linux_aarch64_llvm//:lib/clang/23/include)",
         "BORING_BSSL_SYSROOT": "$(execpath @sysroot_linux_aarch64//sysroot)",
         "CLANG_PATH": "$(execpath @llvm_linux_aarch64_llvm//:bin/clang)",
         "LIBCLANG_PATH": "$(execpath @llvm_linux_aarch64_llvm//:libclang)",
@@ -223,13 +227,24 @@ crate.annotation_select(
         "@sysroot_linux_x86_64//sysroot",
     ],
     build_script_env = {
-        "BINDGEN_EXTRA_CLANG_ARGS": "-isystem $(execpath @llvm_linux_x86_64_llvm//:lib/clang/23/include)",
+        "BINDGEN_EXTRA_CLANG_ARGS": "-DBORINGSSL_PREFIX=bssl_bzl -isystem $(execpath @llvm_linux_x86_64_llvm//:lib/clang/23/include)",
         "BORING_BSSL_SYSROOT": "$(execpath @sysroot_linux_x86_64//sysroot)",
         "CLANG_PATH": "$(execpath @llvm_linux_x86_64_llvm//:bin/clang)",
         "LIBCLANG_PATH": "$(execpath @llvm_linux_x86_64_llvm//:libclang)",
     },
     crate = "boring-sys",
     triples = ["x86_64-unknown-linux-gnu"],
+)
+crate.annotation_select(
+    build_script_env = {
+        "BINDGEN_EXTRA_CLANG_ARGS": "-DBORINGSSL_PREFIX=bssl_bzl",
+    },
+    crate = "boring-sys",
+    triples = [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ],
 )
 crate.from_cargo(
     # TODO(cleanup): This name is a bit misleading now that we don't vendor. We can clean it up as a
