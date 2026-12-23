@@ -982,13 +982,8 @@ void LegacyWebSocketAdapter::startReadLoop(
     maxMessageSize = 128u << 20;
   }
 
-  // If the kj::WebSocket happens to be an AbortableWebSocket (see util/abortable.h), then
-  // calling readLoop here could throw synchronously if the canceler has already been tripped.
-  // Using kj::evalNow() here let's us capture that and handle correctly.
-  //
-  // We catch exceptions and return Maybe<Exception> instead since we want to handle the exceptions
-  // in awaitIo() below, but we don't want the KJ exception converted to JavaScript before we can
-  // examine it.
+  // readLoop() catches exceptions and returns Maybe<Exception> so that the continuation below
+  // can examine them before they are converted to JavaScript.
   kj::Promise<kj::Maybe<kj::Exception>> promise = readLoop(kj::mv(cs), maxMessageSize);
 
   auto& context = IoContext::current();
@@ -1015,20 +1010,18 @@ void LegacyWebSocketAdapter::startReadLoop(
   //   which would then allow close messages to be delivered from eyeball connections without any
   //   use of waitUntil().
   //
-  // TODO(cleanup): We have to use awaitIoLegacy() so that we can handle registerPendingEvent()
-  //   manually. Ideally, we'd refactor things such that a WebSocketPair where both ends are
-  //   accepted locally is implemented completely in JavaScript space, using jsg::Promise instead
-  //   of kj::Promise, and then only use awaitIo() on truly remote WebSockets.
+  // TODO(cleanup): Handle WebSocketPairs accepted locally entirely with jsg::Promise, so only
+  //   remote WebSockets need awaitIo() and pending-event registration.
   // TODO(cleanup): Should addWaitUntil() take jsg::Promise instead of kj::Promise?
   //
-  // The WebSocket owns this adapter for its whole life, so `self` keeps the adapter alive by
-  // holding a reference to the WebSocket.
+  // The WebSocket owns this adapter for its whole life. Attach its strong reference before
+  // registering the I/O task, so later JavaScript promise setup cannot orphan the read loop.
+  // A setup failure after registration leaves the socket accepted, but skips addWaitUntil().
   auto self = kj::Own<LegacyWebSocketAdapter>(this, kj::NullDisposer::instance)
                   .attach(jsg::Ref<WebSocket>(kj::addRef(shell)));
   context.addWaitUntil(context.awaitJs(js,
-      context.awaitIoLegacy(js, kj::mv(promise))
-          .then(js,
-              [self = kj::mv(self)](jsg::Lock& js, kj::Maybe<kj::Exception>&& maybeError) mutable {
+      context.awaitIoWithoutPendingEvent(js, kj::mv(promise),
+          [self = kj::mv(self)](jsg::Lock& js, kj::Maybe<kj::Exception>&& maybeError) mutable {
     auto& native = *self->farNative;
     if (native.isDisconnectedForOnHibernate()) return;
     KJ_IF_SOME(e, maybeError) {
@@ -1600,10 +1593,9 @@ kj::Promise<kj::Maybe<kj::Exception>> LegacyWebSocketAdapter::readLoop(
     // `farNative` is an IoOwn, which can only be dereferenced while an IoContext is current, and
     // this coroutine resumes from receive() without one. Take a plain reference now, as pump()
     // does. The Native outlives this coroutine:
-    // * startReadLoop() captures a strong ref to the WebSocket, which owns `farNative`, in the
-    //   continuation of this promise.
-    // * awaitIoLegacy() makes this promise an IoContext task. On teardown the IoContext destroys
-    //   `tasks` before the `ownedObjects` that back IoOwns.
+    // * awaitIoWithoutPendingEvent() attaches the continuation holding the WebSocket, which owns
+    //   `farNative`, before making this promise an IoContext task.
+    // * On teardown the IoContext destroys `tasks` before the `ownedObjects` that back IoOwns.
     // Releasing the native socket only replaces `native.state`; the Native itself stays alive, so
     // its flags and state can still be read afterwards.
     auto& native = *farNative;
