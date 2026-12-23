@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
-import { strictEqual } from 'node:assert';
+import { rejects, strictEqual } from 'node:assert';
 import events, {
   EventEmitter,
   getMaxListeners,
@@ -74,5 +74,70 @@ export const getMaxListenersOfEmitterAndEventTarget = {
 
     // A limit set on one EventTarget doesn't leak into another.
     strictEqual(getMaxListeners(new EventTarget()), events.defaultMaxListeners);
+  },
+};
+
+// Wraps target's add/removeEventListener to track which listeners are still registered.
+function trackListeners(target) {
+  const live = new Set();
+  const add = target.addEventListener.bind(target);
+  const remove = target.removeEventListener.bind(target);
+  target.addEventListener = (type, listener, options) => {
+    live.add(listener);
+    add(type, listener, options);
+  };
+  target.removeEventListener = (type, listener, options) => {
+    live.delete(listener);
+    remove(type, listener, options);
+  };
+  return live;
+}
+
+export const onceRemovesAbortListener = {
+  async test() {
+    const ee = new EventEmitter();
+    const ac = new AbortController();
+    const live = trackListeners(ac.signal);
+    const promise = events.once(ee, 'foo', { signal: ac.signal });
+    strictEqual(live.size, 1);
+    ee.emit('foo');
+    await promise;
+    strictEqual(live.size, 0);
+  },
+};
+
+export const onceRemovesEventTargetListener = {
+  async test() {
+    const et = new EventTarget();
+    const live = trackListeners(et);
+    const ac = new AbortController();
+    const promise = events.once(et, 'foo', { signal: ac.signal });
+    strictEqual(live.size, 1);
+    ac.abort();
+    await rejects(promise, { name: 'AbortError' });
+    strictEqual(live.size, 0);
+  },
+};
+
+export const onRemovesEventTargetListeners = {
+  async test() {
+    const et = new EventTarget();
+    const live = trackListeners(et);
+    const ac = new AbortController();
+    const signalLive = trackListeners(ac.signal);
+    const iterator = events.on(et, 'foo', { signal: ac.signal });
+    strictEqual(live.size, 1);
+    strictEqual(signalLive.size, 1);
+    await iterator.return();
+    strictEqual(live.size, 0);
+    strictEqual(signalLive.size, 0);
+
+    // The same once the signal aborts the iterator.
+    const aborted = events.on(et, 'foo', { signal: ac.signal });
+    strictEqual(live.size, 1);
+    ac.abort();
+    await rejects(aborted.next(), { name: 'AbortError' });
+    strictEqual(live.size, 0);
+    strictEqual(signalLive.size, 0);
   },
 };
