@@ -225,7 +225,10 @@ namespace workerd::util {
      section with Liftoff while the module compiles, instead of on their first call. When          \
      disabled, V8 ignores the section. The gate is read when V8 is initialized, so a toggle        \
      applies after the process restarts. See V8System::init(). */                                  \
-  V(WASM_COMPILATION_PRIORITY_HINTS)
+  V(WASM_COMPILATION_PRIORITY_HINTS)                                                               \
+  /* SQL storage reports no rows written for a statement that SQLite undid because it ran out of   \
+     memory, CPU time or space, or failed in another way that undoes it. */                        \
+  V(SQLITE_UNDONE_ROWS_NOT_COUNTED)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

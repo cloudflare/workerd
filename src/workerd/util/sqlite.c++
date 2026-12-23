@@ -259,6 +259,22 @@ class SqliteCallScope {
   kj::Maybe<kj::Exception> error;
 };
 
+// On these errors SQLite undoes everything the statement wrote, even under ON CONFLICT FAIL, but
+// keeps its count of rows written. Without a statement journal, it rolls back the whole transaction
+// instead. Older versions of SQLite keep the rows after SQLITE_TOOBIG inside a transaction.
+void clearRowsWrittenIfUndone(sqlite3_stmt* statement, int extendedCode) {
+  if (!util::Autogate::isEnabled(util::AutogateKey::SQLITE_UNDONE_ROWS_NOT_COUNTED)) return;
+  switch (extendedCode & 0xff) {
+    case SQLITE_NOMEM:
+    case SQLITE_INTERRUPT:
+    case SQLITE_FULL:
+    case SQLITE_IOERR:
+    case SQLITE_TOOBIG:
+      sqlite3_stmt_status(statement, LIBSQL_STMTSTATUS_ROWS_WRITTEN, 1);
+      break;
+  }
+}
+
 }  // namespace
 
 // Like KJ_REQUIRE() but give the Regulator a chance to report the error. `errorMessage` is either
@@ -742,6 +758,7 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
 
             int err = sqlite3_step(result);
             int extendedCode = sqlite3_extended_errcode(db);
+            clearRowsWrittenIfUndone(result, extendedCode);
 
             kj::Duration queryLatency = sqliteObserver.now() - start;
             auto dbWalBytesWritten = sqliteObserver.getDbWalSize() - dbWalSizeBefore;
@@ -1570,6 +1587,7 @@ void SqliteDatabase::Query::nextRow(bool first) {
 
     int extendedCode = sqlite3_extended_errcode(db);
     queryEvent.setQueryExtendedCode(extendedCode);
+    clearRowsWrittenIfUndone(statement, extendedCode);
 
     // TODO(perf): This is slightly inefficient to call for every row read, but not bad enough to
     // fix it immediately. The alternate way would be to getRowsRead/Written once when we emit it

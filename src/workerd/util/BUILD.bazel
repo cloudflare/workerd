@@ -526,6 +526,7 @@ kj_test(
     size = "large",
     src = "sqlite-test.c++",
     deps = [
+        ":autogate",
         ":sentry",
         ":sqlite",
         "//src/workerd/io:io-gate",

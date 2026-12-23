@@ -5,6 +5,8 @@
 #include "sentry.h"
 #include "sqlite.h"
 
+#include <workerd/util/autogate.h>
+
 #include <fcntl.h>
 #include <sqlite3.h>
 
@@ -1831,6 +1833,163 @@ KJ_TEST("SQLite on Windows disk doesn't sync when its VFS's sync option is off")
   KJ_EXPECT(synchronous({.sync = false}) == 0);
 }
 #endif
+
+class BilledRegulatorForTest: public SqliteDatabase::Regulator {
+ public:
+  bool shouldAddQueryStats() const override {
+    return true;
+  }
+  // The authorizer passes the name of a common table expression as a trigger name.
+  bool isAllowedTrigger(kj::StringPtr) const override {
+    return true;
+  }
+};
+constexpr BilledRegulatorForTest BILLED;
+
+// Runs `sql`, which fails after writing some rows, and returns the rows written that were reported.
+uint64_t rowsWrittenByFailedStatement(
+    kj::StringPtr sql, kj::StringPtr setup, kj::StringPtr expectedError) {
+  static constexpr size_t kMemoryLimit = 4 * 1024 * 1024;
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kMemoryLimit, kj::maxValue, observer);
+
+  db.run("CREATE TABLE things (value TEXT)");
+  db.run({.regulator = SqliteDatabase::TRUSTED}, setup);
+  db.run("BEGIN");
+
+  auto before = observer.rowsWritten;
+  KJ_EXPECT_THROW_MESSAGE(expectedError, db.run({.regulator = BILLED}, sql));
+  KJ_EXPECT(db.run("SELECT count(*) FROM things").getInt(0) == 0);
+  return observer.rowsWritten - before;
+}
+
+// The 100th row is too big for the memory limit.
+constexpr kj::StringPtr INSERT_OUT_OF_MEMORY = R"(
+  WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100)
+  INSERT INTO things SELECT CASE n WHEN 100 THEN hex(zeroblob(8000000)) ELSE n END FROM c
+)"_kj;
+
+// The 100th row is over SQLite's length limit.
+constexpr kj::StringPtr INSERT_TOO_BIG = R"(
+  WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100)
+  INSERT INTO things SELECT CASE n WHEN 100 THEN zeroblob(100000000) ELSE n END FROM c
+)"_kj;
+
+constexpr kj::StringPtr INSERT_PAST_PAGE_LIMIT = R"(
+  WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 1000)
+  INSERT INTO things SELECT hex(zeroblob(500)) FROM c
+)"_kj;
+
+KJ_TEST("SQLite counts no rows written for a statement undone by running out of memory or space") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  KJ_EXPECT(rowsWrittenByFailedStatement(
+                INSERT_OUT_OF_MEMORY, "SELECT 1", "out of memory: SQLITE_NOMEM") == 0);
+  KJ_EXPECT(rowsWrittenByFailedStatement(INSERT_PAST_PAGE_LIMIT, "PRAGMA max_page_count = 20",
+                "database or disk is full: SQLITE_FULL") == 0);
+  KJ_EXPECT(rowsWrittenByFailedStatement(
+                INSERT_TOO_BIG, "SELECT 1", "string or blob too big: SQLITE_TOOBIG") == 0);
+}
+
+KJ_TEST("SQLite counts no rows written for a statement interrupted partway") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, observer);
+  db.run("CREATE TABLE things (value TEXT)");
+  db.run("BEGIN");
+
+  auto before = observer.rowsWritten;
+  {
+    auto query = db.run(
+        {.regulator = BILLED}, "INSERT INTO things VALUES ('a'), ('b'), ('c') RETURNING value");
+    KJ_EXPECT(query.getRowsWritten() == 3);
+    sqlite3_interrupt(db);
+    KJ_EXPECT_THROW_MESSAGE("interrupted: SQLITE_INTERRUPT", query.nextRow());
+    KJ_EXPECT(query.getRowsWritten() == 0);
+  }
+  KJ_EXPECT(observer.rowsWritten == before);
+  KJ_EXPECT(db.run("SELECT count(*) FROM things").getInt(0) == 0);
+}
+
+KJ_TEST("SQLite reports no rows written for an undone statement followed by another") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, observer);
+  db.run("CREATE TABLE things (value TEXT)");
+
+  observer.events.clear();
+  auto code = kj::str(INSERT_TOO_BIG, "; SELECT 1");
+  KJ_EXPECT_THROW_MESSAGE("SQLITE_TOOBIG", db.run({.regulator = BILLED}, code));
+  KJ_ASSERT(observer.events.size() == 1);
+  KJ_EXPECT(observer.events[0].queryRowsWritten == 0);
+}
+
+KJ_TEST("SQLite undoes a too big update in a transaction and counts no rows written for it") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, observer);
+  db.run("CREATE TABLE things (value TEXT)");
+  db.run({.regulator = BILLED},
+      "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100) "
+      "INSERT INTO things SELECT 'old' FROM c");
+  db.run("BEGIN");
+
+  // Only the 100th row is too big, so the other 99 are written before it fails.
+  auto half = kj::str(kj::repeat('x', SqliteDatabase::MAX_ROW_LENGTH / 2 + 1));
+  auto before = observer.rowsWritten;
+  KJ_EXPECT_THROW_MESSAGE("SQLITE_TOOBIG",
+      db.run({.regulator = BILLED},
+          "UPDATE things SET value = CASE rowid WHEN 100 THEN ?1 || ?1 ELSE 'new' END",
+          half.asPtr()));
+  KJ_EXPECT(db.run("SELECT count(*) FROM things WHERE value = 'new'").getInt(0) == 0);
+  KJ_EXPECT(observer.rowsWritten == before);
+}
+
+KJ_TEST("SQLite counts rows written by a statement that fails a constraint") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  // FAIL keeps the rows written before the failure, so this code must not clear the count.
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, observer);
+  db.run("CREATE TABLE things (value TEXT UNIQUE)");
+
+  auto before = observer.rowsWritten;
+  KJ_EXPECT_THROW_MESSAGE("SQLITE_CONSTRAINT",
+      db.run({.regulator = BILLED}, "INSERT OR FAIL INTO things VALUES ('a'), ('b'), ('a')"));
+  KJ_EXPECT(db.run("SELECT count(*) FROM things").getInt(0) == 2);
+  KJ_EXPECT(observer.rowsWritten - before > 0);
+}
+
+KJ_TEST("SQLite counts rows written by an undone statement with the gate off") {
+  util::Autogate::initAutogateNamesForTest({}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  KJ_EXPECT(rowsWrittenByFailedStatement(
+                INSERT_OUT_OF_MEMORY, "SELECT 1", "out of memory: SQLITE_NOMEM") == 99);
+}
 
 KJ_TEST("SQLite memory metering enforces SQLITE_NOMEM when limit is exceeded") {
   auto dir = kj::newInMemoryDirectory(kj::nullClock());
