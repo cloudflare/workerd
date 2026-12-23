@@ -5,14 +5,16 @@ using StructuredCloneModules = import "structured-clone-modules.capnp";
 # implementation (src/per_isolate/structured-clone.ts).
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
-# tests must hold at both extremes. structuredClone consults no flags.
+# tests must hold at both extremes. structuredClone consults no flags;
+# expose_global_message_channel only gives cloning.js a MessageChannel, to
+# clone through postMessage() as well, at every date.
 
 const unitTests :Workerd.Config = (
   services = [
     ( name = "structured-clone",
       worker = (
         modules = StructuredCloneModules.modules,
-        compatibilityFlags = ["nodejs_compat"],
+        compatibilityFlags = ["nodejs_compat", "expose_global_message_channel"],
       )
     ),
   ],

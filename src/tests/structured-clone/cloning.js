@@ -158,30 +158,28 @@ export const transferSemantics = {
       }, RangeError);
       throws(() => new Uint8ClampedArray(clone.ab, 0, 1)[0], RangeError);
     }
-    if (typeof MessageChannel === 'function') {
-      // Same re-entrant transfer path through MessagePort.postMessage().
-      const { port1, port2 } = new MessageChannel();
-      const rab = new ArrayBuffer(4096, { maxByteLength: 1048576 });
-      let stolen;
-      const receivedPromise = new Promise((resolve) => {
-        port2.onmessage = (ev) => resolve(ev.data);
-      });
-      port1.postMessage(
-        {
-          ab: rab,
-          get steal() {
-            stolen = rab.transfer();
-            return 1;
-          },
+    // Same re-entrant transfer path through MessagePort.postMessage().
+    const { port1, port2 } = new MessageChannel();
+    const rab = new ArrayBuffer(4096, { maxByteLength: 1048576 });
+    let stolen;
+    const receivedPromise = new Promise((resolve) => {
+      port2.onmessage = (ev) => resolve(ev.data);
+    });
+    port1.postMessage(
+      {
+        ab: rab,
+        get steal() {
+          stolen = rab.transfer();
+          return 1;
         },
-        [rab]
-      );
-      stolen.resize(0);
-      const received = await receivedPromise;
-      port1.close();
-      port2.close();
-      strictEqual(received.ab.byteLength, 0);
-      throws(() => new Uint8Array(received.ab, 0, 1)[0], RangeError);
-    }
+      },
+      [rab]
+    );
+    stolen.resize(0);
+    const received = await receivedPromise;
+    port1.close();
+    port2.close();
+    strictEqual(received.ab.byteLength, 0);
+    throws(() => new Uint8Array(received.ab, 0, 1)[0], RangeError);
   },
 };

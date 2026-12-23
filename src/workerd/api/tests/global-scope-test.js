@@ -400,6 +400,67 @@ export const structuredClone = {
   },
 };
 
+export const StructuredCloneTransferViewsAndTheirBuffer = {
+  test() {
+    // A view and its buffer, in either order, transfer the buffer once: the sender's buffer is
+    // detached, and the clone's view is on the clone's buffer.
+    for (const order of ['view first', 'buffer first']) {
+      const b = new ArrayBuffer(8);
+      const u = new Uint8Array(b, 4, 2);
+      u[0] = 7;
+      const transfer = order === 'view first' ? [u, b] : [b, u];
+      const out = globalThis.structuredClone({ u, b }, { transfer });
+      strictEqual(b.byteLength, 0, order);
+      strictEqual(u.length, 0, order);
+      strictEqual(out.u.buffer, out.b, order);
+      strictEqual(out.b.byteLength, 8, order);
+      strictEqual(out.u.byteOffset, 4, order);
+      strictEqual(out.u.length, 2, order);
+      strictEqual(out.u[0], 7, order);
+    }
+
+    // Two views of one buffer share one buffer in the clone.
+    {
+      const b = new ArrayBuffer(8);
+      const x = new Uint8Array(b, 0, 4);
+      const y = new DataView(b, 4);
+      x[0] = 1;
+      y.setUint8(0, 2);
+      const out = globalThis.structuredClone({ x, y }, { transfer: [x, y] });
+      strictEqual(b.byteLength, 0);
+      strictEqual(out.x.buffer, out.y.buffer);
+      strictEqual(out.x[0], 1);
+      strictEqual(out.y.getUint8(0), 2);
+    }
+
+    // Views of different buffers stay on different buffers.
+    {
+      const x = new Uint8Array(2);
+      const y = new Uint8Array(2);
+      const out = globalThis.structuredClone(
+        { x, y },
+        { transfer: [x, y.buffer, x.buffer, y] }
+      );
+      strictEqual(x.byteLength, 0);
+      strictEqual(y.byteLength, 0);
+      notStrictEqual(out.x.buffer, out.y.buffer);
+    }
+
+    // A SharedArrayBuffer later in the list refuses the whole list and detaches nothing.
+    {
+      const b = new ArrayBuffer(8);
+      throws(
+        () =>
+          globalThis.structuredClone(b, {
+            transfer: [b, new Uint8Array(b), new SharedArrayBuffer(8)],
+          }),
+        { name: 'DataCloneError' }
+      );
+      strictEqual(b.byteLength, 8);
+    }
+  },
+};
+
 export const SabStructuredCloneTransfer = {
   async test() {
     // Can't structureClone a a SharedArrayBuffer with transfer.

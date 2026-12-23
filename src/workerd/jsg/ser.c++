@@ -620,7 +620,9 @@ Serializer::Released Serializer::release() {
       if (handle->WasDetached()) {
         builder.add(handle->GetBackingStore());
       } else {
-        JSG_REQUIRE(handle->IsDetachable(), DOMDataCloneError, "Object is not transferable.");
+        // transfer() refused any buffer that wasn't detachable, and nothing JavaScript can do
+        // makes a detachable buffer stop being one without detaching it.
+        KJ_ASSERT(handle->IsDetachable(), "a transferred ArrayBuffer is no longer detachable");
         auto backingStore = handle->GetBackingStore();
         check(handle->Detach(v8::Local<v8::Value>()));
         builder.add(kj::mv(backingStore));

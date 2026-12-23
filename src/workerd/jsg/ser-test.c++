@@ -451,6 +451,16 @@ struct SerTestContext: public ContextGlobalObject {
     return jsg::structuredClone(js, value);
   }
 
+  // How many buffers Serializer transfers when it writes `value` with `transfer`.
+  uint32_t transferredBufferCount(Lock& js, JsValue value, kj::Array<JsValue> transfer) {
+    Serializer ser(js);
+    for (auto& item: transfer) {
+      ser.transfer(js, item);
+    }
+    ser.write(js, value);
+    return ser.release().transferredArrayBuffers.size();
+  }
+
   JSG_RESOURCE_TYPE(SerTestContext) {
     JSG_NESTED_TYPE(Foo);
     JSG_NESTED_TYPE(Bar);
@@ -473,6 +483,7 @@ struct SerTestContext: public ContextGlobalObject {
     JSG_METHOD(serializerToForeign);
     JSG_METHOD(withoutJs);
     JSG_METHOD(structuredCloneWithTransfer);
+    JSG_METHOD(transferredBufferCount);
   }
 };
 JSG_DECLARE_ISOLATE_TYPE(SerTestIsolate,
@@ -1154,25 +1165,128 @@ KJ_TEST("a SharedArrayBuffer id that names no buffer is malformed data") {
   });
 }
 
+KJ_TEST("transfer transfers each buffer once, however its views and it are listed") {
+  Evaluator<SerTestContext, SerTestIsolate> e(v8System);
+
+  // A view and its buffer, in either order.
+  e.expectEval("const b = new ArrayBuffer(8);\n"
+               "transferredBufferCount({ b }, [new Uint8Array(b), b])",
+      "number", "1");
+  e.expectEval("const b = new ArrayBuffer(8);\n"
+               "transferredBufferCount({ b }, [b, new Uint8Array(b)])",
+      "number", "1");
+
+  // Views of one buffer, of the same or different types and ranges.
+  e.expectEval("const b = new ArrayBuffer(8);\n"
+               "transferredBufferCount([], [new Uint8Array(b), new Uint8Array(b, 4)])",
+      "number", "1");
+  e.expectEval("const b = new ArrayBuffer(8);\n"
+               "transferredBufferCount([], [new DataView(b), new Uint16Array(b, 2, 1), b])",
+      "number", "1");
+
+  // The same buffer or view twice, which was already transferred once.
+  e.expectEval("const b = new ArrayBuffer(8);\n"
+               "transferredBufferCount([], [b, b])",
+      "number", "1");
+  e.expectEval("const u = new Uint8Array(8);\n"
+               "transferredBufferCount([], [u, u])",
+      "number", "1");
+
+  // Different buffers, directly or through views, each transfer once.
+  e.expectEval(
+      "transferredBufferCount([], [new ArrayBuffer(1), new ArrayBuffer(1)])", "number", "2");
+  e.expectEval("const b = new ArrayBuffer(1), c = new ArrayBuffer(1);\n"
+               "transferredBufferCount([], [new Uint8Array(b), c, new Uint8Array(c), b])",
+      "number", "2");
+}
+
+KJ_TEST("structuredClone with a view and its buffer in the transfer list keeps them together") {
+  Evaluator<SerTestContext, SerTestIsolate> e(v8System);
+
+  // The sender's buffer is detached, so its views are empty; the clone's view is on the clone's
+  // buffer, with the original offset and length.
+  for (auto order: {"[u, b]", "[b, u]"}) {
+    e.expectEval(kj::str("const b = new ArrayBuffer(8);\n"
+                         "const u = new Uint8Array(b, 4, 2); u[0] = 7;\n"
+                         "const out = structuredCloneWithTransfer({ u, b }, ",
+                     order,
+                     ");\n"
+                     "[b.byteLength, u.length, out.b.byteLength, out.u.buffer === out.b,\n"
+                     " out.u.byteOffset, out.u.length, out.u[0]].join()"),
+        "string", "0,0,8,true,4,2,7");
+  }
+
+  // Two views of one buffer, listed without the buffer, share one buffer in the clone.
+  e.expectEval("const b = new ArrayBuffer(8);\n"
+               "const x = new Uint8Array(b, 0, 4), y = new Uint16Array(b, 4, 2);\n"
+               "x[0] = 1; y[1] = 2;\n"
+               "const out = structuredCloneWithTransfer({ x, y }, [x, y]);\n"
+               "[b.byteLength, out.x.buffer === out.y.buffer, out.x.buffer.byteLength,\n"
+               " out.y.byteOffset, out.x[0], out.y[1]].join()",
+      "string", "0,true,8,4,1,2");
+
+  // Views of different buffers stay on different buffers, and both are detached.
+  e.expectEval("const b = new ArrayBuffer(2), c = new ArrayBuffer(2);\n"
+               "const x = new Uint8Array(b), y = new Uint8Array(c);\n"
+               "const out = structuredCloneWithTransfer({ x, y }, [x, c, b, y]);\n"
+               "[b.byteLength, c.byteLength, out.x.buffer === out.y.buffer].join()",
+      "string", "0,0,false");
+
+  // A listed buffer that the value doesn't reach is detached all the same.
+  e.expectEval("const b = new ArrayBuffer(8);\n"
+               "const out = structuredCloneWithTransfer({ n: 1 }, [new Uint8Array(b), b]);\n"
+               "`${b.byteLength},${out.n}`",
+      "string", "0,1");
+}
+
+KJ_TEST("transfer refuses what it refused before") {
+  Evaluator<SerTestContext, SerTestIsolate> e(v8System);
+
+  auto expectRefused = [&](kj::StringPtr setup, kj::StringPtr value, kj::StringPtr transfer) {
+    e.expectEval(kj::str(setup,
+                     "\n"
+                     "let r;\n"
+                     "try { structuredCloneWithTransfer(",
+                     value, ", ", transfer,
+                     "); r = 'cloned'; }\n"
+                     "catch (err) { r = `${err.name}: ${err.message}`; }\n"
+                     "r"),
+        "string", "DataCloneError: Object is not transferable.");
+  };
+
+  // A SharedArrayBuffer, alone or through a view, after a transferable buffer or before one.
+  expectRefused("const s = new SharedArrayBuffer(8);", "s", "[s]");
+  expectRefused("const s = new SharedArrayBuffer(8);", "s", "[new Uint8Array(s)]");
+  expectRefused("const s = new SharedArrayBuffer(8), b = new ArrayBuffer(8);", "b",
+      "[b, new Uint8Array(b), s]");
+
+  // A buffer that can't be detached, such as a WebAssembly memory's, alone or through a view.
+  expectRefused("const m = new WebAssembly.Memory({ initial: 1 });", "1", "[m.buffer]");
+  expectRefused(
+      "const m = new WebAssembly.Memory({ initial: 1 });", "1", "[new Uint8Array(m.buffer)]");
+}
+
 KJ_TEST("recursive structuredClone with transfer") {
   Evaluator<SerTestContext, SerTestIsolate> e(v8System);
 
   // A getter invoked during serialization performs a nested structuredClone that transfers the
-  // SAME ArrayBuffer the outer clone is also transferring. Because detaching is deferred until the
-  // serializer's release(), the inner clone runs to completion (including its own release(), which
-  // detaches the buffer) while the outer clone is still inside write(). The outer release() then
-  // attempts to detach the already-detached buffer; this must not crash. Each structuredClone uses
-  // its own serializer, so the nested call does not disturb the outer's transfer list.
+  // SAME ArrayBuffer the outer clone is also transferring, after the outer clone has written it.
+  // Detaching is deferred until the serializer's release(), so the inner clone runs to completion
+  // (including its own release(), which detaches the buffer) while the outer clone is still inside
+  // write(). The outer release() then finds the buffer already detached and releases it as an
+  // empty buffer. Each structuredClone uses its own serializer, so the nested call does not disturb
+  // the outer's transfer list.
   //
-  // Expected: buf is detached (byteLength 0) and the nested clone observed the real data (42).
+  // Expected: buf is detached (byteLength 0), the nested clone observed the real data (42), and the
+  // outer clone's copy of buf is empty.
   e.expectEval("const buf = new ArrayBuffer(8);\n"
                "new Uint8Array(buf)[0] = 42;\n"
-               "const obj = { get nested() {\n"
+               "const obj = { buf, get nested() {\n"
                "  return structuredCloneWithTransfer(new Uint8Array(buf), [buf]);\n"
                "} };\n"
                "const outer = structuredCloneWithTransfer(obj, [buf]);\n"
-               "`${buf.byteLength},${outer.nested[0]}`",
-      "string", "0,42");
+               "`${buf.byteLength},${outer.nested[0]},${outer.buf.byteLength}`",
+      "string", "0,42,0");
 }
 
 KJ_TEST("getter transferring buffer during structuredClone does not alias BackingStore") {
@@ -1233,6 +1347,44 @@ KJ_TEST("getter transferring buffer during structuredClone does not alias Backin
                "  [new Uint8Array(rab), new Int8Array(rab), rab]);\n"
                "`${rab.byteLength},${cloned.byteLength},${new Uint8Array(cloned)[0]}`",
       "string", "0,65536,55");
+}
+
+KJ_TEST("transfer keeps its behaviour for detached and resizable buffers") {
+  Evaluator<SerTestContext, SerTestIsolate> e(v8System);
+
+  auto expectResult = [&](kj::StringPtr code, kj::StringPtr expected) {
+    e.expectEval(kj::str("let r;\n"
+                         "try {\n",
+                     code,
+                     "\n} catch (err) { r = `${err.name}: ${err.message}`; }\n"
+                     "r"),
+        "string", expected);
+  };
+
+  // A detached buffer that the value holds is cloned as an empty buffer, and one that it doesn't
+  // hold is ignored.
+  expectResult("const b = new ArrayBuffer(8); b.transfer();\n"
+               "const out = structuredCloneWithTransfer({ b }, [b]);\n"
+               "r = `${out.b.byteLength},${out.b.detached}`;",
+      "0,false");
+  expectResult("const b = new ArrayBuffer(8); b.transfer();\n"
+               "r = `${structuredCloneWithTransfer(1, [b])}`;",
+      "1");
+
+  // A refused transfer list detaches none of the buffers listed before the one refused.
+  expectResult("const s = new SharedArrayBuffer(8), b = new ArrayBuffer(8);\n"
+               "try { structuredCloneWithTransfer(b, [b, new Uint8Array(b), s]); } catch {}\n"
+               "r = `${b.byteLength}`;",
+      "8");
+
+  // A resizable buffer stays resizable, and a view that tracks its length still does.
+  expectResult(
+      "const b = new ArrayBuffer(4, { maxByteLength: 16 });\n"
+      "const u = new Uint8Array(b);\n"
+      "const out = structuredCloneWithTransfer({ u, b }, [u, b]);\n"
+      "out.b.resize(8);\n"
+      "r = `${b.byteLength},${out.u.length},${out.u.buffer === out.b},${out.b.resizable}`;",
+      "0,8,true,true");
 }
 }  // namespace
 }  // namespace workerd::jsg::test

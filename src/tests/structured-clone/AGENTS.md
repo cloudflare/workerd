@@ -56,7 +56,10 @@ These come from the serializer (`cloning.js`, `transfer-conversion.js`):
 - A view transfers its buffer, where the spec says DataCloneError.
 - Duplicates and already-detached buffers are accepted, where the spec says
   DataCloneError.
-- Buffers are detached only after the value is written.
+- Buffers are detached only after the value is written. A buffer that a getter
+  detaches while the value is being written, by transferring it, is cloned as
+  an empty buffer, where the spec says DataCloneError; a view of it written
+  before the getter ran fails to deserialize.
 
 ## Running
 
