@@ -56,11 +56,13 @@ wd_test(
 # gcDuringCloseOfDroppedStream, under the V8 flags that make a GC finish
 # inside a sink call. Apart from the suite so that only it runs with them.
 wd_test(
+    size = "large",
     src = "digest-gc-pressure-cpp.wd-test",
     data = ["gc-pressure.js"],
 )
 
 wd_test(
+    size = "large",
     src = "digest-gc-pressure-ts.wd-test",
     args = ["--experimental"],
     data = ["gc-pressure.js"],
