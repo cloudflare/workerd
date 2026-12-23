@@ -3,8 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // A socket whose request ended before `opened` settled can never be used again, so it should be
-// collected. With the socket-opened-state-weak autogate off, the continuations that record the
-// `opened` outcome keep it alive instead; `env.openedStateWeak` says which to expect.
+// collected.
 
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { rejects, strictEqual } from 'node:assert';
@@ -78,9 +77,6 @@ export const settledSocketIsCollected = {
 
 export const socketAbandonedBeforeOpenedIsCollected = {
   async test(ctrl, env) {
-    strictEqual(
-      await liveAfter(env, '/pending'),
-      env.openedStateWeak ? 0 : ROUNDS
-    );
+    strictEqual(await liveAfter(env, '/pending'), 0);
   },
 };

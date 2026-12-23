@@ -2191,17 +2191,6 @@ void Socket::trackOpenedState(jsg::Lock& js) {
   // the only reader of `openedState` is serialize(), which is invoked synchronously from user code
   // (after the user awaits `socket.opened`), never from a continuation of this promise. So there is
   // no re-entrant reader that could observe a stale PENDING value.
-  if (!util::Autogate::isEnabled(util::AutogateKey::SOCKET_OPENED_STATE_WEAK)) {
-    openedPromiseCopy.whenResolved(js).then(js, [self = JSG_THIS](jsg::Lock&) mutable {
-      self->openedState = OpenedState::OPENED;
-    }, [self = JSG_THIS](jsg::Lock&, jsg::Value&&) mutable {
-      // Drop the error: it is already reported on `socket.opened`, and rethrowing it here would
-      // report the same failure a second time.
-      self->openedState = OpenedState::FAILED;
-    });
-    return;
-  }
-
   // The continuations hold the Socket weakly. If its request ends before `opened` settles,
   // `opened` never settles, and a strong hold would keep the Socket and its streams alive until
   // the isolate is torn down. A Socket that has been collected has no reader left for

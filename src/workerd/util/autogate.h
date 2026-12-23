@@ -168,11 +168,6 @@ namespace workerd::util {
      TextDecoderStream (TypeScript streams), EventSource, and urlencoded parsing also use it;      \
      only the legacy C++ TextDecoderStream keeps the C++ decoder. */                               \
   V(TS_TEXT_DECODER)                                                                               \
-  /* The continuations that record a Socket's `opened` outcome hold the Socket weakly, so a        \
-     Socket whose request ended before `opened` settled can be collected. When disabled, they      \
-     hold it strongly and keep it, with its streams, alive until its isolate is torn down. See     \
-     Socket::trackOpenedState(). */                                                                \
-  V(SOCKET_OPENED_STATE_WEAK)                                                                      \
   /* node-internal:zlib, the native half of node:zlib, is the Rust module (src/rust/api/zlib.rs    \
      and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). The Rust module      \
      always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when an        \
