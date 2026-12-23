@@ -19,6 +19,7 @@ wd_js_test(
         "KJ_CLEAN_SHUTDOWN": "1",
         "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
     },
+    shard_count = 5,
     tags = ["js-test"],
 )
 

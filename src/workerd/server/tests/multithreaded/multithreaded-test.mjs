@@ -10,10 +10,26 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env, platform } from 'node:process';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { promisify } from 'node:util';
 
 import { WorkerdServerHarness } from '../server-harness.mjs';
+
+// Each heavy case boots one or more multithreaded `workerd serve` processes
+// (which can take tens of seconds under ASan/TSan debug builds), so Bazel
+// shards the cases (`shard_count`): each shard runs every SHARDS-th declared
+// case starting at SHARD.
+const SHARDS = Number(env.TEST_TOTAL_SHARDS ?? 1);
+const SHARD = Number(env.TEST_SHARD_INDEX ?? 0);
+if (env.TEST_SHARD_STATUS_FILE !== undefined) {
+  await writeFile(env.TEST_SHARD_STATUS_FILE, '');
+}
+let declared = 0;
+function test(...args) {
+  if (declared++ % SHARDS === SHARD) {
+    nodeTest(...args);
+  }
+}
 
 const execFileAsync = promisify(execFile);
 
