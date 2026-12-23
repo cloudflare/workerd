@@ -2,22 +2,79 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-use super::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
-fn collect(build: impl FnOnce(config::Builder<'_>)) -> Vec<Obstacle> {
-    let mut message = capnp::message::Builder::new_default();
-    build(message.init_root());
-    obstacles(message.get_root_as_reader().unwrap()).unwrap()
+use super::*;
+use crate::bridge::ffi;
+use crate::multithread::tests::PROCESS;
+use crate::multithread::tests::config_words;
+use crate::multithread::tests::test_factory_options;
+
+struct CheckResult {
+    refuses: bool,
+    services: Vec<String>,
+    errors: Vec<String>,
+}
+
+fn check(build: impl FnOnce(config::Builder<'_>)) -> CheckResult {
+    let words = config_words(build);
+    let mut rt = kj_rs_tokio::Runtime::new().unwrap();
+    let io = ffi::loop_io_new(rt.context()).unwrap();
+    let mut options = test_factory_options();
+    options.experimental = true;
+    options.multithreaded = true;
+    let raw = ffi::factory_new(
+        &PROCESS,
+        io.clone(),
+        ffi::encoded_config_new(words),
+        &options,
+    )
+    .unwrap();
+    let factory = Rc::new(Factory::new(raw));
+    let errors = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = Rc::clone(&errors);
+    let report = Reporter::new(
+        Box::new(move |e| sink.borrow_mut().push(e)),
+        Box::new(|_| {}),
+        false,
+    );
+    let (refuses, services) = rt
+        .block_on(async move {
+            let message = factory.config().unwrap();
+            let config = message.get_root::<config::Reader>().unwrap();
+            refuse_obstacles(&factory, config, &report).unwrap();
+            let refuses = report.refuses();
+            let mut services = Vec::new();
+            for conf in config.get_services().unwrap() {
+                let name = conf.get_name().unwrap().to_str().unwrap();
+                if report.is_refused(name) && !services.iter().any(|n| n == name) {
+                    services.push(name.to_owned());
+                }
+            }
+            crate::entry::shutdown(factory).await.unwrap();
+            drop(io);
+            (refuses, services)
+        })
+        .unwrap();
+    drop(rt);
+    let errors = errors.borrow().clone();
+    CheckResult {
+        refuses,
+        services,
+        errors,
+    }
 }
 
 #[test]
-fn protected_namespaces_and_workflows_are_supported() {
-    let found = collect(|mut config| {
+fn in_memory_storage_protected_namespaces_workflows_and_bundled_ratelimit_are_allowed() {
+    let result = check(|mut config| {
         config.reborrow().init_cluster();
-        let mut services = config.init_services(2);
+        let mut services = config.init_services(4);
         let mut service = services.reborrow().get(0);
         service.set_name("app");
         let mut worker = service.init_worker();
+        worker.set_compatibility_date("2025-01-01");
         {
             let mut engine = worker.reborrow().init_workflows_engine();
             engine.reborrow().init_actor_class().set_name("engine");
@@ -38,45 +95,64 @@ fn protected_namespaces_and_workflows_are_supported() {
         ephemeral.set_ephemeral_local(());
         ephemeral.set_prevent_eviction(true);
 
-        let mut engine = services.get(1);
+        let mut engine = services.reborrow().get(1);
         engine.set_name("engine");
-        engine
-            .init_worker()
+        let mut engine_worker = engine.init_worker();
+        engine_worker.set_compatibility_date("2025-01-01");
+        engine_worker
             .get_durable_object_storage()
             .set_local_disk("disk");
-    });
-    assert!(found.is_empty());
-}
 
-#[test]
-fn in_memory_storage_is_an_obstacle_while_bundled_ratelimit_is_allowed() {
-    let found = collect(|config| {
-        let mut services = config.init_services(2);
-        let mut memory = services.reborrow().get(0);
+        let mut memory = services.reborrow().get(2);
         memory.set_name("memory");
-        memory
-            .init_worker()
+        let mut memory_worker = memory.init_worker();
+        memory_worker.set_compatibility_date("2025-01-01");
+        memory_worker
+            .reborrow()
             .get_durable_object_storage()
             .set_in_memory(());
-        let mut limits = services.get(1);
+        let mut mem_ns = memory_worker.init_durable_object_namespaces(1).get(0);
+        mem_ns.set_class_name("Mem");
+        mem_ns.set_unique_key("mem");
+
+        let mut limits = services.get(3);
         limits.set_name("limits");
-        let mut modules = limits.init_worker().init_modules(2);
+        let mut limits_worker = limits.init_worker();
+        limits_worker.set_compatibility_date("2025-01-01");
+        let mut modules = limits_worker.init_modules(2);
         modules.reborrow().get(0).set_bundled("/workerd/r2.js");
         modules.get(1).set_bundled("/workerd/ratelimit.js");
     });
-    assert_eq!(found.len(), 1);
-    assert_eq!(
-        found[0].message,
-        "service memory: --multithreaded cannot be used with inMemory Durable Object storage; use localDisk instead."
-    );
+    assert!(!result.refuses);
+    assert!(result.services.is_empty());
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
 }
 
 #[test]
-fn refused_deduplicates_per_service_keeping_first_obstacle() {
-    let first = Obstacle::new("engine", "inMemory");
-    let second = Obstacle::new("engine", "inspector");
+fn enable_nodejs_inspector_local_dev_is_refused_and_deduplicated_per_service() {
+    let result = check(|config| {
+        let mut services = config.init_services(3);
+        for index in 0..2 {
+            let mut inspected = services.reborrow().get(index);
+            inspected.set_name("inspected");
+            let mut worker = inspected.init_worker();
+            worker.set_compatibility_date("2025-01-01");
+            let mut flags = worker.init_compatibility_flags(2);
+            flags.set(0, "nodejs_compat");
+            flags.set(1, "enable_nodejs_inspector_local_dev");
+        }
+        let mut memory = services.get(2);
+        memory.set_name("memory");
+        let mut memory_worker = memory.init_worker();
+        memory_worker.set_compatibility_date("2025-01-01");
+        memory_worker.get_durable_object_storage().set_in_memory(());
+    });
+    assert!(result.refuses);
+    assert_eq!(result.services, ["inspected"]);
     assert_eq!(
-        refused(vec![first, second]),
-        [Obstacle::new("engine", "inMemory")]
+        result.errors,
+        [
+            "service inspected: enable_nodejs_inspector_local_dev is not supported with --multithreaded."
+        ]
     );
 }

@@ -4,7 +4,7 @@
 
 //! Simple multithreaded serving mode (`workerd serve --multithreaded`).
 //!
-//! The coordinator serves UDP and `loopback:` sockets, owns each durable namespace's
+//! The coordinator serves UDP and `loopback:` sockets, owns each disk-backed durable namespace's
 //! `metadata.sqlite` and `AlarmScheduler`, and owns `cache` services. A dedicated acceptor
 //! hands HTTP(S) and TCP connections to the least-loaded worker in the [`WorkerPool`].
 //!
@@ -15,9 +15,10 @@
 //! session per target worker thread, pipelining per-stub `WorkerdBootstrap` capabilities with no
 //! per-call pipe setup; same-thread calls bypass the pipe and use the local channel directly.
 //!
-//! Worker threads forward `setAlarm()` / `deleteAlarm()` updates to the coordinator through
-//! [`AlarmHub`], and fired alarms are dispatched back to the owning worker thread over its command
-//! channel. In cluster mode, the coordinator owns the single cluster node identity, lease thread,
+//! For disk-backed durable namespaces, worker threads forward `setAlarm()` / `deleteAlarm()`
+//! updates to the coordinator through [`AlarmHub`], and fired alarms are dispatched back to the
+//! owning worker thread over its command channel (`inMemory` namespaces schedule alarms directly on
+//! the owning thread's timer channel). In cluster mode, the coordinator owns the single cluster node identity, lease thread,
 //! cluster peer port, peer listing loop, alarm index, and clustered `cache` services; each worker
 //! thread opens a worker-local `ClusterNode` sharing that lease and peer table, registers its
 //! event loop with the lease watchdog, and runs leadership, WAL capture, and drain handoff locally.

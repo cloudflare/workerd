@@ -715,6 +715,7 @@ export default {
 struct DoWorkerSpec<'a> {
     namespaces: &'a [(&'a str, &'a str)],
     local_disk: Option<&'a str>,
+    compatibility_flags: &'a [&'a str],
     missing_binding: bool,
     fail_construction: bool,
 }
@@ -736,6 +737,14 @@ fn init_do_worker(mut svc: service::Builder<'_>, name: &str, spec: &DoWorkerSpec
     svc.set_name(name);
     let mut worker = svc.init_worker();
     worker.set_compatibility_date("2025-01-01");
+    if !spec.compatibility_flags.is_empty() {
+        let mut flags = worker
+            .reborrow()
+            .init_compatibility_flags(len_u32(spec.compatibility_flags));
+        for (i, flag) in (0u32..).zip(spec.compatibility_flags) {
+            flags.set(i, flag);
+        }
+    }
     if spec.fail_construction {
         // Requires --experimental; causes `factory_new_worker` to fail with an error when
         // `experimental` is false so a deployment service is replaced by `InvalidConfigChannel`.
@@ -1174,15 +1183,17 @@ fn namespaces_by_unique_key_skips_broken_deployments() {
 fn namespaces_by_unique_key_skips_multithread_incompatible_and_coordinator_broken() {
     let dir = TempDir::new("mt");
     let words = config_words(|root| {
-        let mut services = root.init_services(4);
+        let mut services = root.init_services(5);
         init_disk_service(services.reborrow().get(0), "storage", dir.path_str());
-        // inMemory DO storage is incompatible with --multithreaded and marked broken even under
-        // --watch's tolerant reporter.
+        // `enable_nodejs_inspector_local_dev` is incompatible with --multithreaded and refused
+        // even under --watch's tolerant reporter.
         init_do_worker(
             services.reborrow().get(1),
             "bad-mt",
             &DoWorkerSpec {
-                namespaces: &[("Box", "mt-inmem-key")],
+                namespaces: &[("Box", "mt-refused-key")],
+                local_disk: Some("storage"),
+                compatibility_flags: &["nodejs_compat", "enable_nodejs_inspector_local_dev"],
                 ..DoWorkerSpec::default()
             },
         );
@@ -1204,6 +1215,15 @@ fn namespaces_by_unique_key_skips_multithread_incompatible_and_coordinator_broke
                 ..DoWorkerSpec::default()
             },
         );
+        // inMemory DO storage is supported under --multithreaded and indexed alongside localDisk.
+        init_do_worker(
+            services.reborrow().get(4),
+            "good-inmem",
+            &DoWorkerSpec {
+                namespaces: &[("Box", "mt-inmem-key")],
+                ..DoWorkerSpec::default()
+            },
+        );
     });
     let pool = WorkerPool::new(2);
     let (alarm_hub, _rx) = AlarmHub::new();
@@ -1215,14 +1235,14 @@ fn namespaces_by_unique_key_skips_multithread_incompatible_and_coordinator_broke
         sessions: Rc::new(LoopSessions::new()),
     };
     let options = StartOptions {
+        experimental: true,
         multithread: Some(role),
         broken_services: HashSet::from(["coord-broken".to_owned()]),
-        ..StartOptions::default()
     };
     start_test_server(words, quiet_reporter(&[]), options, |server| {
         assert!(server.report().is_refused("bad-mt"));
         assert!(server.worker("bad-mt").is_none());
-        assert!(server.namespace_by_unique_key("mt-inmem-key").is_none());
+        assert!(server.namespace_by_unique_key("mt-refused-key").is_none());
 
         let coord_broken_ns = server
             .worker("coord-broken")
@@ -1238,6 +1258,17 @@ fn namespaces_by_unique_key_skips_multithread_incompatible_and_coordinator_broke
             .expect("healthy localDisk namespace should be indexed");
         assert!(indexed.is_linked());
         assert!(Rc::ptr_eq(indexed, &good_ns));
+
+        let inmem_ns = server
+            .worker("good-inmem")
+            .unwrap()
+            .namespace("Box")
+            .unwrap();
+        let indexed_inmem = server
+            .namespace_by_unique_key("mt-inmem-key")
+            .expect("healthy inMemory namespace should be indexed under --multithreaded");
+        assert!(indexed_inmem.is_linked());
+        assert!(Rc::ptr_eq(indexed_inmem, &inmem_ns));
     });
 }
 
@@ -1401,6 +1432,23 @@ async fn own_record_namespaces(node: &ClusterNode) -> Option<Vec<String>> {
         .namespaces
 }
 
+fn assert_cluster_worker_namespaces(worker_server: &Server) {
+    let worker_disk_ns = worker_server
+        .namespace_by_unique_key("disk-key")
+        .expect("healthy disk namespace should be indexed on multithreaded worker");
+    assert!(worker_disk_ns.is_linked());
+    assert!(worker_disk_ns.cluster().is_some());
+    let worker_mem_ns = worker_server
+        .namespace_by_unique_key("mem-key")
+        .expect("inMemory namespace should be indexed on multithreaded worker");
+    assert!(worker_mem_ns.is_linked());
+    assert!(worker_mem_ns.cluster().is_none());
+    let worker_cluster = worker_server.cluster().unwrap();
+    assert!(worker_cluster.namespace("disk-key").is_none());
+    assert!(worker_cluster.namespace("mem-key").is_none());
+    assert!(worker_cluster.configured_namespaces().is_empty());
+}
+
 #[test]
 fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator() {
     let s3 = FakeS3::start();
@@ -1410,22 +1458,24 @@ fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator
     let mut runtime = kj_rs_tokio::Runtime::new().unwrap();
     let io = ffi::loop_io_new(runtime.context()).unwrap();
     let config = ffi::encoded_config_new(words);
-    let coord_raw = ffi::factory_new(
-        &PROCESS,
-        io.clone(),
-        config.clone(),
-        &test_factory_options(true, false),
-    )
-    .unwrap();
-    let coord_factory = Rc::new(Factory::new(coord_raw));
-    let worker_raw = ffi::factory_new(
-        &PROCESS,
-        io.clone(),
-        config,
-        &test_factory_options(true, true),
-    )
-    .unwrap();
-    let worker_factory = Rc::new(Factory::new(worker_raw));
+    let coord_factory = Rc::new(Factory::new(
+        ffi::factory_new(
+            &PROCESS,
+            io.clone(),
+            config.clone(),
+            &test_factory_options(true, false),
+        )
+        .unwrap(),
+    ));
+    let worker_factory = Rc::new(Factory::new(
+        ffi::factory_new(
+            &PROCESS,
+            io.clone(),
+            config,
+            &test_factory_options(true, true),
+        )
+        .unwrap(),
+    ));
     let deps = [("bad-shadow", "broken-dep-1"), ("bad-disk", "broken-dep-2")];
     let result = runtime.block_on(async move {
         let coord = Server::start(
@@ -1491,10 +1541,7 @@ fn register_cluster_alarms_registers_only_healthy_disk_namespaces_on_coordinator
         )
         .await
         .unwrap();
-        assert!(worker_server.namespace_by_unique_key("disk-key").is_some());
-        let worker_cluster = worker_server.cluster().unwrap();
-        assert!(worker_cluster.namespace("disk-key").is_none());
-        assert!(worker_cluster.configured_namespaces().is_empty());
+        assert_cluster_worker_namespaces(&worker_server);
 
         let _ = coord_cluster.cluster.deregister().await;
         drop(worker_server);
@@ -1948,14 +1995,19 @@ fn multithreaded_cluster_workflows_wire_coordinator_and_worker_roles() {
 }
 
 fn refused_workflows_config(storage_dir: &str) -> Vec<u64> {
+    const REFUSED_FLAGS: &[&str] = &["nodejs_compat", "enable_nodejs_inspector_local_dev"];
     config_words(|root| {
         let mut services = root.init_services(8);
         init_disk_service(services.reborrow().get(0), "storage", storage_dir);
-        // Refused engine: uses inMemory Durable Object storage.
+        // Refused engine: enables `enable_nodejs_inspector_local_dev`.
         init_do_worker(
             services.reborrow().get(1),
             "refused-engine",
-            &DoWorkerSpec::default(),
+            &DoWorkerSpec {
+                local_disk: Some("storage"),
+                compatibility_flags: REFUSED_FLAGS,
+                ..DoWorkerSpec::default()
+            },
         );
         init_workflow_binding(services.reborrow().get(2), "wf-binding", "storage");
         // Healthy app referencing the refused engine.
@@ -1968,7 +2020,7 @@ fn refused_workflows_config(storage_dir: &str) -> Vec<u64> {
                 missing_binding: false,
             },
         );
-        // Refused app (also has inMemory DO storage + workflowsEngine).
+        // Refused app (enables `enable_nodejs_inspector_local_dev` + workflowsEngine).
         let mut refused_app = services.reborrow().get(4);
         init_workflow_app(
             refused_app.reborrow(),
@@ -1980,7 +2032,10 @@ fn refused_workflows_config(storage_dir: &str) -> Vec<u64> {
             },
         );
         if let Ok(service::Which::Worker(Ok(worker))) = refused_app.which() {
-            worker.init_durable_object_storage().set_in_memory(());
+            let mut flags = worker.init_compatibility_flags(3);
+            flags.set(0, "enable_ctx_exports");
+            flags.set(1, "nodejs_compat");
+            flags.set(2, "enable_nodejs_inspector_local_dev");
         }
         // Healthy engine paired with a refused bindingService.
         init_do_worker(
@@ -1994,7 +2049,11 @@ fn refused_workflows_config(storage_dir: &str) -> Vec<u64> {
         init_do_worker(
             services.reborrow().get(6),
             "refused-binding",
-            &DoWorkerSpec::default(),
+            &DoWorkerSpec {
+                local_disk: Some("storage"),
+                compatibility_flags: REFUSED_FLAGS,
+                ..DoWorkerSpec::default()
+            },
         );
         init_workflow_app_with_binding(
             services.reborrow().get(7),
@@ -2035,7 +2094,7 @@ fn multithreaded_workflows_handle_refused_app_and_engine() {
         &PROCESS,
         io.clone(),
         ffi::encoded_config_new(words),
-        &test_factory_options(false, true),
+        &test_factory_options(true, true),
     )
     .unwrap();
     let factory = Rc::new(Factory::new(raw));
@@ -2165,6 +2224,166 @@ fn single_threaded_auto_wires_workflow_namespace() {
     });
     drop(runtime);
     result.unwrap();
+}
+
+fn mixed_in_memory_workflow_config(storage_dir: &str) -> Vec<u64> {
+    const MIXED_WORKFLOW_APP: &str = r#"
+import { DurableObject, WorkflowEntrypoint } from "cloudflare:workers";
+
+export class Box extends DurableObject {}
+
+export class Flow extends WorkflowEntrypoint {
+  run() {
+    return "ok";
+  }
+}
+
+export default {
+  fetch() {
+    return new Response("ok");
+  }
+};
+"#;
+    config_words(|root| {
+        let mut services = root.init_services(6);
+        init_disk_service(services.reborrow().get(0), "storage", storage_dir);
+        init_do_worker(
+            services.reborrow().get(1),
+            "wf-engine",
+            &DoWorkerSpec {
+                local_disk: Some("storage"),
+                ..DoWorkerSpec::default()
+            },
+        );
+        init_workflow_binding(services.reborrow().get(2), "wf-binding", "storage");
+        // App worker with BOTH its own inMemory DO namespace and a Workflows engine backed by a
+        // localDisk bindingService.
+        {
+            let mut app = services.reborrow().get(3);
+            app.set_name("wf-with-inmem-do");
+            let mut worker = app.init_worker();
+            worker.set_compatibility_date("2025-02-23");
+            let mut flags = worker.reborrow().init_compatibility_flags(1);
+            flags.set(0, "enable_ctx_exports");
+            worker
+                .reborrow()
+                .init_durable_object_storage()
+                .set_in_memory(());
+            let mut ns = worker.reborrow().init_durable_object_namespaces(1).get(0);
+            ns.set_class_name("Box");
+            ns.set_unique_key("app-inmem-do");
+            let mut engine = worker.reborrow().init_workflows_engine();
+            {
+                let mut actor_class = engine.reborrow().init_actor_class();
+                actor_class.set_name("wf-engine");
+                actor_class.set_entrypoint("Box");
+            }
+            {
+                let mut wf = engine.init_workflows(1).get(0);
+                wf.set_class_name("Flow");
+                wf.set_name("mixed-wf");
+                wf.init_binding_service().set_name("wf-binding");
+            }
+            let mut modules = worker.init_modules(1);
+            modules.reborrow().get(0).set_name("worker.js");
+            modules.reborrow().get(0).set_es_module(MIXED_WORKFLOW_APP);
+        }
+        // A Workflow bindingService itself with inMemory storage must still be rejected.
+        {
+            let mut bad_binding = services.reborrow().get(4);
+            bad_binding.set_name("inmem-wf-binding");
+            let mut worker = bad_binding.init_worker();
+            worker.set_compatibility_date("2025-02-23");
+            worker
+                .reborrow()
+                .init_durable_object_storage()
+                .set_in_memory(());
+            let mut modules = worker.init_modules(1);
+            modules.reborrow().get(0).set_name("worker.js");
+            modules
+                .reborrow()
+                .get(0)
+                .set_es_module(MINIMAL_WORKFLOW_BINDING);
+        }
+        init_workflow_app_with_binding(
+            services.reborrow().get(5),
+            "wf-inmem-binding-app",
+            &WorkflowAppSpec {
+                engine_service: "wf-engine",
+                workflow_name: "inmem-binding-wf",
+                missing_binding: false,
+            },
+            "inmem-wf-binding",
+        );
+    })
+}
+
+#[test]
+fn multithreaded_in_memory_do_coexists_with_workflows_on_app_worker() {
+    let dir = TempDir::new("mt-inmem-wf");
+    let mixed_wf_key = workflow_namespace_key("mixed-wf");
+    let bad_wf_key = workflow_namespace_key("inmem-binding-wf");
+    let words = mixed_in_memory_workflow_config(dir.path_str());
+
+    let deployments = Deployments {
+        services: HashMap::from([(
+            "wf-inmem-binding-app".to_owned(),
+            "dep-inmem-binding".to_owned(),
+        )]),
+        ..Deployments::default()
+    };
+    let (report, errors, logged) = cluster_reporter(deployments);
+
+    let pool = WorkerPool::new(2);
+    let (alarm_hub, _rx) = AlarmHub::new();
+    let role = MultithreadRole::Worker {
+        worker_id: 0,
+        worker_count: 2,
+        pool,
+        alarm_hub,
+        sessions: Rc::new(LoopSessions::new()),
+    };
+    let options = StartOptions {
+        experimental: false,
+        multithread: Some(role),
+        broken_services: HashSet::new(),
+    };
+    start_test_server(words, report, options, move |server| {
+        assert!(!server.report().refuses());
+        assert!(!server.report().is_broken("wf-with-inmem-do"));
+
+        let app = server.worker("wf-with-inmem-do").unwrap();
+        let inmem_ns = app
+            .namespace("Box")
+            .expect("app worker's own inMemory DO namespace should exist");
+        assert!(inmem_ns.is_linked());
+        assert!(Rc::ptr_eq(
+            server.namespace_by_unique_key("app-inmem-do").unwrap(),
+            &inmem_ns
+        ));
+
+        let wf_ns = app
+            .namespace(&mixed_wf_key)
+            .expect("app worker's localDisk Workflow namespace should exist");
+        assert!(wf_ns.is_linked());
+        assert!(Rc::ptr_eq(
+            server.namespace_by_unique_key(&mixed_wf_key).unwrap(),
+            &wf_ns
+        ));
+
+        assert!(server.namespace_by_unique_key(&bad_wf_key).is_none());
+    });
+    assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
+    let logged = logged.borrow();
+    assert!(
+        logged.iter().any(|l| {
+            l.contains("inmem-binding-wf")
+                && l.contains(
+                    "durableObjectStorage.localDisk; in-memory and absent storage are unsupported",
+                )
+        }),
+        "{logged:?}"
+    );
 }
 
 #[test]

@@ -1105,11 +1105,6 @@ for (const [flag, pattern] of [
 
 for (const [feature, settings, reason] of [
   [
-    'inMemory Durable Object storage',
-    'durableObjectStorage = (inMemory = void)',
-    '--multithreaded cannot be used with inMemory Durable Object storage; use localDisk instead.',
-  ],
-  [
     'enable_nodejs_inspector_local_dev',
     'compatibilityFlags = ["nodejs_compat", "enable_nodejs_inspector_local_dev"]',
     'enable_nodejs_inspector_local_dev is not supported with --multithreaded.',
@@ -1201,6 +1196,7 @@ const config :Workerd.Config = (
           ( name = "worker.js", esModule = embed "worker.js" ),
         ],
         compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["nodejs_compat", "enable_nodejs_inspector_local_dev"],
         durableObjectNamespaces = [
           ( className = "Counter", uniqueKey = "counter-ns" ),
         ],
@@ -1220,13 +1216,13 @@ const config :Workerd.Config = (
 `
   );
 
-  // Both `--inspector-addr` (enabled by `inspector: true`) and `inMemory` DO storage are
-  // multithreaded obstacles; `--loops=1` runs single-threaded and skips them.
+  // Both `--inspector-addr` (enabled by `inspector: true`) and `enable_nodejs_inspector_local_dev`
+  // are multithreaded obstacles; `--loops=1` runs single-threaded and skips them.
   const harness = new WorkerdServerHarness({
     workerdBinary: env.WORKERD_BINARY,
     workerdConfig: configPath,
     listenPortNames: ['http'],
-    extraArgs: ['--multithreaded', '--loops=1'],
+    extraArgs: ['--experimental', '--multithreaded', '--loops=1'],
     inspector: true,
   });
 
@@ -1353,7 +1349,7 @@ test('workerd serve --multithreaded --loops overrides default worker thread coun
   }
 });
 
-function getJsonWithAgent(port, path, agent) {
+function getJsonWithAgent(port, path, agent, timeoutMs = 15_000) {
   return new Promise((resolve, reject) => {
     const req = http.get({ host: '127.0.0.1', port, path, agent }, (res) => {
       let body = '';
@@ -1369,6 +1365,11 @@ function getJsonWithAgent(port, path, agent) {
         resolve(JSON.parse(body));
       });
     });
+    if (timeoutMs > 0) {
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(new Error(`GET ${path} timed out after ${timeoutMs}ms`));
+      });
+    }
     req.on('error', reject);
   });
 }
@@ -2306,6 +2307,530 @@ const config :Workerd.Config = (
       ['batch-1', 'batch-2', 'batch-3']
     );
     assert.deepEqual(deleted.errors, []);
+
+    for (const agent of agents) agent.destroy();
+    const [code, signal] = await harness.stop();
+    stopped = true;
+    if (platform !== 'win32') {
+      assert.equal(code, 0);
+      assert.equal(signal, null);
+    }
+    assert.doesNotMatch(harness.stderr, /a service leaked/);
+  } finally {
+    for (const agent of agents) agent.destroy();
+    if (!stopped) {
+      await harness.stop();
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('workerd serve --multithreaded supports inMemory Durable Object storage', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'workerd-mt-inmemory-'));
+  await writeFile(
+    join(dir, 'worker.js'),
+    `import { DurableObject } from "cloudflare:workers";
+import unsafe from "workerd:unsafe";
+
+let isolateId = null;
+function getIsolateId() {
+  if (isolateId === null) {
+    isolateId = crypto.randomUUID();
+  }
+  return isolateId;
+}
+
+// Module-scoped alarm delivery counter: survives actor eviction so tests can verify whether a
+// cancelled alarm ran before or after eviction without waking the evicted actor.
+const isolateAlarmHits = new Map();
+
+class BaseInMemoryCounter extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.instanceId = crypto.randomUUID();
+    this.memCount = 0;
+  }
+
+  async inc() {
+    this.memCount += 1;
+    const kvCount = ((await this.ctx.storage.get("count")) ?? 0) + 1;
+    await this.ctx.storage.put("count", kvCount);
+    return {
+      isolateId: getIsolateId(),
+      instanceId: this.instanceId,
+      idName: this.ctx.id.name ?? null,
+      idString: this.ctx.id.toString(),
+      memCount: this.memCount,
+      kvCount,
+    };
+  }
+
+  async state() {
+    const key = this.ctx.id.name ?? this.ctx.id.toString();
+    return {
+      isolateId: getIsolateId(),
+      instanceId: this.instanceId,
+      idName: this.ctx.id.name ?? null,
+      idString: this.ctx.id.toString(),
+      memCount: this.memCount,
+      kvCount: (await this.ctx.storage.get("count")) ?? 0,
+      alarm: await this.ctx.storage.getAlarm(),
+      alarmCount: (await this.ctx.storage.get("alarmCount")) ?? 0,
+      alarmIsolate: (await this.ctx.storage.get("alarmIsolate")) ?? null,
+      alarmIdName: (await this.ctx.storage.get("alarmIdName")) ?? null,
+      isolateAlarmHits: isolateAlarmHits.get(key) ?? 0,
+    };
+  }
+
+  alarmHitsFor(name) {
+    return {
+      isolateId: getIsolateId(),
+      hits: isolateAlarmHits.get(name) ?? 0,
+    };
+  }
+
+  async setAlarmAfter(delayMs) {
+    const at = Date.now() + delayMs;
+    await this.ctx.storage.setAlarm(at);
+    return {
+      isolateId: getIsolateId(),
+      instanceId: this.instanceId,
+      alarm: await this.ctx.storage.getAlarm(),
+    };
+  }
+
+  async clearAlarm() {
+    await this.ctx.storage.deleteAlarm();
+    return {
+      isolateId: getIsolateId(),
+      alarm: await this.ctx.storage.getAlarm(),
+    };
+  }
+
+  async alarm() {
+    const key = this.ctx.id.name ?? this.ctx.id.toString();
+    isolateAlarmHits.set(key, (isolateAlarmHits.get(key) ?? 0) + 1);
+    const next = ((await this.ctx.storage.get("alarmCount")) ?? 0) + 1;
+    await this.ctx.storage.put("alarmCount", next);
+    await this.ctx.storage.put("alarmIsolate", getIsolateId());
+    await this.ctx.storage.put("alarmIdName", this.ctx.id.name ?? null);
+  }
+}
+
+export class MemCounter extends BaseInMemoryCounter {}
+export class PinnedMemCounter extends BaseInMemoryCounter {}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/whoami") {
+      return Response.json({ isolateId: getIsolateId() });
+    }
+    const ns = url.searchParams.get("pinned") === "1" ? env.PINNED : env.MEM;
+    const getStub = () => {
+      const idStr = url.searchParams.get("id");
+      if (idStr) return ns.get(ns.idFromString(idStr));
+      const name = url.searchParams.get("name") ?? "default";
+      return ns.get(ns.idFromName(name));
+    };
+    if (url.pathname === "/new-id") {
+      return Response.json({
+        caller: getIsolateId(),
+        id: ns.newUniqueId().toString(),
+      });
+    }
+    if (url.pathname === "/inc") {
+      const result = await getStub().inc();
+      return Response.json({ ...result, caller: getIsolateId() });
+    }
+    if (url.pathname === "/state") {
+      const result = await getStub().state();
+      return Response.json({ ...result, caller: getIsolateId() });
+    }
+    if (url.pathname === "/alarm/hits") {
+      const target = url.searchParams.get("target") ?? "default";
+      const result = await getStub().alarmHitsFor(target);
+      return Response.json({ ...result, caller: getIsolateId() });
+    }
+    if (url.pathname === "/evict") {
+      try {
+        await unsafe.evict(getStub());
+        return Response.json({ evicted: true, caller: getIsolateId() });
+      } catch (err) {
+        return Response.json({
+          evicted: false,
+          caller: getIsolateId(),
+          error: err.message,
+        });
+      }
+    }
+    if (url.pathname === "/alarm/set") {
+      const delayMs = Number(url.searchParams.get("delayMs") ?? "80");
+      const result = await getStub().setAlarmAfter(delayMs);
+      return Response.json({ ...result, caller: getIsolateId() });
+    }
+    if (url.pathname === "/alarm/delete") {
+      const result = await getStub().clearAlarm();
+      return Response.json({ ...result, caller: getIsolateId() });
+    }
+    return new Response("not found", { status: 404 });
+  },
+};
+`
+  );
+  const configPath = join(dir, 'config.capnp');
+  await writeFile(
+    configPath,
+    `using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    ( name = "main",
+      worker = (
+        modules = [
+          ( name = "worker.js", esModule = embed "worker.js" ),
+        ],
+        compatibilityDate = "2026-01-01",
+        compatibilityFlags = ["experimental", "unsafe_module"],
+        durableObjectNamespaces = [
+          ( className = "MemCounter", uniqueKey = "inmem-counter" ),
+          ( className = "PinnedMemCounter", uniqueKey = "inmem-pinned", preventEviction = true ),
+        ],
+        durableObjectStorage = ( inMemory = void ),
+        bindings = [
+          ( name = "MEM", durableObjectNamespace = "MemCounter" ),
+          ( name = "PINNED", durableObjectNamespace = "PinnedMemCounter" ),
+        ],
+      ) ),
+  ],
+  sockets = [
+    ( name = "http",
+      address = "127.0.0.1:0",
+      http = (),
+      service = "main" ),
+  ],
+);
+`
+  );
+
+  const harness = new WorkerdServerHarness({
+    workerdBinary: env.WORKERD_BINARY,
+    workerdConfig: configPath,
+    listenPortNames: ['http'],
+    extraArgs: ['--experimental', '--multithreaded', '--loops=3'],
+    inspector: false,
+    captureStderr: true,
+  });
+
+  let stopped = false;
+  const agents = Array.from(
+    { length: 6 },
+    () => new http.Agent({ keepAlive: true, maxSockets: 1 })
+  );
+  try {
+    await harness.start();
+    const port = await harness.getListenPort('http');
+
+    // Pin at least two distinct worker threads across keep-alive agents.
+    const byIsolate = new Map();
+    for (const agent of agents) {
+      const who = await getJsonWithAgent(port, '/whoami', agent);
+      if (!byIsolate.has(who.isolateId)) {
+        byIsolate.set(who.isolateId, agent);
+      }
+    }
+    assert.ok(
+      byIsolate.size >= 2,
+      `expected at least 2 distinct worker isolates, got ${byIsolate.size}`
+    );
+    const [agentA, agentB] = [...byIsolate.values()];
+    const [isolateA, isolateB] = [...byIsolate.keys()];
+    const siblingAgentFor = (ownerIsolate) =>
+      ownerIsolate === isolateA ? agentB : agentA;
+
+    // 1. Single-thread DO affinity & serialized in-memory KV state across 20 concurrent requests.
+    const concurrent = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        freshGetJson(port, '/inc?name=counter-a')
+      )
+    );
+    assert.equal(new Set(concurrent.map((r) => r.isolateId)).size, 1);
+    assert.equal(new Set(concurrent.map((r) => r.instanceId)).size, 1);
+    for (const r of concurrent) {
+      assert.equal(r.idName, 'counter-a');
+    }
+    assert.deepEqual(
+      concurrent.map((r) => r.memCount).sort((a, b) => a - b),
+      Array.from({ length: 20 }, (_, i) => i + 1)
+    );
+    assert.deepEqual(
+      concurrent.map((r) => r.kvCount).sort((a, b) => a - b),
+      Array.from({ length: 20 }, (_, i) => i + 1)
+    );
+
+    // 2. Deterministic sharding across multiple worker threads (bounded by --loops=3) and
+    //    cross-thread consistency for both idFromName and newUniqueId/idFromString.
+    const shards = await Promise.all(
+      Array.from({ length: 12 }, (_, i) =>
+        freshGetJson(port, `/inc?name=shard-${i}`)
+      )
+    );
+    const shardIsolates = new Set(shards.map((r) => r.isolateId));
+    assert.ok(
+      shardIsolates.size >= 2 && shardIsolates.size <= 3,
+      `expected 2..=3 shard isolates, got ${shardIsolates.size}`
+    );
+    const checkA = await getJsonWithAgent(port, '/inc?name=shard-0', agentA);
+    const checkB = await getJsonWithAgent(port, '/inc?name=shard-0', agentB);
+    assert.equal(checkA.isolateId, shards[0].isolateId);
+    assert.equal(checkB.isolateId, shards[0].isolateId);
+    assert.equal(checkA.instanceId, shards[0].instanceId);
+    assert.equal(checkB.instanceId, shards[0].instanceId);
+    assert.equal(checkA.kvCount, 2);
+    assert.equal(checkB.kvCount, 3);
+
+    const unique = await getJsonWithAgent(port, '/new-id', agentA);
+    const uniq1 = await getJsonWithAgent(port, `/inc?id=${unique.id}`, agentA);
+    const uniq2 = await getJsonWithAgent(port, `/inc?id=${unique.id}`, agentB);
+    assert.equal(uniq1.idName, null);
+    assert.equal(uniq2.idName, null);
+    assert.equal(uniq1.isolateId, uniq2.isolateId);
+    assert.equal(uniq1.instanceId, uniq2.instanceId);
+    assert.equal(uniq1.kvCount, 1);
+    assert.equal(uniq2.kvCount, 2);
+
+    // 3. Cross-thread eviction resets in-memory KV storage and reruns constructor on the same
+    //    deterministic owning thread; evicting a non-running actor rejects cleanly.
+    const beforeEvict = await getJsonWithAgent(
+      port,
+      '/inc?name=evict-target',
+      agentA
+    );
+    assert.equal(beforeEvict.kvCount, 1);
+    const evictRes = await getJsonWithAgent(
+      port,
+      '/evict?name=evict-target',
+      siblingAgentFor(beforeEvict.isolateId)
+    );
+    assert.equal(evictRes.evicted, true);
+    assert.notEqual(evictRes.caller, beforeEvict.isolateId);
+
+    const afterEvict = await getJsonWithAgent(
+      port,
+      '/state?name=evict-target',
+      siblingAgentFor(beforeEvict.isolateId)
+    );
+    assert.equal(afterEvict.isolateId, beforeEvict.isolateId);
+    assert.notEqual(afterEvict.instanceId, beforeEvict.instanceId);
+    assert.equal(afterEvict.kvCount, 0);
+    assert.equal(afterEvict.memCount, 0);
+
+    const evictIdle = await getJsonWithAgent(
+      port,
+      '/evict?name=never-started',
+      agentA
+    );
+    assert.equal(evictIdle.evicted, false);
+    assert.match(evictIdle.error, /not currently running/);
+
+    // 4. preventEviction inMemory namespace rejects cross-thread unsafe.evict and keeps state.
+    const pin1 = await getJsonWithAgent(
+      port,
+      '/inc?pinned=1&name=resident',
+      agentA
+    );
+    const pin2 = await getJsonWithAgent(
+      port,
+      '/inc?pinned=1&name=resident',
+      agentB
+    );
+    assert.equal(pin1.isolateId, pin2.isolateId);
+    assert.equal(pin1.instanceId, pin2.instanceId);
+    assert.equal(pin2.kvCount, 2);
+    for (const agent of [agentA, agentB]) {
+      const rejected = await getJsonWithAgent(
+        port,
+        '/evict?pinned=1&name=resident',
+        agent
+      );
+      assert.equal(rejected.evicted, false);
+      assert.match(rejected.error, /namespace has preventEviction set/);
+    }
+    const pinAfter = await getJsonWithAgent(
+      port,
+      '/state?pinned=1&name=resident',
+      siblingAgentFor(pin1.isolateId)
+    );
+    assert.equal(pinAfter.instanceId, pin1.instanceId);
+    assert.equal(pinAfter.kvCount, 2);
+
+    // 5. In-memory alarms: schedule, fire on owning thread with ctx.id.name, reschedule, delete,
+    //    and cancel when the owning actor is evicted.
+    const pollAlarm = async (name, expectedCount, agent) => {
+      const deadline = Date.now() + 10_000;
+      while (true) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error(`timed out waiting for alarm on ${name}`);
+        }
+        const st = await getJsonWithAgent(
+          port,
+          `/state?name=${name}`,
+          agent,
+          remaining
+        );
+        if (st.alarmCount >= expectedCount) return st;
+        const sleepMs = Math.min(25, Math.max(1, deadline - Date.now()));
+        await new Promise((r) => setTimeout(r, sleepMs));
+      }
+    };
+
+    const findSameThreadBarrier = async (targetIsolate, prefix) => {
+      for (let i = 0; i < 32; i++) {
+        const candidate = `${prefix}-${i}`;
+        const st = await getJsonWithAgent(
+          port,
+          `/state?name=${candidate}`,
+          agentA,
+          5_000
+        );
+        if (st.isolateId === targetIsolate) {
+          return candidate;
+        }
+      }
+      throw new Error(
+        `failed to find a barrier actor on isolate ${targetIsolate}`
+      );
+    };
+
+    const setFire = await getJsonWithAgent(
+      port,
+      '/alarm/set?name=alarm-fire&delayMs=80',
+      agentA
+    );
+    assert.equal(typeof setFire.alarm, 'number');
+    const fired = await pollAlarm(
+      'alarm-fire',
+      1,
+      siblingAgentFor(setFire.isolateId)
+    );
+    assert.equal(fired.alarmCount, 1);
+    assert.equal(fired.alarmIsolate, setFire.isolateId);
+    assert.equal(fired.alarmIdName, 'alarm-fire');
+    assert.equal(fired.alarm, null);
+
+    // Reschedule a far-future alarm to fire promptly from a sibling thread.
+    const setFar = await getJsonWithAgent(
+      port,
+      '/alarm/set?name=alarm-resched&delayMs=60000',
+      agentA
+    );
+    assert.ok(setFar.alarm > Date.now() + 30_000);
+    await getJsonWithAgent(
+      port,
+      '/alarm/set?name=alarm-resched&delayMs=80',
+      siblingAgentFor(setFar.isolateId)
+    );
+    const reschedFired = await pollAlarm('alarm-resched', 1, agentA);
+    assert.equal(reschedFired.alarmCount, 1);
+    assert.equal(reschedFired.alarmIsolate, setFar.isolateId);
+
+    // Delete a scheduled alarm and wait on a later control alarm on the same owning thread so
+    // the check runs strictly after the deleted alarm's deadline while the actor stays alive.
+    const delInit = await getJsonWithAgent(
+      port,
+      '/state?name=alarm-delete',
+      agentA
+    );
+    const delBarrier = await findSameThreadBarrier(
+      delInit.isolateId,
+      'barrier-delete'
+    );
+    const setDel = await getJsonWithAgent(
+      port,
+      '/alarm/set?name=alarm-delete&delayMs=2000',
+      agentA
+    );
+    assert.equal(typeof setDel.alarm, 'number');
+    const deleted = await getJsonWithAgent(
+      port,
+      '/alarm/delete?name=alarm-delete',
+      siblingAgentFor(setDel.isolateId)
+    );
+    assert.equal(deleted.alarm, null);
+    const delBarrierDelay = Math.max(80, setDel.alarm - Date.now() + 80);
+    await getJsonWithAgent(
+      port,
+      `/alarm/set?name=${delBarrier}&delayMs=${delBarrierDelay}`,
+      agentA
+    );
+    await pollAlarm(delBarrier, 1, agentB);
+    const delState = await getJsonWithAgent(
+      port,
+      '/state?name=alarm-delete',
+      agentB
+    );
+    assert.equal(delState.instanceId, setDel.instanceId);
+    assert.equal(delState.alarmCount, 0);
+    assert.equal(delState.isolateAlarmHits, 0);
+    assert.equal(delState.alarm, null);
+
+    // Evicting an inMemory DO cancels its pending in-memory alarm: check the module-scoped
+    // counter via a sibling actor on the same owning thread both immediately after eviction
+    // (confirming the alarm did not sneak in before eviction) and after a later control alarm on
+    // the same thread fires (confirming the cancelled timer did not fire past its deadline).
+    const evictInit = await getJsonWithAgent(
+      port,
+      '/state?name=alarm-evict',
+      agentA
+    );
+    const evictBarrier = await findSameThreadBarrier(
+      evictInit.isolateId,
+      'barrier-evict'
+    );
+    const setEvict = await getJsonWithAgent(
+      port,
+      '/alarm/set?name=alarm-evict&delayMs=2000',
+      agentA
+    );
+    const evictedAlarm = await getJsonWithAgent(
+      port,
+      '/evict?name=alarm-evict',
+      siblingAgentFor(setEvict.isolateId)
+    );
+    assert.equal(evictedAlarm.evicted, true);
+    assert.notEqual(evictedAlarm.caller, setEvict.isolateId);
+    const hitsRightAfterEvict = await getJsonWithAgent(
+      port,
+      `/alarm/hits?name=${evictBarrier}&target=alarm-evict`,
+      agentB
+    );
+    assert.equal(hitsRightAfterEvict.isolateId, setEvict.isolateId);
+    assert.equal(hitsRightAfterEvict.hits, 0);
+
+    const evictBarrierDelay = Math.max(80, setEvict.alarm - Date.now() + 80);
+    await getJsonWithAgent(
+      port,
+      `/alarm/set?name=${evictBarrier}&delayMs=${evictBarrierDelay}`,
+      agentA
+    );
+    await pollAlarm(evictBarrier, 1, agentB);
+    const hitsAfterDeadline = await getJsonWithAgent(
+      port,
+      `/alarm/hits?name=${evictBarrier}&target=alarm-evict`,
+      agentB
+    );
+    assert.equal(hitsAfterDeadline.hits, 0);
+
+    const afterAlarmEvict = await getJsonWithAgent(
+      port,
+      '/state?name=alarm-evict',
+      agentB
+    );
+    assert.notEqual(afterAlarmEvict.instanceId, setEvict.instanceId);
+    assert.equal(afterAlarmEvict.alarmCount, 0);
+    assert.equal(afterAlarmEvict.isolateAlarmHits, 0);
+    assert.equal(afterAlarmEvict.alarm, null);
 
     for (const agent of agents) agent.destroy();
     const [code, signal] = await harness.stop();

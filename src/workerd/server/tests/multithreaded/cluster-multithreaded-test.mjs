@@ -1322,9 +1322,25 @@ const DEPLOYMENTS = {
   brokenwf: deployedWorkflow('brokenwf', { className: 'NoSuchClass' }),
   memory: worker(
     'memory',
-    "throw new Error('refused inMemory ran');",
+    `
+    import { DurableObject } from "cloudflare:workers";
+    export class Mem extends DurableObject {
+      async inc() {
+        const next = ((await this.ctx.storage.get("n")) ?? 0) + 1;
+        await this.ctx.storage.put("n", next);
+        return next;
+      }
+    }
+    export default {
+      async fetch(_request, env) {
+        const stub = env.MEM.getByName("shared");
+        return new Response(String(await stub.inc()));
+      }
+    };
+    `,
     `durableObjectNamespaces = [(className = "Mem", uniqueKey = "mem")],
-    durableObjectStorage = (inMemory = void)`
+    durableObjectStorage = (inMemory = void),
+    bindings = [(name = "MEM", durableObjectNamespace = "Mem")]`
   ),
   inspected: worker(
     'inspected',
@@ -1337,12 +1353,17 @@ const DEPLOYMENTS = {
   ),
 };
 
-const REFUSED = ['memory', 'inspected'];
+const REFUSED = ['inspected'];
 
 function deploymentNode() {
-  const bindings = [...REFUSED, 'binder', 'healthy', 'app', 'brokenwf'].map(
-    (name) => `(name = "${name}", service = "${name}")`
-  );
+  const bindings = [
+    ...REFUSED,
+    'memory',
+    'binder',
+    'healthy',
+    'app',
+    'brokenwf',
+  ].map((name) => `(name = "${name}", service = "${name}")`);
   const router = worker(
     'main',
     `
@@ -1449,7 +1470,7 @@ test('multithreaded cluster workers isolate refused deployment services', async 
     });
 
     // Each open connection occupies a worker slot, so the pool chooses distinct isolates.
-    const isolates = await Promise.all(
+    const results = await Promise.all(
       agents.map(async (agent) => {
         const get = (path) => request(agent, node.httpPort, path);
         const own = await get('/own');
@@ -1466,6 +1487,8 @@ test('multithreaded cluster workers isolate refused deployment services', async 
         for (const name of ['healthy', 'binder']) {
           assert.deepEqual(await get('/' + name), { status: 200, body: name });
         }
+        const mem = await get('/memory');
+        assert.equal(mem.status, 200, mem.body);
         const wfId = `dep-${own.body.slice(0, 8)}`;
         assert.deepEqual(await get(`/app?id=${wfId}`), {
           status: 200,
@@ -1497,10 +1520,15 @@ test('multithreaded cluster workers isolate refused deployment services', async 
           assert.match(res.body, reason, binding);
         }
         assert.deepEqual(await get('/own'), own);
-        return own.body;
+        return { isolate: own.body, memCount: mem.body };
       })
     );
-    assert.notEqual(isolates[0], isolates[1]);
+    assert.notEqual(results[0].isolate, results[1].isolate);
+    assert.deepEqual(results.map((r) => r.memCount).sort(), ['1', '2']);
+    assert.ok(
+      !(await readdir(localPath)).includes('mem'),
+      'inMemory DO namespace must stay local and never create a cluster disk directory'
+    );
   } finally {
     for (const agent of agents) agent.destroy();
     exit = await node?.stop();
@@ -1510,17 +1538,10 @@ test('multithreaded cluster workers isolate refused deployment services', async 
   if (platform !== 'win32') assert.deepEqual(exit, { code: 0, signal: null });
   const log = node.stderr;
   assert.doesNotMatch(log, /a service leaked/);
-  assert.doesNotMatch(
-    log,
-    /refused inMemory ran|extension binding factory ran/
-  );
+  assert.doesNotMatch(log, /extension binding factory ran/);
   assert.deepEqual(log.match(/deployment "binder":.*/g), [
     'deployment "binder": service binder: binds refused service inspected',
   ]);
-  assert.match(
-    log,
-    /deployment "memory": service memory: --multithreaded cannot be used with inMemory Durable Object storage; use localDisk instead\./
-  );
   assert.match(
     log,
     /deployment "inspected": service inspected: enable_nodejs_inspector_local_dev is not supported with --multithreaded\./

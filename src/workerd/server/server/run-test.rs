@@ -157,12 +157,16 @@ fn pre_reload_runs_registered_hook_once() {
     assert_eq!(count.get(), 1);
 }
 
-fn run_multithread_check(
+#[derive(Default)]
+struct MultithreadCheckOptions<'a> {
     in_memory: bool,
+    inspector_local_dev: bool,
     lazy_single_thread: bool,
-    inspector: Option<&str>,
+    inspector: Option<&'a str>,
     python_save_snapshot_flag: Option<&'static str>,
-) -> (bool, Vec<String>) {
+}
+
+fn run_multithread_check(spec: &MultithreadCheckOptions<'_>) -> (bool, Vec<String>) {
     use std::cell::RefCell;
 
     use kj_rs::KjMaybe;
@@ -174,7 +178,12 @@ fn run_multithread_check(
         svc.set_name("app");
         let mut worker = svc.init_worker();
         worker.set_compatibility_date("2025-01-01");
-        if in_memory {
+        if spec.inspector_local_dev {
+            let mut flags = worker.reborrow().init_compatibility_flags(2);
+            flags.set(0, "nodejs_compat");
+            flags.set(1, "enable_nodejs_inspector_local_dev");
+        }
+        if spec.in_memory {
             worker
                 .reborrow()
                 .init_durable_object_storage()
@@ -203,7 +212,7 @@ fn run_multithread_check(
             console_mode: ffi::ConsoleMode::STDOUT,
             async_trace_stacks: KjMaybe::None,
             async_trace_promises: false,
-            experimental: false,
+            experimental: true,
             pyodide_bundle_disk_cache_dir: KjMaybe::None,
             python_save_snapshot: false,
             python_save_baseline_snapshot: false,
@@ -230,9 +239,9 @@ fn run_multithread_check(
         false,
     );
     let options = RunOptions {
-        lazy_single_thread,
-        inspector: inspector.map(str::to_owned),
-        python_save_snapshot_flag,
+        lazy_single_thread: spec.lazy_single_thread,
+        inspector: spec.inspector.map(str::to_owned),
+        python_save_snapshot_flag: spec.python_save_snapshot_flag,
         ..RunOptions::default()
     };
     let refused = rt
@@ -252,31 +261,43 @@ fn run_multithread_check(
 #[test]
 fn check_multithread_enforces_obstacles_on_lazy_single_thread() {
     // Plain single-threaded skips multithreading compatibility checks.
-    let (refused, errs) = run_multithread_check(
-        true,
-        false,
-        Some("127.0.0.1:0"),
-        Some("--python-save-snapshot"),
-    );
+    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
+        in_memory: true,
+        inspector_local_dev: true,
+        lazy_single_thread: false,
+        inspector: Some("127.0.0.1:0"),
+        python_save_snapshot_flag: Some("--python-save-snapshot"),
+    });
     assert!(!refused, "unexpected errors: {errs:?}");
 
     // Auto single-threaded fallback (`--multithreaded` on a small container) still enforces them.
-    let (refused, errs) = run_multithread_check(false, true, Some("127.0.0.1:0"), None);
+    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
+        lazy_single_thread: true,
+        inspector: Some("127.0.0.1:0"),
+        ..MultithreadCheckOptions::default()
+    });
     assert!(refused);
     assert!(
         errs.iter().any(|e| e.contains("--inspector-addr")),
         "{errs:?}"
     );
 
-    let (refused, errs) = run_multithread_check(false, true, None, Some("--python-save-snapshot"));
+    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
+        lazy_single_thread: true,
+        python_save_snapshot_flag: Some("--python-save-snapshot"),
+        ..MultithreadCheckOptions::default()
+    });
     assert!(refused);
     assert!(
         errs.iter().any(|e| e.contains("--python-save-snapshot")),
         "{errs:?}"
     );
 
-    let (refused, errs) =
-        run_multithread_check(false, true, None, Some("--python-save-baseline-snapshot"));
+    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
+        lazy_single_thread: true,
+        python_save_snapshot_flag: Some("--python-save-baseline-snapshot"),
+        ..MultithreadCheckOptions::default()
+    });
     assert!(refused);
     assert!(
         errs.iter()
@@ -284,12 +305,30 @@ fn check_multithread_enforces_obstacles_on_lazy_single_thread() {
         "{errs:?}"
     );
 
-    let (refused, errs) = run_multithread_check(true, true, None, None);
+    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
+        inspector_local_dev: true,
+        lazy_single_thread: true,
+        ..MultithreadCheckOptions::default()
+    });
     assert!(refused);
-    assert!(errs.iter().any(|e| e.contains("inMemory")), "{errs:?}");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("enable_nodejs_inspector_local_dev")),
+        "{errs:?}"
+    );
 
-    // Compatible configs still pass under auto single-threaded fallback.
-    let (refused, errs) = run_multithread_check(false, true, None, None);
+    // inMemory DO storage and other compatible configs pass under auto single-threaded fallback.
+    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
+        in_memory: true,
+        lazy_single_thread: true,
+        ..MultithreadCheckOptions::default()
+    });
+    assert!(!refused, "unexpected errors: {errs:?}");
+
+    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
+        lazy_single_thread: true,
+        ..MultithreadCheckOptions::default()
+    });
     assert!(!refused, "unexpected errors: {errs:?}");
 }
 
