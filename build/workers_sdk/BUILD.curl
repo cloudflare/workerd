@@ -1,0 +1,45 @@
+load("@rules_foreign_cc//foreign_cc:defs.bzl", "cmake")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+cmake(
+    name = "curl",
+    cache_entries = {
+        "BUILD_CURL_EXE": "OFF",
+        "BUILD_LIBCURL_DOCS": "OFF",
+        "BUILD_MISC_DOCS": "OFF",
+        "BUILD_SHARED_LIBS": "OFF",
+        "BUILD_TESTING": "OFF",
+        "CURL_BROTLI": "OFF",
+        "CURL_DISABLE_LDAP": "ON",
+        "CURL_USE_LIBPSL": "OFF",
+        "CURL_USE_OPENSSL": "ON",
+        "CURL_ZLIB": "OFF",
+        "CURL_ZSTD": "OFF",
+        "ENABLE_CURL_MANUAL": "OFF",
+        "HTTP_ONLY": "ON",
+        "OPENSSL_CRYPTO_LIBRARY": "$$EXT_BUILD_DEPS/lib/libcrypto_internal.a",
+        "OPENSSL_INCLUDE_DIR": "$$EXT_BUILD_ROOT/external/boringssl+/include",
+        "OPENSSL_SSL_LIBRARY": "$$EXT_BUILD_DEPS/lib/libssl_internal.a",
+        "USE_LIBIDN2": "OFF",
+        "USE_NGHTTP2": "OFF",
+    },
+    env = {
+        "CFLAGS": "-Wno-error",
+    },
+    lib_source = ":srcs",
+    out_static_libs = ["libcurl.a"],
+    tags = ["manual"],
+    deps = [
+        "@ssl",
+        "@ssl//:crypto",
+    ],
+)

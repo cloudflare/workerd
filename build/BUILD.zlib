@@ -283,6 +283,23 @@ cc_library(
     ],
 )
 
+# Pure-C unprefixed zlib for standalone host/test tools (e.g. git) that cannot use the
+# Cr_z_-prefixed chromeconf macros or depend on workerd's C++/Rust zlib-router.
+cc_library(
+    name = "zlib_unprefixed",
+    srcs = [
+        "inflate.c",
+        ":zlib_files",
+    ],
+    copts = zlib_warnings + ["-Wno-unused-function"],
+    defines = ["CHROMIUM_ZLIB_NO_CHROMECONF"],
+    features = ["-parse_headers"],
+    local_defines = ["ZLIB_IMPLEMENTATION"],
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+    deps = [":zlib_common_headers"],
+)
+
 # Chromium zlib includes some custom compression utils that are not present in mainline zlib but
 # used by V8.
 cc_library(

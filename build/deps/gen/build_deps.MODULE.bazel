@@ -204,3 +204,69 @@ http.archive(
     url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-windows.zip",
 )
 use_repo(http, "wasm_tools_windows_x64")
+
+# workers_sdk
+http.archive(
+    name = "workers_sdk",
+    build_file = "@workerd//build/workers_sdk:BUILD.workers_sdk",
+    sha256 = "922474541713ef446948157bdedd93f781be8aefd44dcccac334cceb03a84469",
+    strip_prefix = "cloudflare-workers-sdk-ba7384c",
+    type = "tgz",
+    url = "https://github.com/cloudflare/workers-sdk/tarball/ba7384c8d0f4706e5e7ef8543994bd258884ee2f",
+)
+use_repo(http, "workers_sdk")
+
+# workers_sdk_curl
+http.archive(
+    name = "workers_sdk_curl",
+    build_file = "@workerd//build/workers_sdk:BUILD.curl",
+    sha256 = "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174",
+    strip_prefix = "curl-8.24.0",
+    type = "tar.xz",
+    url = "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz",
+)
+use_repo(http, "workers_sdk_curl")
+
+# workers_sdk_git
+http.archive(
+    name = "workers_sdk_git",
+    build_file = "@workerd//build/workers_sdk:BUILD.git",
+    sha256 = "7bd53bba1bc432e148f226ea07d375345652a6b47f5d469f947564fd0dc2fb91",
+    strip_prefix = "git-git-dec13ab",
+    type = "tgz",
+    url = "https://github.com/git/git/tarball/dec13ab65fd1479d0d70a320aeac692fd289dcf2",
+)
+use_repo(http, "workers_sdk_git")
+
+# workers_sdk_pnpm_darwin_arm64
+http.archive(
+    name = "workers_sdk_pnpm_darwin_arm64",
+    build_file_content = "exports_files([\"pnpm\"])",
+    sha256 = "b122680cd2a0c6278567d03318348d4bc7236f59d51b4e875ee433386a6df747",
+    strip_prefix = "",
+    type = "tgz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.30.1/pnpm-darwin-arm64.tar.gz",
+)
+use_repo(http, "workers_sdk_pnpm_darwin_arm64")
+
+# workers_sdk_pnpm_linux_arm64
+http.archive(
+    name = "workers_sdk_pnpm_linux_arm64",
+    build_file_content = "exports_files([\"pnpm\"])",
+    sha256 = "678a1e17b3c7e2c47222b6b0c64e461bac9aa5a392c093fe86842591a9c48322",
+    strip_prefix = "",
+    type = "tgz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.30.1/pnpm-linux-arm64.tar.gz",
+)
+use_repo(http, "workers_sdk_pnpm_linux_arm64")
+
+# workers_sdk_pnpm_linux_x64
+http.archive(
+    name = "workers_sdk_pnpm_linux_x64",
+    build_file_content = "exports_files([\"pnpm\"])",
+    sha256 = "49bb526fbc273538be733746d044ac016f20b12c74bf57dd35f5296c433ca2c2",
+    strip_prefix = "",
+    type = "tgz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.30.1/pnpm-linux-x64.tar.gz",
+)
+use_repo(http, "workers_sdk_pnpm_linux_x64")

@@ -1,0 +1,71 @@
+load("@rules_foreign_cc//foreign_cc:defs.bzl", "make")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ),
+)
+
+make(
+    name = "git",
+    args = [
+        "-e",
+        "-j4",
+        "CURL_CONFIG=true",
+        "NO_EXPAT=1",
+        "NO_GETTEXT=1",
+        "NO_INSTALL_HARDLINKS=1",
+        "NO_OPENSSL=1",
+        "NO_PERL=1",
+        "NO_PYTHON=1",
+        "NO_RUST=1",
+        "NO_TCLTK=1",
+        "RUNTIME_PREFIX=1",
+        "CURL_LDFLAGS='-l:libcurl.a -l:libssl_internal.a -l:libcrypto_internal.a -l:libzlib_unprefixed.a -lpthread'",
+        "EXTLIBS='-l:libzlib_unprefixed.a -lpthread'",
+    ],
+    copts = [
+        "-DCHROMIUM_ZLIB_NO_CHROMECONF",
+        "-Wno-error",
+    ],
+    lib_source = ":srcs",
+    out_binaries = ["git"],
+    out_data_dirs = [
+        "libexec",
+        "share",
+    ],
+    postfix_script = """
+        mkdir -p $$INSTALLDIR/bin $$INSTALLDIR/libexec/git-core $$INSTALLDIR/share/git-core/templates
+        cp git $$INSTALLDIR/bin/git
+        cp git-http-backend $$INSTALLDIR/libexec/git-core/git-http-backend
+        cp git-remote-http $$INSTALLDIR/libexec/git-core/git-remote-http
+        ln -s git-remote-http $$INSTALLDIR/libexec/git-core/git-remote-https
+        ln -s ../../bin/git $$INSTALLDIR/libexec/git-core/git
+        ln -s ../../bin/git $$INSTALLDIR/libexec/git-core/git-receive-pack
+        ln -s ../../bin/git $$INSTALLDIR/libexec/git-core/git-upload-pack
+        printf 'Unnamed repository\n' > $$INSTALLDIR/share/git-core/templates/description
+    """,
+    tags = ["manual"],
+    targets = [
+        "git",
+        "git-http-backend",
+        "git-remote-http",
+    ],
+    deps = [
+        "@ssl",
+        "@ssl//:crypto",
+        "@workers_sdk_curl//:curl",
+        "@zlib//:zlib_unprefixed",
+    ],
+)
+
+filegroup(
+    name = "git_bin",
+    srcs = [":git"],
+    output_group = "git",
+    tags = ["manual"],
+)
