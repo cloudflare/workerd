@@ -476,6 +476,7 @@ void stamp_current_actor_cause(RequestMetadata& metadata);
 kj::Own<RequestMetadata> new_request_metadata(
     kj::Maybe<::rust::Str> cfBlobJson, kj::Maybe<::rust::Str> clientAddress);
 kj::Maybe<::rust::String> request_metadata_cf_blob_json(const RequestMetadata& metadata);
+void request_metadata_set_traceparent(RequestMetadata& metadata, const kj::HttpHeaders& headers);
 void request_metadata_set_from_persistent_stub(RequestMetadata& metadata, bool persistent);
 kj::Maybe<::rust::String> request_metadata_forwarded_by(const RequestMetadata& metadata);
 void request_metadata_set_forwarded_by(RequestMetadata& metadata, ::rust::Str node);
@@ -623,6 +624,7 @@ kj::Promise<void> factory_stop_inspector(const WorkerFactory& factory);
 // The listeners' shims (worker-factory-listen.c++).
 kj::Own<kj::HttpHeaders> edit_headers(const kj::HttpHeaderTable& table,
     const kj::HttpHeaders& headers,
+    kj::Maybe<RequestMetadata&> traceSource,
     ::rust::Slice<const HeaderEdit> edits,
     ::rust::Slice<const HeaderEdit> injected);
 kj::Own<kj::HttpService::Response> new_rewriting_response(kj::HttpService::Response& inner,

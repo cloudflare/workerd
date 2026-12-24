@@ -185,8 +185,7 @@ pub mod ffi {
         memory_limit_mb: u32,
     }
 
-    /// A header the rewriter sets to `value`, or removes when it has none. `name` is a header
-    /// of the factory's table, as every header the config's `HttpOptions` name is.
+    /// A header the rewriter sets to `value`, or removes when it has none.
     struct HeaderEdit {
         name: String,
         value: KjMaybe<String>,
@@ -913,6 +912,11 @@ pub mod ffi {
         ) -> KjOwn<RequestMetadata>;
         /// The cf blob the request carries, as JSON.
         fn request_metadata_cf_blob_json(metadata: &RequestMetadata) -> KjMaybe<String>;
+        /// Continue a single valid `traceparent` from a trusted socket.
+        fn request_metadata_set_traceparent(
+            metadata: Pin<&mut RequestMetadata>,
+            headers: &HttpHeaders,
+        );
         /// Marks the request as coming through a stub that was, or may be, stored durably.
         fn request_metadata_set_from_persistent_stub(
             metadata: Pin<&mut RequestMetadata>,
@@ -1083,7 +1087,7 @@ pub mod ffi {
 
         // The listeners' shims (worker-factory-listen.c++).
 
-        /// A copy of `headers` with `edits` and then `injected` applied in order.
+        /// A copy of `headers` with the optional trace parent, `edits` and `injected` applied in order.
         ///
         /// # Safety
         ///
@@ -1092,6 +1096,7 @@ pub mod ffi {
         unsafe fn edit_headers(
             table: &HttpHeaderTable,
             headers: &HttpHeaders,
+            trace_source: KjMaybe<Pin<&mut RequestMetadata>>,
             edits: &[HeaderEdit],
             injected: &[HeaderEdit],
         ) -> Result<KjOwn<HttpHeaders>>;
@@ -1716,11 +1721,13 @@ impl std::ops::Deref for EditedHeaders<'_> {
 pub fn edit_headers<'a>(
     table: &ffi::HttpHeaderTable,
     headers: &'a ffi::HttpHeaders,
+    trace_source: Option<std::pin::Pin<&mut ffi::RequestMetadata>>,
     edits: &[ffi::HeaderEdit],
     injected: &[ffi::HeaderEdit],
 ) -> crate::Result<EditedHeaders<'a>> {
     // SAFETY: the wrapper returned borrows `headers`, and their table outlives them.
-    let headers = unsafe { ffi::edit_headers(table, headers, edits, injected) }?;
+    let headers =
+        unsafe { ffi::edit_headers(table, headers, trace_source.into(), edits, injected) }?;
     Ok(EditedHeaders {
         headers,
         _source: std::marker::PhantomData,

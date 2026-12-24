@@ -505,8 +505,8 @@ struct TracingOptions {
   #
   # Use `HttpOptions.injectRequestHeaders` to send credentials along. The `service.name` resource
   # attribute is the name of the Worker's service. A request arriving on a socket starts its trace
-  # with the Worker's invocation span. Traces without an upstream sampling decision are sampled at
-  # `sampleRatio`.
+  # with the Worker's invocation span unless `HttpOptions.traceparent` supplies a parent.
+  # Traces without an upstream sampling decision are sampled at `sampleRatio`.
   # Invocations of the designated service itself are not traced. While this is set, user spans are
   # exported over OTLP instead of being delivered to streaming tail workers.
   #
@@ -1652,6 +1652,12 @@ struct HttpOptions {
   # connection. The server will expose a WorkerdBootstrap as the bootstrap interface, allowing
   # events to be delivered to the target worker via capnp. Clients will use capnp for non-HTTP
   # event types (especially JSRPC).
+
+  traceparent @6 :Bool;
+  # Propagate W3C trace context on HTTP requests. On a Socket, continue a valid `traceparent`
+  # without removing the header. Only enable this for trusted clients: they choose the trace ID
+  # and sampling decision. On an ExternalServer, send the current span's `traceparent` unless
+  # the Worker already supplied one. `injectRequestHeaders` still takes precedence.
 
   # TODO(someday): When we support TCP, include an option to deliver CONNECT requests to the
   #   TCP handler.
