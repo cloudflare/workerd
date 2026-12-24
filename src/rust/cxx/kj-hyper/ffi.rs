@@ -113,18 +113,30 @@ mod bridge {
 
         // --- Headers and methods.
 
+        /// A C++-allocated byte arena that becomes the storage of a `kj::HttpHeaders`.
+        type HeaderArena;
+
         /// Every header, in kj's order, appended to `head`.
         fn for_each_header(headers: &HttpHeaders, head: &mut Head);
-        /// `kj::HttpHeaders` from a packed block (body.rs's `HeaderBlock`), checked against the
-        /// block's bounds.
+        /// An empty `kj::HttpHeaders` over `table`.
         ///
         /// # Safety
         ///
-        /// The headers keep a reference to `table`, which the `KjOwn` does not carry: the
-        /// caller keeps `table` alive for as long as they exist ([`Borrowing`] does).
-        unsafe fn headers_from_block(
-            table: &HttpHeaderTable,
-            arena: &[u8],
+        /// The headers keep a reference to `table`; the caller keeps `table` alive for as long
+        /// as they exist ([`Borrowing`] does).
+        unsafe fn empty_headers(table: &HttpHeaderTable) -> KjOwn<HttpHeaders>;
+        /// Allocates a `HeaderArena` of `size` bytes over `table` for Rust to write directly into.
+        ///
+        /// # Safety
+        ///
+        /// The arena keeps a reference to `table`; the caller keeps `table` alive for as long as
+        /// the arena or the resulting headers exist.
+        unsafe fn new_header_arena(table: &HttpHeaderTable, size: usize) -> KjOwn<HeaderArena>;
+        /// Mutable view of the arena's bytes.
+        fn arena_bytes<'a>(arena: Pin<&'a mut HeaderArena>) -> &'a mut [u8];
+        /// Builds `kj::HttpHeaders` pointing into `arena`'s storage, checked against `lens`.
+        fn finish_header_arena(
+            arena: KjOwn<HeaderArena>,
             lens: &[u32],
         ) -> Result<KjOwn<HttpHeaders>>;
 
@@ -190,6 +202,8 @@ mod bridge {
 
     extern "Rust" {
         type Head;
+        fn reserve(self: &mut Head, headers: usize, bytes: usize);
+        /// One of kj's headers, appended to `head`.
         fn append(self: &mut Head, name: &[u8], value: &[u8]);
 
         type RustIo;
@@ -290,18 +304,37 @@ impl<T: OwnTarget> Deref for Borrowing<'_, T> {
     }
 }
 
-/// `kj::HttpHeaders` over `table` from a packed block ([`crate::body::HeaderBlock`]).
+/// An empty `kj::HttpHeaders` over `table`, which it borrows.
+pub fn empty_headers(table: &HttpHeaderTable) -> Borrowing<'_, HttpHeaders> {
+    // SAFETY: the result is bounded by `'t`, the borrow of `table` the headers keep.
+    let own = unsafe { bridge::empty_headers(table) };
+    Borrowing {
+        own,
+        borrow: PhantomData,
+    }
+}
+
+/// Builds `kj::HttpHeaders` over `table` inside a C++-allocated `kj::Array<char>` arena.
+///
+/// `fill` writes NUL-terminated names and values directly into the arena, avoiding both an
+/// intermediate copy and cross-allocator raw-pointer ownership.
 ///
 /// # Errors
 ///
-/// A block whose lengths do not describe its bytes.
-pub fn headers_from_block<'t>(
+/// A block whose lengths do not describe its bytes or contain invalid header bytes.
+pub fn headers_from_arena<'t, F>(
     table: &'t HttpHeaderTable,
-    arena: &[u8],
+    size: usize,
     lens: &[u32],
-) -> Result<Borrowing<'t, HttpHeaders>> {
-    // SAFETY: the result is bounded by `'t`, the borrow of `table` the headers keep.
-    let own = unsafe { bridge::headers_from_block(table, arena, lens) }?;
+    fill: F,
+) -> Result<Borrowing<'t, HttpHeaders>>
+where
+    F: FnOnce(&mut [u8]),
+{
+    // SAFETY: `arena` and the headers it turns into are bounded by `'t`, the borrow of `table`.
+    let mut arena = unsafe { bridge::new_header_arena(table, size) };
+    fill(bridge::arena_bytes(arena.as_mut()));
+    let own = bridge::finish_header_arena(arena, lens)?;
     Ok(Borrowing {
         own,
         borrow: PhantomData,

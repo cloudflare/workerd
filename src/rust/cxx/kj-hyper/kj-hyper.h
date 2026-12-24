@@ -31,10 +31,17 @@ enum class WebSocketCompression : uint8_t;
 
 // --- Headers and methods.
 
+struct HeaderArena {
+  const kj::HttpHeaderTable& table;
+  kj::Array<char> storage;
+};
+
 void for_each_header(const kj::HttpHeaders& headers, Head& head);
-kj::Own<kj::HttpHeaders> headers_from_block(const kj::HttpHeaderTable& table,
-    ::rust::Slice<const uint8_t> arena,
-    ::rust::Slice<const uint32_t> lens);
+kj::Own<kj::HttpHeaders> empty_headers(const kj::HttpHeaderTable& table);
+kj::Own<HeaderArena> new_header_arena(const kj::HttpHeaderTable& table, size_t size);
+::rust::Slice<uint8_t> arena_bytes(HeaderArena& arena);
+kj::Own<kj::HttpHeaders> finish_header_arena(
+    kj::Own<HeaderArena> arena, ::rust::Slice<const uint32_t> lens);
 
 // --- Rust objects behind kj interfaces.
 
