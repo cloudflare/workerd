@@ -1375,6 +1375,7 @@ kj_test(
     deps = [
         ":worker-loader",
         "//src/workerd/io",
+        "//src/workerd/io:bundle-fs",
         "//src/workerd/tests:test-fixture",
     ],
 )
