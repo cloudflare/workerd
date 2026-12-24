@@ -1121,6 +1121,9 @@ kj_test(
 
 kj_test(
     src = "container-test.c++",
+    # 45 cases each start an isolate; on a loaded ARM64 machine with all autogates on they can
+    # exceed 15s in a single process.
+    shard_count = 4,
     deps = [
         "//src/workerd/io",
         "//src/workerd/tests:guarded-response",
