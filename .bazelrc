@@ -722,6 +722,7 @@ build:native-arm64 --define=native_arm64_no_op=1
 build:werror --copt='-Werror'
 build:werror --copt='-Wno-error=#warnings'
 build:werror --copt='-Wno-error=deprecated-declarations'
+build:werror --@rules_rust//:extra_rustc_flag=-Dwarnings
 
 #
 # Remote execution on bazelflare (Cloudflare Containers), from a macOS or Linux client. Every

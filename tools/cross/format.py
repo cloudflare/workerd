@@ -90,6 +90,11 @@ def parse_args() -> Namespace:
         type=Path,
         help="path to a formatter tools manifest built by //build/deps/formatters:tools",
     )
+    parser.add_argument(
+        "--formatter",
+        choices=sorted(FORMATTERS),
+        help="only run the specified formatter",
+    )
     subparsers = parser.add_subparsers(dest="subcommand")
     git_parser = subparsers.add_parser(
         "git", help="Apply format to changes tracked by git"
@@ -553,6 +558,8 @@ def main() -> None:
 
     with _format_config_path().open() as fp:
         configs = json.load(fp, object_hook=lambda o: FormatConfig(**o))
+    if options.formatter:
+        configs = [c for c in configs if c.formatter == options.formatter]
 
     needed_formatters = {
         config.formatter

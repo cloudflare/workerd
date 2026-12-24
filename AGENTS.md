@@ -28,6 +28,10 @@ Subdirectory `AGENTS.md` files provide component-specific context (key classes, 
 - Main build command: `bazel build //src/workerd/server:workerd`
 - Binary output: `bazel-bin/src/workerd/server/workerd`
 - Remote execution: if `cloudflared access token -app=https://bazelflare-workerd.runtime-playground.workers.dev` prints a token, pass `--config=bazelflare` to Bazel, directly or through a `just` recipe that forwards its arguments to Bazel (`just build`, `just test`, `just stream-test`, `just node-test`); otherwise build locally. See `docs/development.md`
+- **Keeping the Bazel analysis cache warm**: Bazel keeps only one top-level configuration in its analysis cache, and changing startup flags restarts the server.
+  - Pass the same base config (e.g. `--config=bazelflare`) consistently across `bazel build`, `bazel test`, `bazel cquery`, and `bazel aquery`.
+  - Avoid toggling configuration-changing flags (`--config=asan`/`tsan`/`release`, `--config=parse_headers`, `--build_runfile_links`, `--repo_env`) on the main server mid-iteration; use a separate `--output_base` with `--experimental_convenience_symlinks=ignore` when you need a second mode alongside your main build. Never change startup flags (`--host_jvm_args`, `--nohome_rc`, `--ignore_all_rc_files`) or run `bazel shutdown`/`bazel clean --expunge` on the main server.
+  - Safe to toggle without discarding the analysis cache: `--config=clippy`, `--config=rustfmt`, `--config=clang-tidy`, `--config=lint`, `--config=bazelflare-generated`, `bazel build` ↔ `bazel test`, test-only flags (`--test_filter`, `--test_output`, `--runs_per_test`, `--nocache_test_results`, `--test_env`, `--test_arg`, `--test_tag_filters`, `--test_timeout`), `bazel query`, `bazel info`, `--build_tag_filters`, `--remote_download_*`, `--jobs`, and `just format` (uses an isolated output base).
 
 ### Just Commands (recommended for development)
 
