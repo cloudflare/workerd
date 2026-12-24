@@ -1,21 +1,29 @@
-# Same as js-rpc-test.wd-test but seding RPC over a real socket.
+# Same as js-rpc-test.wd-test but sending RPC over a real socket.
 #
 # Note that in the BUILD file we explicitly disable info logging for this test because it's too
 # noisy.
 
 using Workerd = import "/workerd/workerd.capnp";
 
-# The worker is instantiated twice so that the bindings below cross an isolate boundary. The
-# Durable Object namespaces live only in the target because unique keys must not repeat. Only
-# the first service's test() runs; see the filter argument in BUILD.bazel.
 const unitTests :Workerd.Config = (
   services = [
     ( name = "js-rpc-test",
-      worker = (modules = .modules, compatibilityFlags = .compatibilityFlags, bindings = .bindings)
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-test.js"),
+          (name = "js-rpc-test-target.js", esModule = embed "js-rpc-test-target.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = .bindings,
+      )
     ),
     ( name = "js-rpc-test-target",
       worker = (
-        modules = .modules, compatibilityFlags = .compatibilityFlags, bindings = .bindings,
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-test-target.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = .bindings,
         durableObjectNamespaces = [
           (className = "MyActor", uniqueKey = "foo"),
           (className = "ActorNoExtends", uniqueKey = "bar"),
@@ -26,12 +34,6 @@ const unitTests :Workerd.Config = (
     ( name = "MyService-loop",
       external = (
         address = "loopback:MyService-loop",
-        http = (capnpConnectHost = "cappy")
-      )
-    ),
-    ( name = "MyServiceProxy-loop",
-      external = (
-        address = "loopback:MyServiceProxy-loop",
         http = (capnpConnectHost = "cappy")
       )
     ),
@@ -61,11 +63,6 @@ const unitTests :Workerd.Config = (
       service = (name = "js-rpc-test-target", entrypoint = "MyService"),
       http = (capnpConnectHost = "cappy")
     ),
-    ( name = "MyServiceProxy-loop",
-      address = "loopback:MyServiceProxy-loop",
-      service = (name = "js-rpc-test-target", entrypoint = "MyServiceProxy"),
-      http = (capnpConnectHost = "cappy")
-    ),
     ( name = "nonClass-loop",
       address = "loopback:nonClass-loop",
       service = (name = "js-rpc-test-target", entrypoint = "nonClass"),
@@ -82,12 +79,7 @@ const unitTests :Workerd.Config = (
       http = (capnpConnectHost = "cappy")
     ),
   ],
-  v8Flags = [ "--expose-gc" ],
 );
-
-const modules :List(Workerd.Worker.Module) = [
-  (name = "worker", esModule = embed "js-rpc-test.js")
-];
 
 const compatibilityFlags :List(Text) = [
   "nodejs_compat",
@@ -107,13 +99,9 @@ const bindings :List(Workerd.Worker.Binding) = [
   (name = "MyService", service = "MyService-loop"),
   # Same isolate as the tests, for the tests that share module-level globals with MyService.
   (name = "MyServiceLocal", service = (name = "js-rpc-test", entrypoint = "MyService")),
-  (name = "MyServiceProxy", service = "MyServiceProxy-loop"),
   (name = "MyActor", durableObjectNamespace = (className = "MyActor", serviceName = "js-rpc-test-target")),
   (name = "ActorNoExtends", durableObjectNamespace = (className = "ActorNoExtends", serviceName = "js-rpc-test-target")),
   (name = "defaultExport", service = "default-loop"),
   (name = "twelve", json = "12"),
   (name = "GreeterFactory", service = "GreeterFactory-loop"),
-  # Only present in the socket (loopback) variant: gates the socket-transfer assertions in
-  # js-rpc-test.js, which require a real RPC boundary to keep the producer context alive.
-  (name = "socketTransfer", json = "true"),
 ];

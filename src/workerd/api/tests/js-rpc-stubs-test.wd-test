@@ -1,0 +1,53 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# JS RPC stub, pipelining, proxy, disposal, abort, and depth-limit tests across an isolate
+# boundary.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "js-rpc-stubs-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-stubs-test.js"),
+          (name = "js-rpc-test-target.js", esModule = embed "js-rpc-test-target.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = .bindings,
+      )
+    ),
+    ( name = "js-rpc-test-target",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-test-target.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = .bindings,
+        durableObjectNamespaces = [
+          (className = "MyActor", uniqueKey = "foo"),
+        ],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+  ],
+  v8Flags = [ "--expose-gc" ],
+);
+
+const compatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "fetcher_no_get_put_delete",
+  "enable_abortsignal_rpc",
+  "enhanced_error_serialization",
+  "enable_ctx_exports",
+  "experimental",
+  "streams_enable_constructors",
+  "http_headers_getsetcookie",
+  "fetch_legacy_url",
+  "rpc_params_transfer_stubs",
+];
+
+const bindings :List(Workerd.Worker.Binding) = [
+  (name = "MyService", service = (name = "js-rpc-test-target", entrypoint = "MyService")),
+  (name = "MyServiceProxy", service = (name = "js-rpc-test-target", entrypoint = "MyServiceProxy")),
+  (name = "MyActor", durableObjectNamespace = (className = "MyActor", serviceName = "js-rpc-test-target")),
+  (name = "twelve", json = "12"),
+  (name = "GreeterFactory", service = (name = "js-rpc-test-target", entrypoint = "GreeterFactory")),
+];
