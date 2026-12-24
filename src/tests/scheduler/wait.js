@@ -439,10 +439,24 @@ export const abortAfterTheWait = {
 
 export const timerOrder = {
   async test() {
-    // The waits are timers among setTimeout()'s.
+    // The waits are timers among setTimeout()'s: equal delays interleave in
+    // registration order, and longer delays fire after shorter ones. Delays
+    // are scheduled in non-decreasing order because workerd measures each
+    // deadline from the wall clock at the call, so a stall between a longer
+    // and shorter delay could otherwise invert their deadlines.
     const steps = [];
     const done = [];
-    done.push(scheduler.wait(30).then(() => steps.push('wait 30')));
+    done.push(scheduler.wait(0).then(() => steps.push('wait 0')));
+    done.push(scheduler.wait(1).then(() => steps.push('wait 1a')));
+    done.push(
+      new Promise((resolve) =>
+        setTimeout(() => {
+          steps.push('timeout 1');
+          resolve();
+        }, 1)
+      )
+    );
+    done.push(scheduler.wait(1).then(() => steps.push('wait 1b')));
     done.push(
       new Promise((resolve) =>
         setTimeout(() => {
@@ -451,9 +465,16 @@ export const timerOrder = {
         }, 15)
       )
     );
-    done.push(scheduler.wait(0).then(() => steps.push('wait 0')));
+    done.push(scheduler.wait(30).then(() => steps.push('wait 30')));
     await Promise.all(done);
-    deepStrictEqual(steps, ['wait 0', 'timeout 15', 'wait 30']);
+    deepStrictEqual(steps, [
+      'wait 0',
+      'wait 1a',
+      'timeout 1',
+      'wait 1b',
+      'timeout 15',
+      'wait 30',
+    ]);
   },
 };
 
