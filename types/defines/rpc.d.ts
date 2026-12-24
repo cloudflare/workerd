@@ -316,6 +316,14 @@ declare namespace CloudflareWorkersModule {
 
   export type WorkflowStepSensitivity = 'output';
 
+  export type WorkflowStepConcurrencyKey =
+    | string
+    | {
+        key: string;
+        group?: string;
+        maxWait?: WorkflowTimeoutDuration | number;
+      };
+
   export type WorkflowStepConfig = {
     retries?: {
       limit: number;
@@ -324,6 +332,7 @@ declare namespace CloudflareWorkersModule {
     };
     timeout?: WorkflowTimeoutDuration | number;
     sensitive?: WorkflowStepSensitivity;
+    concurrency?: WorkflowStepConcurrencyKey | WorkflowStepConcurrencyKey[];
   };
 
   // Internal discriminators used only for `WorkflowStep.do` overload
