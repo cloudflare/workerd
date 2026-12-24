@@ -1815,12 +1815,14 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
           // here and forward it into `openedResolver` (for a plaintext-to-TLS upgrade this is
           // `kj::none`). Once the starter returns handshake metadata, populate `SocketInfo.tls`
           // from that result instead.
-          JSG_VISITABLE_LAMBDA((self = JSG_THIS, domain = kj::heapString(KJ_ASSERT_NONNULL(domain)),
+          JSG_VISITABLE_LAMBDA((contextId = context.getId(), self = JSG_THIS,
+                                   domain = kj::heapString(KJ_ASSERT_NONNULL(domain)),
                                    tlsOptions = kj::mv(tlsOptions),
                                    openedResolver = openedPrPair.resolver.addRef(js),
                                    remoteAddress = remoteAddress.clone(),
                                    localAddress = localAddress.clone(), tls = tls.clone()),
               (self, openedResolver), (jsg::Lock & js) mutable {
+                IoContext::requireCurrentOrThrowJs(contextId);
                 auto& context = IoContext::current();
 
                 self->detachStreams(js);
@@ -1892,7 +1894,10 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
                 auto secureStream = forkedPromise.addBranch().then(
                     [stream = kj::mv(stream)]() mutable { return kj::mv(stream); });
 
-                return kj::newPromisedStream(kj::mv(secureStream));
+                // Wrap in IoOwn while the promise sits in the intermediate JS promise's
+                // OpaqueWrappable so the IoContext owns it if execution terminates before
+                // awaitJs() unwraps it.
+                return context.addObject(kj::heap(kj::mv(secureStream)));
               })));
 
   // The existing tlsStarter gets consumed and we won't need it again. Pass in an empty tlsStarter

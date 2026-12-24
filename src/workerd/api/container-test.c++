@@ -7,6 +7,8 @@
 #include <workerd/api/http.h>
 #include <workerd/io/observer.h>
 #include <workerd/io/worker-interface.h>
+#include <workerd/jsg/script.h>
+#include <workerd/tests/guarded-response.h>
 #include <workerd/tests/test-fixture.h>
 #include <workerd/util/stream-utils.h>
 
@@ -2466,6 +2468,132 @@ KJ_TEST("Container request errors do not wait for open tunnel pumps") {
 
   KJ_EXPECT(rejected);
   KJ_EXPECT(connectCount == 1);
+}
+
+KJ_TEST("Container::exec does not leave pipe streams on the V8 heap when IoContext ends") {
+  ExecObservations observations;
+  auto fixture = makeFixture();
+  auto context = fixture.newStatelessIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto spawned = kj::newPromiseAndFulfiller<void>();
+  kj::Maybe<rpc::Container::Client> retainedServer;
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    rpc::Container::Client client = kj::heap<MockExecContainerServer>(
+        env.context.getByteStreamFactory(), observations, kj::none, kj::mv(spawned.promise));
+    retainedServer = client;
+    auto container = kj::rc<Container>(kj::mv(client), true);
+    auto promise = container->exec(env.js, kj::arr(kj::str("/bin/sh")), kj::none);
+    promise.markAsHandled(env.js);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(observations.execCalled);
+
+  context->abort(KJ_EXCEPTION(FAILED, "context aborted before exec resolved"));
+  request = nullptr;
+  context = nullptr;
+  retainedServer = kj::none;
+  fixture.pollEventLoop();
+
+  fixture.expectNoKjIoOnV8Heap();
+}
+
+class GatedSnapshotContainerServer final: public rpc::Container::Server {
+ public:
+  GatedSnapshotContainerServer(kj::Own<kj::PromiseFulfiller<void>> started, kj::Promise<void> gate)
+      : started(kj::mv(started)),
+        gate(kj::mv(gate)) {}
+
+  kj::Promise<void> monitor(MonitorContext) override {
+    return kj::NEVER_DONE;
+  }
+
+  kj::Promise<void> snapshotDirectory(SnapshotDirectoryContext context) override {
+    started->fulfill();
+    return gate.then([context]() mutable {
+      auto snap = context.getResults().initSnapshot();
+      snap.setId("dir-snap-1");
+      snap.setSize(42);
+      snap.setDir("/data");
+    });
+  }
+
+  kj::Promise<void> snapshotContainer(SnapshotContainerContext context) override {
+    started->fulfill();
+    return gate.then([context]() mutable {
+      auto snap = context.getResults().initSnapshot();
+      snap.setId("ctr-snap-1");
+      snap.setSize(42);
+    });
+  }
+
+ private:
+  kj::Own<kj::PromiseFulfiller<void>> started;
+  kj::Promise<void> gate;
+};
+
+template <typename StartCall>
+void expectContainerSnapshotNotStrandedOnV8Heap(StartCall&& startCall) {
+  auto fixture = makeFixture();
+  auto context = fixture.newStatelessIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  auto started = kj::newPromiseAndFulfiller<void>();
+  auto gate = kj::newPromiseAndFulfiller<void>();
+  bool startedCalled = false;
+  auto watchStarted =
+      started.promise.then([&]() { startedCalled = true; }).eagerlyEvaluate(nullptr);
+
+  TerminationTrigger termination;
+  auto responseState = kj::rc<test::GuardedResponseState>();
+  auto guardedClient = test::wrapWithAsyncGuardedResponses<rpc::Container>(
+      kj::heap<GatedSnapshotContainerServer>(kj::mv(started.fulfiller), kj::mv(gate.promise)),
+      responseState.addRef());
+
+  kj::Maybe<kj::Rc<Container>> retainedContainer;
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    termination.prepareTerminatingMicrotask(env.js);
+
+    auto container = kj::rc<Container>(kj::mv(guardedClient), true);
+    startCall(env.js, *container);
+    retainedContainer = kj::mv(container);
+  });
+
+  fixture.pollEventLoop();
+  KJ_EXPECT(startedCalled);
+
+  termination.enqueuePreparedMicrotask();
+
+  gate.fulfiller->fulfill();
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(termination.wasCalled());
+  context->abort(KJ_EXCEPTION(FAILED, "terminated"));
+  request = nullptr;
+  context = nullptr;
+  retainedContainer = kj::none;
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(responseState->created);
+  KJ_EXPECT(responseState->destroyed);
+
+  fixture.expectNoKjIoOnV8Heap(termination);
+}
+
+KJ_TEST("Container::snapshotDirectory does not strand capnp::Response on V8 heap on termination") {
+  expectContainerSnapshotNotStrandedOnV8Heap([](jsg::Lock& js, Container& container) {
+    auto promise = container.snapshotDirectory(
+        js, Container::DirectorySnapshotOptions{.dir = kj::str("/data"), .name = kj::none});
+    promise.markAsHandled(js);
+  });
+}
+
+KJ_TEST("Container::snapshotContainer does not strand capnp::Response on V8 heap on termination") {
+  expectContainerSnapshotNotStrandedOnV8Heap([](jsg::Lock& js, Container& container) {
+    auto promise = container.snapshotContainer(js, kj::none);
+    promise.markAsHandled(js);
+  });
 }
 
 }  // namespace

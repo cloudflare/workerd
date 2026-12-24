@@ -1122,6 +1122,7 @@ kj_test(
     src = "container-test.c++",
     deps = [
         "//src/workerd/io",
+        "//src/workerd/tests:guarded-response",
         "//src/workerd/tests:test-fixture",
         "//src/workerd/util:stream-utils",
     ],
@@ -1161,6 +1162,15 @@ kj_test(
     src = "string-sandbox-test.c++",
     deps = [
         "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
+kj_test(
+    src = "restore-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/io:worker-interface",
         "//src/workerd/tests:test-fixture",
     ],
 )

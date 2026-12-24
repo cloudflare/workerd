@@ -3,8 +3,13 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 #include <workerd/api/actor-state.h>
+#include <workerd/api/actor.h>
+#include <workerd/api/export-loopback.h>
 #include <workerd/io/actor-id.h>
+#include <workerd/io/io-channels.h>
+#include <workerd/io/io-context.h>
 #include <workerd/io/stored-value.h>
+#include <workerd/jsg/script.h>
 #include <workerd/tests/test-fixture.h>
 
 #include <kj/encoding.h>
@@ -97,6 +102,280 @@ KJ_TEST("actor specified with ActorId object") {
     .actorId = kj::mv(id),
   });
   runBadDeserializationInIoContext(fixture, "actorId = MockActorId<testActorId>;"_kj);
+}
+
+// An ActorClassChannel that owns a heap KJ async object so finalizing it inside V8 garbage
+// collection trips DISALLOW_KJ_IO_DESTRUCTORS_SCOPE.
+class AsyncGuardedActorClassChannel final: public IoChannelFactory::ActorClassChannel {
+ public:
+  AsyncGuardedActorClassChannel(bool& created, bool& destroyed): destroyed(destroyed) {
+    created = true;
+  }
+  ~AsyncGuardedActorClassChannel() noexcept(false) {
+    destroyed = true;
+  }
+
+  void requireAllowsTransfer() override {}
+
+  kj::OneOf<kj::Array<kj::byte>, kj::Promise<kj::Array<kj::byte>>> getTokenMaybeSync(
+      IoChannelFactory::ChannelTokenUsage) override {
+    return kj::Array<kj::byte>();
+  }
+
+ private:
+  bool& destroyed;
+  kj::PromiseFulfillerPair<void> asyncGuard = kj::newPromiseAndFulfiller<void>();
+};
+
+class DummyActorChannel final: public IoChannelFactory::ActorChannel {
+ public:
+  kj::Own<WorkerInterface> startRequest(IoChannelFactory::SubrequestMetadata) override {
+    KJ_UNIMPLEMENTED("not used in this test");
+  }
+  void requireAllowsTransfer() override {}
+  kj::OneOf<kj::Array<kj::byte>, kj::Promise<kj::Array<kj::byte>>> getTokenMaybeSync(
+      IoChannelFactory::ChannelTokenUsage) override {
+    return kj::Array<kj::byte>();
+  }
+};
+
+struct ActorClassTestIoChannelFactory final: public TestFixture::DummyIoChannelFactory {
+  ActorClassTestIoChannelFactory(TimerChannel& timer, bool& channelCreated, bool& channelDestroyed)
+      : DummyIoChannelFactory(timer),
+        channelCreated(channelCreated),
+        channelDestroyed(channelDestroyed) {}
+
+  kj::Rc<ActorClassChannel> getActorClassResolved(
+      uint, kj::Maybe<Frankenvalue>, Persistent) override {
+    return kj::rc<AsyncGuardedActorClassChannel>(channelCreated, channelDestroyed);
+  }
+
+  bool& channelCreated;
+  bool& channelDestroyed;
+};
+
+class CapturingFacetManager final: public Worker::Actor::FacetManager {
+ public:
+  uint getDepth() const override {
+    return 0;
+  }
+
+  kj::Rc<IoChannelFactory::ActorChannel> getFacet(
+      kj::StringPtr, kj::Function<kj::Promise<StartInfo>()> getStartInfo) override {
+    capturedGetStartInfo = kj::mv(getStartInfo);
+    return kj::rc<DummyActorChannel>();
+  }
+
+  void abortFacet(kj::StringPtr, kj::Exception) override {}
+  void deleteFacet(kj::StringPtr) override {}
+  void cloneFacet(kj::StringPtr, kj::StringPtr) override {}
+
+  kj::Maybe<kj::Function<kj::Promise<StartInfo>()>> capturedGetStartInfo;
+};
+
+KJ_TEST("DurableObjectFacets::get does not strand ActorClassChannel on V8 heap on termination") {
+  TerminationTrigger termination;
+  bool channelCreated = false;
+  bool channelDestroyed = false;
+
+  TestFixture fixture(TestFixture::SetupParams{
+    .actorId = Worker::Actor::Id(kj::str("parent-actor")),
+    .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+        [&](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<ActorClassTestIoChannelFactory>(timer, channelCreated, channelDestroyed);
+  }),
+  });
+
+  CapturingFacetManager facetManager;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    termination.install(js);
+    auto scheduleTerminate = KJ_ASSERT_NONNULL(jsg::NonModuleScript::compile(js,
+        "() => { queueMicrotask(() => queueMicrotask(() => { "
+        "globalThis.triggerTerminate(); for (;;) {} })); }"_kj,
+        "term.js"_kj)
+                                                   .runAndReturn(js)
+                                                   .tryCast<jsg::JsFunction>());
+
+    auto facets = js.alloc<DurableObjectFacets>(
+        env.context.addObject<Worker::Actor::FacetManager>(facetManager));
+    auto actorClass = js.alloc<DurableObjectClass>(0);
+    auto stub = facets->get(js, kj::str("child"),
+        jsg::Function<jsg::Promise<DurableObjectFacets::StartupOptions>()>(
+            [scheduleTerminate = js.v8Ref(v8::Local<v8::Function>(scheduleTerminate)),
+                actorClass = kj::mv(actorClass)](
+                jsg::Lock& js) mutable -> jsg::Promise<DurableObjectFacets::StartupOptions> {
+      // Queue a microtask that schedules termination right after the first microtask turn so
+      // an intermediate .then() reaction would strand StartInfo on the V8 heap before awaitJs()
+      // could unwrap it.
+      jsg::JsFunction(scheduleTerminate.getHandle(js)).call(js, js.undefined());
+      return js.resolvedPromise(DurableObjectFacets::StartupOptions{
+        .$class = actorClass.addRef(),
+        .id = kj::str("child-id"),
+      });
+    }));
+
+    // Trigger FacetOutgoingFactory::getOrCreateActorChannel() so FacetManager captures
+    // getStartInfo.
+    (void)stub.getServiceTarget().getSubrequestChannel(env.context);
+  });
+
+  auto startInfoPromise = KJ_ASSERT_NONNULL(facetManager.capturedGetStartInfo)()
+                              .then([](Worker::Actor::FacetManager::StartInfo) {
+  }).eagerlyEvaluate(nullptr);
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(termination.wasCalled());
+  KJ_EXPECT(channelCreated);
+
+  context->abort(KJ_EXCEPTION(FAILED, "terminated"));
+  startInfoPromise = nullptr;
+  facetManager.capturedGetStartInfo = kj::none;
+  request = nullptr;
+  context = nullptr;
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(channelDestroyed);
+
+  fixture.expectNoKjIoOnV8Heap();
+}
+
+KJ_TEST("DurableObjectFacets::get handles async startup, rejection, and cancellation") {
+  bool channelCreated = false;
+  bool channelDestroyed = false;
+
+  TestFixture fixture(TestFixture::SetupParams{
+    .actorId = Worker::Actor::Id(kj::str("parent-actor")),
+    .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+        [&](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<ActorClassTestIoChannelFactory>(timer, channelCreated, channelDestroyed);
+  }),
+  });
+
+  CapturingFacetManager facetManager;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+
+  // 1. Async resolution inheriting parent actor ID.
+  {
+    kj::Maybe<jsg::Promise<DurableObjectFacets::StartupOptions>::Resolver> pendingResolver;
+    kj::Maybe<jsg::Ref<DurableObjectClass>> savedClass;
+
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      auto& js = env.js;
+      auto facets = js.alloc<DurableObjectFacets>(
+          env.context.addObject<Worker::Actor::FacetManager>(facetManager));
+      savedClass = js.alloc<DurableObjectClass>(0);
+      auto stub = facets->get(js, kj::str("child-inherit"),
+          jsg::Function<jsg::Promise<DurableObjectFacets::StartupOptions>()>(
+              [&](jsg::Lock& js) -> jsg::Promise<DurableObjectFacets::StartupOptions> {
+        auto [promise, resolver] = js.newPromiseAndResolver<DurableObjectFacets::StartupOptions>();
+        pendingResolver = kj::mv(resolver);
+        return kj::mv(promise);
+      }));
+      (void)stub.getServiceTarget().getSubrequestChannel(env.context);
+    });
+
+    auto startInfoPromise = KJ_ASSERT_NONNULL(facetManager.capturedGetStartInfo)();
+    fixture.pollEventLoop();
+    KJ_EXPECT(!channelCreated);
+
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      KJ_ASSERT_NONNULL(pendingResolver)
+          .resolve(env.js,
+              DurableObjectFacets::StartupOptions{
+                .$class = KJ_ASSERT_NONNULL(savedClass).addRef(),
+                .id = kj::none,
+              });
+      pendingResolver = kj::none;
+      savedClass = kj::none;
+    });
+
+    auto startInfo = startInfoPromise.wait(fixture.getWaitScope());
+    KJ_EXPECT(channelCreated);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(startInfo.id.tryGet<kj::String>()) == "parent-actor");
+  }
+  KJ_EXPECT(channelDestroyed);
+
+  // 2. Async rejection propagates to the StartInfo promise.
+  {
+    kj::Maybe<jsg::Promise<DurableObjectFacets::StartupOptions>::Resolver> pendingResolver;
+
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      auto& js = env.js;
+      auto facets = js.alloc<DurableObjectFacets>(
+          env.context.addObject<Worker::Actor::FacetManager>(facetManager));
+      auto stub = facets->get(js, kj::str("child-reject"),
+          jsg::Function<jsg::Promise<DurableObjectFacets::StartupOptions>()>(
+              [&](jsg::Lock& js) -> jsg::Promise<DurableObjectFacets::StartupOptions> {
+        auto [promise, resolver] = js.newPromiseAndResolver<DurableObjectFacets::StartupOptions>();
+        pendingResolver = kj::mv(resolver);
+        return kj::mv(promise);
+      }));
+      (void)stub.getServiceTarget().getSubrequestChannel(env.context);
+    });
+
+    auto startInfoPromise = KJ_ASSERT_NONNULL(facetManager.capturedGetStartInfo)();
+    fixture.pollEventLoop();
+
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      KJ_ASSERT_NONNULL(pendingResolver).reject(env.js, env.js.error("startup options failed"_kj));
+      pendingResolver = kj::none;
+    });
+
+    auto result =
+        kj::runCatchingExceptions([&]() { (void)startInfoPromise.wait(fixture.getWaitScope()); });
+    KJ_EXPECT(KJ_ASSERT_NONNULL(result).getDescription().contains("startup options failed"));
+  }
+
+  // 3. Cancellation before startup options resolve skips conversion.
+  {
+    channelCreated = false;
+    channelDestroyed = false;
+    kj::Maybe<jsg::Promise<DurableObjectFacets::StartupOptions>::Resolver> pendingResolver;
+    kj::Maybe<jsg::Ref<DurableObjectClass>> savedClass;
+
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      auto& js = env.js;
+      auto facets = js.alloc<DurableObjectFacets>(
+          env.context.addObject<Worker::Actor::FacetManager>(facetManager));
+      savedClass = js.alloc<DurableObjectClass>(0);
+      auto stub = facets->get(js, kj::str("child-cancel"),
+          jsg::Function<jsg::Promise<DurableObjectFacets::StartupOptions>()>(
+              [&](jsg::Lock& js) -> jsg::Promise<DurableObjectFacets::StartupOptions> {
+        auto [promise, resolver] = js.newPromiseAndResolver<DurableObjectFacets::StartupOptions>();
+        pendingResolver = kj::mv(resolver);
+        return kj::mv(promise);
+      }));
+      (void)stub.getServiceTarget().getSubrequestChannel(env.context);
+    });
+
+    {
+      auto startInfoPromise = KJ_ASSERT_NONNULL(facetManager.capturedGetStartInfo)();
+      fixture.pollEventLoop();
+      // Drop startInfoPromise before resolving getStartupOptions.
+    }
+
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      KJ_ASSERT_NONNULL(pendingResolver)
+          .resolve(env.js,
+              DurableObjectFacets::StartupOptions{
+                .$class = KJ_ASSERT_NONNULL(savedClass).addRef(),
+                .id = kj::str("canceled-child"),
+              });
+      pendingResolver = kj::none;
+      savedClass = kj::none;
+    });
+    fixture.pollEventLoop();
+    KJ_EXPECT(!channelCreated);
+  }
+
+  facetManager.capturedGetStartInfo = kj::none;
+  fixture.drainAndDestroy(kj::mv(request));
+  context = nullptr;
 }
 
 }  // namespace

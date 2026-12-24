@@ -1133,7 +1133,7 @@ jsg::Promise<void> addCrossThreadPromiseWaiter(
     jsg::Lock& js, v8::Local<v8::Promise>& promise, v8::Local<v8::Object> tag) {
   auto waiter = kj::newPromiseAndCrossThreadFulfiller<void>();
 
-  struct Waiter: public kj::Refcounted {
+  struct Waiter: public kj::AtomicRefcounted {
     kj::Maybe<kj::Own<kj::CrossThreadPromiseFulfiller<void>>> fulfiller;
     void done() {
       KJ_IF_SOME(f, fulfiller) {
@@ -1147,9 +1147,9 @@ jsg::Promise<void> addCrossThreadPromiseWaiter(
         : fulfiller(kj::mv(fulfiller)) {}
   };
 
-  auto fulfiller = kj::refcounted<Waiter>(kj::mv(waiter.fulfiller));
+  auto fulfiller = kj::atomicRefcounted<Waiter>(kj::mv(waiter.fulfiller));
 
-  auto onSuccess = [waiter = kj::addRef(*fulfiller)](
+  auto onSuccess = [waiter = kj::atomicAddRef(*fulfiller)](
                        jsg::Lock& js, jsg::Value value) mutable { waiter->done(); };
 
   auto onFailure = [waiter = kj::mv(fulfiller)](

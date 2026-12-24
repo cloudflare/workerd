@@ -610,10 +610,8 @@ jsg::Promise<Container::DirectorySnapshot> Container::snapshotDirectory(
     req.setName(name);
   }
 
-  return IoContext::current()
-      .awaitIo(js, req.send())
-      .then(
-          js, [](jsg::Lock& js, capnp::Response<rpc::Container::SnapshotDirectoryResults> results) {
+  return IoContext::current().awaitIo(js, req.send(),
+      [](jsg::Lock& js, capnp::Response<rpc::Container::SnapshotDirectoryResults> results) {
     auto snapshot = results.getSnapshot();
     JSG_REQUIRE(snapshot.getSize() <= jsg::MAX_SAFE_INTEGER, RangeError,
         "Snapshot size exceeds Number.MAX_SAFE_INTEGER");
@@ -644,10 +642,8 @@ jsg::Promise<Container::Snapshot> Container::snapshotContainer(
     }
   }
 
-  return IoContext::current()
-      .awaitIo(js, req.send())
-      .then(
-          js, [](jsg::Lock& js, capnp::Response<rpc::Container::SnapshotContainerResults> results) {
+  return IoContext::current().awaitIo(js, req.send(),
+      [](jsg::Lock& js, capnp::Response<rpc::Container::SnapshotContainerResults> results) {
     auto snapshot = results.getSnapshot();
     JSG_REQUIRE(snapshot.getSize() <= jsg::MAX_SAFE_INTEGER, RangeError,
         "Snapshot size exceeds Number.MAX_SAFE_INTEGER");
@@ -855,15 +851,11 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
   auto signal = options.signal.map([&js](JsAbortSignal& signal) { return signal.addRef(js); });
 
   // We have to await, because PID won't be available until the response resolves
-  auto promise =
-      ioContext.awaitIo(js, req.send())
-          .then(js,
-              [weakIoContext = ioContext.getWeakRef(), options = kj::mv(options), ptyEnabled,
-                  stdoutInput = kj::mv(stdoutInput), stderrInput = kj::mv(stderrInput)](
-                  jsg::Lock& js, capnp::Response<rpc::Container::ExecResults> results) mutable
-              -> jsg::Ref<ExecProcess> {
-    auto& ioContext =
-        KJ_REQUIRE_NONNULL(weakIoContext->tryGet(), "IoContext destroyed before exec() resolved");
+  auto promise = ioContext.awaitIo(js, req.send(),
+      [options = kj::mv(options), ptyEnabled, stdoutInput = kj::mv(stdoutInput),
+          stderrInput = kj::mv(stderrInput)](jsg::Lock& js,
+          capnp::Response<rpc::Container::ExecResults> results) mutable -> jsg::Ref<ExecProcess> {
+    auto& ioContext = IoContext::current();
     // The factory belongs to the thread context, so re-taking it here yields the same object.
     auto& byteStreamFactory = ioContext.getByteStreamFactory();
     auto process = results.getProcess();

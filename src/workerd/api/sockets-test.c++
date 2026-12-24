@@ -1576,5 +1576,77 @@ KJ_TEST("EOF teardown drops connection immediately when writable forceClose() re
   });
 }
 
+// A stream whose writes succeed and whose destruction is observed by the test.
+class ObservedIdleStream final: public kj::AsyncIoStream {
+ public:
+  explicit ObservedIdleStream(bool& destroyed): destroyed(destroyed) {}
+  ~ObservedIdleStream() noexcept(false) {
+    destroyed = true;
+  }
+
+  kj::Promise<size_t> tryRead(void*, size_t, size_t) override {
+    return kj::NEVER_DONE;
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte>) override {
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>>) override {
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> whenWriteDisconnected() override {
+    return kj::NEVER_DONE;
+  }
+  void shutdownWrite() override {}
+  void abortRead() override {}
+
+ private:
+  bool& destroyed;
+};
+
+KJ_TEST("Socket::startTls does not strand raw KJ streams on the V8 heap across termination") {
+  TestFixture fixture;
+  auto context = fixture.newStatelessIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto handshake = kj::newPromiseAndFulfiller<void>();
+  bool streamDestroyed = false;
+  bool tlsStarterCalled = false;
+  TerminationTrigger termination;
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto tlsStarter = kj::heap<kj::TlsStarterCallback>(
+        kj::Function<kj::Promise<void>(kj::StringPtr)>([&](kj::StringPtr) -> kj::Promise<void> {
+      tlsStarterCalled = true;
+      // Queue a JS microtask that triggers TerminateExecution() ahead of awaitJs()'s reaction,
+      // which isn't enqueued until this continuation returns and settles the intermediate promise.
+      // Returning from C++ into JS hits V8's termination check and discards the remaining queue.
+      termination.enqueueTerminatingMicrotask(jsg::Lock::from(v8::Isolate::GetCurrent()));
+      return kj::mv(handshake.promise);
+    }));
+
+    auto socket = setupSocket(env.js, kj::heap<ObservedIdleStream>(streamDestroyed),
+        kj::str("example.com:5432"), kj::none, kj::none /* tls */, kj::none, kj::mv(tlsStarter),
+        SecureTransportKind::STARTTLS, kj::str("example.com"), false /* isDefaultFetchPort */,
+        kj::none);
+    socket->handleProxyStatus(env.js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
+    socket->trackOpenedState(env.js);
+
+    auto upgraded = socket->startTls(env.js, kj::none);
+    (void)upgraded;
+  });
+
+  KJ_EXPECT(tlsStarterCalled);
+  KJ_EXPECT(termination.wasCalled());
+  context->abort(KJ_EXCEPTION(FAILED, "request terminated"));
+  request = nullptr;
+  context = nullptr;
+  fixture.pollEventLoop();
+
+  // The IoContext must have destroyed the upgraded stream on its event loop rather than leaving
+  // it wrapped in an unconsumed OpaqueWrappable for V8 GC to finalize later.
+  KJ_EXPECT(streamDestroyed);
+
+  fixture.expectNoKjIoOnV8Heap();
+}
+
 }  // namespace
 }  // namespace workerd::api

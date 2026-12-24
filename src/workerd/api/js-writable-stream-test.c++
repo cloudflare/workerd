@@ -1666,9 +1666,8 @@ KJ_TEST("WritableStreamNativeSink pipeFrom rejects while a close is in flight") 
                       // sink.
                       fulfiller->fulfill();
                     }))
-            .then(js, [weakContext = env.context.getWeakRef()](jsg::Lock& js) {
-      return KJ_REQUIRE_NONNULL(weakContext->tryGet(), "IoContext destroyed")
-          .awaitIo(js, settleTurns(10), [](jsg::Lock& js) {});
+            .then(js, [](jsg::Lock& js) {
+      return IoContext::current().awaitIo(js, settleTurns(10), [](jsg::Lock& js) {});
     }).then(js, [state = state.addWeak()](jsg::Lock& js) {
       KJ_EXPECT(KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed").ended);
     });

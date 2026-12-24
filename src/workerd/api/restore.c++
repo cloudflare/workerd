@@ -52,14 +52,14 @@ static jsg::Promise<RestoreResult> invokeRestoreAndCoerce(
 jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
     jsg::JsObject params,
     const jsg::TypeHandler<jsg::Ref<JsRpcStub>>& rpcStubHandler) {
+  auto& ioctx = IoContext::current();
   auto restoreParams = Frankenvalue::fromJs(js, jsg::JsValue(params));
-  auto target = IoContext::current().getEntrypointHandler(js);
+  auto target = ioctx.getEntrypointHandler(js);
 
   return invokeRestoreAndCoerce(js, target, params)
       .then(js,
-          [&rpcStubHandler, restoreParams = kj::mv(restoreParams)](
-              jsg::Lock& js, RestoreResult result) mutable -> jsg::Value {
-    auto& ioctx = IoContext::current();
+          ioctx.addFunctor([&rpcStubHandler, restoreParams = kj::mv(restoreParams)](jsg::Lock& js,
+                               IoContext& ioctx, RestoreResult result) mutable -> jsg::Value {
     auto selfTokenFactory = JSG_REQUIRE_NONNULL(ioctx.getSelfTokenFactory(), Error,
         "ctx.restore() cannot be used in this context because the system does not know how to "
         "restore this context itself, in order to be able to invoke its [restore]() method. "
@@ -91,7 +91,7 @@ jsg::Promise<jsg::Value> restoreCurrentEntrypoint(jsg::Lock& js,
       }
     }
     KJ_UNREACHABLE;
-  });
+  }));
 }
 
 namespace {
@@ -327,13 +327,11 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreServiceCustomEvent::run
           "which can't.");
       auto target = jsg::JsObject(handler->self.getHandle(lock));
 
-      return ioctx.awaitJs(lock,
-          invokeRestoreAndCoerce(lock, target, params)
-              .then(lock, [weakIoctx = ioctx.getWeakRef()](jsg::Lock& js, RestoreResult result) {
+      return ioctx.awaitJs(lock, invokeRestoreAndCoerce(lock, target, params),
+          [](jsg::Lock& js, RestoreResult result) {
         KJ_SWITCH_ONEOF(result) {
           KJ_CASE_ONEOF(fetcher, ServiceStub) {
-            return fetcher.getServiceTarget().getSubrequestChannel(KJ_REQUIRE_NONNULL(
-                weakIoctx->tryGet(), "IoContext destroyed before [restore]() returned"));
+            return fetcher.getServiceTarget().getSubrequestChannel(IoContext::current());
           }
           KJ_CASE_ONEOF(stub, jsg::Ref<JsRpcStub>) {
             // TODO(someday): Arguably we could allow this case and let people "upgrade" an RpcStub
@@ -344,7 +342,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreServiceCustomEvent::run
           }
         }
         KJ_UNREACHABLE;
-      }));
+      });
     });
 
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
@@ -456,9 +454,8 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::run
           "Worker, which can't.");
       auto target = jsg::JsObject(handler->self.getHandle(lock));
 
-      return ioctx.awaitJs(lock,
-          invokeRestoreAndCoerce(lock, target, params)
-              .then(lock, [](jsg::Lock& js, RestoreResult result) -> rpc::JsRpcTarget::Client {
+      return ioctx.awaitJs(lock, invokeRestoreAndCoerce(lock, target, params),
+          [](jsg::Lock& js, RestoreResult result) -> rpc::JsRpcTarget::Client {
         KJ_SWITCH_ONEOF(result) {
           KJ_CASE_ONEOF(fetcher, ServiceStub) {
             JSG_FAIL_REQUIRE(TypeError,
@@ -472,7 +469,7 @@ kj::Promise<WorkerInterface::CustomEvent::Result> RestoreRpcStubCustomEvent::run
           }
         }
         KJ_UNREACHABLE;
-      }));
+      });
     });
 
     auto [donePromise, doneFulfiller] = kj::newPromiseAndFulfiller<void>();
