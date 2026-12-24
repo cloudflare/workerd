@@ -525,12 +525,13 @@ build:windows --copt='/Zc:dllexportInlines-'
 
 # Configuration for header parsing. Requires bazel toolchain support (available for macOS, Linux).
 # The parsed_headers output group, provided by an aspect, contains all required actions and only
-# covers headers of the requested targets, not those of dependencies.
-build:parse_headers --features=parse_headers
+# covers headers of the requested targets, not those of dependencies. Only toggles an aspect and
+# output group, so toggling --config=parse_headers preserves the analysis cache.
 build:parse_headers --aspects=//:build/parse_headers.bzl%parse_headers_aspect
 build:parse_headers --output_groups=+parsed_headers
-# Silence some capnproto warnings/errors that are not relevant for header parsing
-build:parse_headers --per_file_copt='.*\.h@-Wno-unused-function,-Wno-pragma-system-header-outside-header'
+# Silence some capnproto warnings/errors that are not relevant for header parsing; matches only
+# .h files during parse_headers, so keeping it in default build preserves the analysis cache.
+build --per_file_copt='.*\.h$@-Wno-unused-function,-Wno-pragma-system-header-outside-header'
 
 # optimized configuration
 build:opt -c opt
