@@ -900,6 +900,15 @@ wd_test(
 )
 
 wd_test(
+    src = "kv-put-failed-stream-test.wd-test",
+    args = [
+        "--experimental",
+        "kv-put-failed-stream-test",
+    ],
+    data = ["kv-put-failed-stream-test.js"],
+)
+
+wd_test(
     src = "kv-resizable-arraybuffer-test.wd-test",
     args = [
         "--experimental",

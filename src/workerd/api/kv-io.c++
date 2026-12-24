@@ -31,6 +31,67 @@ void checkForErrorStatus(kj::StringPtr method, const kj::HttpClient::Response& r
   }
 }
 
+struct UploadCanceler final: public kj::Refcounted {
+  kj::Canceler canceler;
+  bool completed = false;
+};
+
+// Sink for a put() body of unknown length. Destroying such a body reads as a clean end of it, and
+// abort() cannot say otherwise on every transport. So unless the body completes, this cancels the
+// request before the body goes away, to keep KV from storing part of a value as the whole one.
+class UnsizedPutBody final: public WritableStreamSink {
+ public:
+  UnsizedPutBody(kj::Own<WritableStreamSink> inner, kj::Own<UploadCanceler> upload)
+      : upload(kj::mv(upload)),
+        inner(kj::mv(inner)) {}
+
+  ~UnsizedPutBody() noexcept(false) {
+    if (!upload->completed) upload->canceler.cancel("KV put() body did not complete");
+  }
+
+  kj::Promise<void> write(kj::ArrayPtr<const byte> buffer) override {
+    return inner->write(buffer);
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const byte>> pieces) override {
+    return inner->write(pieces);
+  }
+  bool tryWriteSync(kj::ArrayPtr<const byte> buffer) override {
+    return inner->tryWriteSync(buffer);
+  }
+  bool tryWriteSync(kj::ArrayPtr<const kj::ArrayPtr<const byte>> pieces) override {
+    return inner->tryWriteSync(pieces);
+  }
+  kj::Promise<void> end() override {
+    upload->completed = true;
+    return inner->end();
+  }
+  kj::Maybe<kj::Promise<DeferredProxy<void>>> tryPumpFrom(
+      kj::Ptr<ReadableStreamSource> input, bool end) override {
+    KJ_IF_SOME(pump, inner->tryPumpFrom(kj::mv(input), end)) {
+      return pump.then([upload = kj::addRef(*upload)](DeferredProxy<void> deferred) mutable {
+        deferred.proxyTask = deferred.proxyTask.then(
+            [upload = kj::mv(upload)]() mutable { upload->completed = true; });
+        return deferred;
+      });
+    }
+    return kj::none;
+  }
+  kj::Promise<kj::Exception> whenWriteDisconnected() override {
+    return inner->whenWriteDisconnected();
+  }
+  StreamEncoding disownEncodingResponsibility() override {
+    return inner->disownEncodingResponsibility();
+  }
+  void abort(kj::Exception reason) override {
+    upload->canceler.cancel(reason);
+    inner->abort(kj::mv(reason));
+  }
+
+ private:
+  kj::Own<UploadCanceler> upload;
+  kj::Own<WritableStreamSink> inner;
+};
+
 // A URL on KV's fake host, with the path `path` and the query parameters `query`, in order.
 kj::String fakeHostUrl(kj::Vector<kj::String> path, kj::Vector<kj::Url::QueryParam> query) {
   kj::Url url;
@@ -312,6 +373,7 @@ jsg::Promise<void> KvIo::put(jsg::Lock& js,
     auto req = attachToRequest(kj::mv(innerReq), kj::Rc<kj::HttpClient>(kj::mv(client)));
 
     kj::Promise<void> writePromise = nullptr;
+    auto response = kj::mv(req.response);
     KJ_SWITCH_ONEOF(supportedBody) {
       KJ_CASE_ONEOF(text, kj::String) {
         writePromise = req.body->write(text.asBytes()).attach(kj::mv(text));
@@ -322,16 +384,21 @@ jsg::Promise<void> KvIo::put(jsg::Lock& js,
       KJ_CASE_ONEOF(stream, JsReadableStream) {
         auto& context = KJ_REQUIRE_NONNULL(
             weakContext->tryGet(), "IoContext destroyed before KV put body was written");
-        writePromise = context.run(
-            [dest = newSystemStream(kj::mv(req.body), StreamEncoding::IDENTITY, context),
-                stream = kj::mv(stream)](jsg::Lock& js) mutable {
+        auto dest = newSystemStream(kj::mv(req.body), StreamEncoding::IDENTITY, context);
+        if (expectedBodySize == kj::none) {
+          auto upload = kj::refcounted<UploadCanceler>();
+          response = upload->canceler.wrap(kj::mv(response)).attach(kj::addRef(*upload));
+          dest = kj::heap<UnsizedPutBody>(kj::mv(dest), kj::mv(upload));
+        }
+        writePromise =
+            context.run([dest = kj::mv(dest), stream = kj::mv(stream)](jsg::Lock& js) mutable {
           return IoContext::current().waitForDeferredProxy(
               stream.pumpTo(js, kj::mv(dest), EndStream::YES));
         });
       }
     }
 
-    return writePromise.attach(kj::mv(req.body)).then([resp = kj::mv(req.response)]() mutable {
+    return writePromise.attach(kj::mv(req.body)).then([resp = kj::mv(response)]() mutable {
       return resp.then([](kj::HttpClient::Response&& response) mutable {
         checkForErrorStatus("PUT", response);
 

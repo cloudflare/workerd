@@ -1,0 +1,28 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "kv-put-failed-stream-test", worker = .worker ),
+    ( name = "kv-mock", worker = .mock ),
+  ],
+);
+
+const worker :Workerd.Worker = (
+  modules = [(name = "worker", esModule = embed "kv-put-failed-stream-test.js")],
+  bindings = [
+    (name = "KV", kvNamespace = "kv-mock"),
+    (name = "MOCK", service = "kv-mock"),
+  ],
+  compatibilityFlags = ["nodejs_compat", "streams_enable_constructors", "transformstream_enable_standard_constructor"],
+);
+
+const mock :Workerd.Worker = (
+  modules = [(name = "worker", esModule = embed "kv-put-failed-stream-test.js")],
+  bindings = [(name = "MOCK", service = "kv-mock")],
+  compatibilityFlags = [
+    "nodejs_compat",
+    "streams_enable_constructors",
+    "transformstream_enable_standard_constructor",
+    "enable_request_signal",
+  ],
+);
