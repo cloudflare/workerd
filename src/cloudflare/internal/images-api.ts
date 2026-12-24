@@ -183,6 +183,14 @@ class ImageTransformerImpl implements ImageTransformer {
         formData.append('anim', options.anim.toString());
       }
 
+      if (options.metadata !== undefined) {
+        span.setAttribute(
+          'cloudflare.images.options.metadata',
+          options.metadata
+        );
+        formData.append('metadata', options.metadata);
+      }
+
       const response = await this.#fetcher.fetch(
         'https://js.images.cloudflare.com/transform',
         {
