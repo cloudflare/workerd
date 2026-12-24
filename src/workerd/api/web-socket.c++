@@ -355,13 +355,6 @@ kj::Maybe<kj::Rc<NonHibernatableWebSocketCount>> checkNonHibernatableWebSocketLi
   return kj::none;
 }
 
-kj::Maybe<kj::Arc<const jsg::ExternalMemoryTarget>> getOutgoingMemoryTarget(jsg::Lock& js) {
-  if (util::Autogate::isEnabled(util::AutogateKey::WEBSOCKET_OUTGOING_QUEUE_MEMORY)) {
-    return js.getExternalMemoryTarget();
-  }
-  return kj::none;
-}
-
 }  // namespace
 
 class LegacyWebSocketAdapter::DisconnectHook final: public IoContext::OrdinaryWebSocketHook {
@@ -421,7 +414,7 @@ LegacyWebSocketAdapter::LegacyWebSocketAdapter(jsg::Lock& js,
       serializedAttachment(kj::mv(package.serializedAttachment)),
       closedOutgoingForHib(package.closedOutgoingConnection),
       allowHalfOpen(package.allowHalfOpen),
-      outgoingMemory(getOutgoingMemoryTarget(js)),
+      outgoingMemory(js.getExternalMemoryTarget()),
       outgoingMessages(ioContext.createObject<OutgoingMessagesMap>()),
       autoResponseStatus(ioContext.createObject<AutoResponse>()),
       farNative(initNative(ioContext,
@@ -440,7 +433,7 @@ LegacyWebSocketAdapter::LegacyWebSocketAdapter(
       binaryType_(FeatureFlags::get(js).getWebsocketBinaryTypeDefault() ? BinaryType::BLOB
                                                                         : BinaryType::ARRAYBUFFER),
       allowHalfOpen(!FeatureFlags::get(js).getWebSocketAutoReplyToClose()),
-      outgoingMemory(getOutgoingMemoryTarget(js)),
+      outgoingMemory(js.getExternalMemoryTarget()),
       outgoingMessages(IoContext::current().createObject<OutgoingMessagesMap>()),
       autoResponseStatus(IoContext::current().createObject<AutoResponse>()),
       farNative(nullptr) {
@@ -457,7 +450,7 @@ LegacyWebSocketAdapter::LegacyWebSocketAdapter(jsg::Lock& js, WebSocket& shell, 
       binaryType_(FeatureFlags::get(js).getWebsocketBinaryTypeDefault() ? BinaryType::BLOB
                                                                         : BinaryType::ARRAYBUFFER),
       allowHalfOpen(!FeatureFlags::get(js).getWebSocketAutoReplyToClose()),
-      outgoingMemory(getOutgoingMemoryTarget(js)),
+      outgoingMemory(js.getExternalMemoryTarget()),
       outgoingMessages(IoContext::current().createObject<OutgoingMessagesMap>()),
       autoResponseStatus(IoContext::current().createObject<AutoResponse>()),
       farNative(nullptr) {
@@ -1560,12 +1553,8 @@ kj::Promise<void> LegacyWebSocketAdapter::pump(IoContext& context,
   completed = true;
 }
 
-kj::Maybe<jsg::ExternalMemoryAdjustment> LegacyWebSocketAdapter::chargeOutgoing(
-    size_t payloadBytes) {
-  KJ_IF_SOME(target, outgoingMemory) {
-    return target->getAdjustment(payloadBytes + sizeof(GatedMessage));
-  }
-  return kj::none;
+jsg::ExternalMemoryAdjustment LegacyWebSocketAdapter::chargeOutgoing(size_t payloadBytes) {
+  return outgoingMemory->getAdjustment(payloadBytes + sizeof(GatedMessage));
 }
 
 size_t LegacyWebSocketAdapter::getPendingAutoResponseCount() {

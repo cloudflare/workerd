@@ -497,8 +497,7 @@ int64_t getExternalMemory(jsg::Lock& js) {
 }
 
 KJ_TEST("JsReadableStream reports its retransmit buffer as external memory, once") {
-  TestFixture testFixture(
-      {.autogateKeys = kj::arr(util::AutogateKey::BODY_BUFFER_EXTERNAL_MEMORY)});
+  TestFixture testFixture;
   testFixture.runInIoContext([](const TestFixture::Environment& env) {
     auto& js = env.js;
     constexpr size_t size = 1024 * 1024;
@@ -520,8 +519,7 @@ KJ_TEST("JsReadableStream reports its retransmit buffer as external memory, once
 }
 
 KJ_TEST("JsReadableStream retransmit buffer releases its external memory") {
-  TestFixture testFixture(
-      {.autogateKeys = kj::arr(util::AutogateKey::BODY_BUFFER_EXTERNAL_MEMORY)});
+  TestFixture testFixture;
   testFixture.runInIoContext([](const TestFixture::Environment& env) {
     auto& js = env.js;
     constexpr size_t size = 1024 * 1024;
@@ -530,18 +528,6 @@ KJ_TEST("JsReadableStream retransmit buffer releases its external memory") {
     auto buffer = kj::rc<JsReadableStream::Buffer>(js, kj::heapArray<kj::byte>(size));
     KJ_EXPECT(getExternalMemory(js) - before == size);
     buffer = nullptr;
-    KJ_EXPECT(getExternalMemory(js) == before);
-  });
-}
-
-KJ_TEST("JsReadableStream retransmit buffer reports no external memory with its autogate off") {
-  TestFixture testFixture({.ignoreAllAutogatesEnv = true});
-  testFixture.runInIoContext([](const TestFixture::Environment& env) {
-    auto& js = env.js;
-    constexpr size_t size = 1024 * 1024;
-
-    auto before = getExternalMemory(js);
-    auto buffer = kj::rc<JsReadableStream::Buffer>(js, kj::heapArray<kj::byte>(size));
     KJ_EXPECT(getExternalMemory(js) == before);
   });
 }

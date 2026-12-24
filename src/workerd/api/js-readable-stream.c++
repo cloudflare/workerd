@@ -11,7 +11,6 @@
 #include <workerd/io/features.h>
 #include <workerd/jsg/iterator.h>
 #include <workerd/jsg/jsg.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/strong-bool.h>
 
 #include <kj/common.h>
@@ -825,9 +824,7 @@ kj::Promise<DeferredProxy<void>> pumpQueuedTsStream(jsg::Lock& js,
 JsReadableStream::Buffer::Buffer(jsg::Lock& js, kj::Array<const kj::byte> data)
     : owned(kj::mv(data)),
       view(owned),
-      externalMemoryAdjustment(js.getExternalMemoryAdjustment(
-          util::Autogate::isEnabled(util::AutogateKey::BODY_BUFFER_EXTERNAL_MEMORY) ? owned.size()
-                                                                                    : 0)) {}
+      externalMemoryAdjustment(js.getExternalMemoryAdjustment(owned.size())) {}
 #pragma clang diagnostic pop
 
 // Blob contents live in a V8 ArrayBuffer.  The streams built from this Buffer are read on the

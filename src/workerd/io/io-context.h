@@ -1767,15 +1767,14 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
     return incomingRequests.front();
   }
 
-  // The request whose IoChannelFactory getIoChannelFactory() returns. Without the
-  // IO_CHANNELS_FROM_RUNNING_REQUEST autogate, this is the current request. With it, it is the
-  // newest request that is still running, or the current request if every request has returned.
+  // The request whose IoChannelFactory getIoChannelFactory() returns: the newest request that is
+  // still running, or the current request if every request has returned.
   //
-  // An actor's newest request stays current after it returns, while it waits for background work.
-  // So without the autogate, a request that returned long ago can keep governing the calls that
-  // other, still-running requests make, such as calls through a long-lived JS RPC session. With it,
-  // work that a request leaves running after it returns makes its calls through the newest running
-  // request too, since we don't know which request started that work.
+  // An actor's newest request stays current after it returns, while it waits for background work,
+  // so picking the newest running request stops a long-returned request from governing calls that
+  // still-running requests make (such as calls through a long-lived JS RPC session). Work left
+  // running after a request returns also uses the newest running request's channels, since we
+  // don't know which request started that work.
   IncomingRequest& getIncomingRequestForIoChannels();
 
   // Run the given callback within the scope of this IoContext. This encapsulates the

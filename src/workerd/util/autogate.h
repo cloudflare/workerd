@@ -114,10 +114,6 @@ namespace workerd::util {
      opening one more fails with an Error. Enabling this gate removes that limit, making them      \
      unlimited. It doesn't affect Hibernatable WebSockets, which have their own limit. */          \
   V(DURABLE_OBJECT_WEBSOCKET_LIMIT_KILLSWITCH)                                                     \
-  /* When enabled, an embedder creates volatile cache bindings as the Rust MemoryCache             \
-     (src/workerd/api/memory-cache-api) instead of the C++ one (api/memory-cache.c++). workerd     \
-     itself doesn't check it: it always creates the Rust MemoryCache. */                           \
-  V(RUST_MEMORY_CACHE)                                                                             \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default a new isolate is created in V8's loading mode (v8::Isolate::SetIsLoading()),       \
      which defers full GCs for up to 7 seconds, and V8 is told that loading has ended the first    \
@@ -131,21 +127,9 @@ namespace workerd::util {
      time, the first included, to an isolate that was never in loading mode. Enabling this gate    \
      stops all but the one that ends loading mode. */                                              \
   V(NO_IDLE_GC)                                                                                    \
-  /* Counts the outgoing messages a WebSocket has queued but not yet written as the isolate's      \
-     external memory, so that the isolate's memory limit applies to them. See                      \
-     LegacyWebSocketAdapter::chargeOutgoing(). */                                                  \
-  V(WEBSOCKET_OUTGOING_QUEUE_MEMORY)                                                               \
   /* Reports each JSG object's shallow size, which is always counted, to V8 as external memory,  \
      so that garbage made of API objects triggers major GCs. See HeapTracer::chargeWrappable(). */ \
   V(WRAPPABLE_EXTERNAL_MEMORY)                                                                     \
-  /* An actor's outgoing calls use the I/O channels of its newest request that is still running,   \
-     rather than its newest request, which may have returned and be waiting only for background    \
-     work. See IoContext::getIncomingRequestForIoChannels(). */                                    \
-  V(IO_CHANNELS_FROM_RUNNING_REQUEST)                                                              \
-  /* Counts the bytes behind a Request or Response body built from in-memory data, such as a       \
-     string or BufferSource, as the isolate's external memory, so that they prompt GCs and the     \
-     isolate's memory limit applies to them. See JsReadableStream::Buffer. */                      \
-  V(BODY_BUFFER_EXTERNAL_MEMORY)                                                                   \
   /* WorkerEntrypoint::runAlarmImpl() hands the alarm event to Rust (io/entrypoint), which       \
      deduplicates it against the actor's other alarms, reports it to the tracer, delivers it,      \
      runs the handler, waits for the actor's output gate and settles the alarms that wait for it,  \

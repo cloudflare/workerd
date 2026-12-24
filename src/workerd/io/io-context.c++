@@ -12,7 +12,6 @@
 #include <workerd/io/worker.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/setup.h>
-#include <workerd/util/autogate.h>
 #include <workerd/util/sentry.h>
 #include <workerd/util/thread-scopes.h>
 #include <workerd/util/uncaught-exception-source.h>
@@ -1758,9 +1757,6 @@ jsg::Value IoContext::makeUserTraceScopeValue(
 
 IoContext::IncomingRequest& IoContext::getIncomingRequestForIoChannels() {
   auto& current = getCurrentIncomingRequest();
-  if (!util::Autogate::isEnabled(util::AutogateKey::IO_CHANNELS_FROM_RUNNING_REQUEST)) {
-    return current;
-  }
   for (auto& request: incomingRequests) {
     if (!request.waitedForWaitUntil) {
       return request;
