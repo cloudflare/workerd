@@ -583,7 +583,18 @@ jsg::JsUint8Array CryptoImpl::signOneShot(jsg::Lock& js,
 
   auto md = maybeGetDigest(algorithm);
 
-  JSG_REQUIRE(mdctx.signInit(pkey, md).has_value(), Error, "Failed to initialize signing context");
+  auto pkctx = mdctx.signInit(pkey, md);
+  JSG_REQUIRE(pkctx.has_value(), Error, "Failed to initialize signing context");
+
+  if (pkey.isRsaVariant()) {
+    int padding = rsaPadding.orDefault(pkey.getDefaultSignPadding());
+    std::optional<int> maybeSaltLen = std::nullopt;
+    KJ_IF_SOME(len, pssSaltLength) {
+      maybeSaltLen = len;
+    }
+    JSG_REQUIRE(ncrypto::EVPKeyCtxPointer::setRsaPadding(*pkctx, padding, maybeSaltLen), Error,
+        "Failed to set RSA parameters for signature");
+  }
 
   ncrypto::Buffer<const kj::byte> buf{
     .data = data.asArrayPtr().begin(),
@@ -597,6 +608,7 @@ jsg::JsUint8Array CryptoImpl::signOneShot(jsg::Lock& js,
   // This matters for ECDSA where DER-encoded signatures can be shorter
   // than the maximum estimated size.
   ncrypto::DataPointer sig = pkey.isOneShotVariant() ? mdctx.signOneShot(buf) : mdctx.sign(buf);
+  JSG_REQUIRE(sig, Error, "Failed to generate signature");
   auto sigBuf =
       jsg::JsUint8Array::create(js, kj::ArrayPtr<const kj::byte>(sig.get<kj::byte>(), sig.size()));
 
@@ -635,8 +647,18 @@ bool CryptoImpl::verifyOneShot(jsg::Lock& js,
 
   auto md = maybeGetDigest(algorithm);
 
-  JSG_REQUIRE(
-      mdctx.verifyInit(pkey, md).has_value(), Error, "Failed to initialize verification context");
+  auto pkctx = mdctx.verifyInit(pkey, md);
+  JSG_REQUIRE(pkctx.has_value(), Error, "Failed to initialize verification context");
+
+  if (pkey.isRsaVariant()) {
+    int padding = rsaPadding.orDefault(pkey.getDefaultSignPadding());
+    std::optional<int> maybeSaltLen = std::nullopt;
+    KJ_IF_SOME(len, pssSaltLength) {
+      maybeSaltLen = len;
+    }
+    JSG_REQUIRE(ncrypto::EVPKeyCtxPointer::setRsaPadding(*pkctx, padding, maybeSaltLen), Error,
+        "Failed to set RSA parameters for signature");
+  }
 
   auto sigCopy = jsg::JsUint8Array::create(js, signature.asArrayPtr());
 
