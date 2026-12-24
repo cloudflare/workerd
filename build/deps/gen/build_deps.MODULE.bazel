@@ -127,7 +127,7 @@ single_version_override(
 bazel_dep(name = "rules_shell", version = "0.10.0")
 
 # rust_nightly
-RUST_NIGHTLY_VERSION = "nightly/2026-10-15"
+RUST_NIGHTLY_VERSION = "nightly/2026-11-12"
 
 http.archive(
     name = "rust_nightly_src",
@@ -143,10 +143,10 @@ exports_files(["library/Cargo.toml"])
     patches = [
         "//patches/rust:0001-teach-tsan-about-fcntl-file-descriptor-duplication.patch",
     ],
-    sha256 = "b8462700760766b37e37a638084ed79f71632667399192cde48fe4e44b6bb65d",
+    sha256 = "2ff616c155a39eac35c582aed87095560a88fd059c12abd7b23b9c371293aaa1",
     strip_prefix = "rust-src-nightly/rust-src/lib/rustlib/src/rust",
     type = "tar.xz",
-    url = "https://static.rust-lang.org/dist/2026-10-15/rust-src-nightly.tar.xz",
+    url = "https://static.rust-lang.org/dist/2026-11-12/rust-src-nightly.tar.xz",
 )
 use_repo(http, "rust_nightly_src")
 

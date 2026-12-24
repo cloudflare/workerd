@@ -262,6 +262,9 @@ build --@rules_rust//:rustfmt.toml=//:rustfmt.toml
 # Windows, perhaps due to missing sandbox support.
 build:unix --@rules_rust//rust/settings:pipelined_compilation=True
 
+# Don't add rust crate deps based on proc-macro outputs in dependencies.
+build --@rules_rust//rust/settings:incompatible_do_not_propagate_proc_macro_build_infos
+
 # We default to not enabling debug assertions and unwinding for Rust. For debug builds this is not
 # the right setting, but unfortunately we can't set that directly.
 build:rust-debug --@rules_rust//:extra_rustc_flag=-Cdebug-assertions=y

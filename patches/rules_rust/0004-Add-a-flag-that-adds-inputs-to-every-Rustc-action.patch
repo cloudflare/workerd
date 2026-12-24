@@ -25,7 +25,7 @@ index ac18315..bbf0c31 100644
          default = Label("//rust/settings:per_crate_rustc_flag"),
      ),
 diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
-index 61b3303..9cbf00b 100644
+index 597d42f..e2870f8 100644
 --- a/rust/private/rustc.bzl
 +++ b/rust/private/rustc.bzl
 @@ -1068,6 +1068,9 @@ def collect_inputs(
@@ -38,7 +38,7 @@ index 61b3303..9cbf00b 100644
      if not cc_toolchain or not link_inputs:
          runtime_libs = depset()
      elif crate_info.type in ["dylib", "cdylib"]:
-@@ -2060,6 +2063,26 @@ def construct_arguments(
+@@ -2061,6 +2064,26 @@ def construct_arguments(
  
      return args, env
  
@@ -65,7 +65,7 @@ index 61b3303..9cbf00b 100644
  def collect_extra_rustc_flags(ctx, toolchain, crate_root, crate_type):
      """Gather all 'extra' rustc flags from the target's attributes and toolchain.
  
-@@ -2087,6 +2110,9 @@ def collect_extra_rustc_flags(ctx, toolchain, crate_root, crate_type):
+@@ -2088,6 +2111,9 @@ def collect_extra_rustc_flags(ctx, toolchain, crate_root, crate_type):
      if hasattr(ctx.attr, "_extra_rustc_flag") and not is_exec:
          flags.extend(ctx.attr._extra_rustc_flag[ExtraRustcFlagsInfo].extra_rustc_flags)
  

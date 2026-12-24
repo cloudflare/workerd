@@ -21,10 +21,10 @@ one. This one changes only the crates that were held to one unit.
 ---
 
 diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
-index 9cbf00b..4fd7699 100644
+index e2870f8..99fead1 100644
 --- a/rust/private/rustc.bzl
 +++ b/rust/private/rustc.bzl
-@@ -1162,7 +1162,24 @@ def collect_inputs(
+@@ -1163,7 +1163,24 @@ def collect_inputs(
      compile_inputs = depset(build_env_files + lint_files, transitive = [build_script_compile_inputs, compile_inputs])
      return compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs, ambiguous_libs
  
@@ -49,7 +49,7 @@ index 9cbf00b..4fd7699 100644
      for e in emit:
          if type(e) in ["tuple", "list"] and len(e) == 2:
              if e[0] == "obj":
-@@ -1631,8 +1648,12 @@ def construct_arguments(
+@@ -1632,8 +1649,12 @@ def construct_arguments(
          # path mapping (`--experimental_output_paths=strip`) rewrite the value
          # at execution time. `expand_directories = False` so directory-typed
          # outputs pass through as a single argv entry.
@@ -63,7 +63,7 @@ index 9cbf00b..4fd7699 100644
              map_each = _get_out_dir_path,
              format_each = "--out-dir=%s",
              expand_directories = False,
-@@ -1657,6 +1678,9 @@ def construct_arguments(
+@@ -1658,6 +1679,9 @@ def construct_arguments(
      for kind in emit:
          if kind == "link" and (crate_info.type == "bin" or getattr(attr, "lib_name", "")):
              rustc_flags.add(crate_info.output, format = "--emit=link=%s")
@@ -73,7 +73,7 @@ index 9cbf00b..4fd7699 100644
          elif type(kind) in ["tuple", "list"] and len(kind) == 2:
              # 'kind' is a (string, File) tuple/list. Passing the File object directly to
              # Args.add allows Bazel to perform path mapping on the path.
-@@ -2330,11 +2354,18 @@ def rustc_compile_action(
+@@ -2331,11 +2355,18 @@ def rustc_compile_action(
      # The `.o` output file, only used for linking via cc_common.link.
      # When output_hash is set (e.g. for rust_test targets), include it in the
      # filename to avoid collisions with other targets sharing the same crate name.
@@ -93,7 +93,7 @@ index 9cbf00b..4fd7699 100644
          outputs = [output_o]
          emit.remove("obj")
          emit.append(("obj", output_o))
-@@ -2560,9 +2591,9 @@ def rustc_compile_action(
+@@ -2561,9 +2592,9 @@ def rustc_compile_action(
  
      cco_args = {}
      if experimental_use_cc_common_link:
@@ -106,7 +106,7 @@ index 9cbf00b..4fd7699 100644
          cco_args["objects"] = depset([output_o])
          cco_args["pic_objects"] = depset([output_o])
      if use_split_debuginfo:
-@@ -3104,6 +3135,12 @@ def _add_codegen_units_flags(toolchain, emit, args):
+@@ -3105,6 +3136,12 @@ def _add_codegen_units_flags(toolchain, emit, args):
          args.add("-Ccodegen-units=1")
          return
  
@@ -120,7 +120,7 @@ index 9cbf00b..4fd7699 100644
          return
  
 diff --git a/rust/private/toolchain.bzl b/rust/private/toolchain.bzl
-index 1d57f1e..ae64c02 100644
+index 077a37d..4a9b95c 100644
 --- a/rust/private/toolchain.bzl
 +++ b/rust/private/toolchain.bzl
 @@ -734,6 +734,7 @@ def _rust_toolchain_impl(ctx):

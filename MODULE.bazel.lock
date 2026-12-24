@@ -408,7 +408,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "tUaSNh231EUkN35SCbzl/+FrGYrM+7moZFieD4K5awM=",
+        "usagesDigest": "Z97bT5DvpY7SLnFMn0GdPHeDTB/hf8KAxBXKRx+alN8=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -655,10 +655,10 @@
               "remote_module_file_urls": [],
               "remote_patch_strip": 0,
               "remote_patches": {},
-              "sha256": "b8462700760766b37e37a638084ed79f71632667399192cde48fe4e44b6bb65d",
+              "sha256": "2ff616c155a39eac35c582aed87095560a88fd059c12abd7b23b9c371293aaa1",
               "strip_prefix": "rust-src-nightly/rust-src/lib/rustlib/src/rust",
               "type": "tar.xz",
-              "url": "https://static.rust-lang.org/dist/2026-10-15/rust-src-nightly.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-11-12/rust-src-nightly.tar.xz",
               "urls": [],
               "workspace_file_content": ""
             }
@@ -3129,7 +3129,7 @@
       }
     },
     "@@rules_rust+//crate_universe:extensions.bzl%crate": {
-      "crates_vendor lockfile checksum": "4f9e9a0bb23d4a00c8ede5b96d5ba46a7896b0844b95e3909b253e8856fbf682"
+      "crates_vendor lockfile checksum": "c1fb38011e0b5a1401ef0aa053c97df2fc4fe6d0fb570041b7cb65daf75e3b73"
     },
     "@@rules_rust+//rust:extensions.bzl%rust": {
       "channel_manifests": {}
