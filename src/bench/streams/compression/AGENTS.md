@@ -19,8 +19,7 @@ which compresses to about 9 KiB.
 
 - Both implementations drive the same native zlib codec, so the small
   chunks isolate the cost of the streams around it.
-- Under the compression-rs autogate (`@all-autogates`), the codec is
-  zlib-rs, whose output depends on how its input is split. The expected
+- The output of a codec can depend on how its input is split. The expected
   compressed sizes therefore come from compressing the same chunks once in
   `bench()`, checked to be under half the payload's size, since a stream
   that passed the payload through would match itself on every run.

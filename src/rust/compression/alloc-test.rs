@@ -9,7 +9,7 @@ fn counts_live_bytes() {
     let mut allocator = Box::new(Allocator::default());
     let opaque = (&raw mut *allocator).cast::<c_void>();
     // SAFETY: `opaque` points to the live allocator.
-    let (a, b) = unsafe { (zlib_alloc(opaque, 3, 10), c_alloc(opaque, 100)) };
+    let (a, b) = unsafe { (c_zalloc(opaque, 3, 10), c_alloc(opaque, 100)) };
     assert!(!a.is_null() && !b.is_null());
     assert_eq!(a as usize % HEADER, 0);
     assert_eq!(allocator.live_bytes(), 30 + 100 + 2 * HEADER);

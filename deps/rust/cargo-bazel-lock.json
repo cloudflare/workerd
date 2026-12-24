@@ -1,5 +1,5 @@
 {
-  "checksum": "c1fb38011e0b5a1401ef0aa053c97df2fc4fe6d0fb570041b7cb65daf75e3b73",
+  "checksum": "e2373ab1bf6ee941126d5c6440c26582f3931caf52e0b30214f8553e2ec40ef3",
   "crates": {
     "ada-url 4.0.0": {
       "build_script_attrs": {
@@ -1102,7 +1102,6 @@
           {"id": "ipnet 2.12.3", "target": "ipnet"},
           {"id": "libc 0.2.192", "target": "libc"},
           {"id": "libm 0.2.16", "target": "libm"},
-          {"id": "libz-rs-sys 0.6.10", "target": "libz_rs_sys"},
           {"id": "lol_html_c_api 1.4.0", "target": "lolhtml"},
           {"id": "memchr 2.8.4", "target": "memchr"},
           {"id": "nix 0.32.0", "target": "nix"},
@@ -2813,27 +2812,6 @@
         },
         {
           "BuildScript": {"crate_name": "build_script_build", "crate_root": "build.rs"}
-        }
-      ]
-    },
-    "libz-rs-sys 0.6.10": {
-      "common_attrs": {
-        "crate_features": ["rust-allocator", "std"],
-        "deps": [
-          {"id": "zlib-rs 0.6.10", "target": "zlib_rs"}
-        ],
-        "edition": "2021"
-      },
-      "license": "Zlib",
-      "repository": {
-        "Http": {
-          "sha256": "ae1ae09f984d016f5437f7520c3b3f74347b5999396fd4aac1f6a64924b4eaea",
-          "url": "https://static.crates.io/crates/libz-rs-sys/0.6.10/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {"crate_name": "libz_rs_sys", "crate_root": "src/lib.rs"}
         }
       ]
     },
@@ -6068,10 +6046,7 @@
       ]
     },
     "zlib-rs 0.6.10": {
-      "common_attrs": {
-        "crate_features": ["__internal-api", "rust-allocator", "std"],
-        "edition": "2021"
-      },
+      "common_attrs": {"edition": "2021"},
       "license": "Zlib",
       "repository": {
         "Http": {
@@ -6163,7 +6138,6 @@
     "ipnet 2.12.3",
     "libc 0.2.192",
     "libm 0.2.16",
-    "libz-rs-sys 0.6.10",
     "lol_html_c_api 1.4.0",
     "memchr 2.8.4",
     "nix 0.32.0",
@@ -6199,10 +6173,10 @@
   "inputs": {
     "cargo_bazel_version": "0.18.0",
     "cargo_config": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
-    "cargo_lock": "sha256:002c89f4d0ba6058fdb27e0df9b84acb802d772b599cf9756ebb95a517ba6d74",
+    "cargo_lock": "sha256:efc9448253347dac03eab19bb203a7c79c5c08a4b468d635cf333b593e9da90e",
     "direct_packages": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "manifests": "sha256:f21e97f9068bad2c40e639a2dc373ddd0f677cb2591fc296b38a3a1e9dcffbf9",
-    "resolution": "sha256:2d4fa36b0807ad9d7f8aea99b747f5468c6a990c68ed34b076940757ff2bf993",
+    "manifests": "sha256:a238c597bb3f6a74282413474dbb869acd5c66496e70af0a6288ee8cb717113e",
+    "resolution": "sha256:1110db7dd64d3c2b0dec026547cdf92d9625f916bcdcf3932e32fc3a7242acfb",
     "resolver_version": "2",
     "rustc_cfgs": "sha256:475e5f88a44b469dc6b0a2371f7c3138c785cff26452d340ddd9a0caf37d0223",
     "rustc_release": "1.100.1",

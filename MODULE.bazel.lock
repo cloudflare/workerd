@@ -3129,7 +3129,7 @@
       }
     },
     "@@rules_rust+//crate_universe:extensions.bzl%crate": {
-      "crates_vendor lockfile checksum": "c1fb38011e0b5a1401ef0aa053c97df2fc4fe6d0fb570041b7cb65daf75e3b73"
+      "crates_vendor lockfile checksum": "e2373ab1bf6ee941126d5c6440c26582f3931caf52e0b30214f8553e2ec40ef3"
     },
     "@@rules_rust+//rust:extensions.bzl%rust": {
       "channel_manifests": {}

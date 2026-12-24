@@ -77,7 +77,6 @@ cc_library(
     # For zlib to be found using <zlib.h> before system zlib, use this flag for the include to also be added using isystem.
     includes = ["."],
     local_defines = ["ZLIB_IMPLEMENTATION"],
-    visibility = ["//visibility:public"],
 )
 
 cc_library(
@@ -226,11 +225,8 @@ filegroup(
     ],
 )
 
-# The chromium zlib implementation, compiled with chromeconf.h active so all of its symbols
-# carry the Cr_z_ prefix. Consumers never link this directly; they go through the unprefixed
-# routing layer below.
 cc_library(
-    name = "zlib_impl",
+    name = "zlib",
     srcs = [":zlib_files"],
     copts = zlib_warnings,
     features = ["-parse_headers"],
@@ -269,22 +265,8 @@ cc_library(
     }),
 )
 
-# The zlib consumed by everything in the build. CHROMIUM_ZLIB_NO_CHROMECONF makes zlib.h declare
-# the standard unprefixed symbol names, which are defined by the routing layer: it forwards each
-# call to either the chromium implementation (Cr_z_*, above) or zlib-rs (zlib_rs_*), selected at
-# process level by the compression-rs autogate.
-cc_library(
-    name = "zlib",
-    defines = ["CHROMIUM_ZLIB_NO_CHROMECONF"],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":zlib_common_headers",
-        "@@//src/workerd/util:zlib-router",
-    ],
-)
-
 # Pure-C unprefixed zlib for standalone host/test tools (e.g. git) that cannot use the
-# Cr_z_-prefixed chromeconf macros or depend on workerd's C++/Rust zlib-router.
+# Cr_z_-prefixed chromeconf macros.
 cc_library(
     name = "zlib_unprefixed",
     srcs = [

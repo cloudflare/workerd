@@ -42,10 +42,6 @@ capnpc = "0.28"
 clang-ast = "0"
 encoding_rs = "0"
 flate2 = "1"
-# Memory-safe Rust implementation of the zlib C API, exposed to C++ under
-# zlib_rs_-prefixed symbols by src/rust/zlib-rs. rust-allocator only:
-# zalloc/zfree left NULL use Rust's global allocator.
-libz-rs-sys = { version = "0.6", default-features = false, features = ["std", "rust-allocator"] }
 futures = "0"
 http = "1"
 http-body = "1"

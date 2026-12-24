@@ -13,9 +13,9 @@ behind the `TS_WEB_STREAMS` autogate) are covered. The TS pair drives
 codec output is parity by construction and divergences live in the stream
 wrappers. With it on, the factory still validates its arguments in C++ but
 returns the Rust `CompressionCodec` (`src/rust/compression-codec`, over the
-`compression` crate's `CodecStage`, which deflates with zlib-rs whatever
-`COMPRESSION_RS` says), while the C++ classes keep the C++ CodecStage:
-codec parity then holds only as far as this suite and WPT pin it. So the
+`compression` crate's `CodecStage`), while the C++ classes keep the C++
+CodecStage: codec parity then holds only as far as this suite and WPT pin
+it. So the
 `compression-ts` cell's `@all-autogates` variant runs the suite against the
 Rust codec; the C++ cells, in every variant, exercise the C++ one.
 

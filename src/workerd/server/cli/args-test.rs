@@ -510,7 +510,7 @@ fn repl_process_wide_settings() {
     let main = parse(&[
         "repl",
         "--experimental",
-        "--autogate=compression-rs",
+        "--autogate=ts-web-streams",
         "--autogate",
         "startup-snapshot",
         "--v8-flag=--expose-gc",
@@ -522,7 +522,7 @@ fn repl_process_wide_settings() {
     let Command::Repl { repl } = main.command else {
         panic!("not repl");
     };
-    assert_eq!(repl.autogates, ["compression-rs", "startup-snapshot"]);
+    assert_eq!(repl.autogates, ["ts-web-streams", "startup-snapshot"]);
     assert_eq!(repl.v8_flags, ["--expose-gc", "--jitless"]);
     assert_eq!(repl.config_file.as_deref(), Some("config.capnp"));
 }

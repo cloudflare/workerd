@@ -86,12 +86,6 @@ namespace workerd::util {
      related plumbing. Gates the refactor of hibernatable-WebSocket internals tracked by           \
      EW-10817. */                                                                                  \
   V(HIBERNATABLE_WEBSOCKET_REFACTOR)                                                               \
-  /* Route all zlib usage in the process to zlib-rs (libz-rs-sys), the memory-safe Rust            \
-     implementation, instead of chromium zlib. The unprefixed zlib symbols are owned by the        \
-     routing layer in util/zlib-router.c++, so this covers every consumer: node:zlib, web          \
-     CompressionStream, crypto crc32, kj-gzip/http (fetch and WebSocket compression), and V8's     \
-     compression utils. Chromium zlib remains the default. */                                      \
-  V(COMPRESSION_RS)                                                                                \
   /* Enables the V8 startup-snapshot pipeline: a throwaway zygote Worker is built to produce a     \
      startup snapshot, and the real Worker's isolate is then created from it. */                   \
   V(STARTUP_SNAPSHOT)                                                                              \
@@ -156,15 +150,15 @@ namespace workerd::util {
      wraps at 2^32 and is garbage from 2^31. */                                                    \
   V(SQLITE_64BIT_ROW_COUNTS)                                                                       \
   /* node-internal:zlib, the native half of node:zlib, is the Rust module (src/rust/api/zlib.rs    \
-     and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). The Rust module      \
-     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when an        \
-     isolate's modules are registered, so a toggle applies to isolates created after it. */        \
+     and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). Both compress with   \
+     chromium zlib. The gate is read when an isolate's modules are registered, so a toggle         \
+     applies to isolates created after it. */                                                      \
   V(NODE_ZLIB_RUST)                                                                                \
   /* The codec behind the TypeScript CompressionStream and DecompressionStream, which              \
      nativeOps('compression').newCompressionCodec() returns, is the Rust CompressionCodec          \
-     (src/rust/compression-codec) rather than the C++ one (api/compression.h). The Rust codec      \
-     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when a         \
-     codec is created. The legacy C++ CompressionStream keeps the C++ codec. */                    \
+     (src/rust/compression-codec) rather than the C++ one (api/compression.h). Both compress       \
+     with chromium zlib. The gate is read when a codec is created. The legacy C++                  \
+     CompressionStream keeps the C++ codec. */                                                     \
   V(COMPRESSION_CODEC_RUST)                                                                        \
   /* WorkerEntrypoint, DurableObject and WorkflowEntrypoint, the base classes that                 \
      cloudflare:workers exports, are the TypeScript classes from the per-isolate bootstrap         \

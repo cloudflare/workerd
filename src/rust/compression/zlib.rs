@@ -2,40 +2,42 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! A `z_stream` over zlib-rs (libz-rs-sys) that allocates through an [`Allocator`].
+//! A `z_stream` over Chromium's zlib that allocates through an [`Allocator`].
 
 #![allow(unsafe_code, reason = "zlib's C API over a boxed z_stream")]
 
 use std::ffi::CStr;
 use std::ffi::c_int;
 
-use libz_rs_sys as z;
-pub use libz_rs_sys::Z_BLOCK;
-pub use libz_rs_sys::Z_BUF_ERROR;
-pub use libz_rs_sys::Z_DATA_ERROR;
-pub use libz_rs_sys::Z_DEFAULT_COMPRESSION;
-pub use libz_rs_sys::Z_DEFAULT_STRATEGY;
-pub use libz_rs_sys::Z_ERRNO;
-pub use libz_rs_sys::Z_FILTERED;
-pub use libz_rs_sys::Z_FINISH;
-pub use libz_rs_sys::Z_FIXED;
-pub use libz_rs_sys::Z_FULL_FLUSH;
-pub use libz_rs_sys::Z_HUFFMAN_ONLY;
-pub use libz_rs_sys::Z_MEM_ERROR;
-pub use libz_rs_sys::Z_NEED_DICT;
-pub use libz_rs_sys::Z_NO_FLUSH;
-pub use libz_rs_sys::Z_OK;
-pub use libz_rs_sys::Z_PARTIAL_FLUSH;
-pub use libz_rs_sys::Z_RLE;
-pub use libz_rs_sys::Z_STREAM_END;
-pub use libz_rs_sys::Z_STREAM_ERROR;
-pub use libz_rs_sys::Z_SYNC_FLUSH;
-pub use libz_rs_sys::Z_TREES;
-pub use libz_rs_sys::Z_VERSION_ERROR;
-
-use crate::alloc;
 use crate::alloc::Allocator;
 use crate::output::Output;
+
+// zlib.h's flush values, return codes, compression levels and strategies.
+pub const Z_NO_FLUSH: c_int = 0;
+pub const Z_PARTIAL_FLUSH: c_int = 1;
+pub const Z_SYNC_FLUSH: c_int = 2;
+pub const Z_FULL_FLUSH: c_int = 3;
+pub const Z_FINISH: c_int = 4;
+pub const Z_BLOCK: c_int = 5;
+pub const Z_TREES: c_int = 6;
+
+pub const Z_OK: c_int = 0;
+pub const Z_STREAM_END: c_int = 1;
+pub const Z_NEED_DICT: c_int = 2;
+pub const Z_ERRNO: c_int = -1;
+pub const Z_STREAM_ERROR: c_int = -2;
+pub const Z_DATA_ERROR: c_int = -3;
+pub const Z_MEM_ERROR: c_int = -4;
+pub const Z_BUF_ERROR: c_int = -5;
+pub const Z_VERSION_ERROR: c_int = -6;
+
+pub const Z_DEFAULT_COMPRESSION: c_int = -1;
+
+pub const Z_FILTERED: c_int = 1;
+pub const Z_HUFFMAN_ONLY: c_int = 2;
+pub const Z_RLE: c_int = 3;
+pub const Z_FIXED: c_int = 4;
+pub const Z_DEFAULT_STRATEGY: c_int = 0;
 
 /// Whether a stream deflates or inflates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +93,7 @@ enum State {
 /// call takes its input and output, and clears them from the stream before it returns.
 pub struct ZlibEngine {
     // Boxed because zlib keeps a pointer back to the stream in its state.
-    strm: Box<z::z_stream>,
+    strm: Box<z::ZStream>,
     // Boxed because the stream reaches it through `strm.opaque`.
     allocator: Box<Allocator>,
     direction: Direction,
@@ -114,10 +116,7 @@ impl ZlibEngine {
     #[must_use]
     pub fn new() -> Self {
         let mut allocator = Box::<Allocator>::default();
-        let mut strm = Box::<z::z_stream>::default();
-        strm.zalloc = Some(alloc::zlib_alloc);
-        strm.zfree = Some(alloc::free);
-        strm.opaque = (&raw mut *allocator).cast();
+        let strm = Box::new(z::ZStream::new((&raw mut *allocator).cast()));
         Self {
             strm,
             allocator,
@@ -134,13 +133,14 @@ impl ZlibEngine {
     pub fn init(&mut self, direction: Direction, options: Options) -> Result<(), c_int> {
         debug_assert_eq!(self.state, State::Uninitialized);
         self.direction = direction;
-        let version = z::zlibVersion();
+        // SAFETY: takes no arguments and returns a static string.
+        let version = unsafe { z::zlibVersion() };
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_possible_wrap,
             reason = "z_stream is about a hundred bytes"
         )]
-        let size = std::mem::size_of::<z::z_stream>() as c_int;
+        let size = std::mem::size_of::<z::ZStream>() as c_int;
         // SAFETY: the stream is boxed, and its allocator hooks point to the boxed allocator.
         let code = unsafe {
             match direction {
@@ -334,7 +334,7 @@ pub const fn error_code_name(code: c_int) -> &'static str {
 /// zlib's CRC-32 of `data`, continuing from `value`.
 #[must_use]
 pub fn crc32(value: u32, data: &[u8]) -> u32 {
-    // zlib-rs computes a CRC over any length in Rust, but its C API takes 32-bit lengths.
+    // zlib's C API takes 32-bit lengths.
     data.chunks(u32::MAX as usize).fold(value, |crc, chunk| {
         // SAFETY: the chunk outlives the call.
         let next = unsafe { z::crc32(crc.into(), chunk.as_ptr(), clamp_u32(chunk.len())) };
@@ -342,6 +342,111 @@ pub fn crc32(value: u32, data: &[u8]) -> u32 {
         let next = next as u32;
         next
     })
+}
+
+/// Chromium's zlib, whose `chromeconf.h` gives every symbol a `Cr_z_` prefix.
+mod z {
+    use std::ffi::c_char;
+    use std::ffi::c_int;
+    use std::ffi::c_uint;
+    use std::ffi::c_ulong;
+    use std::ffi::c_void;
+
+    use crate::alloc;
+
+    pub const Z_DEFLATED: c_int = 8;
+
+    /// zlib's `z_stream`.
+    #[repr(C)]
+    pub struct ZStream {
+        pub next_in: *const u8,
+        pub avail_in: c_uint,
+        pub total_in: c_ulong,
+        pub next_out: *mut u8,
+        pub avail_out: c_uint,
+        pub total_out: c_ulong,
+        pub msg: *const c_char,
+        state: *mut c_void,
+        zalloc: Option<unsafe extern "C" fn(*mut c_void, c_uint, c_uint) -> *mut c_void>,
+        zfree: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+        opaque: *mut c_void,
+        data_type: c_int,
+        adler: c_ulong,
+        reserved: c_ulong,
+    }
+
+    impl ZStream {
+        /// A stream that allocates through the `alloc::Allocator` that `opaque` points to.
+        pub const fn new(opaque: *mut c_void) -> Self {
+            Self {
+                next_in: std::ptr::null(),
+                avail_in: 0,
+                total_in: 0,
+                next_out: std::ptr::null_mut(),
+                avail_out: 0,
+                total_out: 0,
+                msg: std::ptr::null(),
+                state: std::ptr::null_mut(),
+                zalloc: Some(alloc::c_zalloc),
+                zfree: Some(alloc::c_free),
+                opaque,
+                data_type: 0,
+                adler: 0,
+                reserved: 0,
+            }
+        }
+    }
+
+    unsafe extern "C" {
+        #[link_name = "Cr_z_zlibVersion"]
+        pub fn zlibVersion() -> *const c_char;
+        #[link_name = "Cr_z_deflateInit2_"]
+        pub fn deflateInit2_(
+            strm: *mut ZStream,
+            level: c_int,
+            method: c_int,
+            window_bits: c_int,
+            mem_level: c_int,
+            strategy: c_int,
+            version: *const c_char,
+            stream_size: c_int,
+        ) -> c_int;
+        #[link_name = "Cr_z_inflateInit2_"]
+        pub fn inflateInit2_(
+            strm: *mut ZStream,
+            window_bits: c_int,
+            version: *const c_char,
+            stream_size: c_int,
+        ) -> c_int;
+        #[link_name = "Cr_z_deflate"]
+        pub fn deflate(strm: *mut ZStream, flush: c_int) -> c_int;
+        #[link_name = "Cr_z_inflate"]
+        pub fn inflate(strm: *mut ZStream, flush: c_int) -> c_int;
+        #[link_name = "Cr_z_deflateEnd"]
+        pub fn deflateEnd(strm: *mut ZStream) -> c_int;
+        #[link_name = "Cr_z_inflateEnd"]
+        pub fn inflateEnd(strm: *mut ZStream) -> c_int;
+        #[link_name = "Cr_z_deflateReset"]
+        pub fn deflateReset(strm: *mut ZStream) -> c_int;
+        #[link_name = "Cr_z_inflateReset"]
+        pub fn inflateReset(strm: *mut ZStream) -> c_int;
+        #[link_name = "Cr_z_deflateSetDictionary"]
+        pub fn deflateSetDictionary(
+            strm: *mut ZStream,
+            dictionary: *const u8,
+            dict_length: c_uint,
+        ) -> c_int;
+        #[link_name = "Cr_z_inflateSetDictionary"]
+        pub fn inflateSetDictionary(
+            strm: *mut ZStream,
+            dictionary: *const u8,
+            dict_length: c_uint,
+        ) -> c_int;
+        #[link_name = "Cr_z_deflateParams"]
+        pub fn deflateParams(strm: *mut ZStream, level: c_int, strategy: c_int) -> c_int;
+        #[link_name = "Cr_z_crc32"]
+        pub fn crc32(crc: c_ulong, buf: *const u8, len: c_uint) -> c_ulong;
+    }
 }
 
 #[cfg(test)]

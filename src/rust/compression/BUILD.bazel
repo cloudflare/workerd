@@ -8,14 +8,14 @@ wd_rust_crate(
         ":c-alloc",
         "@brotli//:brotlidec",
         "@brotli//:brotlienc",
+        "@zlib",
         "@zstd",
     ],
-    # brotli and zstd call the crate's allocator through function pointers, which cfi-icall checks
-    # in a release build (see c-alloc.c++); the tests run with those checks so that a call it
-    # rejects fails them.
+    # zlib, brotli and zstd call the crate's allocator through function pointers, which cfi-icall
+    # checks in a release build (see c-alloc.c++); the tests run with those checks so that a call
+    # it rejects fails them.
     test_features = CFI_CHECKED_TEST_FEATURES,
     visibility = ["//visibility:public"],
-    deps = ["@crates_vendor//libz-rs-sys"],
 )
 
 wd_cc_library(

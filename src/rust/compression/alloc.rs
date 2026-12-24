@@ -16,7 +16,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 /// Bytes in front of each allocation that hold its total size. 16 keeps the returned pointer
-/// aligned as malloc's is; zlib-rs aligns its own state further where it needs to.
+/// aligned as malloc's is, which is what the libraries expect of their allocator.
 const HEADER: usize = 16;
 
 /// Counts the bytes the libraries hold through it. It must not move while a library holds a
@@ -153,11 +153,12 @@ impl<T> Drop for AllocatedHandle<T> {
     }
 }
 
-/// zlib's `zalloc`.
+/// What zlib's allocation callback, `workerd_compression_c_zalloc()`, calls.
 ///
 /// # Safety
 ///
 /// `opaque` points to a live `Allocator` that nothing else accesses during the call.
+#[unsafe(export_name = "workerd_compression_zalloc")]
 pub unsafe extern "C" fn zlib_alloc(
     opaque: *mut c_void,
     items: c_uint,
@@ -170,7 +171,7 @@ pub unsafe extern "C" fn zlib_alloc(
     unsafe { &mut *opaque.cast::<Allocator>() }.alloc(bytes)
 }
 
-/// What the C libraries' allocation callback, `workerd_compression_c_alloc()`, calls.
+/// What brotli's and zstd's allocation callback, `workerd_compression_c_alloc()`, calls.
 ///
 /// # Safety
 ///
@@ -181,7 +182,7 @@ pub unsafe extern "C" fn sized_alloc(opaque: *mut c_void, size: usize) -> *mut c
     unsafe { &mut *opaque.cast::<Allocator>() }.alloc(size)
 }
 
-/// zlib's `zfree`, and what the C libraries' free callback, `workerd_compression_c_free()`, calls.
+/// What the C libraries' free callback, `workerd_compression_c_free()`, calls.
 ///
 /// # Safety
 ///
@@ -194,9 +195,11 @@ pub unsafe extern "C" fn free(opaque: *mut c_void, ptr: *mut c_void) {
 }
 
 unsafe extern "C" {
-    // Allocator callbacks for brotli and zstd, in c-alloc.c++, which call `sized_alloc()` and
-    // `free()`. A release build checks indirect calls from those C libraries with cfi-icall, which
-    // rejects a call to a Rust function, so they are only ever given these.
+    // Allocator callbacks for zlib, brotli and zstd, in c-alloc.c++, which call `zlib_alloc()`,
+    // `sized_alloc()` and `free()`. A release build checks indirect calls from those C libraries
+    // with cfi-icall, which rejects a call to a Rust function, so they are only ever given these.
+    #[link_name = "workerd_compression_c_zalloc"]
+    pub fn c_zalloc(opaque: *mut c_void, items: c_uint, size: c_uint) -> *mut c_void;
     #[link_name = "workerd_compression_c_alloc"]
     pub fn c_alloc(opaque: *mut c_void, size: usize) -> *mut c_void;
     #[link_name = "workerd_compression_c_free"]

@@ -4,7 +4,6 @@
 #include "autogate.h"
 
 #include <workerd/util/sentry.h>
-#include <workerd/util/zlib-router.h>
 
 #include <stdlib.h>
 
@@ -18,15 +17,6 @@ namespace {
 kj::Maybe<Autogate> globalAutogate;
 
 constexpr auto WORKERD_PREFIX = "workerd-autogate-"_kj;
-
-// Propagates the COMPRESSION_RS gate to the zlib routing layer, which cannot depend on autogate
-// itself. Called whenever the global gate state changes; also run at static init so that
-// processes that never call initAutogate() (e.g. kj_test binaries under WORKERD_ALL_AUTOGATES)
-// still route accordingly.
-void syncZlibRouter() {
-  workerd_zlib_router_set_rs(Autogate::isEnabled(AutogateKey::COMPRESSION_RS));
-}
-[[maybe_unused]] const bool zlibRouterInitialSync = (syncZlibRouter(), true);
 
 // Converts a SCREAMING_SNAKE_CASE string to kebab-case at compile time.
 template <size_t N>
@@ -194,12 +184,10 @@ void Autogate::initAutogate(kj::ArrayPtr<const kj::StringPtr> gates,
     autogate.enableAll(excludedFromAll);
   }
   globalAutogate = kj::mv(autogate);
-  syncZlibRouter();
 }
 
 void Autogate::deinitAutogate() {
   globalAutogate = kj::none;
-  syncZlibRouter();
 }
 
 void Autogate::initAllAutogates() {
@@ -207,7 +195,6 @@ void Autogate::initAllAutogates() {
   Autogate autogate = globalAutogate.orDefault(Autogate());
   autogate.enableAll();
   globalAutogate = kj::mv(autogate);
-  syncZlibRouter();
 }
 
 void Autogate::initAutogateNamesForTest(
@@ -233,7 +220,6 @@ void Autogate::initAutogateForTest(std::initializer_list<AutogateKey> keys) {
     autogate.enableAll();
   }
   globalAutogate = kj::mv(autogate);
-  syncZlibRouter();
 }
 
 }  // namespace workerd::util

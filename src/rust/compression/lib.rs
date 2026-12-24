@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! The compression engines behind node:zlib and the Compression Streams API, without JavaScript
-//! bindings: zlib (through zlib-rs), brotli and zstd, the Node.js contexts over them, and the
+//! bindings: zlib, brotli and zstd, the Node.js contexts over them, and the
 //! one-shot driver.
 
 pub mod alloc;
