@@ -811,6 +811,7 @@ kj_test(
         ],
     )
     for f in [
+        "headers-test.c++",
         "streams/draining-read-uaf-test.c++",
         "streams/streams-native-source-ownership-test.c++",
     ]
