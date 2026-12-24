@@ -485,7 +485,11 @@ callback can provide the next bytes without counting the preceding response twic
 A native read retains its source and non-sandbox destination buffer in the KJ promise, not in
 the JS continuation. Releasing a pipe with `preventCancel` does not cancel that read. Detaching
 the stream moves its existing shared source claim directly, keeping ownership flat across
-repeated transfers.
+repeated transfers (and allowing socket handoffs such as `startTls()` to detach and force-cancel
+a pending read). While a native read is in flight, `EncodedAsyncInputStream::tryTee()` declines
+the fast path so it never moves its inner stream out while its `canceler` still references it,
+and `ReadableStreamInternalController::tee()` rejects on a `Readable` stream until that read
+settles.
 
 Whole-body reads use `AllReader`, a GC-traced operation independently retained by each read,
 cancel, and completion continuation. Its promise chain carries completion notifications rather

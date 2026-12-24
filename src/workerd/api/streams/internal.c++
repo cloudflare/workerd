@@ -1153,6 +1153,8 @@ ReadableStreamController::Tee ReadableStreamInternalController::tee(jsg::Lock& j
       !isLockedToReader(), TypeError, "This ReadableStream is currently locked to a reader.");
   JSG_REQUIRE(
       !isPendingClosure, TypeError, "This ReadableStream belongs to an object that is closing.");
+  JSG_REQUIRE(!(readPending && state.is<Readable>()), TypeError,
+      "This ReadableStream only supports a single pending read request at a time.");
   readState.transitionTo<Locked>();
   disturbed = true;
   // The branches of a legacy stream are legacy streams by construction: they are built directly

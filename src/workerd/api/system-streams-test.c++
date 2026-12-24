@@ -521,5 +521,29 @@ KJ_TEST("System stream identity length becomes unknown on overrun and zero at ea
   }
 }
 
+KJ_TEST("System stream tryTee declines while an async read is in flight") {
+  TestFixture fixture;
+  fixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto paf = kj::newPromiseAndFulfiller<kj::Own<kj::AsyncInputStream>>();
+    auto source = newSystemStream(
+        kj::newPromisedStream(kj::mv(paf.promise)), StreamEncoding::IDENTITY, env.context);
+    kj::byte buffer[3]{};
+    auto read = source->tryRead(buffer, 3, 3);
+
+    // Moving `inner` into kj::newTee() while `canceler` still holds an in-flight read on it
+    // would orphan the read if the tee branches dropped before the promised stream resolved.
+    KJ_EXPECT(source->tryTee(kj::maxValue) == kj::none);
+
+    paf.fulfiller->fulfill(kj::heap<BufferedInput>("foo"_kjb));
+    KJ_EXPECT(co_await read == 3);
+    KJ_EXPECT(kj::arrayPtr(buffer) == "foo"_kjb);
+
+    // Once no async read is in flight, tryTee() succeeds normally.
+    auto tee = KJ_ASSERT_NONNULL(source->tryTee(kj::maxValue));
+    KJ_EXPECT(co_await tee.branches[0]->tryRead(buffer, 1, 3) == 0);
+    KJ_EXPECT(co_await tee.branches[1]->tryRead(buffer, 1, 3) == 0);
+  });
+}
+
 }  // namespace
 }  // namespace workerd::api

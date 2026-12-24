@@ -111,6 +111,8 @@ wd_test(
 
 wd_test(
     src = "streams-native-read-ownership-test.wd-test",
+    # Runs both C++ and TypeScript streams, which ts-web-streams would make both TypeScript.
+    all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["streams-native-read-ownership-test.js"],
 )

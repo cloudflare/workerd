@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 import { RpcStub } from 'cloudflare:workers';
 
 export const preventCancelKeepsNativeSourceUsable = {
@@ -104,5 +104,50 @@ export const abandonedPreventCancelPipeReadWithPartialWriteAndRpcWritable = {
     } finally {
       stub[Symbol.dispose]();
     }
+  },
+};
+
+export const teeAfterAbandonedPreventCancelPipeReadDoesNotCrash = {
+  async test() {
+    const src = new FixedLengthStream(3);
+    const input = src.readable;
+    const writer = src.writable.getWriter();
+
+    let sinkController;
+    const destination = new WritableStream({
+      start(controller) {
+        sinkController = controller;
+      },
+    });
+
+    await Promise.resolve();
+    const firstPipe = input
+      .pipeTo(destination, { preventCancel: true })
+      .catch(() => {});
+    sinkController.error(new Error('destination failed'));
+    await Promise.resolve();
+    strictEqual(input.locked, false);
+
+    // Legacy internal streams start the native read synchronously in pipeTo(), so tee()
+    // rejects while that abandoned read is still pending. TypeScript-implemented streams
+    // start pumping in a promise reaction after destination has already errored, so input
+    // is idle here and tee() succeeds.
+    const isTsStreams =
+      globalThis.Cloudflare.compatibilityFlags[
+        'typescript_implemented_streams'
+      ] === true;
+    if (isTsStreams) {
+      const branches = input.tee();
+      await Promise.all([branches[0].cancel(), branches[1].cancel()]);
+    } else {
+      throws(() => input.tee(), {
+        name: 'TypeError',
+        message: /single pending read request at a time/,
+      });
+    }
+
+    await writer.write(new Uint8Array([1, 2, 3])).catch(() => {});
+    await writer.close().catch(() => {});
+    await firstPipe;
   },
 };

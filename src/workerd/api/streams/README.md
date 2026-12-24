@@ -603,7 +603,11 @@ void doClose(jsg::Lock& js) {
 - **Transfers**: Move the existing shared source claim directly when detaching a controller.
   Round-tripping it through `Own` and another `Rc` would add a recursively destroyed ownership
   layer on every transfer. `preventCancel` preserves the native read and source; ownership must
-  not change that behavior.
+  not change that behavior. Socket handoffs (`Socket::detachStreams()`) rely on detaching with
+  `IgnoreDisturbed::YES` and immediately force-canceling the source even while a read is pending.
+- **Teeing**: `EncodedAsyncInputStream::tryTee()` declines while its `canceler` is non-empty so
+  it never moves `inner` into `kj::newTee()` while an async read still references it, and
+  `ReadableStreamInternalController::tee()` rejects when `readPending && state.is<Readable>()`.
 
 ## Cross-Request Model
 
