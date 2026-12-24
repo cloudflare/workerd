@@ -152,6 +152,9 @@ namespace workerd::util {
      TextDecoderStream (TypeScript streams), EventSource, and urlencoded parsing also use it;      \
      only the legacy C++ TextDecoderStream keeps the C++ decoder. */                               \
   V(TS_TEXT_DECODER)                                                                               \
+  /* SQL storage reports rows read and written as 64-bit counts. Without it, a statement's count   \
+     wraps at 2^32 and is garbage from 2^31. */                                                    \
+  V(SQLITE_64BIT_ROW_COUNTS)                                                                       \
   /* node-internal:zlib, the native half of node:zlib, is the Rust module (src/rust/api/zlib.rs    \
      and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). The Rust module      \
      always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when an        \

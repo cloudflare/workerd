@@ -275,6 +275,13 @@ void clearRowsWrittenIfUndone(sqlite3_stmt* statement, int extendedCode) {
   }
 }
 
+uint64_t getRowCount(sqlite3_stmt* statement, int op) {
+  if (util::Autogate::isEnabled(util::AutogateKey::SQLITE_64BIT_ROW_COUNTS)) {
+    return libsql_stmt_status64(statement, op);
+  }
+  // Keeps only the low 32 bits, and sign-extends counts of 2^31 and up to nearly 2^64.
+  return sqlite3_stmt_status(statement, op, 0);
+}
 }  // namespace
 
 // Like KJ_REQUIRE() but give the Regulator a chance to report the error. `errorMessage` is either
@@ -762,8 +769,8 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
 
             kj::Duration queryLatency = sqliteObserver.now() - start;
             auto dbWalBytesWritten = sqliteObserver.getDbWalSize() - dbWalSizeBefore;
-            auto rowsRead = sqlite3_stmt_status(result, LIBSQL_STMTSTATUS_ROWS_READ, 0);
-            auto rowsWritten = sqlite3_stmt_status(result, LIBSQL_STMTSTATUS_ROWS_WRITTEN, 0);
+            auto rowsRead = getRowCount(result, LIBSQL_STMTSTATUS_ROWS_READ);
+            auto rowsWritten = getRowCount(result, LIBSQL_STMTSTATUS_ROWS_WRITTEN);
 
             kj::Maybe<kj::String> queryStatement;
             kj::Maybe<kj::String> queryErrorDescription;
@@ -1526,12 +1533,12 @@ void SqliteDatabase::Query::bind(uint i, ValuePtr value) {
 uint64_t SqliteDatabase::Query::getRowsRead() {
   sqlite3_stmt* statement = getStatement();
   KJ_REQUIRE(statement != nullptr);
-  return sqlite3_stmt_status(statement, LIBSQL_STMTSTATUS_ROWS_READ, 0);
+  return getRowCount(statement, LIBSQL_STMTSTATUS_ROWS_READ);
 }
 
 uint64_t SqliteDatabase::Query::getRowsWritten() {
   sqlite3_stmt* statement = getStatement();
-  return sqlite3_stmt_status(statement, LIBSQL_STMTSTATUS_ROWS_WRITTEN, 0);
+  return getRowCount(statement, LIBSQL_STMTSTATUS_ROWS_WRITTEN);
 }
 
 void SqliteDatabase::Query::bind(uint i, kj::ArrayPtr<const byte> value) {

@@ -20,7 +20,7 @@ diff -u5 -r sqlite-src-pristine/src/shell.c.in sqlite-src-modified/src/shell.c.i
 diff -u5 -r sqlite-src-pristine/src/sqlite.h.in sqlite-src-modified/src/sqlite.h.in
 --- sqlite-src-pristine/src/sqlite.h.in	2026-08-19 19:37:52
 +++ sqlite-src-modified/src/sqlite.h.in	2026-08-19 21:02:27
-@@ -9298,20 +9298,32 @@
+@@ -9298,20 +9298,38 @@
  ** used to store the prepared statement.  ^This value is not actually
  ** a counter, and so the resetFlg parameter to sqlite3_stmt_status()
  ** is ignored when the opcode is SQLITE_STMTSTATUS_MEMUSED.
@@ -48,6 +48,12 @@ diff -u5 -r sqlite-src-pristine/src/sqlite.h.in sqlite-src-modified/src/sqlite.h
 +#define LIBSQL_STMTSTATUS_BASE              1024
 +#define LIBSQL_STMTSTATUS_ROWS_READ         LIBSQL_STMTSTATUS_BASE + 1
 +#define LIBSQL_STMTSTATUS_ROWS_WRITTEN      LIBSQL_STMTSTATUS_BASE + 2
++
++/*
++** libSQL extension: a LIBSQL_STMTSTATUS_* counter in full. sqlite3_stmt_status()
++** only returns its low 32 bits.
++*/
++sqlite3_int64 libsql_stmt_status64(sqlite3_stmt*, int op);
  
  /*
  ** CAPI3REF: Custom Page Cache Object
@@ -209,7 +215,7 @@ diff -u5 -r sqlite-src-pristine/src/vdbeInt.h sqlite-src-modified/src/vdbeInt.h
    yDbMask btreeMask;      /* Bitmask of db->aDb[] entries referenced */
    yDbMask lockMask;       /* Subset of btreeMask that requires a lock */
    u32 aCounter[9];        /* Counters used by sqlite3_stmt_status() */
-+  u32 aLibsqlCounter[3];  /* libSQL extension: Counters used by sqlite3_stmt_status()*/
++  u64 aLibsqlCounter[3];  /* libSQL extension: Counters used by sqlite3_stmt_status()*/
    char *zSql;             /* Text of the SQL statement that generated this */
  #ifdef SQLITE_ENABLE_NORMALIZE
    char *zNormSql;         /* Normalization of the associated SQL statement */
@@ -231,7 +237,7 @@ diff -u5 -r sqlite-src-pristine/src/vdbeapi.c sqlite-src-modified/src/vdbeapi.c
      return 0;
    }
  #endif
-@@ -2129,10 +2129,13 @@
+@@ -2129,16 +2129,24 @@
      db->lookaside.pEnd = db->lookaside.pStart;
      sqlite3VdbeDelete(pVdbe);
      db->pnBytesFreed = 0;
@@ -245,3 +251,14 @@ diff -u5 -r sqlite-src-pristine/src/vdbeapi.c sqlite-src-modified/src/vdbeapi.c
      if( resetFlag ) pVdbe->aCounter[op] = 0;
    }
    return (int)v;
+ }
++
++sqlite3_int64 libsql_stmt_status64(sqlite3_stmt *pStmt, int op){
++  Vdbe *pVdbe = (Vdbe*)pStmt;
++  return (sqlite3_int64)pVdbe->aLibsqlCounter[op - LIBSQL_STMTSTATUS_BASE];
++}
+ 
+ /*
+ ** Return the SQL associated with a prepared statement
+ */
+ const char *sqlite3_sql(sqlite3_stmt *pStmt){

@@ -906,6 +906,104 @@ KJ_TEST("reset database") {
   }
 }
 
+// Counts 2^21 rows 5^5 times over, which takes a row count past 2^32, all in its first step.
+constexpr uint64_t HUGE_ROW_COUNT = 3125ull << 21;
+constexpr kj::StringPtr HUGE_ROW_COUNT_QUERY = R"(
+  WITH
+    a AS NOT MATERIALIZED (
+      SELECT count(*) FROM things UNION ALL SELECT count(*) FROM things
+      UNION ALL SELECT count(*) FROM things UNION ALL SELECT count(*) FROM things
+      UNION ALL SELECT count(*) FROM things),
+    b AS NOT MATERIALIZED (
+      SELECT * FROM a UNION ALL SELECT * FROM a UNION ALL SELECT * FROM a
+      UNION ALL SELECT * FROM a UNION ALL SELECT * FROM a),
+    c AS NOT MATERIALIZED (
+      SELECT * FROM b UNION ALL SELECT * FROM b UNION ALL SELECT * FROM b
+      UNION ALL SELECT * FROM b UNION ALL SELECT * FROM b),
+    d AS NOT MATERIALIZED (
+      SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c
+      UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c),
+    e(n) AS NOT MATERIALIZED (
+      SELECT * FROM d UNION ALL SELECT * FROM d UNION ALL SELECT * FROM d
+      UNION ALL SELECT * FROM d UNION ALL SELECT * FROM d)
+  SELECT sum(n) FROM e
+)"_kj;
+
+struct HugeRowCounts {
+  // As reported for a statement which isn't the last in its code.
+  uint64_t intermediate;
+  // As returned by the last statement's Query.
+  uint64_t last;
+};
+
+HugeRowCounts countHugeQueryRowsRead() {
+  // The authorizer treats a CTE's name as a trigger's.
+  class AllowCtesRegulator: public SqliteDatabase::Regulator {
+   public:
+    bool isAllowedTrigger(kj::StringPtr name) const override {
+      return true;
+    }
+  };
+  static AllowCtesRegulator regulator;
+
+  class MaxRowsReadObserver: public SqliteObserver {
+   public:
+    void reportQueryEvent(kj::Maybe<kj::String> queryStatement,
+        uint64_t queryRowsRead,
+        uint64_t queryRowsWritten,
+        kj::Duration queryLatency,
+        uint64_t dbWalBytesWritten,
+        int queryResult,
+        int extendedErrorCode,
+        bool isInternalQuery,
+        kj::Maybe<kj::String> queryErrorDescription,
+        kj::Maybe<uint64_t> queryId) override {
+      maxRowsRead = kj::max(maxRowsRead, queryRowsRead);
+    }
+
+    uint64_t maxRowsRead = 0;
+  };
+  MaxRowsReadObserver observer;
+
+  TempDirOnDisk dir;
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      /*sqliteMaxMemoryBytes=*/kj::maxValue, /*sqliteMaxMemoryPerProcessBytes=*/kj::maxValue,
+      observer);
+  // count(*) takes a page at a time, so this is fast with large pages which all stay cached.
+  db.run("PRAGMA page_size = 65536");
+  db.run("PRAGMA cache_size = -65536");
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  db.run({.regulator = regulator}, R"(
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2097152)
+    INSERT INTO things SELECT i FROM n
+  )"_kj);
+
+  observer.maxRowsRead = 0;
+  auto code = kj::str(HUGE_ROW_COUNT_QUERY, "; ", HUGE_ROW_COUNT_QUERY);
+  auto query = db.run({.regulator = regulator}, code);
+  while (!query.isDone()) query.nextRow();
+  return {.intermediate = observer.maxRowsRead, .last = query.getRowsRead()};
+}
+
+KJ_TEST("SQLite row counts past 2^32") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-64bit-row-counts"_kj});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+  auto counts = countHugeQueryRowsRead();
+  KJ_EXPECT(counts.intermediate == HUGE_ROW_COUNT);
+  KJ_EXPECT(counts.last == HUGE_ROW_COUNT);
+}
+
+KJ_TEST("SQLite row counts past 2^32 with the gate off") {
+  util::Autogate::initAutogateNamesForTest({}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+  // The low 32 bits, sign-extended.
+  constexpr uint64_t WRAPPED = HUGE_ROW_COUNT - (2ull << 32);
+  auto counts = countHugeQueryRowsRead();
+  KJ_EXPECT(counts.intermediate == WRAPPED);
+  KJ_EXPECT(counts.last == WRAPPED);
+}
+
 KJ_TEST("SQLite observer addQueryStats") {
   class TestQueryStatsRegulator: public SqliteDatabase::Regulator {
    public:
