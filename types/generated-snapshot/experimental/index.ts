@@ -15773,7 +15773,9 @@ export declare abstract class D1PreparedStatement {
 // but this will ensure type checking on older versions still passes.
 // TypeScript's interface merging will ensure our empty interface is effectively
 // ignored when `Disposable` is included in the standard lib.
-export interface Disposable {}
+declare global {
+  interface Disposable {}
+}
 /** Passed to a Durable Object's `[onHibernate]` handler. */
 export interface DurableObjectHibernationInfo {
   /** Why the object is hibernating. More reasons may be added later. */
