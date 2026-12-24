@@ -1,0 +1,14 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "crypto_cipher-output-encoding-legacy-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "crypto_cipher-output-encoding-legacy-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "node_cipher_output_encoding_legacy"],
+      )
+    ),
+  ],
+);

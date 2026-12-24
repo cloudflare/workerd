@@ -888,3 +888,93 @@ export const cipherivWithoutNew = {
     );
   },
 };
+
+// The bytes one call returns need not end on a base64 group or a character, so
+// update() and final() share one decoder and their strings can be concatenated.
+export const outputEncodingAcrossCalls = {
+  test() {
+    const key = Buffer.alloc(32, 1);
+    const text = 'The quick brown € jumps over the lazy 😀';
+
+    // Pin the ciphertext Node.js gives, in case both directions are wrong.
+    const pinned = createCipheriv('aes-256-cbc', key, Buffer.alloc(16, 2));
+    strictEqual(
+      pinned.update(text, 'utf8', 'base64') + pinned.final('base64'),
+      'c3rTReM3oXRokPcV3jVbE9Jhc46+QfIGNL6iGvoWApqNPG9l7Uy24C1GlLmrFi9G'
+    );
+
+    for (const [name, ivSize] of [
+      ['aes-256-cbc', 16],
+      ['aes-256-ctr', 16],
+      ['aes-256-gcm', 12],
+    ]) {
+      const iv = Buffer.alloc(ivSize, 2);
+      const whole = createCipheriv(name, key, iv);
+      const encrypted = Buffer.concat([
+        whole.update(text, 'utf8'),
+        whole.final(),
+      ]);
+
+      for (const encoding of ['base64', 'base64url', 'hex', 'latin1']) {
+        const cipher = createCipheriv(name, key, iv);
+        let actual = '';
+        for (const char of text)
+          actual += cipher.update(char, 'utf8', encoding);
+        actual += cipher.final(encoding);
+        strictEqual(
+          actual,
+          encrypted.toString(encoding),
+          `${name} ${encoding}`
+        );
+      }
+
+      // One byte at a time, so every multi-byte character is split.
+      for (const encoding of ['utf8', 'utf16le']) {
+        const plaintext = Buffer.from(text, encoding);
+        const cipher = createCipheriv(name, key, iv);
+        const ciphertext = Buffer.concat([
+          cipher.update(plaintext),
+          cipher.final(),
+        ]);
+        const decipher = createDecipheriv(name, key, iv);
+        if (name === 'aes-256-gcm') {
+          decipher.setAuthTag(cipher.getAuthTag());
+        }
+        let actual = '';
+        for (const byte of ciphertext) {
+          actual += decipher.update(Buffer.of(byte), undefined, encoding);
+        }
+        actual += decipher.final(encoding);
+        strictEqual(actual, text, `${name} ${encoding}`);
+      }
+    }
+  },
+};
+
+export const outputEncodingValidation = {
+  test() {
+    const key = Buffer.alloc(32, 1);
+    const iv = Buffer.alloc(16, 2);
+
+    for (const create of [createCipheriv, createDecipheriv]) {
+      const changed = create('aes-256-ctr', key, iv);
+      changed.update(Buffer.from('a'), undefined, 'base64');
+      throws(() => changed.final('hex'), { code: 'ERR_INVALID_ARG_VALUE' });
+
+      const aliased = create('aes-256-ctr', key, iv);
+      aliased.update(Buffer.from('a'), undefined, 'utf8');
+      aliased.final('UTF-8');
+
+      const unknown = create('aes-256-ctr', key, iv);
+      throws(() => unknown.final('bogus'), { code: 'ERR_UNKNOWN_ENCODING' });
+
+      for (const encoding of [undefined, null, '', 'buffer']) {
+        const cipher = create('aes-256-ctr', key, iv);
+        ok(
+          Buffer.isBuffer(cipher.update(Buffer.from('a'), undefined, encoding))
+        );
+        ok(Buffer.isBuffer(cipher.final(encoding)));
+      }
+    }
+  },
+};
