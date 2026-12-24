@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 
@@ -158,16 +159,72 @@ async function tarUnpackZst(inPath, dstDir) {
   const child = spawn("tar", ["-x", "-C", dstDir], {
     stdio: ["pipe", "inherit", "inherit"],
   });
+  const ac = new AbortController();
   const exitP = new Promise((res, rej) => {
-    child.on("error", rej);
+    const fail = (err) => {
+      rej(err);
+      ac.abort(err);
+    };
+    child.on("error", fail);
     child.on("close", (code, signal) =>
-      code === 0 ? res() : rej(new Error(`tar unpack failed (code=${code}, signal=${signal})`))
+      code === 0 ? res() : fail(new Error(`tar unpack failed (code=${code}, signal=${signal})`))
     );
   });
-  await Promise.all([
-    pipeline(fs.createReadStream(inPath), zlib.createZstdDecompress(), child.stdin),
-    exitP,
-  ]);
+
+  // tar exits 0 as soon as it reads the two 512-byte end-of-archive zero blocks, without waiting
+  // for EOF on stdin (or draining trailing zero padding). Feeding child.stdin through a Writable
+  // that ignores post-close/EPIPE writes lets zstdDecompress finish verifying the archive frame
+  // instead of tripping pipeline() with ERR_STREAM_PREMATURE_CLOSE.
+  let stdinErr = null;
+  let stdinClosed = false;
+  child.stdin.on("error", (err) => {
+    stdinClosed = true;
+    if (err.code !== "EPIPE" && err.code !== "ERR_STREAM_DESTROYED") stdinErr = err;
+  });
+  child.stdin.on("close", () => {
+    stdinClosed = true;
+  });
+
+  const toTar = new Writable({
+    write(chunk, enc, cb) {
+      if (stdinClosed) return cb(stdinErr);
+      if (child.stdin.write(chunk, enc) || stdinClosed) return cb(stdinErr);
+      const done = () => {
+        child.stdin.off("drain", done);
+        child.stdin.off("close", done);
+        cb(stdinErr);
+      };
+      child.stdin.once("drain", done);
+      child.stdin.once("close", done);
+    },
+    final(cb) {
+      if (stdinClosed) return cb(stdinErr);
+      const done = () => {
+        child.stdin.off("finish", done);
+        child.stdin.off("close", done);
+        cb(stdinErr);
+      };
+      child.stdin.once("finish", done);
+      child.stdin.once("close", done);
+      child.stdin.end();
+    },
+    destroy(err, cb) {
+      child.stdin.destroy();
+      cb(err);
+    },
+  });
+
+  try {
+    await Promise.all([
+      pipeline(fs.createReadStream(inPath), zlib.createZstdDecompress(), toTar, {
+        signal: ac.signal,
+      }),
+      exitP,
+    ]);
+  } finally {
+    child.stdin.destroy();
+    await exitP.catch(() => {});
+  }
 }
 
 function publishedWorkerdBins(pnpmDir) {
