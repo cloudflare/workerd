@@ -393,8 +393,15 @@ kj::Promise<void> pump_websockets(kj::Own<kj::WebSocket> a, kj::Own<kj::WebSocke
 namespace {
 
 kj::Promise<void> pumpThenShutdownWrite(kj::AsyncIoStream& from, kj::AsyncIoStream& to) {
-  co_await from.pumpTo(to);
-  to.shutdownWrite();
+  auto promise = from.pumpTo(to).then([&to](uint64_t) { to.shutdownWrite(); });
+  return promise.catch_([](kj::Exception&& e) -> kj::Promise<void> {
+    // Yield one event-loop turn before propagating a failure to joinPromisesFailFast() so
+    // already-queued continuations on the opposite AsyncPipe pump (such as
+    // BlockedPumpTo::write releasing its canceler after a completed write) get a single turn to
+    // settle before teardown. This is a single-turn allowance, not a guarantee for deeper
+    // continuation chains.
+    return kj::evalLater([e = kj::mv(e)]() mutable -> kj::Promise<void> { return kj::mv(e); });
+  });
 }
 
 }  // namespace

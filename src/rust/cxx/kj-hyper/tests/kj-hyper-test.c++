@@ -8,6 +8,8 @@
 
 #include "kj-hyper-test/lib.rs.h"
 
+#include <kj-hyper/kj-hyper.h>
+
 #include <kj/async-io.h>
 #include <kj/compat/http.h>
 #include <kj/debug.h>
@@ -1561,6 +1563,48 @@ KJ_TEST("TLS: HTTP keep-alive, a WebSocket and a CONNECT tunnel ride inside TLS"
     request.connection->read(buffer, sizeof(buffer)).wait(f.ws);
     KJ_EXPECT(kj::arrayPtr(buffer) == "ping"_kjb);
   }
+}
+
+KJ_TEST("pump_tunnel lets an already-queued write settle when read resets") {
+  auto io = kj::setupAsyncIo();
+  auto pipe = kj::newTwoWayPipe();
+
+  struct ResettingTunnel final: public kj::AsyncIoStream {
+    kj::PromiseFulfillerPair<size_t> read = kj::newPromiseAndFulfiller<size_t>();
+
+    kj::Promise<size_t> tryRead(void*, size_t, size_t) override {
+      return kj::mv(read.promise);
+    }
+    kj::Promise<void> write(kj::ArrayPtr<const kj::byte>) override {
+      // Queue write completion behind the read failure armed depth-first below, reproducing the
+      // race where a peer RST arrives before BlockedPumpTo::write runs canceler.release().
+      auto done = kj::evalLater([]() {}).eagerlyEvaluate(nullptr);
+      read.fulfiller->reject(KJ_EXCEPTION(DISCONNECTED, "Connection reset by peer (os error 104)"));
+      return done;
+    }
+    kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>>) override {
+      KJ_UNIMPLEMENTED("unused");
+    }
+    kj::Promise<void> whenWriteDisconnected() override {
+      return kj::NEVER_DONE;
+    }
+    void shutdownWrite() override {}
+  };
+
+  auto tunnel = workerd::rust::kj_hyper::pump_tunnel(*pipe.ends[0], kj::heap<ResettingTunnel>())
+                    .eagerlyEvaluate(nullptr);
+  kj::byte buf[1]{};
+  auto readPromise = pipe.ends[1]->tryRead(buf, 1, sizeof(buf)).eagerlyEvaluate(nullptr);
+  auto writePromise = pipe.ends[1]->write("x"_kjb).eagerlyEvaluate(nullptr);
+
+  // The completed write must settle instead of failing with "operation canceled".
+  writePromise.wait(io.waitScope);
+
+  auto readErr = kj::runCatchingExceptions([&]() { readPromise.wait(io.waitScope); });
+  KJ_EXPECT(KJ_ASSERT_NONNULL(readErr).getDescription().contains("Connection reset by peer"));
+
+  auto tunnelErr = kj::runCatchingExceptions([&]() { tunnel.wait(io.waitScope); });
+  KJ_EXPECT(KJ_ASSERT_NONNULL(tunnelErr).getDescription().contains("Connection reset by peer"));
 }
 
 }  // namespace
