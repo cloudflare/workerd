@@ -59,7 +59,6 @@ use workerd_capnp::external_server;
 
 use crate::Error;
 use crate::Result;
-use crate::bridge;
 use crate::bridge::ffi;
 use crate::channels::Channel;
 use crate::channels::PendingToken;
@@ -315,15 +314,14 @@ impl Service for ExternalHttpRequest {
             .as_deref()
             .map_or(headers, HeadersRef::from);
         let mut client = self.service.pool.client(table);
-        let mut response =
-            bridge::rewriting_response(response.into_ffi(), table, rewriter.response_edits())?;
+        let mut response = rewriter.wrap_response(table, response)?;
         client
             .request(
                 method,
                 rewritten.url.as_bytes(),
                 headers,
                 request_body,
-                ServiceResponse::from(response.as_mut()),
+                response.as_response(),
             )
             .await
     }

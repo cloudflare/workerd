@@ -54,7 +54,6 @@ use workerd_capnp::config;
 use workerd_capnp::socket;
 
 use crate::Result;
-use crate::bridge;
 use crate::bridge::ffi;
 use crate::channels::Channel;
 use crate::channels::SubrequestChannel;
@@ -663,15 +662,14 @@ impl Handler for HttpConnection {
                 .headers
                 .as_deref()
                 .map_or(headers, HeadersRef::from);
-            let mut response =
-                bridge::rewriting_response(response.into_ffi(), table, rewriter.response_edits())?;
+            let mut response = rewriter.wrap_response(table, response)?;
             worker
                 .request(
                     method,
                     rewritten.url.as_bytes(),
                     headers,
                     body,
-                    ServiceResponse::from(response.as_mut()),
+                    response.as_response(),
                 )
                 .await?;
             Ok(())

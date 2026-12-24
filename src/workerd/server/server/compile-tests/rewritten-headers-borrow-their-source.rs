@@ -2,8 +2,8 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// The headers a rewriter returns share the header table of the request's headers, so they cannot
-// outlive them.
+// The headers a rewriter returns shallow-clone the request's headers, borrowing both their strings
+// and their header table, so they cannot outlive them.
 use kj::http::HeaderTable;
 use kj::http::Headers;
 use workerd_server::services::rewriter::HttpRewriter;

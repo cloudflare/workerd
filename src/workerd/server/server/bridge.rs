@@ -1083,12 +1083,13 @@ pub mod ffi {
 
         // The listeners' shims (worker-factory-listen.c++).
 
-        /// A copy of `headers` with `edits` and then `injected` applied in order.
+        /// A shallow clone of `headers` with `edits` and then `injected` applied in order.
         ///
         /// # Safety
         ///
-        /// The copy keeps a reference to the header table of `headers`, which the `KjOwn` does
-        /// not carry: the caller keeps that table alive for as long as the copy exists.
+        /// The shallow clone borrows both the header strings and the header table of `headers`,
+        /// neither of which the `KjOwn` carries: the caller must keep `headers` and its header
+        /// table alive and unchanged for as long as the returned copy exists.
         unsafe fn edit_headers(
             table: &HttpHeaderTable,
             headers: &HttpHeaders,
@@ -1697,8 +1698,8 @@ pub fn host_connect_response<'a>(
     }
 }
 
-/// The headers `edit_headers` returns. Borrows the headers they were copied from, whose header
-/// table they share.
+/// The headers `edit_headers` returns. Shallow-clones the source headers, borrowing both their
+/// strings and their header table for `'a`.
 pub struct EditedHeaders<'a> {
     headers: kj_rs::KjOwn<ffi::HttpHeaders>,
     _source: std::marker::PhantomData<&'a ffi::HttpHeaders>,
@@ -1719,7 +1720,8 @@ pub fn edit_headers<'a>(
     edits: &[ffi::HeaderEdit],
     injected: &[ffi::HeaderEdit],
 ) -> crate::Result<EditedHeaders<'a>> {
-    // SAFETY: the wrapper returned borrows `headers`, and their table outlives them.
+    // SAFETY: `EditedHeaders<'a>` borrows `headers` immutably for `'a`, keeping both its
+    // strings and its header table alive and unchanged while the shallow clone exists.
     let headers = unsafe { ffi::edit_headers(table, headers, edits, injected) }?;
     Ok(EditedHeaders {
         headers,

@@ -239,7 +239,8 @@ kj::Own<kj::HttpHeaders> edit_headers(const kj::HttpHeaderTable& table,
     const kj::HttpHeaders& headers,
     ::rust::Slice<const HeaderEdit> edits,
     ::rust::Slice<const HeaderEdit> injected) {
-  auto edited = kj::heap(headers.clone());
+  // Shallow-clone `headers`: the caller (EditedHeaders<'a>) keeps `headers` alive.
+  auto edited = kj::heap(headers.cloneShallow());
   for (auto slice: {edits, injected}) {
     for (auto& edit: resolveEdits(table, slice)) {
       KJ_IF_SOME(value, edit.value) {
