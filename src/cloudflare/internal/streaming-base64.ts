@@ -131,11 +131,20 @@ export function createBase64DecoderTransformStream(
   let leftover: Uint8Array | null = null;
   let paddingSeen = false;
 
+  function completesPadding(chunk: Uint8Array): boolean {
+    return (
+      leftover != null &&
+      chunk.length <= 4 - leftover.length &&
+      chunk.every((byte) => byte === PADDING_CHAR_CODE)
+    );
+  }
+
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller): void {
       try {
-        // If we see a chunk with padding, we aren't allowed to see any more data, as padding is allowed only at the end
-        if (paddingSeen && chunk.length > 0) {
+        // Padding is only allowed at the end. After it, all we can still accept is the rest of
+        // that padding, when a chunk boundary split it.
+        if (paddingSeen && chunk.length > 0 && !completesPadding(chunk)) {
           throw new Error('Padding already seen, no further chunks allowed');
         } else if (isPaddedBase64Chunk(chunk)) {
           paddingSeen = true;
