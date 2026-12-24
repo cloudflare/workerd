@@ -283,51 +283,122 @@ KJ_TEST("ActorHandle and addRef keep CompiledWorker::Impl alive and non-idle") {
   }
 }
 
-KJ_TEST("stopping the lazy compiler interrupts spinning startup JS without blocking") {
+// Pauses a lazy compile at the `stopAt`th boundary of its startup JS scopes, counted from zero.
+class BoundaryPause {
+ public:
+  explicit BoundaryPause(kj::Maybe<uint> stopAt): stopAt(stopAt) {}
+
+  // Runs on the compiler thread.
+  void reached() const {
+    auto lock = state.lockExclusive();
+    auto boundary = lock->reached++;
+    KJ_IF_SOME(s, stopAt) {
+      if (boundary == s) {
+        lock.wait([](const State& state) { return state.resumed; });
+      }
+    }
+  }
+
+  void waitUntilPaused() const {
+    auto index = KJ_ASSERT_NONNULL(stopAt);
+    auto paused = [index](const State& state) { return state.reached > index; };
+    KJ_REQUIRE(state.when(paused, paused, 10 * kj::SECONDS), "never reached boundary", index);
+  }
+  void resume() const {
+    state.lockExclusive()->resumed = true;
+  }
+  uint count() const {
+    return state.lockShared()->reached;
+  }
+
+ private:
+  struct State {
+    uint reached = 0;
+    bool resumed = false;
+  };
+  kj::Maybe<uint> stopAt;
+  kj::MutexGuarded<State> state;
+};
+
+KJ_TEST("stopping the lazy compiler at any point interrupts spinning startup JS") {
   auto io = kj::setupAsyncIo();
   capnp::MallocMessageBuilder message;
   auto root = message.initRoot<config::Config>();
   auto services = root.initServices(3);
-  for (uint i = 0; i < 3; ++i) {
+  auto addService = [&](uint i, kj::StringPtr name, kj::StringPtr source) {
+    services[i].setName(name);
     auto worker = services[i].initWorker();
     worker.setCompatibilityDate("2025-06-01");
     auto module = worker.initModules(1)[0];
     module.setName("main.js");
-    if (i == 0) {
-      services[i].setName("spin-top");
-      module.setEsModule("for (;;) {}");
-    } else if (i == 1) {
-      services[i].setName("spin-proxy");
-      module.setEsModule(
-          "export default { fetch() { return new Response('ok'); } };\n"
-          "export const Trap = new Proxy(class {}, { getPrototypeOf() { for (;;) {} } });");
-    } else {
-      services[i].setName("queued");
-      module.setEsModule("export default { fetch() { return new Response('ok'); } };");
-    }
-  }
+    module.setEsModule(source);
+  };
+  addService(0, "spin-top", "for (;;) {}");
+  // Inspecting the exports runs the trap after the last startup JS scope, under the same lock.
+  addService(1, "spin-proxy",
+      "export default { fetch() { return new Response('ok'); } };\n"
+      "export const Trap = new Proxy(class {}, { getPrototypeOf() { for (;;) {} } });");
+  // Compiles as "spin-proxy" does, but to the end.
+  addService(2, "benign",
+      "export default { fetch() { return new Response('ok'); } };\n"
+      "export const Trap = new Proxy(class {}, {\n"
+      "  getPrototypeOf(target) { return Object.getPrototypeOf(target); }\n"
+      "});");
   capnp::MallocMessageBuilder globals;
   globals.initRoot<Globals>();
   auto words = capnp::messageToFlatArray(globals);
   auto globalsRust = kj::arrayPtr(reinterpret_cast<const uint64_t*>(words.begin()), words.size())
                          .as<kj_rs::RustCopy>();
+  auto specs = KJ_MAP(service, services) {
+    WorkerSpec spec{};
+    spec.name = service.getName().cStr();
+    spec.globals = globalsRust;
+    return spec;
+  };
+  auto compile = [&](TestFactory& test, uint service) {
+    return factory_compile_lazy_worker(*test.factory, specs[service], service,
+        ::rust::Slice<const uint64_t>(globalsRust.data(), globalsRust.size()));
+  };
 
-  for (uint idx: {0u, 1u}) {
+  uint boundaries;
+  {
+    BoundaryPause pause(kj::none);
     TestFactory test(*io.provider, root.asReader());
-    WorkerSpec spinSpec{};
-    spinSpec.name = idx == 0 ? "spin-top" : "spin-proxy";
-    spinSpec.globals = globalsRust;
-    WorkerSpec queuedSpec{};
-    queuedSpec.name = "queued";
-    queuedSpec.globals = globalsRust;
-    auto slice = ::rust::Slice<const uint64_t>(globalsRust.data(), globalsRust.size());
-    auto spinning = factory_compile_lazy_worker(*test.factory, spinSpec, idx, slice);
-    auto queued = factory_compile_lazy_worker(*test.factory, queuedSpec, 2, slice);
-    // Synchronize on actual startup JS or post-startup lock entry before requesting stop.
-    waitForLazyCompilerForTest(*test.factory, idx == 1);
+    setLazyCompilerBoundaryHookForTest(*test.factory, [&]() { pause.reached(); });
+    worker_unlink(*compile(test, 2).wait(io.waitScope));
+    boundaries = pause.count();
+  }
+  // One scope compiles the module and another evaluates it, with three boundaries each.
+  KJ_ASSERT(boundaries >= 6);
+
+  auto stopAt = [&](uint service, uint boundary) {
+    KJ_CONTEXT(service, boundary);
+    BoundaryPause pause(boundary);
+    TestFactory test(*io.provider, root.asReader());
+    setLazyCompilerBoundaryHookForTest(*test.factory, [&]() { pause.reached(); });
+    // Declared after `test`, whose destructor joins the compiler thread.
+    KJ_DEFER(pause.resume());
+    auto spinning = compile(test, service);
+    auto queued = compile(test, 2);
+    pause.waitUntilPaused();
+    // Neither this nor failing the queued job waits for the paused compile.
     factory_stop_compiler(*test.factory);
     KJ_EXPECT_THROW_MESSAGE("server stopped", queued.wait(io.waitScope));
-    KJ_EXPECT_THROW_MESSAGE("server stopped", spinning.wait(io.waitScope));
+    pause.resume();
+    // The factory's destructor interrupts JS repeatedly, so the compile has to fail before it.
+    KJ_EXPECT_THROW_MESSAGE("server stopped",
+        io.provider->getTimer()
+            .timeoutAfter(10 * kj::SECONDS, kj::mv(spinning))
+            .wait(io.waitScope));
+  };
+
+  for (auto boundary: kj::zeroTo(boundaries)) {
+    stopAt(1, boundary);
+  }
+  // The fourth boundary is the entry to the scope that evaluates the module. This Worker never
+  // leaves it.
+  for (auto boundary: kj::zeroTo(4u)) {
+    stopAt(0, boundary);
   }
 }
 

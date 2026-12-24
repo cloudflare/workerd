@@ -25,7 +25,8 @@
 namespace workerd::server {
 
 // During lazy compilation another thread can interrupt startup through the limit enforcer.
-// The returned scopes unregister the isolate and clear any pending V8 termination.
+// The returned scopes unregister the isolate. Once stopped, a termination stays pending until the
+// scope from locked() ends, so that no JS can run to completion under that lock.
 class StartupGuard: public kj::AtomicRefcounted {
  public:
   virtual ~StartupGuard() noexcept(false) = default;

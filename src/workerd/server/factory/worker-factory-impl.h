@@ -192,9 +192,11 @@ struct WorkerProgram {
 kj::Exception compileStopped();
 // Stops and joins the factory's lazy compiler thread before destroying factory state.
 void joinLazyCompiler(const WorkerFactory& factory);
-// Blocks until the factory's active lazy compile enters startup JS (`afterStartup == false`)
-// or holds the isolate lock after startup JS exits (`afterStartup == true`), for unit tests.
-void waitForLazyCompilerForTest(const WorkerFactory& factory, bool afterStartup);
+// Calls `hook` on the compiler thread each time a lazy compile has entered a startup JS scope, is
+// about to leave it, and has left it, so that a test can stop the compiler at that exact point.
+// Must be set before the factory's first lazy compile.
+void setLazyCompilerBoundaryHookForTest(
+    const WorkerFactory& factory, kj::ConstFunction<void()> hook);
 
 kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& factory,
     const WorkerSpec& spec,
