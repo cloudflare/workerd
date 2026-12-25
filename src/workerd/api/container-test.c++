@@ -271,12 +271,18 @@ class MockExecProcessHandle final: public rpc::Container::ProcessHandle::Server 
  public:
   MockExecProcessHandle(capnp::ByteStreamFactory& byteStreamFactory,
       ExecObservations& observations,
-      kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> resizeFulfiller)
+      kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> resizeFulfiller,
+      kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> failWait)
       : byteStreamFactory(byteStreamFactory),
         observations(observations),
-        resizeFulfiller(kj::mv(resizeFulfiller)) {}
+        resizeFulfiller(kj::mv(resizeFulfiller)),
+        failWait(kj::mv(failWait)) {}
 
   kj::Promise<void> wait(WaitContext context) override {
+    KJ_IF_SOME(fulfiller, failWait) {
+      fulfiller->fulfill();
+      return KJ_EXCEPTION(DISCONNECTED, "container went away");
+    }
     context.getResults().setExitCode(0);
     return kj::READY_NOW;
   }
@@ -305,19 +311,28 @@ class MockExecProcessHandle final: public rpc::Container::ProcessHandle::Server 
   capnp::ByteStreamFactory& byteStreamFactory;
   ExecObservations& observations;
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> resizeFulfiller;
+  kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> failWait;
 };
 
 class MockExecContainerServer final: public rpc::Container::Server {
  public:
-  // If `spawned` is set, exec() returns the process only once it resolves.
+  // If `spawned` is set, exec() returns the process only once it resolves. With `failWait`, the
+  // process's wait() fails and stderr is written only after that. With `stdoutText`, that is written
+  // to stdout and stderr stays open.
   MockExecContainerServer(capnp::ByteStreamFactory& byteStreamFactory,
       ExecObservations& observations,
       kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> resizeFulfiller,
-      kj::Maybe<kj::Promise<void>> spawned = kj::none)
+      kj::Maybe<kj::Promise<void>> spawned = kj::none,
+      kj::StringPtr stderrText = nullptr,
+      bool failWait = false,
+      kj::StringPtr stdoutText = nullptr)
       : byteStreamFactory(byteStreamFactory),
         observations(observations),
         resizeFulfiller(kj::mv(resizeFulfiller)),
-        spawned(kj::mv(spawned)) {}
+        spawned(kj::mv(spawned)),
+        stderrText(stderrText),
+        failWait(failWait),
+        stdoutText(stdoutText) {}
 
   kj::Promise<void> monitor(MonitorContext context) override {
     return kj::NEVER_DONE;
@@ -338,10 +353,41 @@ class MockExecContainerServer final: public rpc::Container::Server {
       co_await wait;
     }
 
+    if (stderrText != nullptr && context.getParams().hasStdoutWriter()) {
+      // Never written or ended, so stdout stays open.
+      openStdout = byteStreamFactory.capnpToKjExplicitEnd(context.getParams().getStdoutWriter());
+    }
+
+    kj::Promise<void> beforeStderr = kj::READY_NOW;
+    kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> waitFailed;
+    if (failWait) {
+      auto paf = kj::newPromiseAndFulfiller<void>();
+      beforeStderr = kj::mv(paf.promise);
+      waitFailed = kj::mv(paf.fulfiller);
+    }
+
+    if (stdoutText != nullptr) {
+      openStderr = byteStreamFactory.capnpToKjExplicitEnd(context.getParams().getStderrWriter());
+      auto out = byteStreamFactory.capnpToKjExplicitEnd(context.getParams().getStdoutWriter());
+      auto& ref = *out;
+      stdoutWrite = ref.write(stdoutText.asBytes())
+                        .then([&ref]() { return ref.end(); })
+                        .attach(kj::mv(out))
+                        .eagerlyEvaluate([](kj::Exception&&) {});
+    } else if (context.getParams().hasStderrWriter()) {
+      auto out = byteStreamFactory.capnpToKjExplicitEnd(context.getParams().getStderrWriter());
+      auto& ref = *out;
+      // Not awaited: nothing reads the pipe until exec() has returned.
+      stderrWrite = beforeStderr.then([this, &ref]() { return ref.write(stderrText.asBytes()); })
+                        .then([&ref]() { return ref.end(); })
+                        .attach(kj::mv(out))
+                        .eagerlyEvaluate([](kj::Exception&&) {});
+    }
+
     auto process = context.getResults().initProcess();
     process.setPid(4321);
-    process.setHandle(
-        kj::heap<MockExecProcessHandle>(byteStreamFactory, observations, kj::mv(resizeFulfiller)));
+    process.setHandle(kj::heap<MockExecProcessHandle>(
+        byteStreamFactory, observations, kj::mv(resizeFulfiller), kj::mv(waitFailed)));
   }
 
  private:
@@ -349,6 +395,13 @@ class MockExecContainerServer final: public rpc::Container::Server {
   ExecObservations& observations;
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> resizeFulfiller;
   kj::Maybe<kj::Promise<void>> spawned;
+  kj::StringPtr stderrText;
+  bool failWait;
+  kj::StringPtr stdoutText;
+  kj::Promise<void> stderrWrite = nullptr;
+  kj::Promise<void> stdoutWrite = nullptr;
+  kj::Maybe<kj::Own<capnp::ExplicitEndOutputStream>> openStdout;
+  kj::Maybe<kj::Own<capnp::ExplicitEndOutputStream>> openStderr;
 };
 
 struct CapturedDirectorySnapshot {
@@ -1651,6 +1704,123 @@ KJ_TEST("Container::exec forwards pty options and resize() sends a resize RPC") 
   KJ_EXPECT(observations.initialRows == 40);
   KJ_EXPECT(observations.resizeCols == 100);
   KJ_EXPECT(observations.resizeRows == 50);
+}
+
+KJ_TEST("Container::exec output() applies the buffering limit to stderr while stdout is open") {
+  ExecObservations observations;
+  TestFixture fixture({.bufferingLimit = 8});
+
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto container = kj::rc<Container>(
+        rpc::Container::Client(kj::heap<MockExecContainerServer>(env.context.getByteStreamFactory(),
+            observations, kj::none, kj::none, "more than eight bytes"_kj)),
+        true);
+
+    auto jsPromise = container->exec(env.js, kj::arr(kj::str("/bin/sh")), ExecOptions())
+                         .then(env.js, [](jsg::Lock& js, jsg::Ref<ExecProcess> process) {
+      return process->output(js)
+          .then(js, [](jsg::Lock&, jsg::Ref<ExecOutput>) {
+        KJ_FAIL_EXPECT("output() should reject stderr over the limit");
+      }, [](jsg::Lock& js, jsg::Value error) {
+        auto message = kj::str(jsg::JsValue(error.getHandle(js)));
+        KJ_EXPECT(message.contains("Memory limit exceeded before EOF."), message);
+      }).whenResolved(js);
+    });
+
+    return env.context.awaitJs(env.js, kj::mv(jsPromise)).attach(kj::mv(container));
+  });
+
+  KJ_EXPECT(observations.execCalled);
+}
+
+KJ_TEST("Container::exec output() applies the buffering limit to stdout while stderr is open") {
+  ExecObservations observations;
+  TestFixture fixture({.bufferingLimit = 8});
+
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto container = kj::rc<Container>(
+        rpc::Container::Client(kj::heap<MockExecContainerServer>(env.context.getByteStreamFactory(),
+            observations, kj::none, kj::none, nullptr, false, "more than eight bytes"_kj)),
+        true);
+
+    auto jsPromise = container->exec(env.js, kj::arr(kj::str("/bin/sh")), ExecOptions())
+                         .then(env.js, [](jsg::Lock& js, jsg::Ref<ExecProcess> process) {
+      return process->output(js)
+          .then(js, [](jsg::Lock&, jsg::Ref<ExecOutput>) {
+        KJ_FAIL_EXPECT("output() should reject stdout over the limit");
+      }, [](jsg::Lock& js, jsg::Value error) {
+        auto message = kj::str(jsg::JsValue(error.getHandle(js)));
+        KJ_EXPECT(message.contains("Memory limit exceeded before EOF."), message);
+      }).whenResolved(js);
+    });
+
+    return env.context.awaitJs(env.js, kj::mv(jsPromise)).attach(kj::mv(container));
+  });
+
+  KJ_EXPECT(observations.execCalled);
+}
+
+KJ_TEST("Container::exec output() leaves no unhandled rejection when wait() also fails") {
+  ExecObservations observations;
+  TestFixture fixture({
+    .mainModuleSource = R"JS(
+      globalThis.unhandledRejectionCount = 0;
+      addEventListener("unhandledrejection", () => ++globalThis.unhandledRejectionCount);
+      export default {};
+    )JS"_kj,
+    .bufferingLimit = 8,
+  });
+
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto container = kj::rc<Container>(
+        rpc::Container::Client(kj::heap<MockExecContainerServer>(env.context.getByteStreamFactory(),
+            observations, kj::none, kj::none, "more than eight bytes"_kj, true)),
+        true);
+
+    auto jsPromise = container->exec(env.js, kj::arr(kj::str("/bin/sh")), ExecOptions())
+                         .then(env.js, [](jsg::Lock& js, jsg::Ref<ExecProcess> process) {
+      return process->output(js)
+          .then(js, [](jsg::Lock&, jsg::Ref<ExecOutput>) {
+        KJ_FAIL_EXPECT("output() should reject stderr over the limit");
+      }, [](jsg::Lock& js, jsg::Value error) {
+        auto message = kj::str(jsg::JsValue(error.getHandle(js)));
+        KJ_EXPECT(message.contains("Memory limit exceeded before EOF."), message);
+      }).whenResolved(js);
+    });
+
+    return env.context.awaitJs(env.js, kj::mv(jsPromise)).attach(kj::mv(container));
+  });
+
+  fixture.pollEventLoop();
+  fixture.runInIoContext([](const TestFixture::Environment& env) {
+    auto count = env.js.global().get(env.js, "unhandledRejectionCount"_kj);
+    KJ_EXPECT(count.strictEquals(env.js.num(0)), count.toString(env.js));
+  });
+}
+
+KJ_TEST("Container::exec output() returns stderr under the buffering limit") {
+  ExecObservations observations;
+  TestFixture fixture({.bufferingLimit = 8});
+
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto container = kj::rc<Container>(
+        rpc::Container::Client(kj::heap<MockExecContainerServer>(
+            env.context.getByteStreamFactory(), observations, kj::none, kj::none, "short"_kj)),
+        true);
+
+    ExecOptions options;
+    options.$stdout = kj::str("ignore");
+
+    auto jsPromise = container->exec(env.js, kj::arr(kj::str("/bin/sh")), kj::mv(options))
+                         .then(env.js, [](jsg::Lock& js, jsg::Ref<ExecProcess> process) {
+      return process->output(js)
+          .then(js, [](jsg::Lock& js, jsg::Ref<ExecOutput> output) {
+        KJ_EXPECT(output->getStderr(js).size() == 5);
+      }).whenResolved(js);
+    });
+
+    return env.context.awaitJs(env.js, kj::mv(jsPromise)).attach(kj::mv(container));
+  });
 }
 
 KJ_TEST("Container::exec without pty leaves the process non-pty and rejects resize()") {

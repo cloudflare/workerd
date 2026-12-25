@@ -255,13 +255,14 @@ jsg::Promise<jsg::Ref<ExecOutput>> ExecProcess::output(jsg::Lock& js) {
   JSG_REQUIRE(!outputCalled, TypeError, "output() can only be called once.");
   outputCalled = true;
 
+  auto limit = IoContext::current().getLimitEnforcer().getBufferingLimit();
+
   auto stdoutPromise = js.resolvedPromise(emptyByteArray());
   KJ_IF_SOME(stream, stdoutStream) {
     JSG_REQUIRE(!stream.isDisturbed(js), TypeError,
         "Cannot call output() after stdout has started being consumed.");
-    stdoutPromise =
-        stream.arrayBuffer(js, IoContext::current().getLimitEnforcer().getBufferingLimit())
-            .then(js, [](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> bytes) {
+    stdoutPromise = stream.arrayBuffer(js, limit).then(
+        js, [](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> bytes) {
       return bytes.getHandle(js).copy();
     });
   }
@@ -270,18 +271,28 @@ jsg::Promise<jsg::Ref<ExecOutput>> ExecProcess::output(jsg::Lock& js) {
   KJ_IF_SOME(stream, stderrStream) {
     JSG_REQUIRE(!stream.isDisturbed(js), TypeError,
         "Cannot call output() after stderr has started being consumed.");
-    stderrPromise = stream.arrayBuffer(js, kj::maxValue)
-                        .then(js, [](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> bytes) {
+    stderrPromise = stream.arrayBuffer(js, limit).then(
+        js, [](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> bytes) {
       return bytes.getHandle(js).copy();
     });
   }
 
   auto exitCodePromise = getExitCodeForOutput(js);
+  // Otherwise unhandled if a read fails first; output() reports that failure instead.
+  exitCodePromise.markAsHandled(js);
 
-  return stdoutPromise.then(js,
-      [stderrPromise = kj::mv(stderrPromise), exitCodePromise = kj::mv(exitCodePromise)](
-          jsg::Lock& js,
-          kj::Array<kj::byte> stdoutBytes) mutable -> jsg::Promise<jsg::Ref<ExecOutput>> {
+  // Not the chain below, so that a stderr failure doesn't wait for stdout to end.
+  auto result = js.newPromiseAndResolver<jsg::Ref<ExecOutput>>();
+  stderrPromise.whenResolved(js).catch_(
+      js, [resolver = result.resolver.addRef(js)](jsg::Lock& js, jsg::Value error) mutable {
+    resolver.reject(js, error.getHandle(js));
+  });
+
+  stdoutPromise
+      .then(js,
+          [stderrPromise = kj::mv(stderrPromise), exitCodePromise = kj::mv(exitCodePromise)](
+              jsg::Lock& js,
+              kj::Array<kj::byte> stdoutBytes) mutable -> jsg::Promise<jsg::Ref<ExecOutput>> {
     return stderrPromise.then(js,
         [stdoutBytes = kj::mv(stdoutBytes), exitCodePromise = kj::mv(exitCodePromise)](
             jsg::Lock& js,
@@ -292,7 +303,15 @@ jsg::Promise<jsg::Ref<ExecOutput>> ExecProcess::output(jsg::Lock& js) {
         return js.alloc<ExecOutput>(kj::mv(stdoutBytes), kj::mv(stderrBytes), exitCode);
       });
     });
+  })
+      .then(js,
+          [resolver = result.resolver.addRef(js)](jsg::Lock& js,
+              jsg::Ref<ExecOutput> output) mutable { resolver.resolve(js, kj::mv(output)); },
+          [resolver = result.resolver.addRef(js)](jsg::Lock& js, jsg::Value error) mutable {
+    resolver.reject(js, error.getHandle(js));
   });
+
+  return kj::mv(result.promise);
 }
 
 void ExecProcess::kill(jsg::Lock& js, jsg::Optional<int> signal) {

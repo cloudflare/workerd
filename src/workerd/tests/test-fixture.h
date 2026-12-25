@@ -58,6 +58,8 @@ struct TestFixture {
     // If true, use real timers instead of mock timers that never advance.
     // Requires waitScope to be kj::none (so that the fixture creates its own AsyncIoContext).
     bool useRealTimers = false;
+    // What the LimitEnforcer of every IoContext reports from getBufferingLimit().
+    size_t bufferingLimit = kj::maxValue;
     // If true, the actor's storage cache flushes writes to its stage, which is read-only, so a
     // write fails at flush time. Otherwise writes stay in the cache, as in a preview session.
     bool flushActorStorage = false;
@@ -389,6 +391,7 @@ struct TestFixture {
   kj::Maybe<uint&> topUpCount;
   kj::Maybe<ActorCallReplayMemoryReserver> actorCallReplayMemoryReserver;
   kj::Maybe<KvRequestCheck> kvRequestCheck;
+  size_t bufferingLimit;
   kj::Maybe<EventOutcome> limitsExceeded;
   kj::Maybe<EventOutcome> limitsExceededOnLeavingJs;
 
