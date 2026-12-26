@@ -17390,12 +17390,12 @@ export declare namespace Rpc {
       ? Promise<Stubify<R> & MaybeDisposable<R>> & MaybeProvider<R>
       : never;
   // Type for method or property on an RPC interface.
-  // For methods, unwrap `Stub`s in parameters, and rewrite returns to be `Result`s.
+  // RPC calls return disposable promises. Property reads return lazy thenables.
   // Unwrapping `Stub`s allows calling with `Stubable` arguments.
   // For properties, rewrite types to be `Result`s.
   // In each case, unwrap `Promise`s.
   type MethodOrProperty<V> = V extends (...args: infer P) => infer R
-    ? (...args: UnstubifyAll<P>) => Result<Awaited<R>>
+    ? (...args: UnstubifyAll<P>) => Result<Awaited<R>> & Disposable
     : Result<Awaited<V>>;
   // Type for the callable part of an `Provider` if `T` is callable.
   // This is intersected with methods/properties.
