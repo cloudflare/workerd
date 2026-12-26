@@ -452,6 +452,7 @@ public:
       prototype: ReadableStream;
       new (underlyingSource: UnderlyingByteSource, strategy?: QueuingStrategy<Uint8Array>): ReadableStream<Uint8Array>;
       new <R = any>(underlyingSource?: UnderlyingSource<R>, strategy?: QueuingStrategy<R>): ReadableStream<R>;
+      from<R>(iterable: Iterable<R> | AsyncIterable<R>): ReadableStream<R extends Promise<infer T> ? T : R>;
     });
   }
 
