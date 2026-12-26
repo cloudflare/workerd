@@ -2686,6 +2686,9 @@ declare const ReadableStream: {
     underlyingSource?: UnderlyingSource<R>,
     strategy?: QueuingStrategy<R>,
   ): ReadableStream<R>;
+  from<R>(
+    iterable: Iterable<R> | AsyncIterable<R>,
+  ): ReadableStream<R extends Promise<infer T> ? T : R>;
 };
 /**
  * The **`ReadableStreamDefaultReader`** interface of the Streams API represents a default reader that can be used to read stream data supplied from a network (such as a fetch request).
