@@ -422,6 +422,18 @@ class TypeWrapperBase<Self, InjectConfiguration<Configuration>, JsgKind::EXTENSI
   Configuration configuration;
 };
 
+// Whether T is an Optional, and if so the type to unwrap a value to. Unlike webidl::isOptional, this
+// leaves out LenientOptional, which LenientOptionalWrapper unwraps by rules of its own.
+template <typename T>
+struct OptionalTraits_ {
+  static constexpr bool isStrictOptional = false;
+};
+template <typename T>
+struct OptionalTraits_<Optional<T>> {
+  static constexpr bool isStrictOptional = true;
+  using Inner = kj::Decay<T>;
+};
+
 // Base class of `TypeWrapper` holding the members that don't depend on the list of registered
 // API types.
 // These could all live directly in `TypeWrapper`, but `TypeWrapper`'s own template argument list
@@ -481,13 +493,23 @@ class TypeWrapperOps {
     // of the wrapper methods will be the short-named final type. See the comment on
     // `TypeWrapper::from()` for why this matters to debug info size.
     auto& self = static_cast<Self&>(*this);
-    auto maybe =
-        self.tryUnwrap(js, context, handle, static_cast<kj::Decay<U>*>(nullptr), parentObject);
-    KJ_IF_SOME(result, maybe) {
-      return kj::fwd<RemoveMaybe<decltype(maybe)>>(result);
+    using V = kj::Decay<U>;
+    if constexpr (OptionalTraits_<V>::isStrictOptional) {
+      // The same as OptionalWrapper::tryUnwrap(), but with no Maybe around the Optional to move
+      // it out of. Most members of a typical options object are absent.
+      if (handle->IsUndefined()) return V(kj::none);
+      auto maybe = self.tryUnwrap(js, context, handle,
+          static_cast<typename OptionalTraits_<V>::Inner*>(nullptr), parentObject);
+      KJ_IF_SOME(result, maybe) {
+        return V(kj::fwd<RemoveMaybe<decltype(maybe)>>(result));
+      }
     } else {
-      throwTypeError(js.v8Isolate, errorContext, self.getName(static_cast<kj::Decay<U>*>(nullptr)));
+      auto maybe = self.tryUnwrap(js, context, handle, static_cast<V*>(nullptr), parentObject);
+      KJ_IF_SOME(result, maybe) {
+        return kj::fwd<RemoveMaybe<decltype(maybe)>>(result);
+      }
     }
+    throwTypeError(js.v8Isolate, errorContext, self.getName(static_cast<V*>(nullptr)));
   }
 
   template <typename U, FastApiPrimitive A>

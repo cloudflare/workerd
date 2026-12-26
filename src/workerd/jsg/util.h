@@ -96,7 +96,15 @@ bool getSpecCompliantPropertyAttributes(v8::Isolate* isolate);
 
 kj::String fullyQualifiedTypeName(const std::type_info& type);
 kj::String typeName(const std::type_info& type);
+
+// Converts Latin-1 to UTF-8. Copies its input before it measures it, so `latin1` may be memory that
+// another thread can write, such as memory in the V8 sandbox.
 kj::String latin1ToUtf8(kj::ArrayPtr<const char> latin1);
+// The same without the copy, and returns `latin1` itself if it is ASCII. The bytes must be outside
+// the V8 sandbox, and nothing else may write them during the call: a buffer sized by measuring them
+// is overrun if they change before they are converted. A kj::String can wrap memory that isn't its
+// own, so use the overload above for one that may.
+kj::String latin1ToUtf8(kj::String latin1);
 
 // Creates a JavaScript error that obfuscates the exception details, while logging the full details
 // to stderr. If the KJ exception was created using throwTunneledException(), don't log anything

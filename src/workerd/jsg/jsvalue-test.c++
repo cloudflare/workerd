@@ -139,6 +139,28 @@ struct JsValueContext: public ContextGlobalObject {
     return true;
   }
 
+  // Checks each conversion of `str` to a C++ string against what V8's WriteUtf8() gives. The first
+  // one runs on the string as passed, and leaves it flat, so that later ones are cheap.
+  bool checkToUtf8(Lock& js, JsString str) {
+    v8::Local<v8::String> handle = str;
+    auto string = str.toString(js);
+    KJ_ASSERT(handle->IsFlat());
+    auto usvString = str.toUSVString(js);
+    auto domString = str.toDOMString(js);
+
+    auto check = [&](kj::StringPtr actual, int flags) {
+      auto expected = kj::heapString(handle->Utf8Length(js.v8Isolate));
+      size_t written = handle->WriteUtf8(js.v8Isolate, expected.begin(), expected.size(), flags);
+      KJ_ASSERT(written == expected.size());
+      KJ_ASSERT(actual.asBytes() == expected.asBytes());
+      KJ_ASSERT(*actual.end() == '\0');
+    };
+    check(string, v8::String::WriteFlags::kNone);
+    check(usvString, v8::String::WriteFlags::kReplaceInvalidUtf8);
+    check(domString, v8::String::WriteFlags::kNone);
+    return true;
+  }
+
   JSG_RESOURCE_TYPE(JsValueContext) {
     JSG_METHOD(takeJsValue);
     JSG_METHOD(takeJsString);
@@ -160,6 +182,7 @@ struct JsValueContext: public ContextGlobalObject {
     JSG_METHOD(newDomException);
     JSG_METHOD(describe);
     JSG_METHOD(checkWriteIntoPrefix);
+    JSG_METHOD(checkToUtf8);
     JSG_NESTED_TYPE(Foo);
   }
 };
@@ -243,6 +266,51 @@ KJ_TEST("JsString::writeInto() writes and reports only the prefix that fits") {
             kj::str("checkWriteIntoPrefix(", str, ", ", size, ", ", flags, ")"), "boolean", "true");
       }
     }
+  }
+}
+
+KJ_TEST("JsString converts to the UTF-8 that V8 writes") {
+  Evaluator<JsValueContext, JsValueIsolate> e(v8System);
+  for (auto str: {
+         "''"_kj,
+         "'a'"_kj,
+         "'content-type'"_kj,
+         "'\\0'"_kj,
+         "'nul\\0inside\\0'"_kj,
+         "'\\x7f'"_kj,
+         "'\\x80'"_kj,
+         "'h\\u00e9llo w\\u00f6rld \\u00ff'"_kj,
+         "'\\u20ac'"_kj,
+         "'\\ud83d\\ude00 smile'"_kj,
+         // Lone surrogates: at the start, at the end, and in the wrong order.
+         "'\\ud83dx'"_kj,
+         "'x\\ude00'"_kj,
+         "'\\ude00\\ud83d'"_kj,
+         "'long '.repeat(1000)"_kj,
+         "'l\\u00f6ng '.repeat(1000)"_kj,
+         "'l\\u20acng '.repeat(1000)"_kj,
+         // One-byte strings on both sides of the longest length that is copied out before it is
+         // checked for characters above 0x7f, and well past it: ASCII, with one such character at
+         // the end, and with many.
+         "'a'.repeat(8192)"_kj,
+         "'a'.repeat(8193)"_kj,
+         "'a'.repeat(8191) + '\\u00e9'"_kj,
+         "'a'.repeat(8192) + '\\u00e9'"_kj,
+         "'\\u00e9'.repeat(8192)"_kj,
+         "'\\u00e9'.repeat(8193)"_kj,
+         "'a'.repeat(1000000) + '\\u00e9'"_kj,
+         "'l\\u00f6ng '.repeat(200000)"_kj,
+         // Not flat: concatenations of one-byte strings, two-byte strings, and both.
+         "'0123456789'.repeat(3) + String(Math.random())"_kj,
+         "'\\u00e9123456789'.repeat(3) + String(Math.random())"_kj,
+         "'\\u20ac123456789'.repeat(3) + String(Math.random())"_kj,
+         "'\\ud83d'.repeat(20) + '\\ude00'.repeat(20)"_kj,
+         // Two-byte strings that hold only ASCII.
+         "'\\u20ac0123456789abcdefghijklmnop'.slice(1)"_kj,
+         "('\\u20ac'.repeat(20) + '0123456789abcdefghijklmnop').slice(20)"_kj,
+       }) {
+    KJ_CONTEXT(str);
+    e.expectEval(kj::str("checkToUtf8(", str, ")"), "boolean", "true");
   }
 }
 

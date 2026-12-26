@@ -59,6 +59,12 @@ struct OptionalContext: public ContextGlobalObject {
   double takeMaybe(jsg::Lock& js, kj::Maybe<Ref<NumberBox>> num) {
     return kj::mv(num).orDefault(js.alloc<NumberBox>(321))->value;
   }
+  double takeMaybeReference(kj::Maybe<NumberBox&> num) {
+    KJ_IF_SOME(n, num) {
+      return n.value;
+    }
+    return 321;
+  }
   double takeLenientOptional(jsg::Lock& js, LenientOptional<Ref<NumberBox>> num) {
     return kj::mv(num).orDefault(js.alloc<NumberBox>(321))->value;
   }
@@ -98,6 +104,7 @@ struct OptionalContext: public ContextGlobalObject {
     JSG_NESTED_TYPE(NumberBox);
     JSG_METHOD(takeOptional);
     JSG_METHOD(takeMaybe);
+    JSG_METHOD(takeMaybeReference);
     JSG_METHOD(takeLenientOptional);
     JSG_METHOD(takeOptionalMaybe);
     JSG_METHOD(returnOptional);
@@ -125,6 +132,8 @@ KJ_TEST("optionals and maybes") {
   e.expectEval("takeMaybe(new NumberBox(123))", "number", "123");
   e.expectEval("takeMaybe(null)", "number", "321");
   e.expectEval("takeMaybe(undefined)", "number", "321");
+  e.expectEval("takeMaybeReference(new NumberBox(123))", "number", "123");
+  e.expectEval("takeMaybeReference(null)", "number", "321");
   e.expectEval("returnMaybe(123).value", "number", "123");
   e.expectEval("returnMaybe(321)", "object", "null");
 

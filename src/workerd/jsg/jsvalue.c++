@@ -365,23 +365,52 @@ JsArray::operator JsObject() const {
   return JsObject(inner.As<v8::Object>());
 }
 
-kj::String JsString::toString(jsg::Lock& js) const {
-  auto buf = kj::heapArray<char>(inner->Utf8Length(js.v8Isolate) + 1);
-  inner->WriteUtf8(js.v8Isolate, buf.begin(), buf.size(), v8::String::WriteFlags::kNullTerminate);
+namespace {
+
+// The longest string that toUtf8() copies before it looks for characters above 0x7f. Up to about
+// this length, that takes no more cycles than measuring the string first, whatever is in it. From
+// 16K characters on, it saves an ASCII string few cycles, and one whose only other character is near
+// its end takes more. A copy that isn't ASCII is also held in memory along with the UTF-8.
+constexpr uint32_t MAX_COPY_FIRST_LENGTH = 8192;
+
+// Returns `str` in UTF-8. `flags` says what to do with a lone surrogate, as in WriteUtf8().
+kj::String toUtf8(Lock& js, v8::Local<v8::String> str, int flags) {
+  // Strings built by concatenation that aren't flat yet are left to WriteUtf8(), which flattens
+  // them. WriteOneByte() would go through all their pieces each time they are converted.
+  //
+  // The length is read once, like in writeInto(). It is unsigned so that the limit also rules out
+  // the negative length that Length() can return for a string corrupted inside the V8 sandbox.
+  uint32_t length = str->Length();
+  if (length <= MAX_COPY_FIRST_LENGTH && str->IsOneByte() && str->IsFlat()) {
+    // Most strings are ASCII, and this reads those only once.
+    auto latin1 = kj::heapString(length);
+    // Zeroed because V8 may not fill it; see writeInto().
+    latin1.asArray().fill(0);
+    str->WriteOneByte(js.v8Isolate, 0, latin1.size(), latin1.asBytes().begin());
+    return latin1ToUtf8(kj::mv(latin1));
+  }
+
+  // Zeroed for the same reason.
+  auto buf = kj::heapArray<char>(str->Utf8Length(js.v8Isolate) + 1, '\0');
+  size_t written = str->WriteUtf8(
+      js.v8Isolate, buf.begin(), buf.size(), v8::String::WriteFlags::kNullTerminate | flags);
+  // Only a string corrupted inside the V8 sandbox can come out shorter than it was measured.
+  if (written < buf.size()) return kj::heapString(buf.first(written - 1));
   return kj::String(kj::mv(buf));
 }
 
+}  // namespace
+
+kj::String JsString::toString(jsg::Lock& js) const {
+  return toUtf8(js, inner, v8::String::WriteFlags::kNone);
+}
+
 jsg::USVString JsString::toUSVString(Lock& js) const {
-  auto buf = kj::heapArray<char>(inner->Utf8Length(js.v8Isolate) + 1);
-  inner->WriteUtf8(js.v8Isolate, buf.begin(), buf.size(),
-      v8::String::WriteFlags::kNullTerminate | v8::String::WriteFlags::kReplaceInvalidUtf8);
-  return jsg::USVString(kj::mv(buf));
+  return jsg::USVString(toUtf8(js, inner, v8::String::WriteFlags::kReplaceInvalidUtf8));
 }
 
 jsg::DOMString JsString::toDOMString(Lock& js) const {
-  auto buf = kj::heapArray<char>(inner->Utf8Length(js.v8Isolate) + 1);
-  inner->WriteUtf8(js.v8Isolate, buf.begin(), buf.size(), v8::String::WriteFlags::kNullTerminate);
-  return jsg::DOMString(kj::mv(buf));
+  return jsg::DOMString(toUtf8(js, inner, v8::String::WriteFlags::kNone));
 }
 
 int JsString::hashCode() const {

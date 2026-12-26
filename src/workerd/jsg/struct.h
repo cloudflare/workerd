@@ -188,6 +188,17 @@ struct FieldType_<T Struct::*> {
 template <auto field>
 using FieldType = FieldType_<decltype(field)>::Type;
 
+// Converts to whatever `func` returns. Passed as the only argument of a constructor of that type,
+// as kj::Maybe::emplace() does with its argument, it makes the function's result the constructed
+// object, with no move.
+template <typename Func>
+struct InPlace {
+  Func func;
+  operator decltype(auto)() {
+    return func();
+  }
+};
+
 template <typename T, typename Fields, typename Indices = Fields::Indexes>
 class StructWrapper;
 
@@ -289,8 +300,11 @@ class StructWrapper<T, StructFields<fields...>, kj::_::Indexes<indices...>> {
     //   it prescribes lexicographically-ordered member initialization, with base members ordered
     //   before derived members. Objects with mutating getters might be broken by this, but it
     //   doesn't seem worth fixing absent a compelling use case.
-    auto t = T{fieldWrappers[indices].template unwrap<FieldType<fields>>(
-        self, js.v8Isolate, context, in, typeid(T))...};
+    kj::Maybe<T> result;
+    auto& t = result.emplace(InPlace([&]() {
+      return T{fieldWrappers[indices].template unwrap<FieldType<fields>>(
+          self, js.v8Isolate, context, in, typeid(T))...};
+    }));
 
     // Note that if a `validate` function is provided, then it will be called after the struct is
     // unwrapped from v8. This would be an appropriate time to throw an error.
@@ -299,7 +313,7 @@ class StructWrapper<T, StructFields<fields...>, kj::_::Indexes<indices...>> {
       t.validate(js);
     }
 
-    return t;
+    return result;
   }
 
   void newContext() = delete;
