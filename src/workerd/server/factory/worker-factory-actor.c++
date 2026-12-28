@@ -460,13 +460,13 @@ class ActorHooksImpl final: public Worker::Actor::Loopback,
   void abortFacet(kj::StringPtr name, kj::Exception reason) override {
     hooks->abort_facet(toRust(name), reason);
   }
-  void deleteFacet(kj::StringPtr name) override {
+  kj::Promise<void> deleteFacet(kj::StringPtr name) override {
     hooks->delete_facet(toRust(name));
-    lockOutputWhileCommitting();
+    return commitFacetChange();
   }
-  void cloneFacet(kj::StringPtr src, kj::StringPtr dst) override {
+  kj::Promise<void> cloneFacet(kj::StringPtr src, kj::StringPtr dst) override {
     hooks->clone_facet(toRust(src), toRust(dst));
-    lockOutputWhileCommitting();
+    return commitFacetChange();
   }
 
   void active() override {
@@ -480,13 +480,9 @@ class ActorHooksImpl final: public Worker::Actor::Loopback,
   ::rust::Box<ActorHooks> hooks;
 
   // In a cluster a change to the facet tree is acknowledged once it is durable, as a commit is.
-  void lockOutputWhileCommitting() {
-    if (!hooks->replicated()) return;
-    auto& context = IoContext::current();
-    auto commit = result_task_run(hooks->committer()->commit());
-    context.addTask(context.lockOutputWhile(kj::mv(commit)).catch_([](kj::Exception&&) {
-      // A failed commit broke the output gate, which breaks the actor.
-    }));
+  kj::Promise<void> commitFacetChange() {
+    if (!hooks->replicated()) return kj::READY_NOW;
+    return result_task_run(hooks->committer()->commit());
   }
 };
 

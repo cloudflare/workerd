@@ -1187,15 +1187,34 @@ void DurableObjectFacets::abort(jsg::Lock& js, kj::String name, jsg::JsValue rea
   getFacetManager().abortFacet(name, js.exceptionToKj(reason));
 }
 
+namespace {
+
+// Keeps anything from leaving the actor until a change to its facets is durable.
+void lockOutputWhileCommitting(kj::Promise<void> commit) {
+  auto& context = IoContext::current();
+  context.addTask(context.lockOutputWhile(kj::mv(commit)).catch_([](kj::Exception&&) {
+    // A failed commit has already broken the output gate, which breaks the actor.
+  }));
+}
+
+}  // namespace
+
+void DurableObjectFacets::requireNotReplica(kj::StringPtr method) {
+  JSG_REQUIRE(
+      !isReplica.toBool(), Error, "Replica Durable Objects cannot call facets.", method, "().");
+}
+
 void DurableObjectFacets::delete_(jsg::Lock& js, kj::String name) {
+  requireNotReplica("delete"_kj);
   requireValidFacetName(name);
-  getFacetManager().deleteFacet(name);
+  lockOutputWhileCommitting(getFacetManager().deleteFacet(name));
 }
 
 void DurableObjectFacets::clone(jsg::Lock& js, kj::String src, kj::String dst) {
+  requireNotReplica("clone"_kj);
   requireValidFacetName(src);
   requireValidFacetName(dst);
-  getFacetManager().cloneFacet(src, dst);
+  lockOutputWhileCommitting(getFacetManager().cloneFacet(src, dst));
 }
 
 ActorState::ActorState(Worker::Actor::Id actorId,

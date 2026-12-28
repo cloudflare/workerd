@@ -1124,8 +1124,12 @@ class Worker::Actor final: public kj::Refcounted {
     virtual kj::Rc<IoChannelFactory::ActorChannel> getFacet(
         kj::StringPtr name, kj::Function<kj::Promise<StartInfo>()> getStartInfo) = 0;
     virtual void abortFacet(kj::StringPtr name, kj::Exception reason) = 0;
-    virtual void deleteFacet(kj::StringPtr name) = 0;
-    virtual void cloneFacet(kj::StringPtr src, kj::StringPtr dst) = 0;
+
+    // These take effect at once. The returned promise resolves when the change is durable, and
+    // rejects if it can't be made so. The caller holds the actor's output gate until then, as for a
+    // write to storage. Dropping the promise doesn't undo the change.
+    virtual kj::Promise<void> deleteFacet(kj::StringPtr name) = 0;
+    virtual kj::Promise<void> cloneFacet(kj::StringPtr src, kj::StringPtr dst) = 0;
   };
 
   class WaitUntilTaskHandle {

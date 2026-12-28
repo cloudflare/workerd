@@ -167,11 +167,76 @@ class CapturingFacetManager final: public Worker::Actor::FacetManager {
   }
 
   void abortFacet(kj::StringPtr, kj::Exception) override {}
-  void deleteFacet(kj::StringPtr) override {}
-  void cloneFacet(kj::StringPtr, kj::StringPtr) override {}
+  kj::Promise<void> deleteFacet(kj::StringPtr) override {
+    return addPendingCommit();
+  }
+  kj::Promise<void> cloneFacet(kj::StringPtr, kj::StringPtr) override {
+    return addPendingCommit();
+  }
+
+  // The commits of deleteFacet() and cloneFacet() calls, in order.
+  kj::Vector<kj::Own<kj::PromiseFulfiller<void>>> pendingCommits;
 
   kj::Maybe<kj::Function<kj::Promise<StartInfo>()>> capturedGetStartInfo;
+
+ private:
+  kj::Promise<void> addPendingCommit() {
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    pendingCommits.add(kj::mv(paf.fulfiller));
+    return kj::mv(paf.promise);
+  }
 };
+
+KJ_TEST("DurableObjectFacets::delete and clone hold the output gate until they are durable") {
+  TestFixture fixture(
+      TestFixture::SetupParams{.actorId = Worker::Actor::Id(kj::str("parent-actor"))});
+
+  CapturingFacetManager facetManager;
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto& gate = context->getActorOrThrow().getOutputGate();
+
+  auto change = [&](auto func) {
+    fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+      auto facets = env.js.alloc<DurableObjectFacets>(
+          env.context.addObject<Worker::Actor::FacetManager>(facetManager), IsReplica::NO);
+      func(env.js, *facets);
+    });
+    return gate.wait(nullptr);
+  };
+
+  auto afterDelete = change(
+      [](jsg::Lock& js, DurableObjectFacets& facets) { facets.delete_(js, kj::str("child")); });
+  KJ_ASSERT(facetManager.pendingCommits.size() == 1);
+  KJ_EXPECT(!afterDelete.poll(fixture.getWaitScope()));
+  facetManager.pendingCommits[0]->fulfill();
+  afterDelete.wait(fixture.getWaitScope());
+
+  auto afterClone = change([](jsg::Lock& js, DurableObjectFacets& facets) {
+    facets.clone(js, kj::str("child"), kj::str("copy"));
+  });
+  KJ_ASSERT(facetManager.pendingCommits.size() == 2);
+  KJ_EXPECT(!afterClone.poll(fixture.getWaitScope()));
+  facetManager.pendingCommits[1]->reject(KJ_EXCEPTION(FAILED, "commit failed"));
+  KJ_EXPECT_THROW_MESSAGE("commit failed", afterClone.wait(fixture.getWaitScope()));
+  KJ_EXPECT(gate.isBroken());
+}
+
+KJ_TEST("DurableObjectFacets::delete and clone fail at once on a replica") {
+  TestFixture fixture(
+      TestFixture::SetupParams{.actorId = Worker::Actor::Id(kj::str("parent-actor"))});
+
+  CapturingFacetManager facetManager;
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    auto facets = env.js.alloc<DurableObjectFacets>(
+        env.context.addObject<Worker::Actor::FacetManager>(facetManager), IsReplica::YES);
+    KJ_EXPECT_THROW_MESSAGE("jsg.Error: Replica Durable Objects cannot call facets.delete().",
+        facets->delete_(env.js, kj::str("child")));
+    KJ_EXPECT_THROW_MESSAGE("jsg.Error: Replica Durable Objects cannot call facets.clone().",
+        facets->clone(env.js, kj::str("child"), kj::str("copy")));
+  });
+  KJ_EXPECT(facetManager.pendingCommits.empty());
+}
 
 KJ_TEST("DurableObjectFacets::get does not strand ActorClassChannel on V8 heap on termination") {
   TerminationTrigger termination;
@@ -201,7 +266,7 @@ KJ_TEST("DurableObjectFacets::get does not strand ActorClassChannel on V8 heap o
                                                    .tryCast<jsg::JsFunction>());
 
     auto facets = js.alloc<DurableObjectFacets>(
-        env.context.addObject<Worker::Actor::FacetManager>(facetManager));
+        env.context.addObject<Worker::Actor::FacetManager>(facetManager), IsReplica::NO);
     auto actorClass = js.alloc<DurableObjectClass>(0);
     auto stub = facets->get(js, kj::str("child"),
         jsg::Function<jsg::Promise<DurableObjectFacets::StartupOptions>()>(
@@ -267,7 +332,7 @@ KJ_TEST("DurableObjectFacets::get handles async startup, rejection, and cancella
     fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
       auto& js = env.js;
       auto facets = js.alloc<DurableObjectFacets>(
-          env.context.addObject<Worker::Actor::FacetManager>(facetManager));
+          env.context.addObject<Worker::Actor::FacetManager>(facetManager), IsReplica::NO);
       savedClass = js.alloc<DurableObjectClass>(0);
       auto stub = facets->get(js, kj::str("child-inherit"),
           jsg::Function<jsg::Promise<DurableObjectFacets::StartupOptions>()>(
@@ -307,7 +372,7 @@ KJ_TEST("DurableObjectFacets::get handles async startup, rejection, and cancella
     fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
       auto& js = env.js;
       auto facets = js.alloc<DurableObjectFacets>(
-          env.context.addObject<Worker::Actor::FacetManager>(facetManager));
+          env.context.addObject<Worker::Actor::FacetManager>(facetManager), IsReplica::NO);
       auto stub = facets->get(js, kj::str("child-reject"),
           jsg::Function<jsg::Promise<DurableObjectFacets::StartupOptions>()>(
               [&](jsg::Lock& js) -> jsg::Promise<DurableObjectFacets::StartupOptions> {
@@ -341,7 +406,7 @@ KJ_TEST("DurableObjectFacets::get handles async startup, rejection, and cancella
     fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
       auto& js = env.js;
       auto facets = js.alloc<DurableObjectFacets>(
-          env.context.addObject<Worker::Actor::FacetManager>(facetManager));
+          env.context.addObject<Worker::Actor::FacetManager>(facetManager), IsReplica::NO);
       savedClass = js.alloc<DurableObjectClass>(0);
       auto stub = facets->get(js, kj::str("child-cancel"),
           jsg::Function<jsg::Promise<DurableObjectFacets::StartupOptions>()>(
