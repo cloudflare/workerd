@@ -220,7 +220,7 @@ def get_url_content_sha256(url):
 
 def get_bcr_module_bazel_url(module_name, version):
     """Generate the URL for a MODULE.bazel file from BCR."""
-    return f"https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/refs/heads/main/modules/{module_name}/{version}/MODULE.bazel"
+    return f"https://bcr.bazel.build/modules/{module_name}/{version}/MODULE.bazel"
 
 
 def get_bcr_module_bazel_integrity(module_name, version):
