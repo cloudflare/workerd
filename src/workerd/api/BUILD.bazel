@@ -392,6 +392,7 @@ kj_test(
     deps = [
         ":compression",
         "//src/workerd/io",
+        "//src/workerd/util:autogate",
     ],
 )
 

@@ -213,7 +213,12 @@ namespace workerd::util {
   V(WASM_COMPILATION_PRIORITY_HINTS)                                                               \
   /* SQL storage reports no rows written for a statement that SQLite undid because it ran out of   \
      memory, CPU time or space, or failed in another way that undoes it. */                        \
-  V(SQLITE_UNDONE_ROWS_NOT_COUNTED)
+  V(SQLITE_UNDONE_ROWS_NOT_COUNTED)                                                                \
+  /* When enabled, CodecStage::OutputBuffer reports its buffered output bytes to V8 external       \
+     memory via ExternalMemoryAdjustment and checks for isolate termination before allocating      \
+     output blocks. When disabled, OutputBuffer allocations are not reported to V8 external        \
+     memory. */                                                                                    \
+  V(COMPRESSION_OUTPUT_EXTERNAL_MEMORY)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

@@ -372,7 +372,17 @@ void CodecStage::Context::enforceStrictChecks(int flush, const Result& result) {
 
 void CodecStage::OutputBuffer::write(kj::ArrayPtr<const kj::byte> chunk) {
   if (chunk.size() == 0) return;
-  blocks.push_back(kj::heapArray(chunk));
+  KJ_IF_SOME(adjustment, memoryAdjustment) {
+    // Account against V8 external memory before committing host memory so V8 can
+    // collect garbage or terminate the isolate if an expansion exceeds its limit.
+    auto delta = static_cast<ssize_t>(chunk.size());
+    adjustment.adjust(delta);
+    KJ_ON_SCOPE_FAILURE(adjustment.adjust(-delta));
+    CompressionAllocator::throwIfIsolateTerminating();
+    blocks.push_back(kj::heapArray(chunk));
+  } else {
+    blocks.push_back(kj::heapArray(chunk));
+  }
   total += chunk.size();
 }
 
@@ -389,6 +399,11 @@ size_t CodecStage::OutputBuffer::pull(kj::ArrayPtr<kj::byte> dest) {
     headOffset = 0;
   }
   total -= copied;
+  KJ_IF_SOME(adjustment, memoryAdjustment) {
+    // Report the total allocated bytes across live blocks (including any
+    // already-read prefix of blocks.front() that is still allocated).
+    adjustment.set(total + headOffset);
+  }
   if (blocks.empty()) blocks.shrinkToInitial();
   return copied;
 }
@@ -398,13 +413,19 @@ void CodecStage::OutputBuffer::clear() {
   blocks.shrinkToInitial();
   headOffset = 0;
   total = 0;
+  KJ_IF_SOME(adjustment, memoryAdjustment) {
+    adjustment.set(0);
+  }
 }
 
 CodecStage::CodecStage(Mode mode,
     kj::StringPtr format,
     Flags flags,
     kj::Arc<const jsg::ExternalMemoryTarget>&& externalMemoryTarget)
-    : context(mode, format, flags, kj::mv(externalMemoryTarget)) {}
+    : context(mode, format, flags, externalMemoryTarget.addRef()),
+      output(util::Autogate::isEnabled(util::AutogateKey::COMPRESSION_OUTPUT_EXTERNAL_MEMORY)
+              ? kj::Maybe<jsg::ExternalMemoryAdjustment>(externalMemoryTarget->getAdjustment(0))
+              : kj::none) {}
 
 void CodecStage::push(kj::ArrayPtr<const kj::byte> input) {
   context.setInput(input.begin(), input.size());

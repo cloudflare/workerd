@@ -294,6 +294,9 @@ class CodecStage final {
   // block by block as it is consumed.
   class OutputBuffer {
    public:
+    explicit OutputBuffer(kj::Maybe<jsg::ExternalMemoryAdjustment> memoryAdjustment)
+        : memoryAdjustment(kj::mv(memoryAdjustment)) {}
+
     void write(kj::ArrayPtr<const kj::byte> chunk);
 
     // Copies up to dest.size() bytes into dest, returning the count copied.
@@ -314,6 +317,10 @@ class CodecStage final {
     // Bytes of blocks.front() already pulled.
     size_t headOffset = 0;
     size_t total = 0;
+    // Accounts the buffered output bytes against V8 external memory so large
+    // unconsumed codec bursts are visible to isolate memory limits.
+    // Present when the COMPRESSION_OUTPUT_EXTERNAL_MEMORY autogate is enabled at construction.
+    kj::Maybe<jsg::ExternalMemoryAdjustment> memoryAdjustment;
   };
 
   void pump(int flush);
