@@ -23,7 +23,6 @@ net_ports = [
     "NET_TICKER_PORT",
     "NET_RESET_PORT",
     "NET_TRICKLE_PORT",
-    "NET_UTF8_SPLIT_PORT",
 ]
 
 wd_test(
