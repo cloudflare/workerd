@@ -209,12 +209,27 @@ export class IncomingMessage extends Readable implements _IncomingMessage {
   #setFetchResponse(response: Response): void {
     this[kHeaders] = {};
     this[kHeadersDistinct] = {};
+    const rawHeaders: string[] = [];
+    const headers = response.headers as Headers & {
+      getSetCookie?: () => string[];
+      getAll?: (name: string) => string[];
+    };
     for (const header of response.headers.keys()) {
-      const value = response.headers.get(header) as string;
-      this[kHeaders][header] = value;
-      this[kHeadersDistinct][header] = [value];
-      this[kHeadersCount]++;
+      const values =
+        header === 'set-cookie'
+          ? (headers.getSetCookie?.() ?? headers.getAll?.('set-cookie') ?? [
+              response.headers.get(header) as string,
+            ])
+          : [response.headers.get(header) as string];
+      this[kHeaders][header] =
+        header === 'set-cookie' ? values : (values[0] as string);
+      this[kHeadersDistinct][header] = values;
+      for (const value of values) {
+        rawHeaders.push(header, value);
+        this[kHeadersCount]++;
+      }
     }
+    this.rawHeaders = rawHeaders;
 
     this.#response = response;
     this._readableState.readingMore = true;
