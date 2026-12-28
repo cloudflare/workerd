@@ -7,13 +7,21 @@ load("//:build/wd_test.bzl", "wd_test")
 
 jsrpc_dispatch_suite_srcs = glob(["*.js"]) + ["jsrpc-dispatch-modules.capnp"]
 
+# The 36 cases run sequential RPC matrices (including several ~1-2s
+# tables). Four shards split the suite to 9 cases per shard so each
+# shard stays within the 15s medium timeout under @all-autogates in
+# arm64 debug builds.
 wd_test(
     src = "jsrpc-dispatch-cpp.wd-test",
     data = jsrpc_dispatch_suite_srcs,
+    shard_count = 4,
+    supports_sharding = True,
 )
 
 wd_test(
     src = "jsrpc-dispatch-experimental-cpp.wd-test",
     args = ["--experimental"],
     data = jsrpc_dispatch_suite_srcs,
+    shard_count = 4,
+    supports_sharding = True,
 )

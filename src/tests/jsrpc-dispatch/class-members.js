@@ -139,26 +139,44 @@ export const legacyDurableObjectMembers = {
   },
 };
 
-export const rpcTargetMembers = {
-  async test(controller, env) {
+export const rpcTargetStubMembers = {
+  async test() {
     await checkTable(
       'new RpcStub(RpcTarget)',
       () => new RpcStub(new Target()),
       kTransientRows
     );
+  },
+};
+
+export const rpcTargetSubclassMembers = {
+  async test() {
     // Members inherited from further up the class chain are reachable too.
     await checkTable(
       'new RpcStub(subclass of RpcTarget)',
       () => new RpcStub(new SubTarget()),
       kTransientRows
     );
+  },
+};
+
+export const returnedRpcTargetMembers = {
+  async test(controller, env) {
     const returned = await env.FACTORY.target();
-    await checkTable(
-      'returned RpcTarget',
-      () => returned.dup(),
-      kTransientRows
-    );
-    returned[Symbol.dispose]();
+    try {
+      await checkTable(
+        'returned RpcTarget',
+        () => returned.dup(),
+        kTransientRows
+      );
+    } finally {
+      returned[Symbol.dispose]();
+    }
+  },
+};
+
+export const pipelinedRpcTargetMembers = {
+  async test(controller, env) {
     await checkTable(
       'pipelined RpcTarget',
       () => env.FACTORY.target(),

@@ -33,7 +33,8 @@ that it runs the one it names.
    `jsrpc-dispatch-<impl>.wd-test`. Rename the service and the
    `uniqueKey`s, set `DISPATCH_IMPL`, and add the autogate that selects the
    implementation under `autogates = [...]`.
-2. Add a `wd_test()` for it to `BUILD.bazel`. Give the existing C++ cells
+2. Add a `wd_test()` for it to `BUILD.bazel` with `shard_count = 4` and
+   `supports_sharding = True`. Give the existing C++ cells
    `all_autogates_variant_excludes = ["<gate>"]`, without the
    `workerd-autogate-` prefix, so their `@all-autogates` variants keep
    running C++.
