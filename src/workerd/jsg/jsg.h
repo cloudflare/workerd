@@ -1181,8 +1181,6 @@ class V8Ref: private Data {
   }
   JSG_NO_JS V8Ref addRef(jsg::Lock& js);
 
-  V8Ref deepClone(jsg::Lock& js);
-
   inline bool operator==(const V8Ref& other) const {
     return Data::operator==(other);
   }
@@ -3881,11 +3879,6 @@ kj::Maybe<v8::Local<v8::Object>> Ref<T>::tryGetHandle(Lock& js) {
 template <typename T>
 inline V8Ref<T> V8Ref<T>::addRef(jsg::Lock& js) {
   return js.v8Ref(getHandle(js));
-}
-
-template <typename T>
-V8Ref<T> V8Ref<T>::deepClone(jsg::Lock& js) {
-  return js.v8Ref(jsg::deepClone(js.v8Context(), getHandle(js)).template As<T>());
 }
 
 template <typename T>

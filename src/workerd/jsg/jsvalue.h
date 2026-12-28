@@ -847,7 +847,6 @@ class JsObject final: public JsBase<v8::Object, JsObject> {
 
   void recursivelyFreeze(Lock&);
   void seal(Lock&);
-  JsObject jsonClone(Lock&);
 };
 
 // Defined here because `JsObject` is an incomplete type in `jsg.h`.

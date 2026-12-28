@@ -358,9 +358,6 @@ kj::Array<kj::byte> asBytes(v8::Local<v8::SharedArrayBuffer> sharedArrayBuffer);
 // TODO(cleanup): Maybe replace this with a function that parses and freezes JSON in one step.
 void recursivelyFreeze(v8::Local<v8::Context> context, v8::Local<v8::Value> value);
 
-// Make a deep clone of the given object.
-v8::Local<v8::Value> deepClone(v8::Local<v8::Context> context, v8::Local<v8::Value> value);
-
 // Make a JavaScript String in v8's Heap.
 //
 // The type T of kj::Array<T> will determine the specific type of v8 string that is created:

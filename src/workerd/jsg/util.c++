@@ -1090,12 +1090,6 @@ void recursivelyFreeze(v8::Local<v8::Context> context, v8::Local<v8::Value> valu
   }
 }
 
-v8::Local<v8::Value> deepClone(v8::Local<v8::Context> context, v8::Local<v8::Value> value) {
-  // This is implemented in the classic JSON restringification way.
-  auto serialized = check(v8::JSON::Stringify(context, value));
-  return check(v8::JSON::Parse(context, serialized));
-}
-
 namespace {
 v8::MaybeLocal<v8::Value> makeRejectedPromise(
     v8::Isolate* isolate, v8::Local<v8::Value> exception) {

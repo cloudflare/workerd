@@ -42,31 +42,6 @@ KJ_TEST("recursive freezing") {
 
 // ========================================================================================
 
-struct CloneContext: public ContextGlobalObject {
-  v8::Local<v8::Value> deepClone(jsg::Lock& js, v8::Local<v8::Value> value) {
-    return jsg::deepClone(js.v8Isolate->GetCurrentContext(), value);
-  }
-  JSG_RESOURCE_TYPE(CloneContext) {
-    JSG_METHOD(deepClone);
-  }
-};
-JSG_DECLARE_ISOLATE_TYPE(CloneIsolate, CloneContext);
-
-KJ_TEST("deep clone") {
-  Evaluator<CloneContext, CloneIsolate> e(v8System);
-  e.expectEval(
-      "let obj = { foo: [ { bar: 1 } ] };\n"
-      "let clone = deepClone(obj);\n"
-      "clone.foo[0].bar = 2;\n"
-      "if (clone === obj) throw new Error('clone === obj');\n"
-      "if (clone.foo[0] === obj.foo[0]) throw new Error('clone.foo[0] === obj.foo[0]');\n"
-      "if (clone.foo[0].bar === obj.foo[0].bar) throw new Error('clone.foo[0].bar === obj.foo[0].bar');\n"
-      "JSON.stringify(clone);\n",
-      "string", "{\"foo\":[{\"bar\":2}]}");
-}
-
-// ========================================================================================
-
 struct TypeErrorContext: public ContextGlobalObject {
   auto returnFunctionTakingBox(double value) {
     return [value](Lock&, Ref<NumberBox> value2) mutable { return value + value2->value; };

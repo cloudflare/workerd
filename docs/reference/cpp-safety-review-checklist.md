@@ -130,7 +130,7 @@ a `deserialize()` is safe by walking it statically:
        a prototype;
      - converting an object to a string or number (`toString(js)` of a value not known to be a
        string, `TypeHandler<kj::String>`, numbers and their arrays and dictionaries);
-     - JSON (`serializeJson()`, `jsg::deepClone()`, `V8Ref::deepClone()`,
+     - JSON (`serializeJson()`, `JsValue::toJson()`, `CfProperty::cloneFrom()`,
        `CfProperty::deepClone()`: `JSON.stringify()` looks up `toJSON`);
      - `js.exceptionToKj()`, which reads the value's properties and serializes it;
      - calling a function (`jsg::Function`, `JsFunction::call()`), resolving a promise, and

@@ -497,10 +497,7 @@ jsg::Ref<Request> Request::constructor(
         }
 
         KJ_IF_SOME(newCf, initDict.cf) {
-          // TODO(cleanup): When initDict.cf is updated to use jsg::JsRef instead
-          // of jsg::V8Ref, we can clean this up a bit further.
-          auto cloned = newCf.deepClone(js);
-          cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+          cf = CfProperty::cloneFrom(js, jsg::JsObject(newCf.getHandle(js)));
         }
 
         KJ_IF_SOME(b, kj::mv(initDict.body).orDefault(kj::none)) {
@@ -892,8 +889,7 @@ jsg::Ref<Request> Request::deserialize(jsg::Lock& js,
   auto request = Request::constructor(js, kj::mv(url), kj::mv(init));
   KJ_IF_SOME(c, cf) {
     deserializer.afterRead([request = request.addRef(), cf = kj::mv(c)](jsg::Lock& js) mutable {
-      auto cloned = cf.deepClone(js);
-      request->cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+      request->cf = CfProperty::cloneFrom(js, jsg::JsObject(cf.getHandle(js)));
     });
   }
   return request;
@@ -1112,10 +1108,7 @@ jsg::Ref<Response> Response::constructor(jsg::Lock& js,
       }
 
       KJ_IF_SOME(newCf, initDict.cf) {
-        // TODO(cleanup): When initDict.cf is updated to use jsg::JsRef instead
-        // of jsg::V8Ref, we can clean this up a bit further.
-        auto cloned = newCf.deepClone(js);
-        cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+        cf = CfProperty::cloneFrom(js, jsg::JsObject(newCf.getHandle(js)));
       }
 
       KJ_IF_SOME(ws, initDict.webSocket) {
@@ -1508,8 +1501,7 @@ jsg::Ref<Response> Response::deserialize(jsg::Lock& js,
   auto response = Response::constructor(js, kj::mv(body), kj::mv(init));
   KJ_IF_SOME(c, cf) {
     deserializer.afterRead([response = response.addRef(), cf = kj::mv(c)](jsg::Lock& js) mutable {
-      auto cloned = cf.deepClone(js);
-      response->cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+      response->cf = CfProperty::cloneFrom(js, jsg::JsObject(cf.getHandle(js)));
     });
   }
   return response;

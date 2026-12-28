@@ -1479,7 +1479,6 @@ void objectOps(jsg::Lock& js) {
 
   obj.seal(js);
   obj.recursivelyFreeze(js);
-  JsObject clone = obj.jsonClone(js);
 }
 ```
 

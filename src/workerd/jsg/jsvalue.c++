@@ -136,12 +136,6 @@ void JsObject::seal(Lock& js) {
   check(inner->SetIntegrityLevel(js.v8Context(), v8::IntegrityLevel::kSealed));
 }
 
-JsObject JsObject::jsonClone(Lock& js) {
-  auto tmp = JsValue(inner).toJson(js);
-  auto obj = KJ_ASSERT_NONNULL(JsValue::fromJson(js, tmp).tryCast<jsg::JsObject>());
-  return JsObject(obj);
-}
-
 JsValue JsObject::getPrototype(Lock& js) {
   // Iteratively unwrap nested Proxy targets so that an attacker-controlled
   // chain of `new Proxy(prev, {})` cannot drive unbounded native recursion.

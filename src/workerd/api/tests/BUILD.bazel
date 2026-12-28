@@ -648,6 +648,12 @@ wd_test(
 )
 
 wd_test(
+    src = "cf-json-test.wd-test",
+    args = ["--experimental"],
+    data = ["cf-json-test.js"],
+)
+
+wd_test(
     src = "ctx-props-test.wd-test",
     args = ["--experimental"],
 )
