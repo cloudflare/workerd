@@ -1741,6 +1741,10 @@ wd_test(
 # Top-level event listeners across a startup snapshot, with the C++ EventTarget and with the
 # TypeScript one. Only the @all-autogates variants run the pipeline.
 wd_test(
+    # 12 worker services initialize eagerly before runner's test() runs, compiling the
+    # per-isolate bootstrap from source under --predictable; in arm64 debug builds with
+    # @all-autogates that can exceed the 15s medium timeout.
+    size = "large",
     src = "startup-snapshot-listeners-test.wd-test",
     # Its expectations are the C++ EventTarget's.
     all_autogates_variant_excludes = ["ts-event-target"],
@@ -1752,6 +1756,10 @@ wd_test(
 )
 
 wd_test(
+    # 12 worker services initialize eagerly before runner's test() runs, compiling the
+    # per-isolate bootstrap from source under --predictable; in arm64 debug builds with
+    # @all-autogates that can exceed the 15s medium timeout.
+    size = "large",
     src = "startup-snapshot-listeners-ts-test.wd-test",
     args = ["--experimental"],
     data = [
@@ -1764,6 +1772,10 @@ wd_test(
 # Only the @all-autogates variant differs from the target above: it leaves out ts-abort-signal.
 wd_test(
     name = "startup-snapshot-listeners-ts-cpp-abort-signal-test",
+    # 12 worker services initialize eagerly before runner's test() runs, compiling the
+    # per-isolate bootstrap from source under --predictable; in arm64 debug builds with
+    # @all-autogates that can exceed the 15s medium timeout.
+    size = "large",
     src = "startup-snapshot-listeners-ts-test.wd-test",
     all_autogates_variant_excludes = ["ts-abort-signal"],
     args = ["--experimental"],
