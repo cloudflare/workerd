@@ -891,6 +891,7 @@ kj::Promise<WorkerInterface::AlarmResult> ServiceWorkerGlobalScope::runAlarm(kj:
   KJ_SWITCH_ONEOF(persistent.armAlarmHandler(
                       scheduledTime, context.getCurrentTraceSpan(), currentTime, false, actorId)) {
     KJ_CASE_ONEOF(armResult, ActorCacheInterface::RunAlarmHandler) {
+      auto handlerScheduledTime = armResult.scheduledTime.orDefault(scheduledTime);
       auto& handler = KJ_REQUIRE_NONNULL(exportedHandler);
       if (handler.alarm == kj::none) {
 
@@ -901,7 +902,7 @@ kj::Promise<WorkerInterface::AlarmResult> ServiceWorkerGlobalScope::runAlarm(kj:
       }
 
       return context
-          .run([exportedHandler, timeout, retryCount, scheduledTime,
+          .run([exportedHandler, timeout, retryCount, scheduledTime = handlerScheduledTime,
                    weakRequest = incomingRequest.addWeak(),
                    maybeAsyncContext = jsg::AsyncContextFrame::currentRef(lock)](Worker::Lock& lock,
                    IoContext& context) mutable -> kj::Promise<WorkerInterface::AlarmResult> {

@@ -94,9 +94,12 @@ class ActorCommitter final: public kj::PtrTarget {
   kj::Promise<void> whenCurrentLaterAlarmRequestsFinished();
 
   // Run the alarm handler. `deferDelete` says whether the alarm is to be deleted once the handler
-  // succeeds, which it isn't if a newer one, not confirmed yet, has replaced it.
+  // succeeds, which it isn't if a newer one, not confirmed yet, has replaced it. When set,
+  // `scheduledTime` overrides the scheduler's timestamp with the authoritative alarm time stored
+  // in SQLite (used when an overdue alarm runs despite a timestamp mismatch).
   struct RunAlarm {
     bool deferDelete;
+    kj::Maybe<kj::Date> scheduledTime = kj::none;
   };
   // Decides whether to run the handler for an alarm that the scheduler has for `scheduledTime`, when
   // the database has `localAlarm`. See ActorCacheInterface::armAlarmHandler().

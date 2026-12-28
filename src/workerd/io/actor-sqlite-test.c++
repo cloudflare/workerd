@@ -850,8 +850,10 @@ KJ_TEST("runs overdue alarm immediately when local alarm time is in the past") {
     auto overdueCurrentTime = fiveMs;
     auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, overdueCurrentTime);
 
-    // Should run the handler immediately instead of canceling/rescheduling.
+    // Should run the handler immediately instead of canceling/rescheduling, delivering SQLite's
+    // authoritative scheduledTime rather than the mismatched scheduler timestamp.
     KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    KJ_ASSERT(armResult.get<ActorSqlite::RunAlarmHandler>().scheduledTime == twoMs);
   }
 
   // commit and delete the alarm after we drop the alarm handler (this is a deferred delete).
@@ -873,6 +875,7 @@ KJ_TEST("does not cancel handler when local db alarm state is later than schedul
   {
     auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
     KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    KJ_ASSERT(armResult.get<ActorSqlite::RunAlarmHandler>().scheduledTime == kj::none);
   }
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->fulfill();
@@ -892,6 +895,7 @@ KJ_TEST("does not cancel handler when local db alarm state is earlier than sched
   {
     auto armResult = test.actor.armAlarmHandler(twoMs, nullptr, testCurrentTime);
     KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    KJ_ASSERT(armResult.get<ActorSqlite::RunAlarmHandler>().scheduledTime == kj::none);
   }
   test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
@@ -910,6 +914,7 @@ KJ_TEST("getAlarm() returns null during handler") {
   {
     auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
     KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    KJ_ASSERT(armResult.get<ActorSqlite::RunAlarmHandler>().scheduledTime == kj::none);
     test.pollAndExpectCalls({});
 
     KJ_ASSERT(expectSync(test.getAlarm()) == kj::none);

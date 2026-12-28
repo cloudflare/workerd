@@ -95,7 +95,8 @@ kj::OneOf<ActorSqliteBase::CancelAlarmHandler, ActorSqliteBase::RunAlarmHandler>
       if (run.deferDelete) deferredAlarmSpan = kj::mv(parentSpan);
       inAlarmHandler = true;
       static const DeferredAlarmDeleter disposer;
-      return RunAlarmHandler{.deferredDelete = kj::Own<void>(this, disposer)};
+      return RunAlarmHandler{
+        .deferredDelete = kj::Own<void>(this, disposer), .scheduledTime = run.scheduledTime};
     }
   }
   KJ_UNREACHABLE;

@@ -362,7 +362,7 @@ kj::OneOf<ActorCacheInterface::CancelAlarmHandler, ActorCommitter::RunAlarm> Act
         LOG_WARNING_PERIODICALLY(
             "NOSENTRY SQLite alarm overdue, running despite AlarmManager mismatch", scheduledTime,
             localAlarmTime, currentTime, actorId);
-        return RunAlarm{.deferDelete = true};
+        return RunAlarm{.deferDelete = true, .scheduledTime = localAlarmTime};
       }
 
       // If there's a clean db time that differs from the requested handler's scheduled time, this
