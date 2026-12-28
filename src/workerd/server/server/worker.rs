@@ -1049,14 +1049,11 @@ impl WorkerService {
         self.pending.borrow_mut().take()
     }
 
-    /// Installs the worker's channel table and OTLP exporter. Call [`Self::link_namespaces`]
-    /// afterwards to open its Durable Object namespaces' storage.
+    /// Installs the worker's channel table. Call [`Self::link_namespaces`] afterwards to open its
+    /// Durable Object namespaces' storage.
     pub fn link_channels(&self, channels: LinkedChannels) -> Result<()> {
         if self.channels.borrow().is_some() {
             return Err(kj::failed!("already called link_channels()"));
-        }
-        if let Some(worker) = self.current_compiled() {
-            self.install_exporter(&worker, &channels);
         }
         *self.channels.borrow_mut() = Some(Rc::new(channels));
         Ok(())
@@ -1080,14 +1077,11 @@ impl WorkerService {
         Ok(())
     }
 
-    fn install_exporter(&self, worker: &ffi::CompiledWorker, channels: &LinkedChannels) {
-        let server = channels.server.upgrade();
-        let exporter = server
-            .as_ref()
-            .and_then(|server| server.otlp_exporter(self.service_name.as_deref()));
-        if let Some(exporter) = exporter {
-            ffi::worker_set_otlp_exporter(worker, exporter.handle(), &exporter.settings);
-        }
+    /// The exporter of this worker's invocations, if the server exports them.
+    fn otlp_exporter(&self, channels: &LinkedChannels) -> Option<KjRc<ffi::RustOtlpSpanExporter>> {
+        let server = channels.server.upgrade()?;
+        let exporter = server.otlp_exporter(self.service_name.as_deref())?;
+        Some(exporter.span_exporter())
     }
 
     pub(crate) fn metadata(&self) -> Arc<WorkerMetadata> {
@@ -1176,15 +1170,14 @@ impl WorkerService {
         self.is_evictable().then(|| self.factory.begin_compile())
     }
 
-    /// Publishes a freshly compiled isolate into [`IsolateState::Compiled`], installs its OTLP
-    /// exporter and termination watcher, registers it in the per-loop LRU if lazy-evictable, and
-    /// runs post-publish eviction while the returned `Rc` pins the new isolate
-    /// (`strong_count >= 2`). Releases the `RefCell` borrow before dropping any prior state or
-    /// calling into `ffi::worker_unlink()` / `Factory::evict_over_cap()`.
+    /// Publishes a freshly compiled isolate into [`IsolateState::Compiled`], installs its
+    /// termination watcher, registers it in the per-loop LRU if lazy-evictable, and runs
+    /// post-publish eviction while the returned `Rc` pins the new isolate (`strong_count >= 2`).
+    /// Releases the `RefCell` borrow before dropping any prior state or calling into
+    /// `ffi::worker_unlink()` / `Factory::evict_over_cap()`.
     fn publish_compiled(
         self: &Rc<Self>,
         compiled: KjOwn<ffi::CompiledWorker>,
-        channels: &LinkedChannels,
         in_flight: Option<InFlightCompileGuard>,
         kind: PublishKind,
     ) -> Result<Rc<KjOwn<ffi::CompiledWorker>>> {
@@ -1192,7 +1185,6 @@ impl WorkerService {
             ffi::worker_unlink(&compiled);
             return Err(invalid_config_error());
         }
-        self.install_exporter(&compiled, channels);
         let compiled = Rc::new(compiled);
         let replaced = {
             let mut state = self.worker.borrow_mut();
@@ -1364,10 +1356,10 @@ impl WorkerService {
             &mut table,
         )
         .await?;
-        let Some(channels) = self.channels.borrow().clone() else {
+        if self.channels.borrow().is_none() {
             ffi::worker_unlink(&compiled);
             return Ok(());
-        };
+        }
         check_startup(&compiled)?;
         let errors = ffi::worker_info(&compiled).errors;
         if !errors.is_empty() {
@@ -1378,7 +1370,7 @@ impl WorkerService {
             ));
         }
         set_exports(&compiled, spec.loopback_globals)?;
-        self.publish_compiled(compiled, &channels, in_flight, PublishKind::Recycle)?;
+        self.publish_compiled(compiled, in_flight, PublishKind::Recycle)?;
         Ok(())
     }
 
@@ -1449,8 +1441,8 @@ impl WorkerService {
                     &config.link.loopback.globals,
                 )
                 .await;
-                // Unlink can run while the job is queued or compiling. Never reinstall the
-                // exporter or publish an isolate on a service whose links have been cleared.
+                // Unlink can run while the job is queued or compiling. Never publish an isolate on
+                // a service whose links have been cleared.
                 let service = service
                     .upgrade()
                     .ok_or_else(|| kj::disconnected!("Worker unlinked"))?;
@@ -1496,7 +1488,7 @@ impl WorkerService {
                     },
                 };
                 check_startup(&worker)?;
-                service.publish_compiled(worker, &channels, in_flight, PublishKind::Lazy)
+                service.publish_compiled(worker, in_flight, PublishKind::Lazy)
             }
             .await;
             let _ = tx.send(result);
@@ -1593,6 +1585,7 @@ impl WorkerService {
             self.start_tails(&channels, is_tracer)?
         };
 
+        let otlp = self.otlp_exporter(&channels);
         ffi::worker_start_request(
             compiled,
             entrypoint.into(),
@@ -1601,6 +1594,7 @@ impl WorkerService {
             Box::new(ChannelFactory(channels)),
             metadata,
             WorkerInterfaceList::new(tails),
+            otlp.into(),
         )
         .map_err(Into::into)
     }
@@ -1830,6 +1824,7 @@ impl ActorClass for ActorClassImpl {
             let channels = self.worker.channels()?;
             let tails = self.worker.start_tails(&channels, false)?;
             let compiled = self.worker.compiled()?;
+            let otlp = self.worker.otlp_exporter(&channels);
             Ok(ffi::worker_run_actor_on_hibernate(
                 &compiled,
                 actor,
@@ -1837,6 +1832,7 @@ impl ActorClass for ActorClassImpl {
                 Box::new(ChannelFactory(channels)),
                 WorkerInterfaceList::new(tails),
                 metadata,
+                otlp.into(),
             )
             .await?)
         })
@@ -1953,7 +1949,7 @@ impl EvictableIsolate for WorkerService {
         };
         // Drop the isolate outside the `RefCell` borrow. Calling `worker_unlink()` is unnecessary:
         // `worker_is_idle()` confirmed `waitUntilTasks` is empty and no external references remain,
-        // so `~CompiledWorker::Impl()` releases `terminationWatcher` and the OTLP exporter directly.
+        // so `~CompiledWorker::Impl()` releases `terminationWatcher` directly.
         drop(evicted);
         self.factory
             .log_eviction_for_test(self.service_name.as_deref());

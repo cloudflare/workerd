@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 #include "worker-factory-impl.h"
+#include "worker-factory-otlp.h"
 
 #include <workerd/api/analytics-engine.capnp.h>
 #include <workerd/api/trace.h>
@@ -13,6 +14,7 @@
 #include <workerd/io/io-context.h>
 #include <workerd/io/limit-enforcer.h>
 #include <workerd/io/on-hibernate-event.h>
+#include <workerd/io/otlp-span-submitter.h>
 #include <workerd/io/trace-stream.h>
 #include <workerd/io/tracer.h>
 #include <workerd/io/tracked-wasm-instance.h>
@@ -1093,7 +1095,7 @@ kj::Maybe<kj::Rc<WorkerTracer>> makeWorkerTracer(CompiledWorker::Impl& worker,
     kj::Maybe<kj::StringPtr> entrypointName,
     kj::Maybe<Worker::Actor&> actor,
     ::rust::Box<WorkerInterfaceList> tails,
-    kj::Maybe<kj::Rc<OtlpSpanExporter>> otlpExporter) {
+    kj::Maybe<kj::Rc<RustOtlpSpanExporter>> otlp) {
   kj::Vector<kj::Own<WorkerInterface>> bufferedTailWorkers;
   kj::Vector<kj::Own<WorkerInterface>> streamingTailWorkers;
   for (size_t i = 0; i < tails->len(); i++) {
@@ -1103,7 +1105,7 @@ kj::Maybe<kj::Rc<WorkerTracer>> makeWorkerTracer(CompiledWorker::Impl& worker,
     for (auto& tail: dynamic.tails) bufferedTailWorkers.add(tail->startRequest({}));
     for (auto& tail: dynamic.streamingTails) streamingTailWorkers.add(tail->startRequest({}));
   }
-  if (bufferedTailWorkers.empty() && streamingTailWorkers.empty() && otlpExporter == kj::none) {
+  if (bufferedTailWorkers.empty() && streamingTailWorkers.empty() && otlp == kj::none) {
     return kj::none;
   }
 
@@ -1146,19 +1148,21 @@ kj::Maybe<kj::Rc<WorkerTracer>> makeWorkerTracer(CompiledWorker::Impl& worker,
       tracer->getWeakRef(), threadContext.getEntropySource()));
 
   // The invocation's span, under which its user spans are exported, takes the invocation's ids.
-  KJ_IF_SOME(exporter, otlpExporter) {
+  KJ_IF_SOME(exporter, otlp) {
     OtlpServiceInfo service{
       .serviceName = worker.isDynamic ? "workerd"_kj : worker.name.asPtr(),
       .entrypoint = entrypointName,
       .durableObjectId = durableObjectId,
+      .instanceId = exporter->getInstanceId(),
     };
-    if (worker.otlpInstanceId != nullptr) service.instanceId = worker.otlpInstanceId.asPtr();
     tracer->setStartInvocationSpanFunc(
         [&entropySource = threadContext.getEntropySource(), exporter = kj::mv(exporter),
             serviceName = kj::str(service.serviceName), resource = makeOtlpResource(service),
-            identityTags = makeOtlpIdentityTags(service), exportsLogs = worker.otlpExportsLogs,
-            ratio = worker.otlpSampleRatio](tracing::InvocationSpanContext& invocation,
+            identityTags = makeOtlpIdentityTags(service)](
+            tracing::InvocationSpanContext& invocation,
             const tracing::EventInfo&) mutable -> StartedInvocationSpan {
+      bool exportsLogs = exporter->exportsLogs();
+      double ratio = exporter->getSampleRatio();
       // Standalone export samples traces without an upstream decision, by trace ID. Set the
       // invocation's context so user spans and subrequests inherit the same flags.
       bool sampled =
@@ -1201,14 +1205,14 @@ kj::Own<WorkerInterface> createEntrypoint(CompiledWorker::Impl& worker,
     kj::Maybe<kj::Own<Worker::Actor>> actor,
     ::rust::Box<ChannelFactory> channels,
     ::rust::Box<WorkerInterfaceList> tails,
+    kj::Maybe<kj::Rc<RustOtlpSpanExporter>> otlp,
     kj::Maybe<kj::Own<AccessInfo>> accessInfo) {
   auto& threadContext = worker.factory.getImpl().threadContext;
 
   // The test event is not traced. An actor can still be named "test".
   kj::Maybe<kj::Rc<WorkerTracer>> workerTracer;
   if (actor != kj::none || entrypointName.orDefault("") != "test"_kj) {
-    workerTracer =
-        makeWorkerTracer(worker, entrypointName, actor, kj::mv(tails), worker.otlpExporter.clone());
+    workerTracer = makeWorkerTracer(worker, entrypointName, actor, kj::mv(tails), kj::mv(otlp));
   }
 
   kj::Own<RequestObserver> observer =
@@ -1241,7 +1245,8 @@ kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
     kj::Maybe<const ActorHandle&> actor,
     ::rust::Box<ChannelFactory> channels,
     kj::Own<RequestMetadata> metadata,
-    ::rust::Box<WorkerInterfaceList> tails) {
+    ::rust::Box<WorkerInterfaceList> tails,
+    kj::Maybe<kj::Rc<RustOtlpSpanExporter>> otlp) {
   TRACE_EVENT("workerd", "worker_start_request()");
   auto& impl = worker.getImpl();
   auto entrypointName = toKj(entrypoint);
@@ -1264,13 +1269,14 @@ kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
     return kj::heap<AccessHeaderExtractor>(kj::str(headerName), identityChannel,
         [&impl, meta = kj::mv(meta), entrypointName = kj::mv(entrypointName),
             props = kj::mv(propsValue), actor = kj::mv(actorRef), channels = kj::mv(channels),
-            tails = kj::mv(tails)](kj::Maybe<kj::Own<AccessInfo>> accessInfo) mutable {
+            tails = kj::mv(tails),
+            otlp = kj::mv(otlp)](kj::Maybe<kj::Own<AccessInfo>> accessInfo) mutable {
       return createEntrypoint(impl, kj::mv(meta), entrypointName, kj::mv(props), kj::mv(actor),
-          kj::mv(channels), kj::mv(tails), kj::mv(accessInfo));
+          kj::mv(channels), kj::mv(tails), kj::mv(otlp), kj::mv(accessInfo));
     }).attach(kj::addRef(impl));
   }
   return createEntrypoint(impl, kj::mv(meta), entrypointName, kj::mv(propsValue), kj::mv(actorRef),
-      kj::mv(channels), kj::mv(tails), kj::none);
+      kj::mv(channels), kj::mv(tails), kj::mv(otlp), kj::none);
 }
 
 kj::Own<IoContext_IncomingRequest> worker_new_incoming_request(
@@ -1289,7 +1295,8 @@ kj::Promise<void> worker_run_actor_on_hibernate(const CompiledWorker& worker,
     ::rust::Str className,
     ::rust::Box<ChannelFactory> channels,
     ::rust::Box<WorkerInterfaceList> tails,
-    kj::Own<RequestMetadata> metadata) {
+    kj::Own<RequestMetadata> metadata,
+    kj::Maybe<kj::Rc<RustOtlpSpanExporter>> otlp) {
   auto& actorRef = actor.getActor();
   if (!actorRef.hasOnHibernateHandler()) {
     kj::throwFatalException(
@@ -1301,7 +1308,7 @@ kj::Promise<void> worker_run_actor_on_hibernate(const CompiledWorker& worker,
     // retirement that runs the hook. Dropping it reports the event's outcome, which mustn't wait
     // for the flush.
     auto entrypoint = createEntrypoint(worker.getImpl(), kj::mv(*metadata), entrypointName.asPtr(),
-        {}, kj::addRef(actorRef), kj::mv(channels), kj::mv(tails), kj::none);
+        {}, kj::addRef(actorRef), kj::mv(channels), kj::mv(tails), kj::mv(otlp), kj::none);
     co_await entrypoint->customEvent(
         kj::heap<OnHibernateCustomEvent>(Worker::Actor::HibernationReason::INACTIVE));
   }
@@ -2358,7 +2365,6 @@ void worker_unlink(const CompiledWorker& worker) {
     dynamic.tails = nullptr;
     dynamic.streamingTails = nullptr;
   }
-  impl.otlpExporter = kj::none;
 }
 
 }  // namespace workerd::server

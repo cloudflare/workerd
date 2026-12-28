@@ -251,7 +251,7 @@ pub mod ffi {
         report: Vec<u64>,
     }
 
-    /// How a worker's invocations are exported over OTLP (`worker_set_otlp_exporter`).
+    /// How a worker's invocations are exported over OTLP (`new_rust_otlp_span_exporter`).
     struct OtlpExportSettings {
         /// Invocations export their logs too.
         export_logs: bool,
@@ -522,6 +522,7 @@ pub mod ffi {
 
     unsafe extern "C++" {
         include!("workerd/server/factory/worker-factory.h");
+        include!("workerd/server/factory/worker-factory-otlp.h");
 
         /// An immutable, atomically refcounted encoded `Config` message (segment table, then
         /// segments, in 8-byte words), shared across worker factories without copying its bytes.
@@ -640,20 +641,10 @@ pub mod ffi {
         /// Compiles `ctx.exports` from an encoded `Globals` message. Called once, after the
         /// server has numbered the worker's loopback channels.
         fn worker_set_ctx_exports(worker: &CompiledWorker, globals: &[u64]) -> Result<()>;
-        /// Installs the exporter for this worker's invocation spans, which hands their requests
-        /// to `exporter` (`otlp_export`), with `settings`. Without a call, the worker exports
-        /// nothing. The server selects eligible workers when it links their services, once per
-        /// worker.
-        fn worker_set_otlp_exporter(
-            worker: &CompiledWorker,
-            exporter: Box<OtlpExportHandle>,
-            settings: &OtlpExportSettings,
-        );
         /// Cancels the worker's requests still in flight (background work past the response: a
         /// `waitUntil()`, a tail worker's event), each of which holds the worker and its I/O
         /// channels; and drops a dynamic worker's tails, which may refer back to the worker that
-        /// loaded it. Releases the worker's OTLP exporter reference too. Called when the server
-        /// unlinks the worker.
+        /// loaded it. Called when the server unlinks the worker.
         fn worker_unlink(worker: &CompiledWorker);
         /// Whether this worker's isolate has exceeded its V8 heap limit and been terminated.
         fn worker_is_condemned(worker: &CompiledWorker) -> bool;
@@ -661,11 +652,22 @@ pub mod ffi {
         /// keeping its isolate alive.
         fn worker_is_idle(worker: &CompiledWorker) -> bool;
         fn worker_watch_termination(worker: &CompiledWorker, handle: Box<WorkerHandle>);
+        /// The C++ face of the server's OTLP exporter (factory/worker-factory-otlp.h), which a
+        /// worker's span submitters export through. The server builds one, and passes it with
+        /// each request of a worker whose invocations it exports.
+        type RustOtlpSpanExporter;
+        /// Exports through `handle` (`otlp_export`), as `settings` say.
+        fn new_rust_otlp_span_exporter(
+            handle: Box<OtlpExportHandle>,
+            settings: &OtlpExportSettings,
+        ) -> KjRc<RustOtlpSpanExporter>;
         /// Starts a request on the worker. `channels` is the worker's I/O channel table for this
         /// request; `tails` receive the request's trace once it completes (the server passes none
         /// for a request that is itself a tail worker's, so that tails do not trace themselves,
         /// and none for a dynamic worker, whose tails are its source's and the factory's own).
-        /// A static worker's entrypoint mints its own self token, which restores a stub to it.
+        /// `otlp` exports the request's invocation span over OTLP, if the server exports this
+        /// worker's. A static worker's entrypoint mints its own self token, which restores a stub
+        /// to it.
         fn worker_start_request(
             worker: &CompiledWorker,
             entrypoint: KjMaybe<&str>,
@@ -674,6 +676,7 @@ pub mod ffi {
             channels: Box<ChannelFactory>,
             metadata: KjOwn<RequestMetadata>,
             tails: Box<WorkerInterfaceList>,
+            otlp: KjMaybe<KjRc<RustOtlpSpanExporter>>,
         ) -> Result<KjOwn<WorkerInterface>>;
         /// Opens a request on the worker for a host that runs code in it in-process, such as
         /// `workerd repl`: an `IncomingRequest`, not yet delivered, whose `IoContext` reaches the
@@ -685,8 +688,8 @@ pub mod ffi {
         ) -> Result<KjOwn<IncomingRequest>>;
         /// Runs an idle actor's captured hook and flushes its writes, without starting a request
         /// through the container's retirement gate or counting the actor as active. `tails`
-        /// receive the hook's trace, as they would a request's on `class_name`. Only
-        /// `metadata`'s self token is used.
+        /// receive the hook's trace, and `otlp` exports its invocation span, as they would a
+        /// request's on `class_name`. Only `metadata`'s self token is used.
         async fn worker_run_actor_on_hibernate(
             worker: &CompiledWorker,
             actor: &ActorHandle,
@@ -694,6 +697,7 @@ pub mod ffi {
             channels: Box<ChannelFactory>,
             tails: Box<WorkerInterfaceList>,
             metadata: KjOwn<RequestMetadata>,
+            otlp: KjMaybe<KjRc<RustOtlpSpanExporter>>,
         ) -> Result<()>;
         /// `inner` with `keep` attached: dropped once `inner` has been.
         fn worker_interface_attach(
@@ -1284,9 +1288,10 @@ pub mod ffi {
         /// between them took. The factory times the phases of a throwaway start with it.
         fn bench_clock_now() -> StartupPhaseTiming;
 
-        /// A worker's handle on the server's OTLP exporter (otlp_export.rs). `otlp_export`
-        /// queues an encoded request of `signal` holding `count` spans or log records; it never
-        /// fails, and does nothing once the server has unlinked its exporter.
+        /// The C++ `RustOtlpSpanExporter`'s weak reference to the server's OTLP export queues
+        /// (otlp_export.rs). `otlp_export` queues an encoded request of `signal` holding `count`
+        /// spans or log records; it never fails, and does nothing once the server has unlinked
+        /// its exporter.
         type OtlpExportHandle;
         fn otlp_export(handle: &OtlpExportHandle, signal: OtlpSignal, request: &[u8], count: u32);
 

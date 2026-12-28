@@ -11,7 +11,6 @@
 
 #include <workerd/api/memory-cache.h>
 #include <workerd/io/io-thread-context.h>
-#include <workerd/io/otlp-span-submitter.h>
 #include <workerd/server/bundled-process.h>
 #include <workerd/server/facet-tree-index.h>
 #include <workerd/server/server/bridge.rs.h>
@@ -218,10 +217,6 @@ class CompiledWorker::Impl final: public kj::Refcounted,
 
   const WorkerFactory& factory;
   WorkerTimerChannel timerChannel;
-  kj::Maybe<kj::Rc<OtlpSpanExporter>> otlpExporter;
-  bool otlpExportsLogs = false;
-  double otlpSampleRatio = 1;
-  kj::String otlpInstanceId;
   kj::TaskSet waitUntilTasks;
   // Kept separate from `waitUntilTasks` so a memory-limit termination watcher does not make an
   // idle worker look busy to `worker_is_idle()`. Declared last so it cancels before

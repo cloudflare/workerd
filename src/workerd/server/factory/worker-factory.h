@@ -64,7 +64,7 @@ struct PeerSession;
 struct KeepAlive;
 struct WorkerInterfaceList;
 struct WorkerStub;
-struct OtlpExportHandle;
+class RustOtlpSpanExporter;
 struct UdpFlow;
 struct UdpEgress;
 enum class LoopOrigin : uint8_t;
@@ -108,7 +108,6 @@ struct FacetStartInfo;
 struct HttpAnswer;
 struct WorkerStartupTiming;
 struct ActorStorageSpec;
-struct OtlpExportSettings;
 struct HeaderEdit;
 struct UdpDatagram;
 
@@ -298,9 +297,6 @@ void factory_register_pyodide_bundle(
     const WorkerFactory& factory, ::rust::Str version, ::rust::Slice<const uint8_t> bytes);
 WorkerInfo worker_info(const CompiledWorker& worker);
 void worker_set_ctx_exports(const CompiledWorker& worker, ::rust::Slice<const uint64_t> globals);
-void worker_set_otlp_exporter(const CompiledWorker& worker,
-    ::rust::Box<OtlpExportHandle> exporter,
-    const OtlpExportSettings& settings);
 bool worker_is_condemned(const CompiledWorker& worker);
 bool worker_is_idle(const CompiledWorker& worker);
 void worker_watch_termination(const CompiledWorker& worker, ::rust::Box<WorkerHandle> handle);
@@ -311,7 +307,8 @@ kj::Own<WorkerInterface> worker_start_request(const CompiledWorker& worker,
     kj::Maybe<const ActorHandle&> actor,
     ::rust::Box<ChannelFactory> channels,
     kj::Own<RequestMetadata> metadata,
-    ::rust::Box<WorkerInterfaceList> tails);
+    ::rust::Box<WorkerInterfaceList> tails,
+    kj::Maybe<kj::Rc<RustOtlpSpanExporter>> otlp);
 kj::Own<IoContext_IncomingRequest> worker_new_incoming_request(
     const CompiledWorker& worker, ::rust::Box<ChannelFactory> channels);
 kj::Promise<void> worker_run_actor_on_hibernate(const CompiledWorker& worker,
@@ -319,7 +316,8 @@ kj::Promise<void> worker_run_actor_on_hibernate(const CompiledWorker& worker,
     ::rust::Str className,
     ::rust::Box<ChannelFactory> channels,
     ::rust::Box<WorkerInterfaceList> tails,
-    kj::Own<RequestMetadata> metadata);
+    kj::Own<RequestMetadata> metadata,
+    kj::Maybe<kj::Rc<RustOtlpSpanExporter>> otlp);
 kj::Own<WorkerInterface> worker_interface_attach(
     kj::Own<WorkerInterface> inner, ::rust::Box<KeepAlive> keep);
 kj::Promise<::rust::Vec<uint64_t>> worker_bench(
