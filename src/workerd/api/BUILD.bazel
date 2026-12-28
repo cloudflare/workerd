@@ -967,6 +967,10 @@ kj_test(
 
 kj_test(
     src = "event-target-internals-test.c++",
+    # Each case constructs multiple TestFixture isolates (both C++ and TS EventTarget arms). Four
+    # shards keep each process well within the 15s medium-test timeout on loaded ARM64 debug
+    # executors with all autogates enabled.
+    shard_count = 4,
     deps = [
         "//src/workerd/io",
         "//src/workerd/tests:test-fixture",
