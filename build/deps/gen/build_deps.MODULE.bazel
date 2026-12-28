@@ -63,6 +63,26 @@ http.file(
 )
 use_repo(http, "clang_tidy_linux_arm64")
 
+# curl
+bazel_dep(name = "curl", version = "8.23.0")
+single_version_override(
+    module_name = "curl",
+    patch_strip = 1,
+    patches = [
+        "//:patches/curl/0001-Use-BoringSSL-s-ASN1_STRING_get_length.patch",
+    ],
+)
+
+# git
+bazel_dep(name = "git", version = "2.55.0.bcr.1")
+single_version_override(
+    module_name = "git",
+    patch_strip = 1,
+    patches = [
+        "//:patches/git/0001-Use-BoringSSL-and-unprefixed-zlib.patch",
+    ],
+)
+
 # llvm_runtimes
 git_repository(
     name = "llvm_runtimes",
@@ -215,28 +235,6 @@ http.archive(
     url = "https://github.com/cloudflare/workers-sdk/tarball/ba7384c8d0f4706e5e7ef8543994bd258884ee2f",
 )
 use_repo(http, "workers_sdk")
-
-# workers_sdk_curl
-http.archive(
-    name = "workers_sdk_curl",
-    build_file = "@workerd//build/workers_sdk:BUILD.curl",
-    sha256 = "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174",
-    strip_prefix = "curl-8.24.0",
-    type = "tar.xz",
-    url = "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz",
-)
-use_repo(http, "workers_sdk_curl")
-
-# workers_sdk_git
-http.archive(
-    name = "workers_sdk_git",
-    build_file = "@workerd//build/workers_sdk:BUILD.git",
-    sha256 = "7bd53bba1bc432e148f226ea07d375345652a6b47f5d469f947564fd0dc2fb91",
-    strip_prefix = "git-git-dec13ab",
-    type = "tgz",
-    url = "https://github.com/git/git/tarball/dec13ab65fd1479d0d70a320aeac692fd289dcf2",
-)
-use_repo(http, "workers_sdk_git")
 
 # workers_sdk_pnpm_darwin_arm64
 http.archive(

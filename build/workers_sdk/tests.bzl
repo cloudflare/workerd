@@ -106,10 +106,10 @@ def _declare_suite_test(suite, name, files, shards = None):
     env = {}
     if suite in ("wrangler", "wrangler-nodejs-e2e") or any(["artifacts" in f for f in files]):
         data += [
-            "@workers_sdk_git//:git",
-            "@workers_sdk_git//:git_bin",
+            "@workerd//build/workers_sdk:git",
+            "@workerd//build/workers_sdk:git_bin",
         ]
-        env["WORKERS_SDK_GIT"] = "$(rlocationpath @workers_sdk_git//:git_bin)"
+        env["WORKERS_SDK_GIT"] = "$(rlocationpath @workerd//build/workers_sdk:git_bin)"
     if suite in ("wrangler", "wrangler-nodejs-e2e", "vite-plugin"):
         env["WORKERS_SDK_NEEDS_PS"] = "1"
     if shards and shards > 1:

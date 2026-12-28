@@ -1,0 +1,39 @@
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -14,4 +14,4 @@
+ bazel_dep(name = "zlib", version = "1.3.1.bcr.8")
+ bazel_dep(name = "curl", version = "8.11.0.bcr.4")
+ bazel_dep(name = "libexpat", version = "2.7.1.bcr.1")
+-bazel_dep(name = "openssl", version = "3.5.4.bcr.0")
++bazel_dep(name = "boringssl", version = "0.20260616.0")
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -458,7 +458,7 @@
+     deps = [
+         "//compat:headers",
+         "//contrib/bazel:angle_include_shims",
+-        "@openssl//:ssl",
++        "@boringssl//:ssl",
+     ],
+ )
+ 
+@@ -731,7 +731,7 @@
+ cc_library(
+     name = "git_zlib",
+     hdrs = ["git-zlib.h"],
+-    deps = ["@zlib"],
++    deps = ["@zlib//:zlib_unprefixed"],
+ )
+ 
+ cc_library(
+@@ -1250,8 +1250,8 @@
+         "//trace2",
+         "//xdiff",
+         "@curl",
+-        "@openssl//:ssl",
+-        "@zlib",
++        "@boringssl//:ssl",
++        "@zlib//:zlib_unprefixed",
+     ],
+     alwayslink = True,
+ )

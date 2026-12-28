@@ -182,6 +182,12 @@ the comment in `check_splits.bzl` says how to measure that. Test:
 
 ## DEPENDENCY MANAGEMENT
 
+Whenever possible, code should be built via bazel. Using a different tool such as cmake through
+rules_foreign_cc can seriously impair hermeticity, reproducibility, build parallelism and caching,
+which are important to us. Always try to use an existing module on Bazel Central Repository first or
+create a custom bazel build, agents generally do well at replacing a cmake build with bazel build
+files.
+
 Lives in `deps/`. Uses jsonc manifests + codegen:
 
 - `deps.jsonc`, `build_deps.jsonc`, `shared_deps.jsonc` — dependency specifications

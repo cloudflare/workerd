@@ -239,21 +239,24 @@
       "file_regex": "^pnpm-darwin-arm64\\.tar\\.gz$",
       "build_file_content": "exports_files([\"pnpm\"])"
     },
+    // The git that the workers-sdk tests run, and the libcurl it links (see build/workers_sdk).
+    // curl is listed because git alone would select a much older version.
     {
-      "name": "workers_sdk_curl",
-      "type": "github_release",
-      "owner": "curl",
-      "repo": "curl",
-      "file_regex": "^curl-.*\\.tar\\.xz$",
-      "build_file": "@workerd//build/workers_sdk:BUILD.curl"
+      "name": "curl",
+      "type": "bazel_dep",
+      // Fixed in curl 8.24.0.
+      "patches": [
+        "//:patches/curl/0001-Use-BoringSSL-s-ASN1_STRING_get_length.patch"
+      ]
     },
     {
-      "name": "workers_sdk_git",
-      "type": "github_tarball",
-      "owner": "git",
-      "repo": "git",
-      "branch": "master",
-      "build_file": "@workerd//build/workers_sdk:BUILD.git"
+      "name": "git",
+      "type": "bazel_dep",
+      // So that git links the same BoringSSL as everything else, and a zlib it can compile with:
+      // Chromium's prefix macros rename git's own identifiers.
+      "patches": [
+        "//:patches/git/0001-Use-BoringSSL-and-unprefixed-zlib.patch"
+      ]
     }
   ]
 }
