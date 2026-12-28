@@ -1141,7 +1141,7 @@ class DictWrapper {
     auto builder = kj::heapArrayBuilder<typename Dict<V, K>::Field>(length);
     for (auto i: kj::zeroTo(length)) {
       v8::Local<v8::String> name = check(check(names->Get(context, i))->ToString(context));
-      v8::Local<v8::Value> value = check(object->Get(context, name));
+      v8::Local<v8::Value> value = getProperty(js.v8Isolate, context, object, name);
 
       if constexpr (kj::isSameType<K, kj::String>()) {
         auto strName = JsString(name).toString(js);

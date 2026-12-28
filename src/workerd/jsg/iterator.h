@@ -515,7 +515,7 @@ class GeneratorWrapper {
     if (handle->IsObject()) {
       auto isolate = js.v8Isolate;
       auto object = handle.As<v8::Object>();
-      auto iter = check(object->Get(context, v8::Symbol::GetIterator(isolate)));
+      auto iter = getProperty(isolate, context, object, v8::Symbol::GetIterator(isolate));
       if (iter->IsFunction()) {
         auto func = iter.As<v8::Function>();
         auto iterObj = check(func->Call(context, object, 0, nullptr));
@@ -544,10 +544,10 @@ class GeneratorWrapper {
     if (handle->IsObject()) {
       auto isolate = js.v8Isolate;
       auto object = handle.As<v8::Object>();
-      auto iter = check(object->Get(context, v8::Symbol::GetAsyncIterator(isolate)));
+      auto iter = getProperty(isolate, context, object, v8::Symbol::GetAsyncIterator(isolate));
       // If there is no async iterator, let's try a sync iterator.
       if (iter->IsNullOrUndefined()) {
-        iter = check(object->Get(context, v8::Symbol::GetIterator(isolate)));
+        iter = getProperty(isolate, context, object, v8::Symbol::GetIterator(isolate));
       }
       if (iter->IsFunction()) {
         auto func = iter.As<v8::Function>();
@@ -576,7 +576,7 @@ class GeneratorWrapper {
       auto isolate = js.v8Isolate;
       auto object = handle.As<v8::Object>();
 
-      auto iter = check(object->Get(context, v8::Symbol::GetAsyncIterator(isolate)));
+      auto iter = getProperty(isolate, context, object, v8::Symbol::GetAsyncIterator(isolate));
       // If there is no async iterator, let's try a sync iterator.
       if (iter->IsNullOrUndefined()) {
         // Before checking for the sync iterator, let's also check to see if the object
@@ -613,7 +613,7 @@ class GeneratorWrapper {
           }
         }
 
-        iter = check(object->Get(context, v8::Symbol::GetIterator(isolate)));
+        iter = getProperty(isolate, context, object, v8::Symbol::GetIterator(isolate));
       }
       if (iter->IsFunction()) {
         auto func = iter.As<v8::Function>();

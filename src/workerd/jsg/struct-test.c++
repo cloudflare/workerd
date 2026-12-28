@@ -296,5 +296,141 @@ KJ_TEST("each struct member is converted before the next is read") {
       "get body, convert body, get lenient, get count, convert count");
 }
 
+struct ThreeStrings {
+  Optional<kj::String> first;
+  Optional<kj::String> second;
+  Optional<kj::String> third;
+
+  JSG_STRUCT(first, second, third);
+};
+
+struct ThreeStringsContext: public Object, public ContextGlobal {
+  kj::String read(ThreeStrings s) {
+    auto show = [](Optional<kj::String>& value) -> kj::StringPtr {
+      KJ_IF_SOME(v, value) {
+        return v;
+      }
+      return "-"_kj;
+    };
+    return kj::str(show(s.first), " ", show(s.second), " ", show(s.third));
+  }
+
+  JSG_RESOURCE_TYPE(ThreeStringsContext) {
+    JSG_METHOD(read);
+  }
+};
+JSG_DECLARE_ISOLATE_TYPE(ThreeStringsIsolate, ThreeStringsContext, ThreeStrings);
+
+KJ_TEST("struct members are read as Get() reads them") {
+  Evaluator<ThreeStringsContext, ThreeStringsIsolate> e(v8System);
+
+  // Objects of all kinds.
+  e.expectEval("read({})", "string", "- - -");
+  e.expectEval("read({third: 'c', first: 'a'})", "string", "a - c");
+  e.expectEval("read({first: undefined, second: 1, third: 1.5})", "string", "- 1 1.5");
+  e.expectEval("read(Object.freeze({first: 'a', second: 'b'}))", "string", "a b -");
+  e.expectEval("read(Object.assign(Object.create(null), {second: 'b'}))", "string", "- b -");
+  e.expectEval("read(Object.create({first: 'a', second: 'b'}, {first: {value: 'own'}}))", "string",
+      "own b -");
+  e.expectEval("read(['a'])", "string", "- - -");
+  e.expectEval("read(Object.assign([], {first: 'a'}))", "string", "a - -");
+  e.expectEval("read(function() {})", "string", "- - -");
+  e.expectEval("read(Object.assign(() => {}, {second: 'b'}))", "string", "- b -");
+  e.expectEval("read(Object.assign(new Uint8Array(1), {second: 'b'}))", "string", "- b -");
+  e.expectEval("read(new Map([['first', 'a']]))", "string", "- - -");
+  e.expectEval("first = 'a'; read(globalThis)", "string", "a - -");
+  e.expectEval("var o = {}; for (let i = 0; i < 2000; i++) o['p' + i] = i; o.first = 'a'; read(o)",
+      "string", "a - -");
+  e.expectEval(
+      "var o = {first: 'a', second: 'b', third: 'c'}; delete o.second; read(o)", "string", "a - c");
+
+  // Classes: fields, inherited getters and static members.
+  e.expectEval("class A { get first() { return 'a' + this.second; } second = 'b'; }\n"
+               "class B extends A { get third() { return 'c'; } second = 'd'; }\n"
+               "read(new A()) + ', ' + read(new B())",
+      "string", "ab b -, ad d c");
+  e.expectEval("class A { static first = 'a'; static get second() { return 'b'; } }\n"
+               "read(class extends A {})",
+      "string", "a b -");
+
+  // Accessors and proxies see one read per member, in order.
+  e.expectEval("var log = [];\n"
+               "read({\n"
+               "  get third() { log.push('third'); return 'c'; },\n"
+               "  get first() { log.push('first'); return {toString() { log.push('a'); }}; },\n"
+               "  set second(value) {},\n"
+               "});\n"
+               "log.join()",
+      "string", "first,a,third");
+  e.expectEval("var log = [];\n"
+               "var trap = (target, key, receiver) => {\n"
+               "  log.push(key, receiver === object);\n"
+               "  return Reflect.get(target, key, receiver);\n"
+               "};\n"
+               "var object = new Proxy({second: 'b'}, {get: trap});\n"
+               "[read(object), log.join()].join()",
+      "string", "- b -,first,true,second,true,third,true");
+  e.expectEval("var log = [];\n"
+               "var proto = new Proxy({}, {get(target, key) { log.push(key); }});\n"
+               "[read(Object.setPrototypeOf({second: 'b'}, proto)), log.join()].join()",
+      "string", "- b -,first,third");
+  e.expectEval(
+      "read({first: 'a', get second() { throw new Error('no'); }})", "throws", "Error: no");
+}
+
+KJ_TEST("struct members are read again after every change") {
+  Evaluator<ThreeStringsContext, ThreeStringsIsolate> e(v8System);
+
+  // Between two reads of the same object, or of two objects with the same shape.
+  auto expectAfter = [&](kj::StringPtr change, kj::StringPtr expected) {
+    e.expectEval(kj::str("var make = () => ({first: 'a'});\n"
+                         "var object = make();\n"
+                         "for (let i = 0; i < 10; i++) { read(object); read(make()); }\n",
+                     change, ";\n[read(object), read(make())].join()"),
+        "string", expected);
+  };
+  expectAfter("", "a - -,a - -");
+  expectAfter("Object.prototype.second = 'P'", "a P -,a P -");
+  expectAfter("Object.prototype.first = 'P'", "a - -,a - -");
+  expectAfter(
+      "Object.prototype.second = 'P'; read(object); delete Object.prototype.second", "a - -,a - -");
+  expectAfter("Object.defineProperty(Object.prototype, 'third', {get() { return this.first; }})",
+      "a - a,a - a");
+  expectAfter("Object.setPrototypeOf(Object.prototype, null)", "a - -,a - -");
+  expectAfter("object.second = 'b'", "a b -,a - -");
+  expectAfter("object.first = 'z'", "z - -,a - -");
+  expectAfter("delete object.first", "- - -,a - -");
+  expectAfter("Object.defineProperty(object, 'first', {get() { return 'got'; }})", "got - -,a - -");
+  expectAfter("Object.setPrototypeOf(object, {first: 'P', second: 'P'})", "a P -,a - -");
+  expectAfter("Object.setPrototypeOf(object, null)", "a - -,a - -");
+  expectAfter("Object.freeze(object); object.second = 'b'", "a - -,a - -");
+}
+
+KJ_TEST("a struct member's conversion can change the members after it") {
+  Evaluator<ThreeStringsContext, ThreeStringsIsolate> e(v8System);
+
+  auto expectWhenConverting = [&](kj::StringPtr change, kj::StringPtr expected) {
+    e.expectEval(kj::str("var object = {\n"
+                         "  first: {toString() { ",
+                     change,
+                     "; return 'a'; }},\n"
+                     "  second: 'b',\n"
+                     "};\n"
+                     "read(object)"),
+        "string", expected);
+  };
+  expectWhenConverting("", "a b -");
+  expectWhenConverting("object.second = 'z'", "a z -");
+  expectWhenConverting("object.third = 'c'", "a b c");
+  expectWhenConverting("delete object.second", "a - -");
+  expectWhenConverting("delete object.first; delete object.second; object.third = 'c'", "a - c");
+  expectWhenConverting("Object.prototype.third = 'P'", "a b P");
+  expectWhenConverting("Object.setPrototypeOf(object, {third: 'P'})", "a b P");
+  expectWhenConverting(
+      "Object.defineProperty(object, 'second', {get() { return 'got'; }})", "a got -");
+  expectWhenConverting(
+      "Object.setPrototypeOf(object, new Proxy({}, {get: (t, key) => key}))", "a b third");
+}
+
 }  // namespace
 }  // namespace workerd::jsg::test

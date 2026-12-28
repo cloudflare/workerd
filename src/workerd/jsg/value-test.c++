@@ -364,6 +364,9 @@ struct DictContext: public ContextGlobalObject {
     return kj::strArray(
         KJ_MAP(f, dict.fields) { return kj::str(f.name, ": ", f.value(js)); }, ", ");
   }
+  kj::String takeDictOfStrings(Dict<kj::String> dict) {
+    return kj::strArray(KJ_MAP(f, dict.fields) { return kj::str(f.name, ": ", f.value); }, ", ");
+  }
   Dict<Ref<NumberBox>> returnDict(jsg::Lock& js) {
     auto builder = kj::heapArrayBuilder<Dict<Ref<NumberBox>>::Field>(3);
     builder.add(Dict<Ref<NumberBox>>::Field{kj::str("foo"), js.alloc<NumberBox>(123)});
@@ -376,6 +379,7 @@ struct DictContext: public ContextGlobalObject {
     JSG_NESTED_TYPE(NumberBox);
     JSG_METHOD(takeDict);
     JSG_METHOD(takeDictOfFunctions);
+    JSG_METHOD(takeDictOfStrings);
     JSG_METHOD(returnDict);
   }
 };
@@ -399,6 +403,45 @@ KJ_TEST("dicts") {
                "  bar() { return 456; }\n"
                "})",
       "string", "foo: 579, bar: 456");
+}
+
+KJ_TEST("dict entries are the enumerable own string-keyed properties") {
+  Evaluator<DictContext, DictIsolate> e(v8System);
+
+  e.expectEval("takeDictOfStrings({})", "string", "");
+  e.expectEval("takeDictOfStrings({b: 1, a: 2, 1: 3, 0: 4})", "string", "0: 4, 1: 3, b: 1, a: 2");
+  e.expectEval("takeDictOfStrings({a: 1, [Symbol()]: 2, ['b']: 1.5})", "string", "a: 1, b: 1.5");
+  e.expectEval("takeDictOfStrings(Object.create({p: 1}, {hidden: {value: 1}, "
+               "shown: {value: 2, enumerable: true}}))",
+      "string", "shown: 2");
+  e.expectEval("takeDictOfStrings(Object.assign(Object.create(null), {b: 1, a: 2}))", "string",
+      "b: 1, a: 2");
+  e.expectEval("var o = {a: 1, b: 2, c: 3}; delete o.b; o.b = 4; takeDictOfStrings(o)", "string",
+      "a: 1, c: 3, b: 4");
+  e.expectEval("takeDictOfStrings(Object.freeze({a: 1}))", "string", "a: 1");
+  e.expectEval("takeDictOfStrings(new String('xy'))", "string", "0: x, 1: y");
+  e.expectEval("takeDictOfStrings(new (class { a = 1; get b() { return 2; } }))", "string", "a: 1");
+
+  // All keys are listed before the first value is read, in order.
+  e.expectEval("var log = [];\n"
+               "takeDictOfStrings(new Proxy({b: 1, a: 2}, {\n"
+               "  ownKeys(target) { log.push('keys'); return Reflect.ownKeys(target); },\n"
+               "  getOwnPropertyDescriptor(target, key) {\n"
+               "    log.push('desc ' + key);\n"
+               "    return Reflect.getOwnPropertyDescriptor(target, key);\n"
+               "  },\n"
+               "  get(target, key) { log.push('get ' + key); return target[key]; },\n"
+               "})) + '; ' + log.join()",
+      "string", "b: 1, a: 2; keys,desc b,desc a,get b,get a");
+  e.expectEval("var o = {get a() { this.c = 3; delete this.b; return 1; }, b: 2, d: 4};\n"
+               "takeDictOfStrings(o) + '; ' + takeDictOfStrings(o)",
+      "string", "a: 1, b: undefined, d: 4; a: 1, d: 4, c: 3");
+  e.expectEval("var o = {a: {toString() { Object.defineProperty(o, 'b', {get: () => 'got'});\n"
+               "                          return 'A'; }}, b: 2};\n"
+               "takeDictOfStrings(o)",
+      "string", "a: A, b: got");
+  e.expectEval(
+      "takeDictOfStrings({a: 1, get b() { throw new Error('no'); }})", "throws", "Error: no");
 }
 
 // ========================================================================================

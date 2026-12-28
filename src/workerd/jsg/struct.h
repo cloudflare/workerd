@@ -145,7 +145,7 @@ class FieldWrapper {
     auto fieldName = nameHandle.Get(isolate);
     v8::Local<v8::Value> jsValue = v8::Undefined(isolate);
     if (!js.isJavascriptExecutionDisallowed()) {
-      jsValue = check(in->Get(context, fieldName));
+      jsValue = getProperty(isolate, context, in, fieldName);
     } else {
       // Safe path to get a v8::Value under the `DisallowJavascriptExecution` scope without
       // walking the prototype chain, hence skipping any Object.prototype getters

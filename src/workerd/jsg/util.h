@@ -12,6 +12,7 @@
 #include <v8-array-buffer.h>
 #include <v8-exception.h>
 #include <v8-local-handle.h>
+#include <v8-object.h>
 #include <v8-primitive.h>
 #include <v8-promise.h>
 #include <v8-version.h>
@@ -323,6 +324,21 @@ T check(v8::Maybe<T> maybe) {
   } else {
     throw JsExceptionThrown();
   }
+}
+
+// Reads a property as `check(object->Get(context, name))` does, but skips most of the work when
+// `name` is a symbol or internalized and the object and its prototypes are ordinary ones with data
+// properties. Use it where C++ reads many properties of one object, most of which are absent.
+//
+// TryGetOrdinaryProperty() is not upstream V8: it comes from
+// patches/v8/2026-12-25-Add-v8-Object-TryGetOrdinaryProperty.patch.
+JSG_MAY_RUN_JS inline v8::Local<v8::Value> getProperty(v8::Isolate* isolate,
+    v8::Local<v8::Context> context,
+    v8::Local<v8::Object> object,
+    v8::Local<v8::Name> name) {
+  v8::Local<v8::Value> value;
+  if (object->TryGetOrdinaryProperty(isolate, name).ToLocal(&value)) return value;
+  return check(object->Get(context, name));
 }
 
 // View the contents of the given v8::ArrayBuffer/ArrayBufferView as an ArrayPtr<byte>.
