@@ -63,6 +63,7 @@ wpt_test(
 
 wpt_test(
     name = "dom",
+    size = "large",
     config = "dom-test.ts",
     exclude_test_dirs = [
         # Run as their own targets
