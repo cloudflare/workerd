@@ -175,7 +175,23 @@ jobs:
             # Enable Bazel-managed ld64.lld with identical code folding to reduce binary size.
             echo "build:macos --config=macos_lld_icf" >> .local/bazelrc
           fi
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # With 200 connections to the remote cache (build/ci.bazelrc), the burst of transfers when
+            # the tests start fills macOS's 128 MiB of network buffers. It then drops packets even on
+            # the loopback interface, and when that lasts 18 seconds, the connection between the Bazel
+            # client and its server breaks in a way the client doesn't notice, so it waits forever.
+            # 32 connections use at most half of the buffers, and builds take no longer.
+            echo "build:ci --remote_max_connections=32" >> .local/bazelrc
+          fi
+          BAZEL_WRAPPER=
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # Fail a build that has hung well before the job's timeout, which has to allow for a cold
+            # cache. While building, none of about 270 builds that passed was quiet for more than 75
+            # seconds.
+            BAZEL_WRAPPER="python3 .github/scripts/stop_when_silent.py 300"
+          fi
           {
+            echo "BAZEL_WRAPPER=$BAZEL_WRAPPER"
             echo "BAZELFLARE=$BAZELFLARE"
             echo "BAZEL_REMOTE_ARGS=$BAZEL_REMOTE_ARGS"
             echo "DEVELOPER_FLAGS=$DEVELOPER_FLAGS"
@@ -219,7 +235,7 @@ jobs:
         # built, rather than after the whole build.
         if: ${{ !inputs.lint && (!inputs.run_tests || inputs.build_target != inputs.test_target) }}
         run: |
-          bazel build ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.build_target }}
+          ${{ env.BAZEL_WRAPPER }} bazel build ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.build_target }}
       - name: Lint
         if: inputs.lint
         run: |
@@ -227,7 +243,7 @@ jobs:
       - name: Bazel test
         if: inputs.run_tests
         run: |
-          bazel test ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.test_target }}
+          ${{ env.BAZEL_WRAPPER }} bazel test ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.test_target }}
       - name: Parse headers
         # The parse_headers config adds an aspect that only parses the headers of the requested
         # targets, so dependencies need no header parsing support. Only the parsing actions run.
@@ -243,6 +259,8 @@ jobs:
           path: bazel-testlogs/**/test.xml
       - name: Report disk usage (in MB)
         if: ${{ !cancelled() && inputs.use_disk_cache && runner.os != 'Windows' }}
+        # Bazel's server may still be busy if stop_when_silent.py killed its client.
+        timeout-minutes: 5
         shell: bash
         run: |
           BAZEL_OUTPUT_BASE=$(bazel info output_base)
@@ -309,6 +327,7 @@ jobs:
       - name: Bazel shutdown
         if: ${{ !cancelled() }}
         # Check that there are no .bazelrc issues that prevent shutdown.
+        timeout-minutes: 5
         run: bazel shutdown
       - name: Drop unused bazelflare cache entries
         # Bazel refreshes the mtime of every disk and repository cache entry it stores or reads, and

@@ -6,7 +6,8 @@ build:ci --verbose_failures
 # Use a higher jobs level and matching HTTP remote cache connection limit to overlap local CPU
 # execution with remote cache checks and fetches, see
 # https://github.com/bazelbuild/bazel/issues/6394. Local CPU execution is still bounded by
-# --local_resources=cpu (the runner's core count by default).
+# --local_resources=cpu (the runner's core count by default). macOS jobs use fewer connections, see
+# .github/workflows/_bazel.yml.
 build:ci --jobs=200
 build:ci --remote_max_connections=200
 # Do not check for changes in external repository files, should speed up bazel invocations after the first one
