@@ -264,14 +264,6 @@ export const asyncHandlerRejectionDestroysResponse = {
     for (const partialBody of [false, true]) {
       const events = [];
       const boom = new Error(`async boom ${partialBody ? 'after' : 'before'}`);
-      const outcome = (promise) =>
-        Promise.race([
-          promise.then(
-            () => 'resolved',
-            (err) => err
-          ),
-          scheduler.wait(1000).then(() => 'still pending'),
-        ]);
       const leaked = await collectUncaught(() =>
         withServer(
           async (req, res) => {
@@ -288,12 +280,11 @@ export const asyncHandlerRejectionDestroysResponse = {
             if (partialBody) {
               const res = await env.SERVICE.fetch('http://x/');
               strictEqual(res.status, 200);
-              strictEqual((await outcome(res.text())).message, boom.message);
+              await rejects(res.text(), { message: boom.message });
             } else {
-              strictEqual(
-                (await outcome(env.SERVICE.fetch('http://x/'))).message,
-                boom.message
-              );
+              await rejects(env.SERVICE.fetch('http://x/'), {
+                message: boom.message,
+              });
             }
           }
         )
