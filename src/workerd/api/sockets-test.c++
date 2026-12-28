@@ -543,13 +543,13 @@ KJ_TEST("UDP writable stream snapshots bytes before asynchronous send") {
 
 KJ_TEST("UDP socket close drains queued writes with or without a queued writable close") {
   for (bool tsStreams: {false, true}) {
+    capnp::MallocMessageBuilder flagsMessage;
+    auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+    flags.setStreamsJavaScriptControllers(true);
+    flags.setUdpEgress(true);
+    flags.setTypeScriptImplementedStreams(tsStreams);
+    TestFixture fixture(TestFixture::SetupParams{.featureFlags = flags.asReader()});
     for (bool writerClose: {false, true}) {
-      capnp::MallocMessageBuilder flagsMessage;
-      auto flags = flagsMessage.initRoot<CompatibilityFlags>();
-      flags.setStreamsJavaScriptControllers(true);
-      flags.setUdpEgress(true);
-      flags.setTypeScriptImplementedStreams(tsStreams);
-      TestFixture fixture(TestFixture::SetupParams{.featureFlags = flags.asReader()});
       kj::Pin<AsyncSendState> state;
       fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
         auto socket = setupTestDatagramSocket(
@@ -573,13 +573,13 @@ KJ_TEST("UDP socket close drains queued writes with or without a queued writable
 
 KJ_TEST("UDP closed settles after explicit close following read EOF or on read failure") {
   for (bool tsStreams: {false, true}) {
+    capnp::MallocMessageBuilder flagsMessage;
+    auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+    flags.setStreamsJavaScriptControllers(true);
+    flags.setUdpEgress(true);
+    flags.setTypeScriptImplementedStreams(tsStreams);
+    TestFixture fixture(TestFixture::SetupParams{.featureFlags = flags.asReader()});
     for (bool fail: {false, true}) {
-      capnp::MallocMessageBuilder flagsMessage;
-      auto flags = flagsMessage.initRoot<CompatibilityFlags>();
-      flags.setStreamsJavaScriptControllers(true);
-      flags.setUdpEgress(true);
-      flags.setTypeScriptImplementedStreams(tsStreams);
-      TestFixture fixture(TestFixture::SetupParams{.featureFlags = flags.asReader()});
       fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
         auto socket = setupTestDatagramSocket(
             env.js, kj::heap<EndingDatagramChannel>(fail), kj::none, kj::none);
@@ -737,13 +737,22 @@ KJ_TEST("UDP read EOF preserves writes owned by a loop, relay, transform or tee"
     kj::StringPtr body;
     uint packets;
   };
-  for (auto test: kj::arr(Case{"read loop", R"js(
+  for (bool tsStreams: {false, true}) {
+    capnp::MallocMessageBuilder flagsMessage;
+    auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+    flags.setUdpIngress(true);
+    flags.setStreamsJavaScriptControllers(true);
+    flags.setTransformStreamJavaScriptControllers(true);
+    flags.setPipeToBackwardPropagation(true);
+    flags.setTypeScriptImplementedStreams(tsStreams);
+    TestFixture fixture(TestFixture::SetupParams{.featureFlags = flags.asReader()});
+    for (auto test: kj::arr(Case{"read loop", R"js(
         const writer = socket.writable.getWriter();
         for await (const packet of socket.readable) await writer.write(packet);
         await writer.close();
       )js",
-                            1},
-           Case{"relay", R"js(
+                              1},
+             Case{"relay", R"js(
         let upstream;
         const source = new ReadableStream({ start(c) { upstream = c; } });
         const piping = source.pipeTo(socket.writable);
@@ -754,8 +763,8 @@ KJ_TEST("UDP read EOF preserves writes owned by a loop, relay, transform or tee"
         upstream.close();
         await piping;
       )js",
-             1},
-           Case{"transform", R"js(
+               1},
+             Case{"transform", R"js(
         let last;
         const transform = new TransformStream({
           transform(packet, c) { last = packet; c.enqueue(packet); },
@@ -763,14 +772,14 @@ KJ_TEST("UDP read EOF preserves writes owned by a loop, relay, transform or tee"
         });
         await socket.readable.pipeThrough(transform).pipeTo(socket.writable);
       )js",
-             2},
-           Case{"tee", R"js(
+               2},
+             Case{"tee", R"js(
         const [fast, slow] = socket.readable.tee();
         await fast.pipeTo(new WritableStream());
         await slow.pipeTo(socket.writable);
       )js",
-             1},
-           Case{"released writer", R"js(
+               1},
+             Case{"released writer", R"js(
         const writer = socket.writable.getWriter();
         let packet;
         for await (const value of socket.readable) packet = value;
@@ -779,17 +788,8 @@ KJ_TEST("UDP read EOF preserves writes owned by a loop, relay, transform or tee"
         await next.write(packet);
         await next.close();
       )js",
-             1})) {
-    for (bool tsStreams: {false, true}) {
-      capnp::MallocMessageBuilder flagsMessage;
-      auto flags = flagsMessage.initRoot<CompatibilityFlags>();
-      flags.setUdpIngress(true);
-      flags.setStreamsJavaScriptControllers(true);
-      flags.setTransformStreamJavaScriptControllers(true);
-      flags.setPipeToBackwardPropagation(true);
-      flags.setTypeScriptImplementedStreams(tsStreams);
+               1})) {
       uint sent = 0;
-      TestFixture fixture(TestFixture::SetupParams{.featureFlags = flags.asReader()});
       KJ_TRY {
         fixture.runInIoContext([&](const TestFixture::Environment& env) {
           auto& js = env.js;

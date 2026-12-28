@@ -1169,8 +1169,12 @@ kj_test(
 )
 
 kj_test(
+    # Multiple cases construct several TestFixture isolates; compiling the per-isolate bootstrap
+    # from source on a loaded ARM64 debug executor with all autogates on can exceed the 15s
+    # medium timeout.
+    size = "large",
     src = "sockets-test.c++",
-    shard_count = 2,
+    shard_count = 4,
     deps = [
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
