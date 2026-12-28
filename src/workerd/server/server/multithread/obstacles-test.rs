@@ -156,3 +156,71 @@ fn enable_nodejs_inspector_local_dev_is_refused_and_deduplicated_per_service() {
         ]
     );
 }
+
+#[test]
+fn find_node_obstacle_checks_flags_and_ignores_deployments() {
+    use crate::bindings::len_u32;
+    use crate::config::to_words;
+
+    let check = |names: &[&str], deployed: &[&str]| {
+        let mut message = capnp::message::Builder::new_default();
+        let mut services = message
+            .init_root::<config::Builder>()
+            .init_services(len_u32(names));
+        for (index, &name) in (0..).zip(names) {
+            let mut service = services.reborrow().get(index);
+            service.set_name(name);
+            let mut worker = service.init_worker();
+            worker.set_compatibility_date("2026-01-01");
+            match name {
+                "flows" => {
+                    worker
+                        .init_workflows_engine()
+                        .init_workflows(1)
+                        .get(0)
+                        .set_class_name("Flow");
+                }
+                "memory" => worker.get_durable_object_storage().set_in_memory(()),
+                "inspector" => worker
+                    .init_compatibility_flags(1)
+                    .set(0, "enable_nodejs_inspector_local_dev"),
+                "python" => worker.init_compatibility_flags(1).set(0, "python_workers"),
+                _ => {
+                    worker
+                        .reborrow()
+                        .get_durable_object_storage()
+                        .set_local_disk("do-storage");
+                    let mut ns = worker.reborrow().init_durable_object_namespaces(1).get(0);
+                    ns.set_class_name("Counter");
+                    ns.set_unique_key("counter");
+                    ns.set_prevent_eviction(true);
+                    let mut modules = worker.init_modules(2);
+                    modules.reborrow().get(0).set_bundled("/workerd/kv.js");
+                    modules.get(1).set_bundled("/workerd/ratelimit.js");
+                }
+            }
+        }
+        let words = to_words(&message);
+        let mut deployments = Deployments::default();
+        for &name in deployed {
+            deployments
+                .services
+                .insert(name.to_owned(), name.to_owned());
+        }
+        find_node_obstacle(&words, true, &deployments).unwrap()
+    };
+
+    // preventEviction DOs, inMemory DOs, bundled kv/ratelimit Workers, Workflows, and Python
+    // Workers are supported.
+    assert_eq!(check(&["clean", "memory", "flows", "python"], &[]), None);
+
+    let found = check(&["clean", "inspector"], &[]).expect("expected node obstacle");
+    assert_eq!(found.service, "inspector");
+    assert!(
+        found.message.contains("enable_nodejs_inspector_local_dev"),
+        "{found:?}"
+    );
+
+    // The same obstacle in a deployment does not prevent node-wide multithreading.
+    assert_eq!(check(&["clean", "inspector"], &["inspector"]), None);
+}

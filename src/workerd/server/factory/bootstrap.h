@@ -29,6 +29,7 @@ class LoopIo;
 class ProcessState;
 class WorkerFactory;
 struct HostFactory;
+struct MultithreadObstacle;
 struct PendingCommand;
 struct ThreadBody;
 }  // namespace workerd::server
@@ -42,6 +43,7 @@ struct BuildInfo;
 
 ::rust::Slice<const uint8_t> release_version();
 bool perfetto_supported();
+bool thread_sanitizer_build();
 bool fuzzilli_supported();
 
 // See the bridge (server/bridge.rs).
@@ -49,6 +51,8 @@ int32_t with_process_context(const ProcessLogging& logging, ::rust::Box<PendingC
 kj::Arc<ProcessState> process_start(const ProcessOptions& options);
 ::rust::Vec<::rust::String> autogate_keys();
 kj::Rc<LoopIo> loop_io_new(kj_rs_tokio::TokioAsyncIoContext& loop);
+::rust::Vec<MultithreadObstacle> config_refusals_for_multithreaded(
+    ::rust::Slice<const uint64_t> config, bool experimental);
 kj::Own<WorkerFactory> factory_new(const ProcessState& process,
     kj::Rc<LoopIo> io,
     kj::Arc<EncodedConfig> config,

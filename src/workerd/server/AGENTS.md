@@ -112,7 +112,7 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
 | `in_process/host.rs`   | The channels an `InProcessServer` hands its host: headers cross between the host's `kj::HttpHeaderTable` (`WorkerFactory::Options::hostHeaderTable`) and the factory's by name (the factory's `host_*` shims), and a `Revoker` revokes every channel and request at once, so that what the host still holds (an unread response body, an RPC stub) does not keep a closed server's factory alive                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `pyodide.rs`           | The Pyodide bundle a Python worker needs, loaded and registered before it compiles (`preloadPython` awaits `pyodide_bundle_load`, which registers the bytes directly into the factory's or `ProcessState`'s shared `PyodideBundleManager`): from `--pyodide-bundle-disk-cache-dir`, else downloaded (hyper, kj-hyper's TLS over the platform's trust store) and cached; verified against the release's checksum, with per-manager cross-thread single-flight deduplication (`SingleFlight`) |
 | `log.rs`               | `install()`: the `tracing` subscriber that renders events the way `KJ_LOG` does and forwards them to `kj_log`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `multithread/`         | Opt-in `--multithreaded` mode for `workerd serve`: `pool.rs` (`WorkerPool`, fixed pool sized by `default_thread_cap()` to `min(available_parallelism(), memory_limit / 256 MiB)` clamped to `1..=64`—falling back to single-threaded when `1`—with memory-scaled `IsolateCache` budgets and cgroup-sized V8 background threads; each worker thread serves HTTP(S)/TCP connections handed off from `listen/stream.rs` via `StreamShare` and the Durable Objects hashed to its index, reusing one persistent `WorkerdDebugPort` loopback session per peer thread), and `alarm.rs` (`AlarmHub`, forwarding DO alarm updates to the coordinator's `AlarmScheduler` / `metadata.sqlite`, dispatching fired alarms back to the owning worker thread, and opening loopback sessions to coordinator-hosted services such as `cache` and local-disk `bucket`) |
+| `multithread/`         | Multithreaded serving for `workerd serve` (`--multithreaded`, taking `on`, `off`, or `auto`, default `auto`, see below): `pool.rs` (`WorkerPool`, fixed pool sized by `thread_cap_for(cpus, memory_limit_bytes)` to `min(cpus, memory_limit / 256 MiB)` clamped to `1..=64`—falling back to single-threaded when `1`—with memory-scaled `IsolateCache` budgets and cgroup-sized V8 background threads; each worker thread serves HTTP(S)/TCP connections handed off from `listen/stream.rs` via `StreamShare` and the Durable Objects hashed to its index, reusing one persistent `WorkerdDebugPort` loopback session per peer thread), `obstacles.rs` (pre-V8 node obstacle detection for `auto` and per-deployment refusal isolation), and `alarm.rs` (`AlarmHub`, forwarding DO alarm updates to the coordinator's `AlarmScheduler` / `metadata.sqlite`, dispatching fired alarms back to the owning worker thread, and opening loopback sessions to coordinator-hosted services such as `cache` and local-disk `bucket`) |
 | `otlp_export.rs`       | `tracing.otlp`: the server's OTLP exporter, one bounded `Queue` per signal (batching by concatenation, 16 POSTs in flight, a 10 s timeout, an optional linger) on the factory's timer and task set, POSTing through the collector's channel (`http_call`), OTLP/JSON from `src/rust/otlp`; workers export through the C++ `RustOtlpSpanExporter` it builds once (`factory/worker-factory-otlp.h`), which the server passes with each request of an exported worker |
 
 ### `factory/` (C++)
@@ -138,7 +138,7 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
 
 ## I/O: THE TOKIO EVENT LOOP
 
-- One thread, one loop (default single-threaded mode): `server/entry.rs` creates a
+- One thread, one loop (single-threaded mode): `server/entry.rs` creates a
   `kj_rs_tokio::Runtime` (the KJ event loop
   on kj-rs-tokio's port, with its tokio `current_thread` runtime) and `block_on`s the command,
   which runs as a task on the loop's `LocalSet` while the main thread is blocked in
@@ -182,24 +182,50 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   (`fallback-client/client.rs`) on a `kj_rs_tokio::Runtime` of its own. Module resolution is
   synchronous and runs on the loop thread, which blocks until that thread has the service's
   answer.
-- `workerd serve --multithreaded` rejects `--inspector-addr`, `--python-save-snapshot`, and
-  `--python-save-baseline-snapshot` (unless `--loops=1`, matching `--inspector-addr`; read-only
-  `--python-load-snapshot` and `--python-snapshot-dir` are supported). The coordinator and every
-  worker check services before building them (`server/multithread/obstacles.rs` queries
-  `Factory::refused_in_multithreaded`, which inspects compiled compatibility flags for
-  `enable_nodejs_inspector_local_dev`). `inMemory` Durable Object storage is supported under
-  `--multithreaded`: actors are sharded deterministically across worker threads with per-actor
-  in-memory `ActorCache` state and in-memory alarms on the owning thread, and stay local
-  (non-replicated) in cluster mode. Idle eviction (10 seconds without requests, `server/actor.rs`)
-  discards an evictable `inMemory` actor's `ActorCache` and any pending in-memory alarm; setting
-  `preventEviction` on the namespace keeps them alive until shutdown. Python Workers (static,
-  cluster, and dynamic via `workerLoader`) run under `--multithreaded`, sharing one process-wide
-  `PyodideBundleManager` on `ProcessState` so bundles and compiled Wasm modules load once per
-  process. Workflows (`workflowsEngine`) and the bundled `ratelimit` Worker (with per-worker-thread
-  approximate counts) run under `--multithreaded`. In the node's own config, any of these obstacles
-  prevent startup outside `--watch`. In cluster deployments, only the affected services are refused.
-  They never run and answer requests with 500. Other services can bind them with a warning, and
-  calls through those bindings fail.
+- Both `workerd serve` and compiled binaries accept `--multithreaded[=on|off|auto]`; the default is
+  `auto`, and the bare flag means `on`. With `--experimental` and a cluster config, `auto` sizes
+  the worker pool via `thread_cap_for(cpus, memory_limit_bytes)`
+  (`min(cpus, memory_limit / 256 MiB)` clamped to `1..=64`). Non-cluster configs, single-CPU hosts,
+  and `--multithreaded=off` serve single-threaded silently. On multi-CPU hosts, a `< 512 MiB`
+  cgroup memory limit, Windows, ThreadSanitizer builds, `--inspector-addr`, `--watch`, saving
+  Python snapshots (`--python-save-snapshot`, `--python-save-baseline-snapshot`), `--async-trace*`,
+  and `--perfetto-trace` fall back to plain single-threaded serving with an INFO log (`--verbose`).
+  With `--control-fd`, tests can set `WORKERD_TEST_AUTO_CPUS` and `WORKERD_TEST_AUTO_MEMORY_BYTES`
+  (`"none"` or a byte count) to override the detected CPU count and cgroup memory limit.
+- Before V8 starts, `auto` checks node-owned services via `find_node_obstacle` in
+  `server/multithread/obstacles.rs` (calling `configRefusalsForMultithreaded` in
+  `factory/worker-factory.c++` for `enable_nodejs_inspector_local_dev`). A node-owned obstacle
+  falls back to single-threaded with a WARNING naming the service; deployment-owned obstacles are
+  isolated per deployment while the node continues serving multithreaded. Dynamic `workerLoader`
+  Workers with `enable_nodejs_inspector_local_dev`, cross-thread `ctx.restore()`, and
+  `workerd:unsafe`'s `abortAllDurableObjects()`, `deleteAllDurableObjects()`, and
+  `evictAllDurableObjects()` are runtime-only gaps not detected at startup; pass
+  `--multithreaded=off` if an application needs them.
+- Bare `--multithreaded` and `--multithreaded=on` require multithreaded semantics on any build,
+  with or without a cluster: they reject `--inspector-addr`, `--python-save-snapshot`,
+  `--python-save-baseline-snapshot`, and incompatible node services (read-only
+  `--python-load-snapshot` and `--python-snapshot-dir` are supported), accept `--watch` and
+  tracing, and scale down to `ServeMode::SingleThreadedAuto` when cgroup CPU/memory sizing yields 1
+  loop (enforcing all startup and runtime restrictions while keeping lazy compilation and
+  memory-scaled isolate eviction active). The hidden `--loops <count>` flag (1..=256) requires
+  explicit `--multithreaded`/`--multithreaded=on`; `--loops=1` runs plain single-threaded (allowing
+  `--inspector-addr` and Python snapshot saving, and skipping obstacle checks).
+- The coordinator and every worker check services before building them
+  (`server/multithread/obstacles.rs` queries `Factory::refused_in_multithreaded`, which inspects
+  compiled compatibility flags for `enable_nodejs_inspector_local_dev`). `inMemory` Durable Object
+  storage is supported under multithreaded mode: actors are sharded deterministically across worker
+  threads with per-actor in-memory `ActorCache` state and in-memory alarms on the owning thread,
+  and stay local (non-replicated) in cluster mode. Idle eviction (10 seconds without requests,
+  `server/actor.rs`) discards an evictable `inMemory` actor's `ActorCache` and any pending
+  in-memory alarm; setting `preventEviction` on the namespace keeps them alive until shutdown.
+  Python Workers (static, cluster, and dynamic via `workerLoader`) run under multithreaded mode,
+  sharing one process-wide `PyodideBundleManager` on `ProcessState` so bundles and compiled Wasm
+  modules load once per process. Workflows (`workflowsEngine`) and the bundled `ratelimit` Worker
+  (with per-worker-thread approximate counts) run under multithreaded mode. In the node's own
+  config, any of these obstacles prevent startup outside `--watch` under explicit `--multithreaded`.
+  In cluster deployments, only the affected services are refused. They never run and answer
+  requests with 500. Other services can bind them with a warning, and calls through those bindings
+  fail.
 - Durable and ephemeral namespaces support `preventEviction` on the worker pool. Their objects
   stay alive when idle and reject `unsafe.evict(stub)` (while bulk `evict_all_for_test` skips
   them). Cluster drain hands off durable objects regardless of that flag, and shutdown aborts all
@@ -211,8 +237,9 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   main thread acts as coordinator (serving `loopback:` and UDP sockets, supervising workers and the
   acceptor, owning `cache` and local-disk `bucket` services, and solely owning each disk-backed
   durable namespace's `metadata.sqlite` and `AlarmScheduler`), while `WorkerPool` spawns a fixed
-  pool sized by `default_thread_cap()` to `min(available_parallelism(), memory_limit / 256 MiB)`
-  clamped to `1..=64` (falling back to single-threaded when `1`) with replicated
+  pool sized by `resolve_serve_mode` through `thread_cap_for(cpus, memory_limit_bytes)` to
+  `min(cpus, memory_limit / 256 MiB)` clamped to `1..=64` (falling back to single-threaded when
+  `1`) with replicated
   `WorkerFactory`/`Server` instances that serve both HTTP(S)/TCP connections and the Durable
   Objects deterministically hashed to each worker index. The coordinator validates every Worker
   once at startup (preloading any static Python Worker's Pyodide bundle into `ProcessState`'s
@@ -227,7 +254,8 @@ Bazel labels: `//src/workerd/server:workerd`, `//src/workerd/server:workerd-cli`
   coordinator—with floor `1` when memory-limited or `8` otherwise) that evicts idle isolates and
   sweeps periodically when busy isolates temporarily push a loop over cap. Each worker thread runs
   its own `kj_rs_tokio::Runtime` and `LoopIo` over the shared `ProcessState` (which sizes V8's
-  default background platform thread pool to `(default_thread_cap() - 1).clamp(1, 16)` and supplies
+  default background platform thread pool via `v8_background_threads_for(loops)` in multithreaded
+  mode, or `(default_thread_cap() - 1).clamp(1, 16)` otherwise, and supplies
   a process-wide channel token key, named `MemoryCacheProvider`, `BundledProcessState`, and
   `PyodideBundleManager`), with cross-thread DO calls and coordinator `cache` requests multiplexed
   over persistent `WorkerdDebugPort` loopback sessions (`LoopPortImpl`) and alarm updates

@@ -53,6 +53,27 @@ export default {
 "#;
 
 #[test]
+fn automatic_thread_count_explains_the_cap() {
+    const MIB: u64 = 1024 * 1024;
+    assert_eq!(
+        auto_choice_message(4, 4, None),
+        "Serving multithreaded on 4 worker threads (one per CPU this process may use)."
+    );
+    assert_eq!(
+        auto_choice_message(64, 96, None),
+        "Serving multithreaded on 64 worker threads (capped from 96 CPUs this process may use)."
+    );
+    assert_eq!(
+        auto_choice_message(4, 16, Some(1024 * MIB)),
+        "Serving multithreaded on 4 worker threads (capped from 16 CPUs by 1024 MiB cgroup memory limit)."
+    );
+    assert_eq!(
+        auto_choice_message(64, 96, Some(32 * 1024 * MIB)),
+        "Serving multithreaded on 64 worker threads (capped from 96 CPUs this process may use)."
+    );
+}
+
+#[test]
 fn multithread_role_predicates() {
     let worker_count = 8;
     let pool = WorkerPool::new(worker_count);

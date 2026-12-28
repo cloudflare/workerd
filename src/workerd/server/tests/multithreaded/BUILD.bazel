@@ -85,3 +85,19 @@ wd_js_test(
         "python",
     ],
 )
+
+wd_js_test(
+    name = "cluster-auto-test",
+    size = "medium",
+    args = select({
+        "//build/platforms:sanitizer_thread": ["--tsan"],
+        "//conditions:default": [],
+    }),
+    data = [
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests/cluster:fake-s3_js_lib",
+    ],
+    entry_point = "cluster-auto-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
+)

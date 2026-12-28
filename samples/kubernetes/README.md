@@ -450,10 +450,11 @@ your traffic and node shape:
 
 - **How workerd sizes itself on Linux.** In all modes, workerd derives effective parallelism from
   `min(cgroup CPU limit, cgroup memory limit / 256 MiB)` (clamped to `1..=64`) and sets V8's
-  background thread pool to `(effective - 1).clamp(1, 16)` rather than sizing from host CPUs. With
-  `--multithreaded`, workerd uses that same effective count for its worker thread pool and scales
-  its per-loop isolate cache to the cgroup memory limit (up to 1,024 isolates per process). On pods
-  with less than 2 CPUs or less than `512Mi` of memory limit, `--multithreaded` runs
+  background thread pool to `(effective - 1).clamp(1, 16)` rather than sizing from host CPUs. In
+  cluster mode, multithreading is enabled automatically (`--multithreaded=auto`, the default; pass
+  `--multithreaded=off` to opt out): workerd uses that same effective count for its worker thread
+  pool and scales its per-loop isolate cache to the cgroup memory limit (up to 1,024 isolates per
+  process). On pods with less than 2 CPUs or less than `512Mi` of memory limit, workerd runs
   single-threaded so small pods do not thrash CFS CPU quotas or exhaust memory.
 - **CPU limits.** Container CPU parallelism uses the integer floor of `limits.cpu` (for example,
   `1500m` resolves to 1 and `2500m` to 2). Use whole CPU counts (`2`, `4`, `7`, ...) when setting
@@ -476,9 +477,9 @@ your traffic and node shape:
     SQLite caches, and connections; to use more total JS heap per node, run multiple pods per node.
 - **Horizontal Pod Autoscaler (HPA):** Set `requests.cpu` close to the pod's steady-state CPU
   budget so CPU utilization targets (such as 60–70%) trigger scale-out. A single-threaded pod can
-  saturate at most ~1 core even if `requests.cpu` is higher; with `--multithreaded` and at least
-  2 CPUs and `512Mi` memory limit, pods saturate their requested cores and hand off Durable Objects
-  on scale-down.
+  saturate at most ~1 core even if `requests.cpu` is higher; in cluster mode with at least 2 CPUs
+  and `512Mi` memory limit, automatic multithreading saturates the pod's requested cores and hands
+  off Durable Objects on scale-down.
 
 ## Limitations
 

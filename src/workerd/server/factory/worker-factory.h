@@ -26,6 +26,7 @@
 #include <workerd/rust/worker/ffi.rs.h>
 #include <workerd/server/channel-token.h>
 #include <workerd/util/sqlite.h>
+#include <workerd/util/strong-bool.h>
 
 #include <capnp/compat/byte-stream.h>
 #include <kj/async-io.h>
@@ -103,6 +104,7 @@ class ActorClassChannelHandle;
 class RpcClient;
 struct WorkerSpec;
 struct WorkerInfo;
+struct MultithreadObstacle;
 struct ContainerRef;
 struct FacetStartInfo;
 struct HttpAnswer;
@@ -236,6 +238,13 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
       kj::Maybe<kj::StringPtr> name,
       Persistent persistent) override;
 };
+
+WD_STRONG_BOOL(AllowExperimental);
+
+// Compile the config Workers' compatibility flags without V8 so serve can decide whether
+// to start a worker pool before it builds the first factory.
+::rust::Vec<MultithreadObstacle> configRefusalsForMultithreaded(
+    kj::ArrayPtr<const capnp::word> message, AllowExperimental experimental);
 
 ::rust::Slice<const uint8_t> factory_config(const WorkerFactory& factory);
 const kj::HttpHeaderTable& factory_header_table(const WorkerFactory& factory);

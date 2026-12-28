@@ -1341,29 +1341,37 @@ test(
   'cluster: a DO asked for in the turn that aborts it keeps what it writes next',
   SIGTERM_DRAINS,
   async () => {
-    await withCluster(2, async ({ nodes: [leader, peer] }) => {
-      const count = async (node, path) => {
-        const { status, body } = await fetchJson(
-          node.httpPort,
-          `/on-hibernate/${path}?name=successor`,
-          { timeoutMs: 5_000 }
-        );
-        assert.strictEqual(status, 200, JSON.stringify(body));
-        return body.count;
-      };
-      assert.strictEqual(await count(leader, 'increment'), 1);
+    // Uses `workerd:unsafe`'s `abortAllDurableObjects()`, which is single-threaded only.
+    await withCluster(
+      2,
+      async ({ nodes: [leader, peer] }) => {
+        const count = async (node, path) => {
+          const { status, body } = await fetchJson(
+            node.httpPort,
+            `/on-hibernate/${path}?name=successor`,
+            { timeoutMs: 5_000 }
+          );
+          assert.strictEqual(status, 200, JSON.stringify(body));
+          return body.count;
+        };
+        assert.strictEqual(await count(leader, 'increment'), 1);
 
-      // The successor claims the object while its predecessor is still to be
-      // aborted, whose leadership must not take the successor's with it.
-      assert.strictEqual(await count(leader, 'abort-then-increment'), 2);
-      assert.strictEqual(await count(leader, 'increment'), 3);
+        // The successor claims the object while its predecessor is still to be
+        // aborted, whose leadership must not take the successor's with it.
+        assert.strictEqual(await count(leader, 'abort-then-increment'), 2);
+        assert.strictEqual(await count(leader, 'increment'), 3);
 
-      // What the successor wrote reached the bucket, for the peer the object
-      // is handed off to.
-      const exit = await leader.stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-      assert.deepStrictEqual(exit, { code: 0, signal: null });
-      assert.strictEqual(await count(peer, 'increment'), 4);
-    });
+        // What the successor wrote reached the bucket, for the peer the object
+        // is handed off to.
+        const exit = await leader.stop({
+          signal: 'SIGTERM',
+          timeoutMs: 20_000,
+        });
+        assert.deepStrictEqual(exit, { code: 0, signal: null });
+        assert.strictEqual(await count(peer, 'increment'), 4);
+      },
+      { extraArgs: () => ['--multithreaded=off'] }
+    );
   }
 );
 
@@ -1603,75 +1611,90 @@ async function r2Bucket({ nodes, bucket }, gcs = false) {
 // A node keeps the KV blobs it writes and reads on its disk, so it
 // downloads a value once.
 test('cluster: a node caches KV blobs on its disk', async () => {
-  await withCluster(2, async ({ nodes, bucket }) => {
-    const [a, b] = nodes.map((n) => n.httpPort);
-    const q = (params) => new URLSearchParams(params);
-    const MiB = 1024 * 1024;
-    const put = (port, key, size) =>
-      fetchJson(port, `/kv/put?${q({ key, size: String(size) })}`);
-    const get = async (port, key) =>
-      (await fetchJson(port, `/kv/get?${q({ key })}`)).body.value.length;
-    // Bytes the bucket served of every blob it has held.
-    const seen = new Set();
-    const served = async () => {
-      for (const key of await bucket.list('services/kv/')) seen.add(key);
-      let n = 0;
-      for (const key of seen) n += await bucket.served(key);
-      return n;
-    };
+  // Run single-threaded so node A's overwrite and read share one KV isolate row cache.
+  await withCluster(
+    2,
+    async ({ nodes, bucket }) => {
+      const [a, b] = nodes.map((n) => n.httpPort);
+      const q = (params) => new URLSearchParams(params);
+      const MiB = 1024 * 1024;
+      const put = (port, key, size) =>
+        fetchJson(port, `/kv/put?${q({ key, size: String(size) })}`);
+      const get = async (port, key) =>
+        (await fetchJson(port, `/kv/get?${q({ key })}`)).body.value.length;
+      // Bytes the bucket served of every blob it has held.
+      const seen = new Set();
+      const served = async () => {
+        for (const key of await bucket.list('services/kv/')) seen.add(key);
+        let n = 0;
+        for (const key of seen) n += await bucket.served(key);
+        return n;
+      };
 
-    await put(a, 'k1', 1.5 * MiB);
-    const before = await served();
-    // The writer wrote it through; another node downloads it once.
-    assert.strictEqual(await get(a, 'k1'), 1.5 * MiB);
-    assert.strictEqual(await served(), before);
-    for (let i = 0; i < 2; i++) {
-      assert.strictEqual(await get(b, 'k1'), 1.5 * MiB);
+      await put(a, 'k1', 1.5 * MiB);
+      const before = await served();
+      // The writer wrote it through; another node downloads it once.
+      assert.strictEqual(await get(a, 'k1'), 1.5 * MiB);
+      assert.strictEqual(await served(), before);
+      for (let i = 0; i < 2; i++) {
+        assert.strictEqual(await get(b, 'k1'), 1.5 * MiB);
+        assert.strictEqual(await served(), before + 1.5 * MiB);
+      }
+
+      // An overwrite is a new blob.
+      await put(a, 'k1', 1.25 * MiB);
+      assert.strictEqual(await get(a, 'k1'), 1.25 * MiB);
       assert.strictEqual(await served(), before + 1.5 * MiB);
-    }
-
-    // An overwrite is a new blob.
-    await put(a, 'k1', 1.25 * MiB);
-    assert.strictEqual(await get(a, 'k1'), 1.25 * MiB);
-    assert.strictEqual(await served(), before + 1.5 * MiB);
-  });
+    },
+    { extraArgs: () => ['--multithreaded=off'] }
+  );
 });
 
-// A read whose reply arrives after a newer write from the same node does
-// not replace the write's entry in the node's cache.
+// A read whose reply arrives after a newer write from the same isolate does
+// not replace the write's entry in the isolate's row cache.
 test('cluster: a KV read racing a write keeps the write cached', async () => {
-  await withCluster(1, async ({ nodes }) => {
-    const [a] = nodes.map((n) => n.httpPort);
-    const q = (params) => new URLSearchParams(params);
-    const size = String(2 * 1024 * 1024);
-    await fetchJson(a, `/kv/put?${q({ key: 'race', size })}`);
-    await Promise.all([
-      fetchJson(a, `/kv/get?${q({ key: 'race' })}`),
-      fetchJson(a, `/kv/put?${q({ key: 'race', value: 'new' })}`),
-    ]);
-    const now = (await fetchJson(a, `/kv/get?${q({ key: 'race' })}`)).body;
-    assert.deepStrictEqual([now.value, now.cacheStatus], ['new', 'HIT']);
-  });
+  // Run single-threaded so the concurrent read and write share one KV isolate row cache.
+  await withCluster(
+    1,
+    async ({ nodes }) => {
+      const [a] = nodes.map((n) => n.httpPort);
+      const q = (params) => new URLSearchParams(params);
+      const size = String(2 * 1024 * 1024);
+      await fetchJson(a, `/kv/put?${q({ key: 'race', size })}`);
+      await Promise.all([
+        fetchJson(a, `/kv/get?${q({ key: 'race' })}`),
+        fetchJson(a, `/kv/put?${q({ key: 'race', value: 'new' })}`),
+      ]);
+      const now = (await fetchJson(a, `/kv/get?${q({ key: 'race' })}`)).body;
+      assert.deepStrictEqual([now.value, now.cacheStatus], ['new', 'HIT']);
+    },
+    { extraArgs: () => ['--multithreaded=off'] }
+  );
 });
 
 // A node's cache keeps what it read for the read's cacheTtl; another
 // node's write does not reach it sooner.
 test('cluster: KV reads are stale for at most cacheTtl', async () => {
-  await withCluster(2, async ({ nodes }) => {
-    const [a, b] = nodes.map((n) => n.httpPort);
-    const q = (params) => new URLSearchParams(params);
-    const read = async (port) =>
-      (await fetchJson(port, `/kv/get?${q({ key: 's', cacheTtl: '30' })}`))
-        .body;
-    await fetchJson(b, `/kv/put?${q({ key: 's', value: 'old' })}`);
-    assert.strictEqual((await read(a)).value, 'old');
-    await fetchJson(b, `/kv/put?${q({ key: 's', value: 'new' })}`);
-    assert.strictEqual((await read(b)).value, 'new');
-    const stale = await read(a);
-    assert.deepStrictEqual([stale.value, stale.cacheStatus], ['old', 'HIT']);
-    await fetchJson(a, `/kv/clock?${q({ advance: '31000' })}`);
-    assert.strictEqual((await read(a)).value, 'new');
-  });
+  // Run single-threaded so node A's reads hit the same worker thread's KV row cache.
+  await withCluster(
+    2,
+    async ({ nodes }) => {
+      const [a, b] = nodes.map((n) => n.httpPort);
+      const q = (params) => new URLSearchParams(params);
+      const read = async (port) =>
+        (await fetchJson(port, `/kv/get?${q({ key: 's', cacheTtl: '30' })}`))
+          .body;
+      await fetchJson(b, `/kv/put?${q({ key: 's', value: 'old' })}`);
+      assert.strictEqual((await read(a)).value, 'old');
+      await fetchJson(b, `/kv/put?${q({ key: 's', value: 'new' })}`);
+      assert.strictEqual((await read(b)).value, 'new');
+      const stale = await read(a);
+      assert.deepStrictEqual([stale.value, stale.cacheStatus], ['old', 'HIT']);
+      await fetchJson(a, `/kv/clock?${q({ advance: '31000' })}`);
+      assert.strictEqual((await read(a)).value, 'new');
+    },
+    { extraArgs: () => ['--multithreaded=off'] }
+  );
 });
 
 // KV fails over as any object does: once a namespace's leader dies, the
@@ -3395,93 +3418,82 @@ test('cluster: caught invalid facet name error does not abort the root DO', asyn
   });
 });
 
-test(
-  'cluster: deleteAllDurableObjects persists resets to the bucket across reads and takeover',
-  {
-    skip:
-      MULTITHREADED &&
-      'deleteAllDurableObjects is not supported under --multithreaded',
-  },
-  async () => {
-    await withCluster(
-      2,
-      async ({ nodes, bucket }) => {
-        const ids = {};
-        for (const name of ['deleted-do', 'deleted-do-cold']) {
-          await fetchJson(nodes[0].httpPort, `/increment?name=${name}`);
-          const before = await fetchJson(
-            nodes[0].httpPort,
-            `/increment?name=${name}`
-          );
-          assert.strictEqual(before.body.count, 2, JSON.stringify(before.body));
-          ids[name] = before.body.id;
-          assert.strictEqual(await facetAdd(nodes[0].httpPort, name, 'a'), 1);
-        }
-
-        const coldLogPrefix = `${objectPrefix(ids['deleted-do-cold'])}/log/`;
-        const coldLogsBefore = new Set(await bucket.list(coldLogPrefix));
-
-        const deleted = await fetchJson(nodes[0].httpPort, '/delete-all');
-        assert.strictEqual(deleted.status, 200, JSON.stringify(deleted.body));
-
-        // Immediate read on the same node must see empty state, not stale bucket data:
-        // `resolve` waits for this actor's pending reset flush to finish first.
-        const afterSame = await fetchJson(
+test('cluster: deleteAllDurableObjects persists resets to the bucket across reads and takeover', async () => {
+  // Uses `workerd:unsafe`'s `deleteAllDurableObjects()`, which is single-threaded only.
+  await withCluster(
+    2,
+    async ({ nodes, bucket }) => {
+      const ids = {};
+      for (const name of ['deleted-do', 'deleted-do-cold']) {
+        await fetchJson(nodes[0].httpPort, `/increment?name=${name}`);
+        const before = await fetchJson(
           nodes[0].httpPort,
-          '/get?name=deleted-do'
+          `/increment?name=${name}`
         );
-        assert.strictEqual(
-          afterSame.status,
-          200,
-          JSON.stringify(afterSame.body)
-        );
-        assert.strictEqual(
-          afterSame.body.count,
-          0,
-          JSON.stringify(afterSame.body)
-        );
+        assert.strictEqual(before.body.count, 2, JSON.stringify(before.body));
+        ids[name] = before.body.id;
+        assert.strictEqual(await facetAdd(nodes[0].httpPort, name, 'a'), 1);
+      }
 
-        // `deleted-do-cold` is never reopened on node 0; wait until its background
-        // reset flush uploads a new batch to the bucket before killing node 0.
+      const coldLogPrefix = `${objectPrefix(ids['deleted-do-cold'])}/log/`;
+      const coldLogsBefore = new Set(await bucket.list(coldLogPrefix));
+
+      const deleted = await fetchJson(nodes[0].httpPort, '/delete-all');
+      assert.strictEqual(deleted.status, 200, JSON.stringify(deleted.body));
+
+      // Immediate read on the same node must see empty state, not stale bucket data:
+      // `resolve` waits for this actor's pending reset flush to finish first.
+      const afterSame = await fetchJson(
+        nodes[0].httpPort,
+        '/get?name=deleted-do'
+      );
+      assert.strictEqual(afterSame.status, 200, JSON.stringify(afterSame.body));
+      assert.strictEqual(
+        afterSame.body.count,
+        0,
+        JSON.stringify(afterSame.body)
+      );
+
+      // `deleted-do-cold` is never reopened on node 0; wait until its background
+      // reset flush uploads a new batch to the bucket before killing node 0.
+      await until(
+        async () =>
+          (await bucket.list(coldLogPrefix)).some(
+            (key) => !coldLogsBefore.has(key)
+          ),
+        5000,
+        'deleted-do-cold reset flush never reached the bucket'
+      );
+
+      // After node 0 exits and node 1 takes over from the bucket once node 0's
+      // lease expires, deleted state (root and facet) must stay gone for both DOs.
+      await nodes[0].stop({ signal: 'SIGKILL', timeoutMs: 5000 });
+      for (const name of ['deleted-do', 'deleted-do-cold']) {
+        let afterTakeover;
         await until(
-          async () =>
-            (await bucket.list(coldLogPrefix)).some(
-              (key) => !coldLogsBefore.has(key)
-            ),
-          5000,
-          'deleted-do-cold reset flush never reached the bucket'
+          async () => {
+            afterTakeover = await fetchJson(
+              nodes[1].httpPort,
+              `/get?name=${name}`,
+              { timeoutMs: 10_000 }
+            ).catch(() => ({ status: 0 }));
+            return afterTakeover.status === 200;
+          },
+          20_000,
+          `node 1 never took over ${name}`
         );
-
-        // After node 0 exits and node 1 takes over from the bucket once node 0's
-        // lease expires, deleted state (root and facet) must stay gone for both DOs.
-        await nodes[0].stop({ signal: 'SIGKILL', timeoutMs: 5000 });
-        for (const name of ['deleted-do', 'deleted-do-cold']) {
-          let afterTakeover;
-          await until(
-            async () => {
-              afterTakeover = await fetchJson(
-                nodes[1].httpPort,
-                `/get?name=${name}`,
-                { timeoutMs: 10_000 }
-              ).catch(() => ({ status: 0 }));
-              return afterTakeover.status === 200;
-            },
-            20_000,
-            `node 1 never took over ${name}`
-          );
-          assert.strictEqual(afterTakeover.body.nodeId, nodes[1].nodeId);
-          assert.strictEqual(
-            afterTakeover.body.count,
-            0,
-            JSON.stringify(afterTakeover.body)
-          );
-          assert.strictEqual(await facetAdd(nodes[1].httpPort, name, 'a'), 1);
-        }
-      },
-      { configName: 'shortLease' }
-    );
-  }
-);
+        assert.strictEqual(afterTakeover.body.nodeId, nodes[1].nodeId);
+        assert.strictEqual(
+          afterTakeover.body.count,
+          0,
+          JSON.stringify(afterTakeover.body)
+        );
+        assert.strictEqual(await facetAdd(nodes[1].httpPort, name, 'a'), 1);
+      }
+    },
+    { configName: 'shortLease', extraArgs: () => ['--multithreaded=off'] }
+  );
+});
 
 test('cluster: facet delete and clone survive abort and takeover when commit is interrupted', async () => {
   await withCluster(

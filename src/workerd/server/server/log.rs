@@ -20,7 +20,7 @@ use tracing::span;
 use crate::bridge::ffi;
 
 /// `kj::LogSeverity`, without `FATAL`: an event is never fatal.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Severity {
     Info = 0,
     Warning = 1,

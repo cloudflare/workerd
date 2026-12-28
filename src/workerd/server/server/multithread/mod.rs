@@ -46,6 +46,7 @@ pub use self::alarm::AlarmDrain;
 pub use self::alarm::AlarmHub;
 pub use self::alarm::AlarmReceivers;
 pub use self::alarm::pump_alarms;
+pub(crate) use self::obstacles::find_node_obstacle;
 pub(crate) use self::obstacles::refuse_obstacles;
 pub use self::pool::LoopSessions;
 pub use self::pool::ShutdownMode;
@@ -76,6 +77,25 @@ use crate::process::ServeOrTestOptions;
 use crate::process::serve_factory_options;
 use crate::tasks::TaskHandle;
 use crate::worker::WorkerMetadata;
+
+pub(crate) fn auto_choice_message(
+    workers: usize,
+    cpus: usize,
+    memory_limit_bytes: Option<u64>,
+) -> String {
+    let cpu_cap = cpus.clamp(1, MAX_THREAD_CAP);
+    let sizing = if workers < cpu_cap
+        && let Some(bytes) = memory_limit_bytes
+    {
+        let mib = bytes / (1024 * 1024);
+        format!("capped from {cpus} CPUs by {mib} MiB cgroup memory limit")
+    } else if workers < cpus {
+        format!("capped from {cpus} CPUs this process may use")
+    } else {
+        "one per CPU this process may use".to_owned()
+    };
+    format!("Serving multithreaded on {workers} worker threads ({sizing}).")
+}
 
 /// Process-level inputs `entry::serve` passes to `run::run` when `--multithreaded` is enabled.
 pub struct MultithreadHost {

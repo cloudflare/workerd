@@ -592,15 +592,16 @@ a finite memory limit at startup:
 - **Cgroup-aware sizing.** In all modes, workerd derives effective
   parallelism from `min(cgroup CPU limit, cgroup memory limit / 256 MiB)`
   (clamped to `1..=64`) and sets V8's background thread pool to
-  `(effective - 1).clamp(1, 16)` rather than sizing from host CPUs. With
-  `--multithreaded`, workerd uses that same effective count for its worker
-  thread pool and scales its per-loop isolate cache to the cgroup memory
-  limit (up to 1,024 isolates per process). On pods with fewer than 2 CPUs
-  or a memory limit below `512Mi`, `--multithreaded` runs single-threaded
-  so small pods do not thrash CFS quotas or exhaust memory. Because
-  container CPU parallelism floors fractional limits (`1500m` resolves to
-  1, `2500m` to 2), use whole CPU counts (`2`, `4`, `7`, ...) when setting
-  `resources.limits.cpu`.
+  `(effective - 1).clamp(1, 16)` rather than sizing from host CPUs. In
+  cluster mode, multithreading is enabled automatically
+  (`--multithreaded=auto`, the default; pass `--multithreaded=off` to opt
+  out): workerd uses that same effective count for its worker thread pool
+  and scales its per-loop isolate cache to the cgroup memory limit (up to
+  1,024 isolates per process). On pods with fewer than 2 CPUs or a memory
+  limit below `512Mi`, workerd runs single-threaded so small pods do not
+  thrash CFS quotas or exhaust memory. Because container CPU parallelism
+  floors fractional limits (`1500m` resolves to 1, `2500m` to 2), use whole
+  CPU counts (`2`, `4`, `7`, ...) when setting `resources.limits.cpu`.
 - **Memory pressure warnings.** Once a second, workerd checks whether any
   group's working set (memory usage minus inactive file pages) has reached
   90% of that group's limit and logs a warning at most once a minute. The
@@ -631,9 +632,9 @@ For production workloads, size pods to your traffic and node shape:
 - **Horizontal Pod Autoscaler (HPA):** Keep `requests.cpu` aligned with
   steady-state CPU capacity so CPU utilization targets (such as 60–70%)
   trigger scale-out. A single-threaded pod can use at most ~1 core even if
-  `requests.cpu` is higher; with `--multithreaded` and at least 2 CPUs and
-  `512Mi` of memory limit, pods saturate their requested cores and hand off
-  Durable Objects during scale-down.
+  `requests.cpu` is higher; in cluster mode with at least 2 CPUs and
+  `512Mi` of memory limit, automatic multithreading saturates the pod's
+  requested cores and hands off Durable Objects during scale-down.
 
 After SIGTERM, a pod keeps serving for `WORKERD_SHUTDOWN_DELAY_MS` while
 the load balancer stops sending it requests, and then hands its Durable

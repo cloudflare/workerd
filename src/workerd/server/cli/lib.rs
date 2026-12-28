@@ -110,6 +110,10 @@ fn run_compiled(
 
     let args: T = parse(T::command());
     check_serve_or_test::<T>(&args.serve_or_test);
+    let multithreaded = args
+        .serve
+        .multithreaded(&args.serve_or_test)
+        .unwrap_or_else(|error| usage_error::<T>(error));
     if args.serve_or_test.data_dir.is_some() {
         usage_error::<T>(
             "--data-dir: the config compiled into this executable fixed its directories when it \
@@ -121,7 +125,6 @@ fn run_compiled(
     });
     let (_, env_read) = env_files::<T>(&args.serve.env_files);
     let watcher = watcher::<T>(&args.serve_or_test, executable.as_ref());
-    let mode = args.serve.serve_mode();
     let (options, inherited_sockets) = serve_options::<T>(args.serve, &args.serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
     watch_env_files::<T>(&process, &env_read);
@@ -134,7 +137,7 @@ fn run_compiled(
         config.into_words(),
         (&args.serve_or_test).into(),
         options,
-        mode,
+        multithreaded,
         watching(process),
     )
 }
@@ -342,9 +345,11 @@ fn run_serve(
     type T = args::Main;
 
     check_serve_or_test::<T>(serve_or_test);
+    let multithreaded = serve
+        .multithreaded(serve_or_test)
+        .unwrap_or_else(|error| usage_error::<T>(error));
     let (env, env_read) = env_files::<T>(&serve.env_files);
     let watcher = watcher::<T>(serve_or_test, executable.as_ref());
-    let mode = serve.serve_mode();
     let (options, inherited_sockets) = serve_options::<T>(serve, serve_or_test);
     let process = Process::new(executable, watcher, inherited_sockets);
     watch_env_files::<T>(&process, &env_read);
@@ -363,7 +368,7 @@ fn run_serve(
         config.into_words(),
         serve_or_test.into(),
         options,
-        mode,
+        multithreaded,
         watching(process),
     )
 }

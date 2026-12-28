@@ -166,6 +166,20 @@ bool perfetto_supported() {
 #endif
 }
 
+bool thread_sanitizer_build() {
+#ifdef __SANITIZE_THREAD__
+  return true;
+#elifdef __has_feature
+#if __has_feature(thread_sanitizer)
+  return true;
+#else
+  return false;
+#endif
+#else
+  return false;
+#endif
+}
+
 bool fuzzilli_supported() {
 #if defined(WORKERD_FUZZILLI) && defined(__linux__)
   return true;
@@ -221,6 +235,11 @@ kj::Arc<ProcessState> process_start(const ProcessOptions& options) {
 
 kj::Rc<LoopIo> loop_io_new(kj_rs_tokio::TokioAsyncIoContext& loop) {
   return LoopIo::start(loop);
+}
+
+::rust::Vec<MultithreadObstacle> config_refusals_for_multithreaded(
+    ::rust::Slice<const uint64_t> config, bool experimental) {
+  return configRefusalsForMultithreaded(asWords(config.as<Kj>()), AllowExperimental(experimental));
 }
 
 kj::Own<WorkerFactory> factory_new(const ProcessState& process,

@@ -158,15 +158,13 @@ fn pre_reload_runs_registered_hook_once() {
 }
 
 #[derive(Default)]
-struct MultithreadCheckOptions<'a> {
+struct MultithreadCheckOptions {
     in_memory: bool,
     inspector_local_dev: bool,
     lazy_single_thread: bool,
-    inspector: Option<&'a str>,
-    python_save_snapshot_flag: Option<&'static str>,
 }
 
-fn run_multithread_check(spec: &MultithreadCheckOptions<'_>) -> (bool, Vec<String>) {
+fn run_multithread_check(spec: &MultithreadCheckOptions) -> (bool, Vec<String>) {
     use std::cell::RefCell;
 
     use kj_rs::KjMaybe;
@@ -240,8 +238,6 @@ fn run_multithread_check(spec: &MultithreadCheckOptions<'_>) -> (bool, Vec<Strin
     );
     let options = RunOptions {
         lazy_single_thread: spec.lazy_single_thread,
-        inspector: spec.inspector.map(str::to_owned),
-        python_save_snapshot_flag: spec.python_save_snapshot_flag,
         ..RunOptions::default()
     };
     let refused = rt
@@ -265,46 +261,10 @@ fn check_multithread_enforces_obstacles_on_lazy_single_thread() {
         in_memory: true,
         inspector_local_dev: true,
         lazy_single_thread: false,
-        inspector: Some("127.0.0.1:0"),
-        python_save_snapshot_flag: Some("--python-save-snapshot"),
     });
     assert!(!refused, "unexpected errors: {errs:?}");
 
     // Auto single-threaded fallback (`--multithreaded` on a small container) still enforces them.
-    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
-        lazy_single_thread: true,
-        inspector: Some("127.0.0.1:0"),
-        ..MultithreadCheckOptions::default()
-    });
-    assert!(refused);
-    assert!(
-        errs.iter().any(|e| e.contains("--inspector-addr")),
-        "{errs:?}"
-    );
-
-    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
-        lazy_single_thread: true,
-        python_save_snapshot_flag: Some("--python-save-snapshot"),
-        ..MultithreadCheckOptions::default()
-    });
-    assert!(refused);
-    assert!(
-        errs.iter().any(|e| e.contains("--python-save-snapshot")),
-        "{errs:?}"
-    );
-
-    let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
-        lazy_single_thread: true,
-        python_save_snapshot_flag: Some("--python-save-baseline-snapshot"),
-        ..MultithreadCheckOptions::default()
-    });
-    assert!(refused);
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("--python-save-baseline-snapshot")),
-        "{errs:?}"
-    );
-
     let (refused, errs) = run_multithread_check(&MultithreadCheckOptions {
         inspector_local_dev: true,
         lazy_single_thread: true,

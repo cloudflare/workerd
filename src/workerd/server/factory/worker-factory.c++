@@ -1774,7 +1774,7 @@ bool isLazyEligible(const WorkerFactory::Options& options,
     kj::Maybe<kj::StringPtr> moduleFallback) {
   // A module fallback can block on a network service, and snapshot creation writes to disk on
   // startup. Neither belongs on a stoppable compiler thread. The snapshot creation check is
-  // defense-in-depth alongside `check_multithread()`, which refuses those flags under
+  // defense-in-depth alongside `unsupported_multithreaded_flag()`, which refuses those flags under
   // `--multithreaded`.
   if (program.isDynamic || moduleFallback != kj::none || options.pythonConfig.createSnapshot ||
       options.pythonConfig.createBaselineSnapshot) {
@@ -2161,7 +2161,7 @@ kj::Promise<kj::Own<WorkerProgram>> compileWorker(const WorkerFactory& constFact
     auto fetched = co_await (*KJ_ASSERT_NONNULL(dynamicSource))();
     if (options.multithreaded) {
       KJ_IF_SOME(refused, refusedInMultithreaded(fetched.compatibilityFlags)) {
-        JSG_FAIL_REQUIRE(Error, refused);
+        JSG_FAIL_REQUIRE(Error, refused, " Pass `--multithreaded=off` to serve single-threaded.");
       }
     }
     co_await fetched.ensureAllResolved();
@@ -2185,6 +2185,28 @@ kj::Promise<kj::Own<WorkerProgram>> compileWorker(const WorkerFactory& constFact
 }
 
 }  // namespace
+
+::rust::Vec<MultithreadObstacle> configRefusalsForMultithreaded(
+    kj::ArrayPtr<const capnp::word> message, AllowExperimental experimental) {
+  WorkerFactory::Options options;
+  options.experimental = experimental.toBool();
+  capnp::FlatArrayMessageReader reader(message, CONFIG_READER_OPTIONS);
+  ::rust::Vec<MultithreadObstacle> refusals;
+  for (auto service: reader.getRoot<config::Config>().getServices()) {
+    if (!service.isWorker()) continue;
+    capnp::MallocMessageBuilder arena;
+    // The factory reports any errors in the flags when it compiles the Worker.
+    ErrorReporter errorReporter;
+    auto flags = compileFlags(options, service.getWorker(), arena, errorReporter);
+    KJ_IF_SOME(refused, refusedInMultithreaded(flags)) {
+      refusals.push_back(MultithreadObstacle{
+        .service = toRustString(service.getName()),
+        .reason = toRustString(refused),
+      });
+    }
+  }
+  return refusals;
+}
 
 kj::Promise<kj::Own<CompiledWorker>> compileConfigWorker(
     const WorkerFactory& factory, const WorkerSpec& spec, uint32_t configService) {

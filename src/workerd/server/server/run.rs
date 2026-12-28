@@ -143,9 +143,6 @@ pub struct RunOptions {
     /// deployment, and retain lazy isolate compilation and memory-scaled LRU eviction on the
     /// single serving loop.
     pub lazy_single_thread: bool,
-    /// `--python-save-snapshot` or `--python-save-baseline-snapshot`, when set (refused under
-    /// `--multithreaded`).
-    pub python_save_snapshot_flag: Option<&'static str>,
 }
 
 /// The control channel (`--control-fd`), written line by line; a failed write is logged. The
@@ -222,7 +219,7 @@ fn report_unmatched_socket_overrides(options: &RunOptions, report: &Reporter) {
     }
 }
 
-/// Validates `--multithreaded` prerequisites before binding sockets or building services.
+/// Validates `--multithreaded` service obstacles before binding sockets or building services.
 /// Returns `true` when the server should refuse to start.
 fn check_multithread(
     factory: &Factory,
@@ -232,14 +229,6 @@ fn check_multithread(
 ) -> Result<bool> {
     if options.multithread_host.is_none() && !options.lazy_single_thread {
         return Ok(false);
-    }
-    if options.inspector.is_some() {
-        report.error("--multithreaded cannot be used with --inspector-addr.");
-        return Ok(true);
-    }
-    if let Some(flag) = options.python_save_snapshot_flag {
-        report.error(format!("--multithreaded cannot be used with {flag}."));
-        return Ok(true);
     }
     refuse_obstacles(factory, config, report)?;
     Ok(report.refuses())
@@ -538,7 +527,7 @@ fn single_thread_worker_configs(
     if options.lazy_single_thread {
         debug_assert!(
             options.inspector.is_none(),
-            "check_multithread rejects --inspector-addr when lazy_single_thread is set"
+            "entry::serve and CLI reject --inspector-addr when lazy_single_thread is set"
         );
         factory.set_isolate_limits(isolate_limits_with_test_overrides(
             has_control_fd,

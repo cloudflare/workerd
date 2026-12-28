@@ -383,6 +383,13 @@ pub mod ffi {
         multithreaded: bool,
     }
 
+    /// A compatibility flag refusal found while inspecting a config before V8 starts.
+    #[derive(Debug)]
+    struct MultithreadObstacle {
+        service: String,
+        reason: String,
+    }
+
     /// What the binary was built from, as `workerd bench`'s report records it.
     #[namespace = "workerd::server::cli"]
     struct BuildInfo {
@@ -460,6 +467,15 @@ pub mod ffi {
         /// the Runtime (the timer and the loop must outlive everything on them), and so does every
         /// factory built over it, since each holds a reference.
         fn loop_io_new(event_loop: Pin<&mut TokioAsyncIoContext>) -> Result<KjRc<LoopIo>>;
+
+        /// Whether this binary was built with ThreadSanitizer.
+        fn thread_sanitizer_build() -> bool;
+
+        /// Checks the config's Worker compatibility flags before starting V8.
+        fn config_refusals_for_multithreaded(
+            config: &[u64],
+            experimental: bool,
+        ) -> Result<Vec<MultithreadObstacle>>;
 
         /// The worker factory over `config` on `process` and `io`, holding a reference to both,
         /// which it drops after itself, the process's first, and retaining a shared reference to

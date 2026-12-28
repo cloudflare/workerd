@@ -9,8 +9,13 @@ See [Configuration](configuration.md) for project formats and
   `cloudflare.config.ts`, [build the Worker](configuration.md#typescript)
   first. workerd serves only the default Worker from the build.
 - workerd is not a hardened sandbox. See [security](security.md).
-- An instance runs JavaScript on one thread, so its Workers use one CPU
-  core. Run more instances to use more cores.
+- Outside cluster mode, an instance runs JavaScript on one thread unless
+  you pass `--multithreaded` (`--multithreaded=off` always runs
+  single-threaded), so its Workers use one CPU core; run more instances
+  or pass `--multithreaded` to use more cores. In cluster mode, workerd
+  runs multithreaded by default (`--multithreaded=auto`), using one
+  worker thread per CPU subject to the memory cap (at least 2 CPUs and
+  512 MiB, up to 64 threads).
 - The `workerd` npm package has binaries for Linux x86-64, Linux ARM64,
   macOS, and Windows x86-64. The `cloudflare/workerd` Docker image is for
   Linux x86-64 and ARM64.
@@ -24,7 +29,10 @@ See [Configuration](configuration.md) for project formats and
   the bucket's latency. Instances do not copy writes to each other. See
   [The acknowledgement rule](guarantees.md#the-acknowledgement-rule).
 - A [KV](services/kv.md#differences-from-cloudflare) read can be stale for
-  up to its `cacheTtl`, 60 seconds by default.
+  up to its `cacheTtl`, 60 seconds by default. When serving
+  multithreaded, each worker thread keeps its own KV cache, so this
+  applies across worker threads as well as across instances, including
+  reads after a node's own writes.
 - The bucket must be an `s3://` store with conditional writes, such as
   Cloudflare R2 or Amazon S3, a `gs://` Google Cloud Storage bucket, or an
   `az://` Azure Blob Storage container. See
