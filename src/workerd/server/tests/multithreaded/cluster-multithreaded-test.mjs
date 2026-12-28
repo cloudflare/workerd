@@ -1765,6 +1765,11 @@ test('multithreaded cluster Workflows route across peers and survive drain and c
       second: 'node1',
     });
 
+    // Alarms are indexed exclusively in the System DO (`system/alarms/`), with no `alarms/` files.
+    const sysLeaderRaw = await s3GetText(s3.port, 'system/alarms/leader.json');
+    assert.ok(sysLeaderRaw !== null, 'expected system/alarms/leader.json');
+    assert.deepEqual(await s3ListKeys(s3.port, 'alarms/'), []);
+
     const exit1 = await node1.stop('SIGTERM');
     if (platform !== 'win32') {
       assert.deepEqual(exit1, { code: 0, signal: null });

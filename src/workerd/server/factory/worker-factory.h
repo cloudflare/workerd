@@ -584,6 +584,7 @@ kj::Own<RpcClient> rpc_client_debug_actor(const RpcClient& session,
     ::rust::Str actorId,
     kj::Maybe<::rust::Slice<const uint8_t>> actorName);
 kj::Own<RpcClient> rpc_client_debug_entrypoint(const RpcClient& session, ::rust::Str service);
+kj::Own<RpcClient> rpc_client_debug_system_alarms(const RpcClient& session);
 kj::Promise<rust::worker::CustomEventResult> rpc_client_custom_event(const RpcClient& client,
     kj::Own<WorkerInterface::CustomEvent> event,
     kj::Maybe<::rust::Str> cfBlobJson);

@@ -358,6 +358,8 @@ pub enum AlarmIndexUpdate {
     Arm {
         unique_key: String,
         actor: String,
+        epoch: u64,
+        seq: u64,
         name: Option<Vec<u8>>,
         at_ms: Option<u64>,
         reply: oneshot::Sender<Result<()>>,
@@ -365,16 +367,17 @@ pub enum AlarmIndexUpdate {
     Opened {
         unique_key: String,
         actor: String,
+        epoch: u64,
         name: Option<Vec<u8>>,
         at_ms: u64,
         reply: oneshot::Sender<Result<()>>,
     },
-    Elsewhere {
+    ForwardWake {
         unique_key: String,
         actor: String,
+        name: Option<Vec<u8>>,
+        due_ms: u64,
         leader: String,
-        now_ms: u64,
-        reply: oneshot::Sender<Result<bool>>,
     },
 }
 
@@ -559,11 +562,13 @@ impl AlarmHub {
     }
 
     /// Indexes a Durable Object's alarm (or clears it when `at_ms` is `None`) in the coordinator's
-    /// cluster alarm index.
+    /// cluster System DO alarm index.
     pub async fn arm_alarm(
         &self,
         unique_key: String,
         actor: String,
+        epoch: u64,
+        seq: u64,
         name: Option<Vec<u8>>,
         at_ms: Option<u64>,
     ) -> Result<()> {
@@ -571,6 +576,8 @@ impl AlarmHub {
         self.send_index(AlarmIndexUpdate::Arm {
             unique_key,
             actor,
+            epoch,
+            seq,
             name,
             at_ms,
             reply,
@@ -580,12 +587,13 @@ impl AlarmHub {
             .map_err(|_| kj::disconnected!("the alarm coordinator stopped before indexing alarm"))?
     }
 
-    /// Records an alarm observed when opening a Durable Object in the coordinator's cluster alarm
-    /// index.
+    /// Records an alarm observed when opening a Durable Object in the coordinator's cluster System
+    /// DO alarm index.
     pub async fn opened_alarm(
         &self,
         unique_key: String,
         actor: String,
+        epoch: u64,
         name: Option<Vec<u8>>,
         at_ms: u64,
     ) -> Result<()> {
@@ -593,6 +601,7 @@ impl AlarmHub {
         self.send_index(AlarmIndexUpdate::Opened {
             unique_key,
             actor,
+            epoch,
             name,
             at_ms,
             reply,
@@ -602,26 +611,23 @@ impl AlarmHub {
             .map_err(|_| kj::disconnected!("the alarm coordinator stopped before indexing alarm"))?
     }
 
-    /// Checks whether an alarm for an object led by `leader` should be retried later, through the
-    /// coordinator's cluster alarm index.
-    pub async fn alarm_elsewhere(
+    /// Requests the coordinator to forward a best-effort 1-hop wake hint to `leader` when a wake
+    /// triggered on a shard thread discovers another node currently leads the object.
+    pub fn forward_alarm_wake(
         &self,
         unique_key: String,
         actor: String,
+        name: Option<Vec<u8>>,
+        due_ms: u64,
         leader: String,
-        now_ms: u64,
-    ) -> Result<bool> {
-        let (reply, rx) = oneshot::channel();
-        self.send_index(AlarmIndexUpdate::Elsewhere {
+    ) {
+        let _ = self.index.try_send(AlarmIndexUpdate::ForwardWake {
             unique_key,
             actor,
+            name,
+            due_ms,
             leader,
-            now_ms,
-            reply,
-        })
-        .await?;
-        rx.await
-            .map_err(|_| kj::disconnected!("the alarm coordinator stopped before checking alarm"))?
+        });
     }
 
     /// Connects a persistent `WorkerdDebugPort` loop session from a worker thread to the
@@ -828,9 +834,7 @@ fn fail_alarm_update(update: AlarmIndexUpdate, err: crate::Error) {
         AlarmIndexUpdate::Arm { reply, .. } | AlarmIndexUpdate::Opened { reply, .. } => {
             let _ = reply.send(Err(err));
         }
-        AlarmIndexUpdate::Elsewhere { reply, .. } => {
-            let _ = reply.send(Err(err));
-        }
+        AlarmIndexUpdate::ForwardWake { .. } => {}
     }
 }
 
@@ -839,58 +843,55 @@ fn handle_alarm_update(server: &Server, update: AlarmIndexUpdate) {
         AlarmIndexUpdate::Arm {
             unique_key,
             actor,
+            epoch,
+            seq,
             name,
             at_ms,
             reply,
         } => {
-            let Some(cluster) = server.cluster().map(|node| Rc::clone(&node.cluster)) else {
+            let Some(node) = server.cluster().cloned() else {
                 let _ = reply.send(Ok(()));
                 return;
             };
             server.factory().spawn_detached(async move {
-                let result = cluster
-                    .arm_alarm(&unique_key, &actor, name.as_deref(), at_ms)
-                    .await
-                    .map_err(|e| kj::failed!("indexing an alarm: {e}"));
+                let result = node
+                    .arm_alarm(&unique_key, &actor, epoch, seq, name.as_deref(), at_ms)
+                    .await;
                 let _ = reply.send(result);
             });
         }
         AlarmIndexUpdate::Opened {
             unique_key,
             actor,
+            epoch,
             name,
             at_ms,
             reply,
         } => {
-            let Some(cluster) = server.cluster().map(|node| Rc::clone(&node.cluster)) else {
+            let Some(node) = server.cluster().cloned() else {
                 let _ = reply.send(Ok(()));
                 return;
             };
             server.factory().spawn_detached(async move {
-                let result = cluster
-                    .opened_alarm(&unique_key, &actor, name.as_deref(), at_ms)
-                    .await
-                    .map_err(|e| kj::failed!("indexing an alarm: {e}"));
+                let result = node
+                    .opened_alarm(&unique_key, &actor, epoch, name.as_deref(), at_ms)
+                    .await;
                 let _ = reply.send(result);
             });
         }
-        AlarmIndexUpdate::Elsewhere {
+        AlarmIndexUpdate::ForwardWake {
             unique_key,
             actor,
+            name,
+            due_ms,
             leader,
-            now_ms,
-            reply,
         } => {
-            let Some(cluster) = server.cluster().map(|node| Rc::clone(&node.cluster)) else {
-                let _ = reply.send(Ok(false));
+            let Some(node) = server.cluster().cloned() else {
                 return;
             };
             server.factory().spawn_detached(async move {
-                let result = cluster
-                    .alarm_elsewhere(&unique_key, &actor, &leader, now_ms)
-                    .await
-                    .map_err(|e| kj::failed!("checking an alarm: {e}"));
-                let _ = reply.send(result);
+                node.forward_alarm_wake(&unique_key, &actor, name.as_deref(), due_ms, &leader)
+                    .await;
             });
         }
     }

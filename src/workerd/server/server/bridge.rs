@@ -17,6 +17,7 @@
 
 pub use assets_router::mitigations::should_block_image_response;
 
+pub use crate::actor::next_alarm_seq;
 pub use crate::channels::ActorAlarms;
 pub use crate::channels::ActorClassChannel;
 pub use crate::channels::ActorHooks;
@@ -982,7 +983,7 @@ pub mod ffi {
         ) -> Result<()>;
         /// Serves a cluster peer's session: the debug port's interface, its `getActor` for
         /// clustered namespaces (`resolve_peer_actor`) and its `getEntrypoint` for the cluster's
-        /// caches (`resolve_peer_cache`). Once `closing` fails, the session disconnects with its
+        /// caches and internal System DO alarms (`resolve_peer_entrypoint`). Once `closing` fails, the session disconnects with its
         /// error, which fails every call the peer still has out on it; it resolves once the peer
         /// shut its side of the connection too.
         async fn factory_accept_cluster_peer(
@@ -1023,6 +1024,9 @@ pub mod ffi {
             session: &RpcClient,
             service: &str,
         ) -> Result<KjOwn<RpcClient>>;
+        /// The internal System DO alarm endpoint on a cluster peer, by
+        /// `WorkerdDebugPort.getEntrypoint` over `session`.
+        fn rpc_client_debug_system_alarms(session: &RpcClient) -> Result<KjOwn<RpcClient>>;
         /// Sends a custom event (a trace, a JS RPC session, a tail stream, a UDP flow) to the
         /// peer's `WorkerdBootstrap`.
         async fn rpc_client_custom_event(
@@ -1357,12 +1361,13 @@ pub mod ffi {
             actor_id: &str,
             actor_name: KjMaybe<&[u8]>,
         ) -> Result<Box<SubrequestChannel>>;
-        /// A cluster peer's `getEntrypoint`: a clustered `cache` service, whose requests
-        /// `session` counts.
-        fn resolve_peer_cache(
+        /// A cluster peer's `getEntrypoint`: either the internal System DO alarm
+        /// endpoint or a clustered `cache` service, whose requests `session` counts.
+        fn resolve_peer_entrypoint(
             self: &ServerHandle,
             session: &PeerSession,
             service_name: &str,
+            entrypoint: &str,
         ) -> Result<Box<SubrequestChannel>>;
         /// An in-process `--multithreaded` loop session's `getActor`: an actor owned by this
         /// worker thread, preserving `actor_name` and `origin`.
@@ -1513,21 +1518,29 @@ pub mod ffi {
         /// The database `file`, a root actor's or a facet's, was deleted with the facet's
         /// descendants.
         fn database_reset(self: &ActorNamespaceHandle, file: &str);
-        /// Indexes root actor `actor`'s alarm at `at_ms` (0: cleared) in the cluster: done once
-        /// a peer would find it. `name` is the one the actor was created with by
-        /// `idFromName()`, or empty: its bytes, which need not be UTF-8.
+        /// Allocates the next strictly monotonic per-process sequence number (`>= 1`) for
+        /// ordering `alarm_set` mutations in the cluster System DO alarm index.
+        fn next_alarm_seq() -> u64;
+        /// Indexes root actor `actor`'s alarm at `at_ms` (`None` clears it) at leadership
+        /// `epoch` and sequence `seq` in the cluster's System DO alarm index. `name` is the one
+        /// the actor was created with by `idFromName()`, if any: its bytes, which need not be
+        /// UTF-8.
         fn alarm_set(
             self: &ActorNamespaceHandle,
             actor: &str,
-            name: &[u8],
-            at_ms: u64,
+            epoch: u64,
+            seq: u64,
+            name: KjMaybe<&[u8]>,
+            at_ms: KjMaybe<u64>,
         ) -> Box<ResultTask>;
-        /// Indexes the alarm at `at_ms` that root actor `actor` came with as it opened here,
-        /// unless one is indexed no later. `name` is as for `alarm_set`.
+        /// Indexes the alarm at `at_ms` that root actor `actor` came with as it opened here at
+        /// leadership `epoch`, unless a newer state is already indexed. `name` is as for
+        /// `alarm_set`.
         fn alarm_opened(
             self: &ActorNamespaceHandle,
             actor: &str,
-            name: &[u8],
+            epoch: u64,
+            name: KjMaybe<&[u8]>,
             at_ms: u64,
         ) -> Box<ResultTask>;
 
@@ -1586,6 +1599,8 @@ pub mod ffi {
         fn stamp_cause(self: &ActorHooks, metadata: Pin<&mut RequestMetadata>);
 
         type Committer;
+        /// The actor's cluster leadership epoch.
+        fn epoch(self: &Committer) -> u64;
         /// Makes the commits captured so far durable.
         fn commit(self: &Committer) -> Box<ResultTask>;
         /// A Rust future C++ awaits with `result_task_run`, or already complete (`is_ready()`).

@@ -164,11 +164,17 @@ Each object runs the new version from its next activation.
 
 When upgrading workerd itself, upgrade every instance before adding or
 removing Durable Object or Workflow namespaces, so instances agree on
-which node adopts a stopped instance's alarms.
+which nodes serve each namespace's alarms.
 
 workerd keeps the record of each object's leader in `leader.json`. It does
 not read the `own.json` records of earlier versions. If the bucket has
 `own.json` records, start the cluster on a new prefix.
+
+workerd keeps the cluster alarm index in `system/alarms/`. It does not read
+the per-node `alarms/` records of earlier versions. If an existing cluster
+bucket has idle alarms under `alarms/`, open those objects once after
+upgrading so their alarms are re-indexed in `system/alarms/` (or start a
+fresh empty cluster on a new prefix if existing data is not needed).
 
 ## Run under systemd
 

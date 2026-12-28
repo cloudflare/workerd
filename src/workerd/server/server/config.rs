@@ -1902,7 +1902,8 @@ impl Server {
 
         let cluster = match cluster_init {
             Some(ClusterInit::Coordinator { address }) if config.has_cluster() => {
-                let node = make_cluster(&factory, config, address, &report)?;
+                let storage_root = cluster_storage_root(&services, config);
+                let node = make_cluster(&factory, config, address, storage_root, &report)?;
                 if let Some(node) = &node {
                     // Actor databases open only under a lease, which the lease thread keeps from
                     // here on, however long linking takes: it watches the event loop only once the
@@ -2049,7 +2050,7 @@ impl Server {
     ///
     /// Runs after Pass 3 linking so duplicate replacements, deployment link failures,
     /// coordinator-reported `broken_services`, and Workflow namespaces whose engine worker broke
-    /// are all excluded from `namespaces_by_unique_key` and cluster alarm adoption.
+    /// are all excluded from `namespaces_by_unique_key` and cluster alarm serving.
     fn finalize_workers(
         &self,
         broken_services: &HashSet<String>,
@@ -2637,17 +2638,36 @@ impl ServerHandle {
         ))
     }
 
-    /// A cluster peer's `getEntrypoint`: a clustered `cache` service, for its messages.
-    pub(crate) fn resolve_peer_cache(
+    /// A cluster peer's `getEntrypoint`: either the internal System DO alarm
+    /// endpoint (`service == ""` and `entrypoint == "system-alarms"`), or a
+    /// clustered `cache` service (`entrypoint == ""`).
+    pub(crate) fn resolve_peer_entrypoint(
         &self,
         session: &PeerSession,
         service_name: &str,
+        entrypoint: &str,
     ) -> Result<Box<SubrequestChannel>> {
         let server = self.server()?;
         let node = server
             .cluster()
-            .filter(|node| node.caches.borrow().contains(service_name))
-            .ok_or_else(|| kj::failed!("jsg.Error: no clustered cache \"{service_name}\""))?;
+            .ok_or_else(|| kj::failed!("jsg.Error: cluster mode is not enabled"))?;
+        if service_name.is_empty() && entrypoint == crate::alarm_system::SYSTEM_ALARMS_ENTRYPOINT {
+            return Ok(SubrequestChannel::new(Rc::new(SessionService {
+                node: Rc::clone(node),
+                session: Rc::clone(&session.requests),
+                service: node.system_alarms_channel(),
+            })));
+        }
+        if !entrypoint.is_empty() {
+            return Err(kj::failed!(
+                "jsg.Error: no clustered entrypoint \"{entrypoint}\""
+            ));
+        }
+        if !node.caches.borrow().contains(service_name) {
+            return Err(kj::failed!(
+                "jsg.Error: no clustered cache \"{service_name}\""
+            ));
+        }
         Ok(SubrequestChannel::new(Rc::new(SessionService {
             node: Rc::clone(node),
             session: Rc::clone(&session.requests),
@@ -2963,11 +2983,81 @@ fn spawn_kv_blob_cache_sweeper(
     })
 }
 
+/// Selects a writable local disk directory for internal cluster state (such as the System DO alarm
+/// index SQLite files), preferring `do-storage` and then a writable disk referenced as a worker's
+/// `durableObjectStorage.localDisk` (never falling back to an arbitrary Worker-bound disk service
+/// that may be exposed via HTTP or `allowDotfiles`). Diskless setups fall back to a private temp
+/// directory. Avoids any subdirectory name that collides with a configured Durable Object
+/// namespace `uniqueKey` or an existing `.cluster` namespace directory.
+fn cluster_storage_root(services: &Services, config: config::Reader<'_>) -> Option<PathBuf> {
+    let mut do_disks: HashSet<String> = HashSet::new();
+    let mut unique_keys: HashSet<String> = HashSet::new();
+    if let Ok(conf_services) = config.get_services() {
+        for service in conf_services {
+            let Ok(service::Which::Worker(Ok(worker))) = service.which() else {
+                continue;
+            };
+            if let Ok(worker::durable_object_storage::Which::LocalDisk(Ok(disk))) =
+                worker.get_durable_object_storage().which()
+                && let Ok(name) = disk.to_str()
+            {
+                do_disks.insert(name.to_owned());
+            }
+            if let Ok(namespaces) = worker.get_durable_object_namespaces() {
+                for ns in namespaces {
+                    if let Ok(worker::durable_object_namespace::Which::UniqueKey(Ok(key))) =
+                        ns.which()
+                        && let Ok(key) = key.to_str()
+                    {
+                        unique_keys.insert(key.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    let root = if let Some(Service::Disk(disk)) = services.0.get("do-storage")
+        && let Some(root) = disk.writable_root()
+    {
+        Some(root.to_path_buf())
+    } else {
+        services
+            .0
+            .iter()
+            .filter(|(name, _)| do_disks.contains(name.as_str()))
+            .filter_map(|(name, service)| match service {
+                Service::Disk(disk) => disk.writable_root().map(|root| (name.as_str(), root)),
+                _ => None,
+            })
+            .min_by_key(|(name, _)| *name)
+            .map(|(_, root)| root.to_path_buf())
+    }?;
+
+    // Pick a parent directory name that does not collide with any configured DO namespace
+    // `uniqueKey` or any existing cluster namespace directory (which holds `.cluster`).
+    for idx in 0u32..1024 {
+        let name = if idx == 0 {
+            ".workerd-system-alarms".to_owned()
+        } else {
+            format!(".workerd-system-alarms-{idx}")
+        };
+        let candidate = root.join(&name);
+        if !unique_keys.contains(&name)
+            && !candidate.join(".cluster").exists()
+            && !candidate.is_file()
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// The cluster of `Config.cluster`, joined at `address`. `None` after reporting a config error.
 fn make_cluster(
     factory: &Rc<Factory>,
     config: config::Reader<'_>,
     address: String,
+    storage_root: Option<PathBuf>,
     report: &Reporter,
 ) -> Result<Option<Rc<ClusterNode>>> {
     if !factory.experimental() {
@@ -2984,5 +3074,10 @@ fn make_cluster(
         );
         return Ok(None);
     }
-    Ok(Some(ClusterNode::new(Rc::clone(factory), conf, address)?))
+    Ok(Some(ClusterNode::new(
+        Rc::clone(factory),
+        conf,
+        address,
+        storage_root,
+    )?))
 }

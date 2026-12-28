@@ -385,8 +385,8 @@ async fn bind_cluster(
 }
 
 /// Runs this instance's part in the cluster: schedules publication of its configured namespaces
-/// on the lease thread, then starts the peer port, peer listing, compaction, and alarm adoption.
-/// They run for the life of the process, as does the lease, which the lease thread keeps from
+/// on the lease thread, then starts the peer port, peer listing, compaction, and System DO alarm
+/// loop. They run for the life of the process, as does the lease, which the lease thread keeps from
 /// `join` on; a lease the instance cannot keep ends it (`ClusterNode::new`).
 fn start_cluster(
     factory: &Rc<Factory>,
@@ -1108,7 +1108,7 @@ where
     // last (`ClusterNode::stop_peer_sessions`).
     let deadlines = node.start_draining();
     let handoff = std::pin::pin!(async {
-        if let Some(multithread) = multithread {
+        let stopped = if let Some(multithread) = multithread {
             multithread
                 .pool
                 .hand_off_all(deadlines, node.handoff_slots())
@@ -1123,7 +1123,13 @@ where
                 .filter(|ns| ns.cluster().is_some())
                 .collect();
             actor::hand_off_all(&namespaces, deadlines, node.handoff_slots()).await
-        }
+        };
+        // Hand off the System DO alarm index after user Durable Objects have
+        // drained so any final alarm writes from draining user DOs still commit
+        // locally, and surviving nodes can claim the System DO immediately on
+        // release without waiting for our cluster lease to expire.
+        let sys_stopped = node.hand_off_system_alarms(deadlines).await;
+        stopped && sys_stopped
     });
     let stopped = match futures::future::select(serving.as_mut(), handoff).await {
         Either::Left((result, handoff)) => {

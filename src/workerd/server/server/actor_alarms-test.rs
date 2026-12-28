@@ -11,9 +11,9 @@ use futures::future::LocalBoxFuture;
 use kj_rs::KjDate;
 use sqlite_rs::Vfs;
 
-use super::adopt_alarm;
 use super::ensure_alarm;
 use super::schedule_alarm;
+use super::wake_alarm;
 use crate::Result;
 use crate::alarm_scheduler::ActorKey;
 use crate::alarm_scheduler::AlarmEnv;
@@ -158,30 +158,34 @@ fn an_alarm_set_while_the_namespace_lives_is_scheduled_and_stored() {
 }
 
 #[test]
-fn adopts_an_alarm_only_if_it_is_earlier_than_the_actors_own() {
+fn wakes_an_alarm_only_if_it_is_earlier_than_the_actors_own() {
     let (store, scheduler) = open_scheduler();
     let hour = SystemTime::UNIX_EPOCH + Duration::from_hours(1);
     let hour_ms = 3_600_000;
 
-    // An actor with no alarm takes the adopted one, and an empty name is none.
-    adopt_alarm(&scheduler, "new", Some(b"my-name"), hour_ms).unwrap();
-    adopt_alarm(&scheduler, "nameless", Some(b""), hour_ms).unwrap();
+    // An actor with no alarm takes the woken one; an empty name (`idFromName("")`)
+    // is preserved distinctly from `None`.
+    wake_alarm(&scheduler, "new", Some(b"my-name"), hour_ms).unwrap();
+    wake_alarm(&scheduler, "empty", Some(b""), hour_ms).unwrap();
+    wake_alarm(&scheduler, "nameless", None, hour_ms).unwrap();
     assert_eq!(scheduler.get_alarm("new"), Some(hour));
+    assert_eq!(scheduler.get_alarm("empty"), Some(hour));
     assert_eq!(scheduler.get_alarm("nameless"), Some(hour));
 
     // The same time or a later one leaves the alarm as it is.
-    adopt_alarm(&scheduler, "new", None, hour_ms).unwrap();
-    adopt_alarm(&scheduler, "new", None, hour_ms + 1).unwrap();
+    wake_alarm(&scheduler, "new", None, hour_ms).unwrap();
+    wake_alarm(&scheduler, "new", None, hour_ms + 1).unwrap();
     assert_eq!(scheduler.get_alarm("new"), Some(hour));
 
     // An earlier one replaces it, keeping the name the actor was created with.
-    adopt_alarm(&scheduler, "new", None, hour_ms - 1).unwrap();
+    wake_alarm(&scheduler, "new", None, hour_ms - 1).unwrap();
     let earlier = hour - Duration::from_millis(1);
     assert_eq!(scheduler.get_alarm("new"), Some(earlier));
 
     assert_eq!(
         sorted(store.load().unwrap()),
         [
+            stored("empty", Some(b""), hour),
             stored("nameless", None, hour),
             stored("new", Some(b"my-name"), earlier),
         ]
@@ -189,17 +193,17 @@ fn adopts_an_alarm_only_if_it_is_earlier_than_the_actors_own() {
 }
 
 #[test]
-fn refuses_to_adopt_an_alarm_past_the_range_of_a_kj_date() {
+fn refuses_to_wake_an_alarm_past_the_range_of_a_kj_date() {
     let (store, scheduler) = open_scheduler();
     let last_ms = u64::try_from(i64::MAX / 1_000_000).unwrap();
-    adopt_alarm(&scheduler, "last", None, last_ms).unwrap();
+    wake_alarm(&scheduler, "last", None, last_ms).unwrap();
     assert_eq!(
         scheduler.get_alarm("last"),
         Some(SystemTime::UNIX_EPOCH + Duration::from_millis(last_ms))
     );
 
     for at_ms in [last_ms + 1, u64::MAX] {
-        let error = adopt_alarm(&scheduler, "past", None, at_ms).unwrap_err();
+        let error = wake_alarm(&scheduler, "past", None, at_ms).unwrap_err();
         assert!(
             error.description().contains("out of range"),
             "{}",

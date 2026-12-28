@@ -25,12 +25,12 @@ use crate::Bucket;
 use crate::Claim;
 use crate::Error;
 use crate::Guard;
+use crate::LeaderInfo;
 use crate::Leadership;
 use crate::Registry;
 use crate::Result;
+use crate::ServedNamespaces;
 use crate::Version;
-use crate::alarms::Adopted;
-use crate::alarms::Index;
 use crate::azure::AzureBlob;
 use crate::gcs::Gcs;
 use crate::hmac_sha256;
@@ -50,7 +50,6 @@ use crate::leader::Layout;
 use crate::leader::LeaderLimits;
 use crate::leader::Leaders;
 use crate::leadership::Led;
-use crate::namespace_hash;
 use crate::registry::SharedPeers;
 use crate::s3::S3;
 
@@ -59,9 +58,6 @@ const FORMAT: &str = "v1";
 
 /// Claims a new object retries when another node opened it first.
 const FRESH_ATTEMPTS: usize = 3;
-
-/// How often each node looks for orphaned alarms (`alarms::Index::round`).
-const ORPHANS_EVERY_MS: u64 = 60 * 60 * 1000;
 
 pub struct Setup {
     /// `s3://<bucket>/<prefix>`, `gs://<bucket>/<prefix>` or
@@ -143,12 +139,6 @@ impl SharedCluster {
         .contended_pause(ms(self.timing.contended_pause_ms));
         let registry = Rc::new(registry);
         Rc::new(Cluster {
-            alarms: Index::new(
-                bucket.clone(),
-                &self.node,
-                2 * self.timing.lease_ms,
-                ORPHANS_EVERY_MS,
-            ),
             leaders: Leaders::with_limits(bucket.clone(), self.limits.clone()),
             leadership: Leadership::new(bucket.clone(), registry.clone()),
             lessee: Lessee::Shared(self.held.clone()),
@@ -184,7 +174,6 @@ pub struct Cluster {
     timing: Timing,
     /// When the registration, `join`'s renewal, answered.
     registered: Cell<Option<u64>>,
-    alarms: Index,
 }
 
 impl Cluster {
@@ -244,12 +233,6 @@ impl Cluster {
         );
         let registry = Rc::new(registry.contended_pause(ms(setup.timing.contended_pause_ms)));
         Rc::new(Self {
-            alarms: Index::new(
-                bucket.clone(),
-                &setup.node,
-                2 * setup.timing.lease_ms,
-                ORPHANS_EVERY_MS,
-            ),
             leaders: Leaders::new(bucket.clone()),
             leadership: Leadership::new(bucket.clone(), registry.clone()),
             lessee: lessee(&registry),
@@ -299,10 +282,17 @@ impl Cluster {
     }
 
     /// Expires this instance's membership: it renews its lease no more,
-    /// and peers take over what it still leads and adopt its alarms.
+    /// and peers take over what it still leads.
     pub async fn deregister(&self) -> Result<()> {
         self.registry.leave();
         self.lessee.deregister().await
+    }
+
+    /// Checks whether the bucket contains any legacy per-node alarm files under
+    /// `alarms/` from an earlier version (one `max = 1` listing).
+    pub async fn has_legacy_alarms(&self) -> Result<bool> {
+        let page = self.bucket.page("alarms/", None, None, 1, None).await?;
+        Ok(!page.entries.is_empty() || !page.prefixes.is_empty())
     }
 
     /// Live peers' records, as the bucket lists them now.
@@ -506,51 +496,54 @@ impl Cluster {
         self.leaders.flush_and_discard(ns, actor, epoch).await;
     }
 
-    /// Index an object's alarm, `None` once cleared, so that peers
-    /// wake the object if this node dies (`alarms::Index::arm`).
-    pub async fn arm_alarm(
-        &self,
-        ns: &str,
-        actor: &str,
-        name: Option<&[u8]>,
-        at_ms: Option<u64>,
-    ) -> Result<()> {
-        self.alarms
-            .arm(&namespace_hash(ns), actor, name, at_ms)
-            .await
+    /// The cluster's lease timing parameters.
+    pub const fn timing(&self) -> Timing {
+        self.timing
     }
 
-    /// Index the alarm an object came with as it opened here
-    /// (`alarms::Index::opened`).
-    pub async fn opened_alarm(
-        &self,
-        ns: &str,
-        actor: &str,
-        name: Option<&[u8]>,
-        at_ms: u64,
-    ) -> Result<()> {
-        self.alarms
-            .opened(&namespace_hash(ns), actor, name, at_ms)
-            .await
+    /// Live non-draining nodes as of the last peer listing.
+    pub fn serving_nodes(&self, now_ms: u64) -> Vec<String> {
+        self.registry.serving_nodes(now_ms)
     }
 
-    /// An indexed alarm fired here for an object `leader` leads:
-    /// whether to fire it again later (`alarms::Index::elsewhere`).
-    pub async fn alarm_elsewhere(
+    /// Live non-draining nodes serving `namespace` as of the last peer listing.
+    pub fn serving_nodes_for(&self, namespace: &str, now_ms: u64) -> Vec<String> {
+        self.registry.serving_nodes_for(namespace, now_ms)
+    }
+
+    /// Union of namespaces advertised by live non-draining nodes as of the last peer listing.
+    pub fn served_namespaces(&self, now_ms: u64) -> ServedNamespaces {
+        self.registry.served_namespaces(now_ms)
+    }
+
+    /// Whether `node` was live and not draining as of the last peer listing.
+    pub fn listed_serving(&self, node: &str, now_ms: u64) -> bool {
+        self.registry.listed_serving(node, now_ms)
+    }
+
+    /// Where `node` listens, while the last listing has it live and not draining.
+    pub fn serving_address(&self, node: &str, now_ms: u64) -> Option<String> {
+        self.registry.serving_address(node, now_ms)
+    }
+
+    /// Subscribes to changes in the live peer set, draining flags, or advertised namespaces.
+    pub fn subscribe_membership(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.registry.subscribe_membership()
+    }
+
+    /// Whether this node currently holds an open leader slot for `(ns, actor)`.
+    pub fn holds_actor(&self, ns: &str, actor: &str) -> bool {
+        self.leaders.holds(ns, actor)
+    }
+
+    /// Read-only inspection of `(ns, actor)`'s current live leader without claiming it.
+    pub async fn inspect_leader(
         &self,
         ns: &str,
         actor: &str,
-        leader: &str,
         now_ms: u64,
-    ) -> Result<bool> {
-        self.alarms
-            .elsewhere(&namespace_hash(ns), actor, leader, now_ms)
-            .await
-    }
-
-    /// One round of the alarms loop (`alarms::Index::round`).
-    pub async fn alarms_round(&self, now_ms: u64, adopted: impl FnMut(Adopted)) {
-        self.alarms.round(&self.registry, now_ms, adopted).await;
+    ) -> Result<Option<LeaderInfo>> {
+        self.leadership.inspect_leader(ns, actor, now_ms).await
     }
 
     /// Whether a live peer currently leads `(ns, actor)` in the bucket, without claiming.
@@ -620,8 +613,8 @@ impl Cluster {
     }
 
     /// Updates the `namespace_hash` values configured on this instance and
-    /// wakes the lease loop to publish them so peers only assign it dead-node
-    /// alarms for namespaces it serves.
+    /// wakes the lease loop to publish them so the System DO alarm leader
+    /// only dispatches wakes to it for namespaces it serves.
     pub fn publish_namespaces(&self, namespaces: Vec<String>) {
         self.lessee.publish_namespaces(namespaces);
     }

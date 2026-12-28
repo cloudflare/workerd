@@ -19,8 +19,10 @@
 //!   (`log.rs`), a session per epoch. A takeover restores the last opened
 //!   epoch's session and starts the next from a snapshot of it, so a late
 //!   write from the old leader lands where nothing reads it.
-//! - `alarms/<node>/<time>/<namespace>/<actor>/<seq>`: an alarm `node`
-//!   wakes `actor` for no later than `time` (`alarms.rs`).
+//! - `system/alarms/leader.json` and `system/alarms/{log,snapshot}/<epoch>/..`:
+//!   the cluster-wide System DO alarm index, a replicated SQLite actor whose
+//!   table maps `(namespace, actor)` to its due timestamp (`alarms.rs`,
+//!   `server/alarm_system.rs`).
 //! - `deploy/catalog.json`: the current version of every named deployment,
 //!   which each node serves beside its own config; replaced only by a
 //!   conditional write, so a deploy publishes atomically (`deploy.rs`).
@@ -77,7 +79,15 @@ pub mod s3;
 #[cfg(test)]
 mod testing;
 
-pub use alarms::Adopted;
+pub use alarms::AlarmMutation;
+pub use alarms::AlarmWake;
+pub use alarms::MAX_INLINE_ALARM_NAME;
+pub use alarms::decode_alarm_name;
+pub use alarms::encode_alarm_name;
+pub use alarms::preferred_owner;
+pub use alarms::should_claim_unowned;
+pub use alarms::wake_backoff_ms;
+pub use alarms::wake_target;
 pub use bucket::Body;
 pub use bucket::Bucket;
 pub use bucket::Entry;
@@ -108,6 +118,7 @@ pub use leader::Leaders;
 pub use leader::Removal;
 pub use leader::is_cluster_directory;
 pub use leadership::Claim;
+pub use leadership::LeaderInfo;
 pub use leadership::Leadership;
 pub use log::DB;
 pub use log::facet_path;
@@ -117,6 +128,7 @@ pub use options::bucket_url_forms;
 pub use options::split_bucket_url;
 pub use registry::NodeRecord;
 pub use registry::Registry;
+pub use registry::ServedNamespaces;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -190,10 +202,26 @@ pub type Epoch = u64;
 /// after it.
 pub type Sequence = u32;
 
+/// Reserved internal namespace for the cluster-wide System DO alarm index.
+///
+/// Maps to `system/alarms` in the bucket (outside `do/<namespace_hash>/`), so it
+/// can never collide with any user Durable Object namespace.
+pub const SYSTEM_ALARMS_NAMESPACE: &str = "$workerd:system:alarms";
+
+/// Reserved internal actor identifier for the cluster-wide System DO alarm index.
+///
+/// Matches the stem of `alarms.sqlite` so `Cluster::wal_write` routes WAL writes
+/// to `(SYSTEM_ALARMS_NAMESPACE, SYSTEM_ALARMS_ACTOR)` directly.
+pub const SYSTEM_ALARMS_ACTOR: &str = "alarms";
+
 /// Where an object's records are: `do/<namespace>/<actor>`, the namespace
 /// as the first 16 bytes of a labelled SHA-256 of its tenant, empty for
-/// now, and `uniqueKey`, in base64url.
+/// now, and `uniqueKey`, in base64url. The internal System DO alarm index lives
+/// under `system/alarms`.
 pub(crate) fn object_prefix(ns: &str, actor: &str) -> String {
+    if ns == SYSTEM_ALARMS_NAMESPACE && actor == SYSTEM_ALARMS_ACTOR {
+        return "system/alarms".to_owned();
+    }
     format!("do/{}/{actor}", namespace_hash(ns))
 }
 

@@ -707,7 +707,22 @@ export class Counter extends DurableObject {
       return Response.json({ nodeId, calls });
     } else if (url.pathname === '/set-alarm') {
       const ms = Number(url.searchParams.get('ms') ?? '60000');
+      const rearmCount = Number(url.searchParams.get('rearmCount') ?? '0');
+      if (rearmCount > 0) {
+        const rearmMs = Number(url.searchParams.get('rearmMs') ?? String(ms));
+        await this.state.storage.put('rearm', {
+          remaining: rearmCount,
+          ms: rearmMs,
+        });
+      }
+      const workMs = Number(url.searchParams.get('workMs') ?? '0');
+      if (workMs > 0) {
+        await this.state.storage.put('workMs', workMs);
+      }
       await this.state.storage.setAlarm(Date.now() + ms);
+      return Response.json({ nodeId, id: idHex });
+    } else if (url.pathname === '/delete-alarm') {
+      await this.state.storage.deleteAlarm();
       return Response.json({ nodeId, id: idHex });
     } else if (url.pathname === '/alarms') {
       const fired = (await this.state.storage.get('fired')) ?? [];
@@ -753,11 +768,23 @@ export class Counter extends DurableObject {
     return new Response('Not found', { status: 404 });
   }
 
-  // Records which node ran each alarm.
+  // Records which node ran each alarm, optionally waiting or re-arming re-entrantly.
   async alarm() {
+    const workMs = Number((await this.state.storage.get('workMs')) ?? 0);
+    if (workMs > 0) {
+      await scheduler.wait(workMs);
+    }
     const fired = (await this.state.storage.get('fired')) ?? [];
     fired.push(this.env.NODE_ID);
     await this.state.storage.put('fired', fired);
+    const rearm = await this.state.storage.get('rearm');
+    if (rearm && rearm.remaining > 0) {
+      await this.state.storage.put('rearm', {
+        remaining: rearm.remaining - 1,
+        ms: rearm.ms,
+      });
+      await this.state.storage.setAlarm(Date.now() + rearm.ms);
+    }
   }
 
   // See /call-held-stub.

@@ -295,8 +295,9 @@ class ClusterPeerPortImpl final: public rpc::WorkerdDebugPort::Server {
   }
 
   kj::Promise<void> getEntrypoint(GetEntrypointContext context) override {
-    auto target = subrequest_channel_into_kj(
-        server->resolve_peer_cache(*session, toRust(context.getParams().getService())));
+    auto params = context.getParams();
+    auto target = subrequest_channel_into_kj(server->resolve_peer_entrypoint(
+        *session, toRust(params.getService()), toRust(params.getEntrypoint())));
     context.initResults(capnp::MessageSize{4, 1})
         .setEntrypoint(kj::heap<WorkerdBootstrapImpl>(
             kj::mv(target), httpOverCapnpFactory, TrustCallerTrace::YES));
@@ -501,6 +502,15 @@ kj::Own<RpcClient> rpc_client_debug_entrypoint(const RpcClient& session, ::rust:
   auto peer = impl.session->bootstrap.castAs<rpc::WorkerdDebugPort>();
   auto request = peer.getEntrypointRequest();
   request.setService(kj::str(service));
+  return kj::heap<RpcClient>(kj::heap<RpcClient::Impl>(
+      impl.factory, kj::addRef(*impl.session), request.send().getEntrypoint()));
+}
+
+kj::Own<RpcClient> rpc_client_debug_system_alarms(const RpcClient& session) {
+  auto& impl = session.getImpl();
+  auto peer = impl.session->bootstrap.castAs<rpc::WorkerdDebugPort>();
+  auto request = peer.getEntrypointRequest();
+  request.setEntrypoint("system-alarms");
   return kj::heap<RpcClient>(kj::heap<RpcClient::Impl>(
       impl.factory, kj::addRef(*impl.session), request.send().getEntrypoint()));
 }

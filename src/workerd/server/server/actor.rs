@@ -27,6 +27,8 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -262,7 +264,7 @@ impl ActorNamespace {
     }
 
     /// Fails every request for one of the namespace's actors before it is routed, so that the
-    /// instance never claims an actor it cannot run, and declines dead peers' alarms.
+    /// instance never claims an actor it cannot run, and declines cluster alarm wakes.
     pub fn set_broken(&self) {
         self.broken.set(true);
     }
@@ -278,13 +280,13 @@ impl ActorNamespace {
     ///
     /// Does not register the namespace with `ClusterNode::namespaces`; call
     /// [`Self::register_cluster_alarms`] for healthy namespaces once linking completes so broken
-    /// deployments cannot shadow healthy ones or receive adopted alarms.
+    /// deployments cannot shadow healthy ones or receive cluster alarm wakes.
     pub fn set_cluster(&self, cluster: Rc<ClusterNode>) {
         let _ = self.cluster.set(cluster);
     }
 
     /// Registers a healthy durable namespace with the single-loop or coordinator `ClusterNode` so
-    /// `alarms_loop` can adopt dead peers' alarms and `hands_off` can inspect local namespaces.
+    /// the cluster alarm index can wake its actors and `hands_off` can inspect local namespaces.
     ///
     /// Must only be called in cluster mode after [`Self::set_cluster`] and [`Self::link`].
     pub fn register_cluster_alarms(&self) {
@@ -449,14 +451,15 @@ impl ActorNamespace {
         actor_alarms::ensure_alarm(self.alarms.get(), store, actor, name, time)
     }
 
-    /// Schedules an alarm adopted from a dead peer: it claims the object when it fires.
-    pub fn adopt_alarm(&self, actor: &str, name: Option<&[u8]>, at_ms: u64) -> Result<()> {
+    /// Schedules an immediate wake hint from the cluster's System DO alarm index:
+    /// claims/runs the object when it fires without resetting an in-progress retry.
+    pub fn wake_alarm(&self, actor: &str, name: Option<&[u8]>, at_ms: u64) -> Result<()> {
         if self.is_broken() {
             return Err(kj::failed!(
-                "the namespace cannot adopt alarms because its worker cannot handle requests"
+                "the namespace cannot wake alarms because its worker cannot handle requests"
             ));
         }
-        actor_alarms::adopt_alarm(self.alarms()?, actor, name, at_ms)
+        actor_alarms::wake_alarm(self.alarms()?, actor, name, at_ms)
     }
 
     /// The cluster, for a namespace linked on disk; in-memory namespaces stay local.
@@ -1164,7 +1167,8 @@ const ALARM_DATABASE: &str = "metadata.sqlite";
 
 /// Empties a cluster namespace's `directory` but for its `.cluster` marker, as the process starts.
 /// What an earlier process left there goes unread: the bucket holds the objects, a takeover
-/// restores each from it, and peers adopt the earlier process's alarms from it. Those files were
+/// restores each from it, and the System DO alarm index wakes surviving peers when alarms come
+/// due. Those files were
 /// written with no syncs, so after a crash of the machine any of them may be torn, a facet index
 /// or the alarm scheduler's database included, and none can be trusted to clean up the rest. The
 /// files this process writes it reads only while the OS has kept them for it.
@@ -1379,40 +1383,40 @@ impl ActorNamespaceHandle {
         let Some(node) = namespace.cluster().map(Rc::clone) else {
             return namespace.container_for(id).start_request(metadata);
         };
-        // A draining instance starts nothing: the alarm runs where the object goes, once peers
-        // adopt this instance's alarms as it leaves, or the next leader opens the object.
+        // A draining instance starts nothing: the System DO alarm index will
+        // wake a surviving serving node.
         if node.cluster.is_draining() {
-            return Ok(AlarmLedElsewhere::new(AlarmElsewhere::Retry).into_kj());
+            return Ok(AlarmLedElsewhere::new(AlarmElsewhere::Done).into_kj());
         }
-        // Only an object's leader runs its alarm. One that moved since this instance scheduled
-        // the alarm has it scheduled where it lives now, since opening an object schedules its
-        // alarm, unless the leader died before indexing it: this instance fires it again until
-        // the leader has outlived that (`Index::elsewhere`).
+        // Only an object's leader runs its alarm. If another live node currently
+        // leads the object, forward a best-effort 1-hop wake hint to that leader
+        // and finish locally so this node does not spin in local retries.
         let key = ffi::actor_id_key(&id);
+        let name = ffi::actor_id_has_name(&id).then(|| ffi::actor_id_name(&id).to_vec());
         Ok(PromisedInterface::new(async move {
             match namespace.resolve(id, false).await? {
                 Resolved::Here(client) => client.start_request(metadata),
                 Resolved::Remote(_, leader) => {
-                    let unique_key = namespace.unique_key().unwrap_or_default();
-                    let now = cluster::now_ms();
-                    let again = if let Some(hub) =
-                        namespace.multithread().and_then(MultithreadRole::alarm_hub)
+                    let unique_key = namespace.unique_key().unwrap_or_default().to_owned();
+                    let due_ms = cluster::now_ms();
+                    if let Some(hub) = namespace.multithread().and_then(MultithreadRole::alarm_hub)
                     {
-                        hub.alarm_elsewhere(unique_key.to_owned(), key, leader, now)
-                            .await
-                            .unwrap_or(true)
+                        hub.forward_alarm_wake(unique_key, key, name, due_ms, leader);
                     } else {
-                        node.cluster
-                            .alarm_elsewhere(unique_key, &key, &leader, now)
-                            .await
-                            .unwrap_or(true)
-                    };
-                    let then = if again {
-                        AlarmElsewhere::Retry
-                    } else {
-                        AlarmElsewhere::Done
-                    };
-                    Ok(AlarmLedElsewhere::new(then).into_kj())
+                        let node_for_wake = Rc::clone(&node);
+                        node.spawn_detached(async move {
+                            node_for_wake
+                                .forward_alarm_wake(
+                                    &unique_key,
+                                    &key,
+                                    name.as_deref(),
+                                    due_ms,
+                                    &leader,
+                                )
+                                .await;
+                        });
+                    }
+                    Ok(AlarmLedElsewhere::new(AlarmElsewhere::Done).into_kj())
                 }
             }
         })
@@ -1439,33 +1443,46 @@ impl ActorNamespaceHandle {
         )))
     }
 
-    pub fn alarm_set(&self, actor: &str, name: &[u8], at_ms: u64) -> Box<ResultTask> {
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        let name = (!name.is_empty()).then_some(name);
-        let at_ms = (at_ms != 0).then_some(at_ms);
+    pub fn alarm_set(
+        &self,
+        actor: &str,
+        epoch: u64,
+        seq: u64,
+        name: KjMaybe<&[u8]>,
+        at_ms: KjMaybe<u64>,
+    ) -> Box<ResultTask> {
+        let actor = actor.to_owned();
+        let name = Option::<&[u8]>::from(name).map(<[u8]>::to_vec);
+        let at_ms = Option::<u64>::from(at_ms);
         if let Some((hub, unique_key)) = self.forwarded_alarm_index() {
             return Box::new(ResultTask::new(async move {
-                hub.arm_alarm(unique_key, actor, name, at_ms).await
+                hub.arm_alarm(unique_key, actor, epoch, seq, name, at_ms)
+                    .await
             }));
         }
-        Box::new(self.index_alarm(move |cluster, unique_key| async move {
-            cluster
-                .arm_alarm(&unique_key, &actor, name.as_deref(), at_ms)
+        Box::new(self.index_alarm(move |node, unique_key| async move {
+            node.arm_alarm(&unique_key, &actor, epoch, seq, name.as_deref(), at_ms)
                 .await
         }))
     }
 
-    pub fn alarm_opened(&self, actor: &str, name: &[u8], at_ms: u64) -> Box<ResultTask> {
-        let (actor, name) = (actor.to_owned(), name.to_owned());
-        let name = (!name.is_empty()).then_some(name);
+    pub fn alarm_opened(
+        &self,
+        actor: &str,
+        epoch: u64,
+        name: KjMaybe<&[u8]>,
+        at_ms: u64,
+    ) -> Box<ResultTask> {
+        let actor = actor.to_owned();
+        let name = Option::<&[u8]>::from(name).map(<[u8]>::to_vec);
         if let Some((hub, unique_key)) = self.forwarded_alarm_index() {
             return Box::new(ResultTask::new(async move {
-                hub.opened_alarm(unique_key, actor, name, at_ms).await
+                hub.opened_alarm(unique_key, actor, epoch, name, at_ms)
+                    .await
             }));
         }
-        Box::new(self.index_alarm(move |cluster, unique_key| async move {
-            cluster
-                .opened_alarm(&unique_key, &actor, name.as_deref(), at_ms)
+        Box::new(self.index_alarm(move |node, unique_key| async move {
+            node.opened_alarm(&unique_key, &actor, epoch, name.as_deref(), at_ms)
                 .await
         }))
     }
@@ -1478,21 +1495,21 @@ impl ActorNamespaceHandle {
         Some((Arc::clone(hub), unique_key))
     }
 
-    /// A task running `index` with the cluster and the namespace's unique key; nothing outside
-    /// a cluster.
-    fn index_alarm<F: Future<Output = cluster::Result<()>> + 'static>(
+    /// A task running `index` with the cluster node and the namespace's unique key; nothing
+    /// outside a cluster.
+    fn index_alarm<F: Future<Output = Result<()>> + 'static>(
         &self,
-        index: impl FnOnce(Rc<cluster::Cluster>, String) -> F + 'static,
+        index: impl FnOnce(Rc<ClusterNode>, String) -> F + 'static,
     ) -> ResultTask {
         let target = self.namespace().and_then(|ns| {
             let unique_key = ns.unique_key()?.to_owned();
-            Some((Rc::clone(&ns.cluster()?.cluster), unique_key))
+            Some((Rc::clone(ns.cluster()?), unique_key))
         });
         ResultTask::new(async move {
-            let Some((cluster, unique_key)) = target else {
+            let Some((node, unique_key)) = target else {
                 return Ok(());
             };
-            (index(cluster, unique_key).await).map_err(|e| kj::failed!("indexing an alarm: {e}"))
+            index(node, unique_key).await
         })
     }
 
@@ -1536,6 +1553,13 @@ impl ActorNamespaceHandle {
             node.cluster.wal_write(unique_key, file, offset, data);
         }
     }
+}
+
+/// Allocates the next strictly monotonic per-process sequence number (`>= 1`) for
+/// ordering `alarm_set` mutations in the cluster System DO alarm index.
+pub fn next_alarm_seq() -> u64 {
+    static NEXT_ALARM_SEQ: AtomicU64 = AtomicU64::new(1);
+    NEXT_ALARM_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Where a request to a clustered actor goes.
@@ -3358,10 +3382,18 @@ impl ActorHooks {
         let node = ns
             .cluster()
             .ok_or_else(|| kj::failed!("not in a cluster"))?;
+        let epoch = container
+            .root()
+            .led
+            .borrow()
+            .as_ref()
+            .map(Led::epoch)
+            .ok_or_else(|| kj::disconnected!("actor leadership is gone"))?;
         Ok(Box::new(Committer {
             cluster: Rc::clone(&node.cluster),
             namespace: ns.unique_key().unwrap_or_default().to_owned(),
             object: container.root_key.clone(),
+            epoch,
         }))
     }
 

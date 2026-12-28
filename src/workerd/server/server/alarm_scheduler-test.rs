@@ -1322,6 +1322,46 @@ fn ensure_alarm_delivers_learned_actor_name_to_waiting_alarm_task() {
 }
 
 #[test]
+fn wake_alarm_refines_in_place_without_resetting_retries() {
+    let mut f = Fixture::new();
+    let wake_t = f.t0;
+    let exact_t = wake_t + Duration::from_micros(500);
+
+    f.actors().then(failed_counted());
+    assert!(f.scheduler().wake_alarm(&f.actor, wake_t).expect("wake"));
+    // Repeated wake while waiting/running/retrying is a no-op.
+    assert!(
+        !f.scheduler()
+            .wake_alarm(&f.actor, wake_t)
+            .expect("dup wake")
+    );
+
+    // Fire once and fail (counted retry 1, waiting on 2s backoff).
+    f.advance_to(wake_t);
+    assert_eq!(f.actors().runs(), 1);
+    assert_eq!(f.actors().last_run().retry_count, 0);
+
+    // ensure_alarm refines the approximate wake timestamp in place without resetting retries.
+    assert!(
+        f.scheduler()
+            .ensure_alarm(&f.actor, exact_t)
+            .expect("refine")
+    );
+    assert_eq!(f.get_alarm(), Some(exact_t));
+
+    // Another wake while retrying must not reset retries or queue a replacement.
+    assert!(
+        !f.scheduler()
+            .wake_alarm(&f.actor, wake_t)
+            .expect("wake during retry")
+    );
+
+    f.expect_retry(wake_t, seconds(2));
+    assert_eq!(f.actors().last_run().retry_count, 1);
+    assert_eq!(f.get_alarm(), None);
+}
+
+#[test]
 fn keeps_an_alarm_whose_abandonment_failed_but_runs_it_only_after_restart() {
     let mut f = Fixture::new();
     f.actors().then(not_retried(EventOutcome::Aborted));

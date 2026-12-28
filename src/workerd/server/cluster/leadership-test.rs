@@ -17,6 +17,7 @@ use crate::Claim;
 use crate::Entry;
 use crate::Error;
 use crate::Guard;
+use crate::LeaderInfo;
 use crate::Leadership;
 use crate::Payload;
 use crate::Registry;
@@ -1202,5 +1203,106 @@ fn led_elsewhere_checks_without_claiming() {
         // After b releases it, neither node sees it led elsewhere.
         assert!(b_lead.release("ns", "cold", 1).await.unwrap());
         assert!(!a_lead.led_elsewhere("ns", "cold", 0).await.unwrap());
+    });
+}
+
+#[test]
+fn inspect_leader_reads_without_claiming_and_reflects_draining_release_and_expiry() {
+    block_on(async {
+        let store = Bucket::memory("");
+        let (a, a_lead) = node(&store, "a");
+        let (b, b_lead) = node(&store, "b");
+        a.renew(0).await.unwrap();
+        b.renew(0).await.unwrap();
+
+        let ns = crate::SYSTEM_ALARMS_NAMESPACE;
+        let actor = crate::SYSTEM_ALARMS_ACTOR;
+        assert_eq!(crate::object_prefix(ns, actor), "system/alarms");
+
+        // Absent record returns None and does not create leader.json.
+        assert_eq!(a_lead.inspect_leader(ns, actor, 0).await.unwrap(), None);
+        assert!(
+            store
+                .at("cluster")
+                .get("system/alarms/leader.json")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // A fresh claim does not write leader.json until open(); once b opens,
+        // both a and b see b as live non-draining opened leader.
+        assert_eq!(b_lead.acquire_or_route(ns, actor, 0).await.unwrap(), led(1));
+        assert_eq!(a_lead.inspect_leader(ns, actor, 0).await.unwrap(), None);
+        assert!(b_lead.open(ns, actor, 1).await.unwrap());
+        let expected = LeaderInfo {
+            node: "b".into(),
+            address: "b:1".into(),
+            epoch: 1,
+            draining: false,
+            opened: true,
+        };
+        assert_eq!(
+            a_lead.inspect_leader(ns, actor, 0).await.unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            b_lead.inspect_leader(ns, actor, 0).await.unwrap(),
+            Some(expected)
+        );
+
+        // Once b marks itself draining and renews, inspect_leader reports draining = true.
+        b.start_draining();
+        b.renew(1_000).await.unwrap();
+        a.peers(1_000).await.unwrap();
+        assert_eq!(
+            a_lead.inspect_leader(ns, actor, 1_000).await.unwrap(),
+            Some(LeaderInfo {
+                node: "b".into(),
+                address: "b:1".into(),
+                epoch: 1,
+                draining: true,
+                opened: true,
+            })
+        );
+
+        // Once b releases, inspect_leader returns None.
+        assert!(b_lead.release(ns, actor, 1).await.unwrap());
+        assert_eq!(a_lead.inspect_leader(ns, actor, 1_000).await.unwrap(), None);
+
+        // Claim by a (takeover writes leader.json with from < epoch until open()).
+        assert_eq!(
+            a_lead.acquire_or_route(ns, actor, 1_000).await.unwrap(),
+            Claim::Led(Led {
+                epoch: 2,
+                recover: Some(1),
+            })
+        );
+        assert_eq!(
+            b_lead.inspect_leader(ns, actor, 1_000).await.unwrap(),
+            Some(LeaderInfo {
+                node: "a".into(),
+                address: "a:1".into(),
+                epoch: 2,
+                draining: false,
+                opened: false,
+            })
+        );
+        assert!(a_lead.open(ns, actor, 2).await.unwrap());
+        assert_eq!(
+            b_lead.inspect_leader(ns, actor, 1_000).await.unwrap(),
+            Some(LeaderInfo {
+                node: "a".into(),
+                address: "a:1".into(),
+                epoch: 2,
+                draining: false,
+                opened: true,
+            })
+        );
+        // Expire a's lease: inspect_leader from b returns None.
+        assert_eq!(
+            b_lead.inspect_leader(ns, actor, 50_000).await.unwrap(),
+            None
+        );
     });
 }

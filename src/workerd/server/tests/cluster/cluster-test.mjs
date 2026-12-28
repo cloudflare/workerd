@@ -76,8 +76,8 @@
 // (`git log -S'facet clones survive'` has the tests that did):
 //   - facet clones, nested deletions and deleteAll() across a takeover:
 //     leader-test.rs, capture-test.rs;
-//   - a dead leader's alarms adopted with its node record gone: only the
-//     orphan scan finds them. alarms-test.rs.
+//   - System DO alarm placement, wake rotation, backoff, and SQLite epoch/seq
+//     ordering: cluster/alarms-test.rs, server/alarm_system-test.rs.
 
 import { execFileSync, spawn } from 'node:child_process';
 import {
@@ -2848,71 +2848,78 @@ test('cluster: a node without a namespace does not adopt its alarms', async () =
 
       // Arm alarms on several objects on nodeB (far enough out that nodeB
       // finishes stopping before they come due, and due by the time nodeC
-      // adopts them) so that under global rendezvous hashing some would hash
-      // to nodeA over nodeC.
+      // joins) so that under global rendezvous hashing some would hash to
+      // nodeA over nodeC.
       const count = 6;
+      const alarmDelayMs = 5000;
+      const dueAt = Date.now() + alarmDelayMs;
       const armed = await Promise.all(
         Array.from({ length: count }, (_, i) =>
-          fetchJson(nodeB.httpPort, `/set-alarm?name=rolling-${i}&ms=10000`)
+          fetchJson(
+            nodeB.httpPort,
+            `/set-alarm?name=rolling-${i}&ms=${alarmDelayMs}`
+          )
         )
       );
       for (const res of armed) {
         assert.strictEqual(res.status, 200, JSON.stringify(res.body));
         assert.strictEqual(res.body.nodeId, 'nodeB');
       }
-      assert.strictEqual((await bucket.list(`alarms/${keyB}/`)).length, count);
+      // Alarms are indexed in the System DO (`system/alarms/`), not under `alarms/`.
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
+      assert(
+        (await bucket.get('system/alarms/leader.json')) !== null,
+        'expected system/alarms/leader.json to exist'
+      );
 
       // Stop nodeB while only nodeA (which has no Counter namespace) is live.
       const stopSignal = process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM';
       await nodeB.stop({ signal: stopSignal, timeoutMs: 10_000 });
 
-      // Wait until nodeA has observed nodeB dead and listed nodeB's alarms in
-      // at least three alarm rounds (so two full rounds have completed before
-      // checking stderr warning deduplication). When nodeB deregistered cleanly
-      // (`expires_ms === 0`), each `list_loop` tick's `GET nodes/<keyB>.json`
-      // also lists `alarms/<keyB>/` to check whether the dead record can be
-      // swept, so subtract those GETs (plus 1 for any in-flight `read_node`).
-      const expiredRecord =
-        JSON.parse(await bucket.get(`nodes/${keyB}.json`)).expires_ms === 0;
-      const listsBefore = await bucket.requests(`alarms/${keyB}/`);
-      const getsBefore = await bucket.requests(`nodes/${keyB}.json`);
+      // Wait until nodeA holds the System DO leader and alarms are past due
+      // while no Counter-serving node is present.
       await until(
         async () => {
-          const lists =
-            (await bucket.requests(`alarms/${keyB}/`)) - listsBefore;
-          if (!expiredRecord) return lists >= 3;
-          const gets =
-            (await bucket.requests(`nodes/${keyB}.json`)) - getsBefore;
-          return lists - gets >= 4;
+          const raw = await bucket.get('system/alarms/leader.json');
+          if (raw === null) return false;
+          const rec = JSON.parse(raw);
+          return rec.node === keyA && rec.from === rec.epoch;
         },
         15_000,
-        'nodeA never ran alarm adoption rounds after nodeB stopped'
+        'nodeA never finished restoring the System DO alarm index'
       );
+      const waitPastDue = dueAt + 500 - Date.now();
+      if (waitPastDue > 0) {
+        await sleep(waitPastDue);
+      }
 
-      const unservedWarning = `leaving ${keyB}'s alarms for namespace ${counterHash} unadopted`;
-      await nodeA.waitForStderr(
-        (stderr) => stderr.includes(unservedWarning),
-        5_000
+      // With zero serving nodes for Counter, nodeA must not hot-loop, write
+      // WAL frames, or wake/claim any Counter DOs across multiple listing rounds.
+      const leaderReqsBefore = await bucket.requests(
+        'system/alarms/leader.json'
+      );
+      const logListBefore = (await bucket.list('system/alarms/log/')).length;
+      const nodeListsBefore = await bucket.requests('nodes/');
+      await until(
+        async () => (await bucket.requests('nodes/')) >= nodeListsBefore + 2,
+        15_000,
+        'nodeA never completed two membership listing rounds'
       );
       assert.strictEqual(
-        nodeA.stderr.split(unservedWarning).length - 1,
-        1,
-        `expected exactly one unserved-alarm warning on nodeA:\n${nodeA.stderr}`
+        await bucket.requests('system/alarms/leader.json'),
+        leaderReqsBefore,
+        'idle System DO leader should not touch leader.json'
       );
-
-      // nodeA must leave nodeB's alarms untouched and stay healthy.
-      assert.deepStrictEqual(await bucket.list(`alarms/${keyA}/`), []);
-      assert.strictEqual((await bucket.list(`alarms/${keyB}/`)).length, count);
+      assert.strictEqual(
+        (await bucket.list('system/alarms/log/')).length,
+        logListBefore,
+        'unserved due alarms must not write WAL frames'
+      );
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
       assert.strictEqual(await readiness(nodeA.clusterPort), 200);
-      assert(
-        !nodeA.stderr.includes(
-          "an adopted alarm's namespace is not configured here"
-        ),
-        `unexpected warning on nodeA:\n${nodeA.stderr}`
-      );
 
       // Now bring up nodeC (which serves Counter) while nodeA stays alive.
-      // nodeC must exclude nodeA and adopt and fire every one of nodeB's alarms.
+      // nodeA's System DO must exclude nodeA and wake nodeC for every alarm.
       const { node: nodeC, key: keyC } = await startNode(
         'nodeC',
         'config',
@@ -2925,11 +2932,6 @@ test('cluster: a node without a namespace does not adopt its alarms', async () =
         `nodeC record missing counter namespace: ${JSON.stringify(recC)}`
       );
 
-      await until(
-        async () => (await bucket.list(`alarms/${keyB}/`)).length === 0,
-        20_000,
-        'nodeC never adopted all of nodeB alarms'
-      );
       for (let i = 0; i < count; i++) {
         await until(
           async () => {
@@ -2946,23 +2948,258 @@ test('cluster: a node without a namespace does not adopt its alarms', async () =
             );
           },
           20_000,
-          `nodeC never fired adopted alarm for rolling-${i}`
+          `nodeC never fired alarm for rolling-${i}`
         );
       }
 
-      // nodeA stayed alive throughout and never adopted Counter's alarms.
-      assert.deepStrictEqual(await bucket.list(`alarms/${keyA}/`), []);
+      // nodeA stayed alive throughout and never created any per-node alarm files.
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
       assert.strictEqual(await readiness(nodeA.clusterPort), 200);
-      assert(
-        !nodeA.stderr.includes(
-          "an adopted alarm's namespace is not configured here"
-        ),
-        `unexpected warning on nodeA:\n${nodeA.stderr}`
-      );
     });
   } finally {
     await rm(dirs, { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+test('cluster: System DO alarm index survives graceful drain and abrupt crash', async () => {
+  const dirs = await mkdtemp(join(tmpdir(), 'workerd-sys-do-crash-'));
+  try {
+    await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
+      const readSystemLeader = async () => {
+        const raw = await bucket.get('system/alarms/leader.json');
+        return raw === null ? null : JSON.parse(raw);
+      };
+
+      // Wait for a node to claim the System DO alarm index.
+      let initial;
+      await until(
+        async () => {
+          initial = await readSystemLeader();
+          return initial !== null && initial.node !== '';
+        },
+        10_000,
+        'System DO alarm index never claimed'
+      );
+      const sysLeaderIdx = nodes.findIndex(
+        (n) => nodeKeys.get(n.nodeId) === initial.node
+      );
+      assert(sysLeaderIdx >= 0, `unknown System DO leader ${initial.node}`);
+      const survivor = nodes[1 - sysLeaderIdx];
+      const survivorKey = nodeKeys.get(survivor.nodeId);
+
+      // Arm an alarm via the non-System-DO node (exercises remote mutate RPC).
+      const set = await fetchJson(
+        survivor.httpPort,
+        '/set-alarm?name=sys-failover-1&ms=3000'
+      );
+      assert.strictEqual(set.status, 200, JSON.stringify(set.body));
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
+
+      // Graceful drain (on Unix) or abrupt kill (on Windows) of the System DO leader.
+      const stopSignal = process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM';
+      await nodes[sysLeaderIdx].stop({ signal: stopSignal, timeoutMs: 10_000 });
+
+      // Survivor must take over the System DO at epoch >= 2 and fire the alarm.
+      await until(
+        async () => {
+          const rec = await readSystemLeader();
+          return rec !== null && rec.node === survivorKey && rec.epoch >= 2;
+        },
+        15_000,
+        'survivor never took over the System DO after leader stop'
+      );
+      await until(
+        async () => {
+          const res = await fetchJson(
+            survivor.httpPort,
+            '/alarms?name=sys-failover-1'
+          );
+          return res.status === 200 && res.body.fired.length === 1;
+        },
+        15_000,
+        'alarm never fired after System DO failover'
+      );
+
+      // Now test abrupt SIGKILL of the System DO leader: start a fresh peer,
+      // arm a new alarm, SIGKILL the current System DO leader, and confirm the
+      // survivor both fires the armed alarm and accepts a new setAlarm().
+      const peer = new ClusterNode({
+        binary: env.WORKERD_BINARY,
+        config: env.WD_TEST_CONFIG,
+        configName: 'config',
+        localPath: dirs,
+        disk: 'local',
+        s3Port: bucket.port,
+        nodeId: 'node2',
+      });
+      nodes.push(peer);
+      await peer.start();
+
+      // Wait until peer registers in the bucket.
+      let peerKey;
+      await until(
+        async () => {
+          for (const key of await bucket.nodes()) {
+            if (key === survivorKey || key === initial.node) continue;
+            const raw = await bucket.get(`nodes/${key}.json`);
+            if (raw === null) continue;
+            const rec = JSON.parse(raw);
+            if (rec.address.endsWith(`:${peer.clusterPort}`)) {
+              peerKey = key;
+              return true;
+            }
+          }
+          return false;
+        },
+        10_000,
+        'node2 never registered'
+      );
+
+      // Arm `sys-crash-2` on `survivor` (the node we are about to SIGKILL) so
+      // `peer` has never opened this DO and holds no local alarm for it.
+      const armed2 = await fetchJson(
+        survivor.httpPort,
+        '/set-alarm?name=sys-crash-2&ms=4000'
+      );
+      assert.strictEqual(armed2.status, 200, JSON.stringify(armed2.body));
+      const crash2LeaderPath = `${objectPrefix(armed2.body.id)}/leader.json`;
+
+      // SIGKILL the current System DO leader (survivor).
+      await survivor.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
+
+      // A setAlarm() on node2 during/after SIGKILL failover must retry until
+      // node2 takes over the System DO and succeed cleanly.
+      const armed3 = await fetchJson(
+        peer.httpPort,
+        '/set-alarm?name=sys-crash-3&ms=500',
+        { timeoutMs: 20_000 }
+      );
+      assert.strictEqual(armed3.status, 200, JSON.stringify(armed3.body));
+
+      const afterCrash = await readSystemLeader();
+      assert.strictEqual(afterCrash.node, peerKey);
+      assert(afterCrash.epoch >= 3, JSON.stringify(afterCrash));
+
+      // Wait until the restored System DO wakes the cold `sys-crash-2` actor
+      // on `peer` by itself (without `/alarms` opening it first).
+      await until(
+        async () => {
+          const raw = await bucket.get(crash2LeaderPath);
+          if (raw === null) return false;
+          return JSON.parse(raw).node === peerKey;
+        },
+        20_000,
+        'restored System DO never woke cold sys-crash-2 actor on node2'
+      );
+
+      for (const name of ['sys-crash-2', 'sys-crash-3']) {
+        await until(
+          async () => {
+            const res = await fetchJson(peer.httpPort, `/alarms?name=${name}`);
+            return (
+              res.status === 200 &&
+              res.body.fired.length === 1 &&
+              res.body.fired[0] === 'node2'
+            );
+          },
+          20_000,
+          `${name} never fired on node2 after System DO SIGKILL`
+        );
+      }
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
+    });
+  } finally {
+    await rm(dirs, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('cluster: re-entrant setAlarm inside alarm() succeeds and idle System DO does zero bucket ops', async () => {
+  await withCluster(2, async ({ nodes, bucket }) => {
+    // Re-entrant alarm chain: fires 3 times total (initial + 2 re-arms).
+    const chain = await fetchJson(
+      nodes[0].httpPort,
+      '/set-alarm?name=reentrant&ms=200&rearmMs=200&rearmCount=2'
+    );
+    assert.strictEqual(chain.status, 200, JSON.stringify(chain.body));
+
+    // A slow alarm handler on a live owner (longer than the divided wake retry
+    // interval, within the healthy-owner lease grace) runs once cleanly.
+    const slow = await fetchJson(
+      nodes[1].httpPort,
+      '/set-alarm?name=slow-healthy&ms=200&workMs=1500'
+    );
+    assert.strictEqual(slow.status, 200, JSON.stringify(slow.body));
+
+    // Also verify deleteAlarm cancels an armed alarm before it fires.
+    const cancelDelayMs = 3000;
+    const cancelledDueAt = Date.now() + cancelDelayMs;
+    const toDelete = await fetchJson(
+      nodes[1].httpPort,
+      `/set-alarm?name=cancelled&ms=${cancelDelayMs}`
+    );
+    assert.strictEqual(toDelete.status, 200, JSON.stringify(toDelete.body));
+    const deleted = await fetchJson(
+      nodes[0].httpPort,
+      '/delete-alarm?name=cancelled'
+    );
+    assert.strictEqual(deleted.status, 200, JSON.stringify(deleted.body));
+
+    let res;
+    await until(
+      async () => {
+        res = await fetchJson(nodes[1].httpPort, '/alarms?name=reentrant');
+        return res.status === 200 && res.body.fired.length === 3;
+      },
+      15_000,
+      're-entrant alarm chain never completed 3 firings'
+    );
+
+    await until(
+      async () => {
+        const slowRes = await fetchJson(
+          nodes[0].httpPort,
+          '/alarms?name=slow-healthy'
+        );
+        return slowRes.status === 200 && slowRes.body.fired.length === 1;
+      },
+      15_000,
+      'slow healthy-owner alarm never completed'
+    );
+
+    // Wait past the cancelled alarm's original due time and verify it never ran.
+    const waitCancelled = cancelledDueAt + 500 - Date.now();
+    if (waitCancelled > 0) {
+      await sleep(waitCancelled);
+    }
+    const cancelledRes = await fetchJson(
+      nodes[0].httpPort,
+      '/alarms?name=cancelled'
+    );
+    assert.deepStrictEqual(cancelledRes.body.fired, []);
+    assert.deepStrictEqual(await bucket.list('alarms/'), []);
+
+    // Once idle, neither the System DO leader nor the follower should touch
+    // `system/alarms/leader.json` or write new `system/alarms/log/` frames
+    // across multiple membership listing rounds.
+    const leaderReqs = await bucket.requests('system/alarms/leader.json');
+    const logCount = (await bucket.list('system/alarms/log/')).length;
+    const nodeLists = await bucket.requests('nodes/');
+    await until(
+      async () => (await bucket.requests('nodes/')) >= nodeLists + 4,
+      15_000,
+      'idle cluster never completed membership listing rounds'
+    );
+    assert.strictEqual(
+      await bucket.requests('system/alarms/leader.json'),
+      leaderReqs,
+      'idle cluster should perform zero system/alarms/leader.json ops'
+    );
+    assert.strictEqual(
+      (await bucket.list('system/alarms/log/')).length,
+      logCount,
+      'idle cluster should write zero system/alarms/log/ frames'
+    );
+  });
 });
 
 async function facetGet(port, name, path) {
@@ -6010,8 +6247,8 @@ test('cluster: a cron trigger runs once a minute, and survives its leader', asyn
     await to(at - 1000);
     const leader = await ran(nodes, at, 10_000);
 
-    // Killed 5 s before the next minute, which a survivor runs once it
-    // adopts the leader's alarm, after the leader's lease runs out.
+    // Killed 5 s before the next minute, which a survivor runs once the
+    // System DO alarm index wakes it after the leader's lease runs out.
     await to(at + 55_000);
     await leader.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
     const survivors = nodes.filter((n) => n !== leader);

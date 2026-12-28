@@ -71,6 +71,17 @@ pub struct Led {
     pub recover: Option<u64>,
 }
 
+/// Read-only view of an object's current live leader from `leader.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaderInfo {
+    pub node: String,
+    pub address: String,
+    pub epoch: u64,
+    pub draining: bool,
+    /// `true` once the claimant finished opening `epoch` (`from == epoch`).
+    pub opened: bool,
+}
+
 /// Who serves an object.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Claim {
@@ -395,6 +406,49 @@ impl Leadership {
     pub async fn led_elsewhere(&self, namespace: &str, actor: &str, now_ms: u64) -> Result<bool> {
         let key = leader_key(namespace, actor);
         Ok(self.remote_leader(&key, now_ms).await?.is_some())
+    }
+
+    /// Read-only inspection of `(namespace, actor)`'s current live leader without claiming it.
+    ///
+    /// Returns `None` when no record exists, when the leader released it (`node == ""`), or when
+    /// the named leader's lease has expired.
+    pub async fn inspect_leader(
+        &self,
+        namespace: &str,
+        actor: &str,
+        now_ms: u64,
+    ) -> Result<Option<LeaderInfo>> {
+        let key = leader_key(namespace, actor);
+        let Some((body, _)) = self.bucket.get(&key).await? else {
+            return Ok(None);
+        };
+        let record: LeaderRecord = serde_json::from_slice(&body)?;
+        if record.node.is_empty() {
+            return Ok(None);
+        }
+        let opened = record.from == record.epoch;
+        if record.node == self.registry.node() {
+            if self.registry.left() {
+                return Ok(None);
+            }
+            return Ok(Some(LeaderInfo {
+                node: record.node,
+                address: self.registry.advertise().to_owned(),
+                epoch: record.epoch,
+                draining: self.registry.is_draining(),
+                opened,
+            }));
+        }
+        let Some(peer) = self.registry.live(&record.node, now_ms).await? else {
+            return Ok(None);
+        };
+        Ok(Some(LeaderInfo {
+            node: peer.node,
+            address: peer.address,
+            epoch: record.epoch,
+            draining: peer.draining,
+            opened,
+        }))
     }
 
     /// Reread a stale route's leader record. The route goes if no live peer
