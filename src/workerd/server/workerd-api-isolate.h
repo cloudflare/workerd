@@ -24,7 +24,6 @@
 #include <workerd/api/http.h>
 #include <workerd/api/hyperdrive.h>
 #include <workerd/api/kv.h>
-#include <workerd/api/memory-cache.h>
 #include <workerd/api/messagechannel.h>
 #include <workerd/api/modules.h>
 #include <workerd/api/node/node.h>
@@ -103,7 +102,6 @@ namespace workerd::server {
   EW_STREAMS_ISOLATE_TYPES,                             \
   EW_TRACE_ISOLATE_TYPES,                               \
   EW_UNSAFE_ISOLATE_TYPES,                              \
-  EW_MEMORY_CACHE_ISOLATE_TYPES,                        \
   EW_SNAPSHOT_ISOLATE_TYPES,                            \
   EW_URL_ISOLATE_TYPES,                                 \
   EW_WEB_FILESYSTEM_ISOLATE_TYPE,                       \

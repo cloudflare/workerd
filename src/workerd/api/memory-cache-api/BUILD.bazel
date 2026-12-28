@@ -13,6 +13,11 @@ wd_rust_crate(
     cxx_bridge_src = "ffi.rs",
     cxx_bridge_visibility = ["//visibility:public"],
     proc_macro_deps = ["//src/rust/jsg-macros"],
+    test_deps = [
+        "//src/rust/jsg-test",
+        "//src/workerd/jsg:rtti_capnp_rust",
+        "@crates_vendor//capnp",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//src/rust/jsg",

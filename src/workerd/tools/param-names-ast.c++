@@ -18,7 +18,6 @@
 #include <workerd/api/html-rewriter.h>
 #include <workerd/api/hyperdrive.h>
 #include <workerd/api/kv.h>
-#include <workerd/api/memory-cache.h>
 #include <workerd/api/messagechannel.h>
 #include <workerd/api/node/node.h>
 #include <workerd/api/queue.h>

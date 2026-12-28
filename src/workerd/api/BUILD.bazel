@@ -489,14 +489,11 @@ wd_cc_library(
     hdrs = ["memory-cache.h"],
     implementation_deps = [
         "//src/rust/memory-cache/ffi:memory-cache-ffi",
-        "//src/workerd/io",
-        "//src/workerd/util:thread-scopes",
     ],
     visibility = ["//visibility:public"],
     deps = [
         "//src/rust/cxx",
-        "//src/workerd/io:compatibility-date_capnp",
-        "//src/workerd/jsg",
+        "@capnp-cpp//src/kj",
     ],
 )
 
@@ -517,6 +514,8 @@ wd_cc_library(
         ":streams-compression",
         ":streams-encoding",
         ":worker-loader",
+        "//src/workerd/api/memory-cache-api",
+        "//src/workerd/api/memory-cache-api:ffi.rs@cxx",
         "//src/workerd/jsg:rtti",
     ],
     visibility = ["//visibility:public"],
@@ -524,7 +523,6 @@ wd_cc_library(
         ":base64",
         ":html-rewriter",
         ":hyperdrive",
-        ":memory-cache",
         ":r2",
         ":workers-module",
         ":wrapped-binding",

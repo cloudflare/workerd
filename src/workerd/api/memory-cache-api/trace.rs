@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! The trace spans of a read or a delete, with the names and tags memory-cache.c++ records.
+//! The trace spans of a read or a delete: their names and tags.
 
 use io_context::IoContextRef;
 use io_context::SpanBuilder;
@@ -145,10 +145,10 @@ fn lock_wait_ns(ns: u64) -> i64 {
     i64::try_from(ns).unwrap_or(i64::MAX)
 }
 
-/// A size or count as a tag, which memory-cache.c++ records as a float.
+/// A size or count as a tag, which is a float, as the C++ `MemoryCache` this replaced recorded it.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "as in memory-cache.c++; sizes and counts of a memory cache are far below 2^53"
+    reason = "sizes and counts of a memory cache are far below 2^53"
 )]
 pub fn count(n: usize) -> f64 {
     n as f64

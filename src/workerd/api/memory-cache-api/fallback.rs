@@ -27,7 +27,7 @@ use crate::trace::ReadSpans;
 pub struct PendingRead {
     resolver: v8::Global<v8::PromiseResolver>,
     fallback: v8::Global<v8::Function>,
-    /// The key as C++ holds it: UTF-8, with lone surrogates encoded as such.
+    /// The key as [`Key`](crate::Key) holds it: UTF-8, with lone surrogates encoded as such.
     key: Vec<u8>,
     spans: ReadSpans,
 }
@@ -67,8 +67,8 @@ impl PendingRead {
             .read
             .set_tag(c"entry_size", trace::count(value.bytes().len()));
         match lock.try_catch(|lock| jsg::ser::deserialize(lock, value.bytes())) {
-            // As memory-cache.c++ returns `js.resolvedPromise(value)` to awaitIo(), which resolves
-            // the read's promise with it.
+            // Resolves the read's promise with a promise for the value, which settles it a turn
+            // later, as the C++ MemoryCache did.
             Ok(Ok(value)) => {
                 if let Ok(value) = v8::Promise::resolved(lock, value) {
                     let _ = resolver.resolve(lock, value.into());
@@ -95,12 +95,12 @@ impl PendingRead {
             resolver,
             fallback,
             key,
-            // The user span ends when the fallback starts, as memory-cache.c++'s does.
+            // The user span ends when the fallback starts.
             spans: ReadSpans { read, user: _user },
         } = self;
         let resolver = resolver.as_local(lock);
-        // As memory-cache.c++ passes it, decoded from the bytes it holds, so that a lone
-        // surrogate reaches the fallback as U+FFFD.
+        // Decoded from the bytes the read holds, so that a lone surrogate reaches the fallback
+        // as U+FFFD.
         let Some(key_js) = v8::String::new_from_utf8(lock, &key) else {
             let err = jsg::Error::new_internal_error("the memory cache key is too long");
             return reject(lock, resolver, &err);
@@ -112,8 +112,8 @@ impl PendingRead {
         let fallback = fallback.as_local(lock);
         // With `globalThis` as `this`, as C++ JSG calls a `jsg::Function`.
         let global = lock.global_object();
-        // As memory-cache.c++ calls the fallback in `js.evalNow()`: what it throws, or what
-        // converting what it produced throws, rejects the promise.
+        // What the fallback throws, or what converting what it produced throws, rejects the
+        // promise.
         let produced = match lock.try_catch(|lock| {
             let produced = fallback.call(lock, Some(global.into()), &[key_js.into()])?;
             produce(lock, produced)
@@ -123,8 +123,7 @@ impl PendingRead {
             // Execution is terminating.
             Err(_) => return,
         };
-        // As memory-cache.c++ chains `.then()` and `.catch_()` to it, and returns the result to
-        // awaitIo(), which resolves the read's promise with it.
+        // Resolves the read's promise with the result of the reactions.
         let filled = produced
             .and_then(|promise| promise.then(lock, SharedFill(Arc::clone(&fill.0)), fulfilled))
             .and_then(|promise| promise.catch(lock, fill, rejected));
@@ -152,8 +151,8 @@ fn reject<'s>(
 ///
 /// The garbage collector drops the reactions, on whichever thread then locks the isolate, and
 /// only when it collects them if the promise never settles. A span reports to its request's
-/// observer, whose state belongs to the request's thread, so the request owns the spans, as in
-/// memory-cache.c++: they end when the reactions drop them, or with the request.
+/// observer, whose state belongs to the request's thread, so the request owns the spans: they
+/// end when the reactions drop them, or with the request.
 #[jsg_traced]
 struct Fill {
     permit: IoOwned<Permit>,
@@ -168,8 +167,8 @@ struct Fill {
 #[jsg_traced]
 struct NoData;
 
-/// The [`Fill`] that the reactions to the fallback's result share, as memory-cache.c++'s share
-/// its callback and spans. It holds no JavaScript values, so sharing it is sound.
+/// The [`Fill`] that the reactions to the fallback's result share. It holds no JavaScript
+/// values, so sharing it is sound.
 #[jsg_traced]
 struct SharedFill(Arc<Fill>);
 
@@ -204,8 +203,7 @@ impl Fill {
         })
     }
 
-    /// Fails, as memory-cache.c++ does when it reaches the spans, unless the request that ran
-    /// the fallback is the current one.
+    /// Fails unless the request that ran the fallback is the current one.
     fn require_current(&self, lock: &mut jsg::Lock<'_>) -> jsg::Result<()> {
         self.fallback_span.with(lock, |_| ())?;
         Ok(())
@@ -224,8 +222,8 @@ impl Fill {
     }
 
     /// Records why the fallback failed, and abandons it, so that a read waiting for it runs its
-    /// own. Fails if execution is terminating, or, as memory-cache.c++ does, if the request that
-    /// ran the fallback is not the current one.
+    /// own. Fails if execution is terminating, or if the request that ran the fallback is not
+    /// the current one.
     fn fail<'a>(
         &self,
         lock: &mut jsg::Lock<'a>,
@@ -238,10 +236,9 @@ impl Fill {
         Ok(())
     }
 
-    /// Caches what the fallback produced, and records the write. Like memory-cache.c++, which
-    /// only logs it, a failure to do either still passes the value to the reads waiting for it.
-    /// Fails, as memory-cache.c++ does, if the request that ran the fallback is not the current
-    /// one.
+    /// Caches what the fallback produced, and records the write. A failure to do either is only
+    /// logged, and still passes the value to the reads waiting for it. Fails if the request that
+    /// ran the fallback is not the current one.
     fn succeed(
         &self,
         lock: &mut jsg::Lock<'_>,
@@ -271,9 +268,9 @@ impl Fill {
 }
 
 /// A promise for the fields of what the fallback produced, as C++ JSG converts the value a
-/// callback returns to a `jsg::Promise<CacheValueProduceResult>`: a promise is followed, and so
-/// is a thenable if the `unwrap_custom_thenables` compatibility flag is on, through a reaction
-/// that reads its result. Anything else is read now. The fields are held in a [`Produced`].
+/// callback returns to a `jsg::Promise` of a `JSG_STRUCT`: a promise is followed, and so is a
+/// thenable if the `unwrap_custom_thenables` compatibility flag is on, through a reaction that
+/// reads its result. Anything else is read now. The fields are held in a [`Produced`].
 fn produce<'s>(
     lock: &mut jsg::Lock<'s>,
     produced: v8::Local<'s, v8::Value>,
@@ -330,15 +327,15 @@ impl<'s> Produced<'s> {
     }
 }
 
-/// Caches what the fallback produced, and fulfills the read with its value, as the `.then()`
-/// of memory-cache.c++ does. What fails rejects the promise, for [`rejected`] to handle. Tags the
-/// fallback's span as memory-cache.c++ does, so that a failure leaves the same tags.
+/// Caches what the fallback produced, and fulfills the read with its value. What fails rejects
+/// the promise, for [`rejected`] to handle, with the tags set until then left on the fallback's
+/// span.
 fn fulfilled<'a>(
     lock: &mut jsg::Lock<'a>,
     fill: &SharedFill,
     produced: v8::Local<'a, v8::Value>,
 ) -> jsg::Result<v8::Local<'a, v8::Value>> {
-    // Before serializing, which can run JavaScript, as memory-cache.c++ reaches the spans first.
+    // Before serializing, which can run JavaScript.
     fill.0.require_current(lock)?;
     let (value, expiration) = Produced::fields(lock, produced)?;
     let bytes = match serialize(lock, value)? {
@@ -360,8 +357,7 @@ fn fulfilled<'a>(
     Ok(value)
 }
 
-/// Abandons the fallback, and rejects the read with what failed, as the `.catch_()` of
-/// memory-cache.c++ does.
+/// Abandons the fallback, and rejects the read with what failed.
 fn rejected<'a>(
     lock: &mut jsg::Lock<'a>,
     fill: &SharedFill,
@@ -381,16 +377,16 @@ fn serialize<'a>(
         Ok(bytes) => return Ok(Ok(bytes)),
         Err(exception) => exception,
     };
-    // What memory-cache.c++ rejects with, or what converting the exception threw.
+    // What the read rejects with, or what converting the exception threw.
     let rejection = lock.try_catch(|lock| serialization_error(lock, value, exception))?;
     Ok(Err(rejection.unwrap_or_else(|thrown| thrown)))
 }
 
-/// What memory-cache.c++ makes of what serializing `value` threw, which it throws on as a
-/// `kj::Exception`: a `DOMException`, such as the `DataCloneError` that the serializer throws,
-/// or an exception with an empty detail string becomes a `DataCloneError` that says only what
-/// type failed, and any other exception becomes the copy that tunnelling it through the
-/// `kj::Exception` makes.
+/// What a read rejects with when serializing `value` threw `exception`. The C++ `MemoryCache` this
+/// replaced threw it on as a `kj::Exception`, and this keeps what that made of it: a
+/// `DOMException`, such as the `DataCloneError` that the serializer throws, or an exception with
+/// an empty detail string becomes a `DataCloneError` that says only what type failed, and any
+/// other exception becomes the copy that tunnelling it through a `kj::Exception` makes.
 fn serialization_error<'a>(
     lock: &mut jsg::Lock<'a>,
     value: v8::Local<'a, v8::Value>,
@@ -426,8 +422,9 @@ fn is_thenable<'a>(lock: &mut jsg::Lock<'a>, value: v8::Local<'a, v8::Value>) ->
 }
 
 /// The `value` and `expiration` of what a fallback produced, read as C++ JSG reads a
-/// `CacheValueProduceResult`, and failing with the same messages. Those name the type as
-/// `jsg::typeName()` does, rather than mangled, as the C++ for an undefined or null value does.
+/// `JSG_STRUCT`, and failing with the messages it did for `CacheValueProduceResult`, the struct
+/// of the C++ `MemoryCache` this replaced. They name the struct as `jsg::typeName()` does, rather
+/// than mangled, as C++ JSG's message for an undefined or null value does.
 fn read_result<'a>(
     lock: &mut jsg::Lock<'a>,
     result: v8::Local<'a, v8::Value>,

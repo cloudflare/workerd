@@ -12,6 +12,7 @@
 #include <workerd/api/execution-context/execution-context.h>
 #include <workerd/api/hyperdrive.h>
 #include <workerd/api/memory-cache-api/ffi.rs.h>
+#include <workerd/api/memory-cache.h>
 #include <workerd/api/streams/standard.h>
 #include <workerd/io/features.h>
 #include <workerd/io/worker-modules.h>
