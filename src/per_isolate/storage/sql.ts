@@ -1,14 +1,12 @@
 'use strict';
 
-// `storage.sql` of a Durable Object, under the TS_SQL_STORAGE autogate. It takes
-// the place of the C++ SqlStorage and Cursor (src/workerd/api/sql.h), whose
-// documentation of the API applies, and leaves everything but the API to the
-// native SqlStorage::Handle: preparing and caching statements, running them, and
-// converting values.
+// `storage.sql` of a Durable Object. This module is the API. Preparing and caching
+// statements, running them, and converting values are left to the native SqlStorage
+// (src/workerd/api/sql.h).
 //
-// Rows arrive in batches, as SqlStorage::Handle describes, and become objects here.
+// Rows arrive in batches, as the native SqlStorage describes, and become objects here.
 //
-// DIFFERENCES FROM THE C++ IMPLEMENTATION
+// BEHAVIOR TO KNOW ABOUT
 //
 // - Each call has a frame of this module in its stack.
 // - Changing the array that `columnNames` returned doesn't change the names of the
@@ -21,8 +19,8 @@
 //   runtime SQL error in a batch throws before an `Object.prototype` setter runs for
 //   its earlier rows.
 // - When such a setter throws during `toArray()`, the cursor fails as if reading a row
-//   had, since the rest of the batch is lost. The C++ cursor carries on with the next row, as `next()`,
-//   `one()` and the iterators do here too.
+//   had, since the rest of the batch is lost. `next()`, `one()` and the iterators
+//   carry on with the next row instead.
 // - When such a setter calls `next()` during `toArray()`, it gets the row after the
 //   batch, or done if there is none, rather than the next row.
 // - More than 1,024 bindings throw a RangeError before the SQL is compiled.
@@ -70,8 +68,8 @@ interface IngestResult {
   statementCount: number;
 }
 
-// SqlStorage::Handle and SqlStorage::Handle::Query, in src/workerd/api/sql.h.
-interface Handle {
+// The native SqlStorage and SqlStorage::Query, in src/workerd/api/sql.h.
+interface NativeSqlStorage {
   exec(query: string, bindings: unknown[]): unknown[];
   ingest(query: string): IngestResult;
   setMaxPageCountForTest(count: unknown): void;
@@ -84,7 +82,7 @@ interface Query {
 }
 
 // The most rows to fetch in one batch for toArray(). At most
-// SqlStorage::Handle::MAX_FETCH_ROWS, which says how it was chosen.
+// SqlStorage::MAX_FETCH_ROWS, which says how it was chosen.
 const kBatchRows = 128;
 
 // Only this module makes these classes' instances. It passes this to their
@@ -398,29 +396,29 @@ function missingArgument(method: string, type: string): TypeError {
 }
 
 class SqlStorage {
-  readonly #handle: Handle;
+  readonly #native: NativeSqlStorage;
 
-  constructor(internal: unknown, handle: Handle) {
+  constructor(internal: unknown, native: NativeSqlStorage) {
     if (internal !== kInternal) throw illegalConstructor();
     markUncloneable(this);
-    this.#handle = handle;
+    this.#native = native;
   }
 
-  static #of(receiver: unknown): Handle {
+  static #of(receiver: unknown): NativeSqlStorage {
     if (
       typeof receiver !== 'object' ||
       receiver === null ||
-      !(#handle in receiver)
+      !(#native in receiver)
     ) {
       throw illegalInvocation();
     }
-    return receiver.#handle;
+    return receiver.#native;
   }
 
   exec(query?: unknown, ...bindings: unknown[]): Cursor {
-    const handle = SqlStorage.#of(this);
+    const native = SqlStorage.#of(this);
     const text = toText('exec', 'String', arguments.length, query);
-    return new Cursor(kInternal, handle.exec(text, bindings));
+    return new Cursor(kInternal, native.exec(text, bindings));
   }
 
   get databaseSize(): number {
@@ -430,25 +428,25 @@ class SqlStorage {
   // Only with the experimental flag.
 
   prepare(query?: unknown): (...bindings: unknown[]) => Cursor {
-    const handle = SqlStorage.#of(this);
+    const native = SqlStorage.#of(this);
     const text = toText('prepare', 'String', arguments.length, query);
     const statement = (...bindings: unknown[]): Cursor =>
-      new Cursor(kInternal, handle.exec(text, bindings));
+      new Cursor(kInternal, native.exec(text, bindings));
     ObjectSetPrototypeOf(statement, PreparedStatement.prototype);
     return statement;
   }
 
   ingest(query?: unknown): IngestResult {
-    const handle = SqlStorage.#of(this);
-    return handle.ingest(toText('ingest', 'string', arguments.length, query));
+    const native = SqlStorage.#of(this);
+    return native.ingest(toText('ingest', 'string', arguments.length, query));
   }
 
   setMaxPageCountForTest(count?: unknown): void {
-    const handle = SqlStorage.#of(this);
+    const native = SqlStorage.#of(this);
     if (arguments.length < 1) {
       throw missingArgument('setMaxPageCountForTest', 'integer');
     }
-    handle.setMaxPageCountForTest(count);
+    native.setMaxPageCountForTest(count);
   }
 }
 if (!kExperimental) {
@@ -478,8 +476,8 @@ defineNestedClass('Cursor', Cursor);
 defineNestedClass('Statement', PreparedStatement);
 
 // Called by DurableObjectStorage::getSql().
-function createSqlStorage(handle: Handle): SqlStorage {
-  return new SqlStorage(kInternal, handle);
+function createSqlStorage(native: NativeSqlStorage): SqlStorage {
+  return new SqlStorage(kInternal, native);
 }
 
 export type SqlModule = { createSqlStorage: typeof createSqlStorage };

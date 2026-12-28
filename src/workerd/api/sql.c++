@@ -18,7 +18,7 @@
 namespace workerd::api {
 
 // Maximum total size of all cached statements (measured in size of the SQL code, and of the column
-// names that Handle keeps with a statement). If cached statements exceed this, we remove the LRU
+// names that SqlStorage keeps with a statement). If cached statements exceed this, we remove the LRU
 // statement(s).
 //
 // Hopefully most apps don't ever hit this, but it's important to have a limit in case of
@@ -38,48 +38,18 @@ static void requireHeapSpaceForRows(const IsolateLimitEnforcer& limitEnforcer) {
       "of calling toArray() on a very large result set.");
 }
 
-SqlStorage::SqlStorage(jsg::Ref<DurableObjectStorage> storage)
+SqlStorage::SqlStorage(jsg::Lock& js, jsg::Ref<DurableObjectStorage> storage)
     : storage(kj::mv(storage)),
       statementCache(IoContext::current().createObject<StatementCache>()) {}
 
 SqlStorage::~SqlStorage() {}
-
-jsg::Ref<SqlStorage::Cursor> SqlStorage::exec(
-    jsg::Lock& js, jsg::JsString querySql, jsg::Arguments<BindingValue> bindings) {
-  // Internalize the string, so that the cache can be keyed by string identity rather than content.
-  // Any string we put into the cache is expected to live there for a while anyway, so even if it
-  // is a one-off, internalizing it (which moves it to the old generation) shouldn't hurt.
-  querySql = querySql.internalize(js);
-
-  auto& db = getDb(js);
-  auto& slot = getCachedStatement(js, db, querySql);
-
-  auto queryId = db.generateQueryId();
-
-  if (slot->isShared()) {
-    // Oops, this CachedStatement is currently in-use (presumably by a Cursor).
-    //
-    // SQLite only allows one instance of a statement to run at a time, so we will have to compile
-    // the statement again as a one-off.
-    //
-    // In theory we could try to cache multiple copies of the statement, but as this is probably
-    // exceedingly rare, it is not worth the added code complexity.
-    return js.alloc<Cursor>(js, db, SqliteDatabase::StaticRegulator(regulator),
-        js.toString(querySql), kj::mv(bindings), queryId);
-  }
-
-  auto result = js.alloc<Cursor>(js, slot.addRef(), kj::mv(bindings), queryId);
-
-  trimStatementCache(js);
-  return result;
-}
 
 kj::Rc<SqlStorage::CachedStatement>& SqlStorage::getCachedStatement(
     jsg::Lock& js, SqliteDatabase& db, jsg::JsString querySql) {
   auto& statementCache = *this->statementCache;
 
   kj::Rc<CachedStatement>& slot = statementCache.map.findOrCreate(querySql, [&]() {
-    auto result = kj::rc<CachedStatement>(js, *this, db, querySql, js.toString(querySql));
+    auto result = kj::rc<CachedStatement>(js, db, querySql, js.toString(querySql));
     statementCache.totalSize += result->statementSize;
     return result;
   });
@@ -112,10 +82,6 @@ SqlStorage::IngestResult SqlStorage::ingest(jsg::Lock& js, kj::String querySql) 
 void SqlStorage::setMaxPageCountForTest(jsg::Lock& js, int count) {
   auto& db = getDb(js);
   db.run({.regulator = SqliteDatabase::TRUSTED}, kj::str("PRAGMA max_page_count = ", count));
-}
-
-jsg::Ref<SqlStorage::Statement> SqlStorage::prepare(jsg::Lock& js, jsg::JsString query) {
-  return js.alloc<Statement>(js, JSG_THIS, query);
 }
 
 double SqlStorage::getDatabaseSize(jsg::Lock& js) {
@@ -161,55 +127,34 @@ SqlStorage::StatementCache::~StatementCache() noexcept(false) {
   }
 }
 
-jsg::JsValue SqlStorage::wrapSqlValue(jsg::Lock& js, SqlValue value) {
-  KJ_IF_SOME(v, value) {
-    KJ_SWITCH_ONEOF(v) {
-      KJ_CASE_ONEOF(bytes, kj::Array<byte>) {
-        return jsg::JsValue(js.wrapBytes(kj::mv(bytes)));
-      }
-      KJ_CASE_ONEOF(text, kj::StringPtr) {
-        return js.str(text);
-      }
-      KJ_CASE_ONEOF(number, double) {
-        return js.num(number);
-      }
-    }
-    KJ_UNREACHABLE;
-  } else {
-    return js.null();
-  }
-}
-
 void SqlStorage::readRow(
     jsg::Lock& js, SqliteDatabase::Query& query, v8::LocalVector<v8::Value>& values) {
   auto n = query.columnCount();
   for (auto i: kj::zeroTo(n)) {
-    SqlValue value;
     KJ_SWITCH_ONEOF(query.getValue(i)) {
       KJ_CASE_ONEOF(data, kj::ArrayPtr<const byte>) {
-        value.emplace(kj::heapArray(data));
+        values.push_back(jsg::JsValue(js.wrapBytes(kj::heapArray(data))));
       }
       KJ_CASE_ONEOF(text, kj::StringPtr) {
-        value.emplace(text);
+        values.push_back(js.str(text));
       }
       KJ_CASE_ONEOF(i, int64_t) {
         // int64 will become BigInt, but most applications won't want all their integers to be
         // BigInt. We will coerce to a double here.
         // TODO(someday): Allow applications to request that certain columns use BigInt.
-        value.emplace(static_cast<double>(i));
+        values.push_back(js.num(static_cast<double>(i)));
       }
       KJ_CASE_ONEOF(d, double) {
-        value.emplace(d);
+        values.push_back(js.num(d));
       }
       KJ_CASE_ONEOF(_, decltype(nullptr)) {
-        // leave value null
+        values.push_back(js.null());
       }
     }
-    values.push_back(wrapSqlValue(js, kj::mv(value)));
   }
 }
 
-SqlStorage::Cursor::State::State(SqliteDatabase& db,
+SqlStorage::Query::State::State(SqliteDatabase& db,
     SqliteDatabase::StaticRegulator regulator,
     kj::StringPtr sqlCode,
     kj::Array<BindingValue> bindingsParam,
@@ -218,7 +163,7 @@ SqlStorage::Cursor::State::State(SqliteDatabase& db,
       query(db.run(
           {.regulator = regulator, .queryId = queryId}, sqlCode, mapBindings(bindings).asPtr())) {}
 
-SqlStorage::Cursor::State::State(kj::Rc<CachedStatement> cachedStatementParam,
+SqlStorage::Query::State::State(kj::Rc<CachedStatement> cachedStatementParam,
     kj::Array<BindingValue> bindingsParam,
     kj::Maybe<SqliteQueryId> queryId)
     : bindings(kj::mv(bindingsParam)),
@@ -226,201 +171,7 @@ SqlStorage::Cursor::State::State(kj::Rc<CachedStatement> cachedStatementParam,
                 ->statement.run(SqliteDatabase::Statement::StatementOptions{.queryId = queryId},
                     mapBindings(bindings).asPtr())) {}
 
-SqlStorage::Cursor::~Cursor() noexcept(false) {
-  // If this Cursor was created from a Statement, clear the Statement's currentCursor weak ref.
-  KJ_IF_SOME(s, selfRef) {
-    KJ_IF_SOME(p, s) {
-      if (&p == this) {
-        s = kj::none;
-      }
-    }
-  }
-}
-
-void SqlStorage::Cursor::initColumnNames(jsg::Lock& js, State& stateRef) {
-  KJ_IF_SOME(cached, stateRef.cachedStatement) {
-    reusedCachedQuery = cached->useCount++ > 0;
-  }
-
-  js.withinHandleScope([&]() {
-    v8::LocalVector<v8::Value> vec(js.v8Isolate);
-    for (auto i: kj::zeroTo(stateRef.query.columnCount())) {
-      vec.push_back(js.str(stateRef.query.getColumnName(i)));
-    }
-    auto array = jsg::JsArray(v8::Array::New(js.v8Isolate, vec.data(), vec.size()));
-    columnNames = jsg::JsRef<jsg::JsArray>(js, array);
-  });
-}
-
-double SqlStorage::Cursor::getRowsRead() {
-  KJ_IF_SOME(st, state) {
-    return static_cast<double>(st->query.getRowsRead());
-  } else {
-    return static_cast<double>(rowsRead);
-  }
-}
-
-double SqlStorage::Cursor::getRowsWritten() {
-  KJ_IF_SOME(st, state) {
-    return static_cast<double>(st->query.getRowsWritten());
-  } else {
-    return static_cast<double>(rowsWritten);
-  }
-}
-
-SqlStorage::Cursor::RowIterator::Next SqlStorage::Cursor::next(jsg::Lock& js) {
-  auto maybeRow = nextRow(js);
-  bool done = maybeRow == kj::none;
-  return {
-    .done = done,
-    .value = kj::mv(maybeRow),
-  };
-}
-
-jsg::JsArray SqlStorage::Cursor::toArray(jsg::Lock& js) {
-  v8::LocalVector<v8::Value> results(js.v8Isolate);
-  auto& limitEnforcer = Worker::Isolate::from(js).getLimitEnforcer();
-  for (;;) {
-    auto maybeRow = nextRow(js);
-    KJ_IF_SOME(row, maybeRow) {
-      results.push_back(row);
-      requireHeapSpaceForRows(limitEnforcer);
-    } else {
-      break;
-    }
-  }
-
-  return jsg::JsArray(v8::Array::New(js.v8Isolate, results.data(), results.size()));
-}
-
-jsg::JsValue SqlStorage::Cursor::one(jsg::Lock& js) {
-  auto result = JSG_REQUIRE_NONNULL(
-      nextRow(js), Error, "Expected exactly one result from SQL query, but got no results.");
-
-  KJ_IF_SOME(s, state) {
-    // It appears that the query had more results, otherwise we would have set `state` to `none`
-    // inside `iteratorImpl()`.
-    endQuery(*s);
-    JSG_FAIL_REQUIRE(
-        Error, "Expected exactly one result from SQL query, but got multiple results.");
-  }
-
-  return result;
-}
-
-void SqlStorage::Cursor::close() {
-  KJ_IF_SOME(s, state) {
-    endQuery(*s);
-  }
-  failed = false;
-  KJ_DASSERT(state == kj::none);
-}
-
-jsg::Ref<SqlStorage::Cursor::RowIterator> SqlStorage::Cursor::rows(jsg::Lock& js) {
-  return js.alloc<RowIterator>(IteratorState{.cursor = JSG_THIS});
-}
-
-kj::Maybe<jsg::JsObject> SqlStorage::Cursor::rowIteratorNext(jsg::Lock& js, IteratorState& state) {
-  return state.cursor->nextRow(js);
-}
-
-kj::Maybe<jsg::JsObject> SqlStorage::Cursor::nextRow(jsg::Lock& js) {
-  KJ_IF_SOME(values, iteratorImpl(js)) {
-    auto names = columnNames.getHandle(js);
-    jsg::JsObject result = js.obj();
-    KJ_ASSERT(names.size() == values.size());
-    for (auto i: kj::zeroTo(names.size())) {
-      result.set(js, names.get(js, i), jsg::JsValue(values[i]));
-    }
-    return result;
-  } else {
-    return kj::none;
-  }
-}
-
-jsg::Ref<SqlStorage::Cursor::RawIterator> SqlStorage::Cursor::raw(jsg::Lock& js) {
-  return js.alloc<RawIterator>(IteratorState{.cursor = JSG_THIS});
-}
-
-// Returns the set of column names for the current Cursor. An exception will be thrown if the
-// iterator has already been fully consumed. The resulting columns may contain duplicate entries,
-// for instance a `SELECT *` across a join of two tables that share a column name.
-jsg::JsArray SqlStorage::Cursor::getColumnNames(jsg::Lock& js) {
-  return columnNames.getHandle(js);
-}
-
-kj::Maybe<jsg::JsArray> SqlStorage::Cursor::rawIteratorNext(jsg::Lock& js, IteratorState& state) {
-  KJ_IF_SOME(values, state.cursor->iteratorImpl(js)) {
-    return jsg::JsArray(v8::Array::New(js.v8Isolate, values.data(), values.size()));
-  } else {
-    return kj::none;
-  }
-}
-
-kj::Maybe<v8::LocalVector<v8::Value>> SqlStorage::Cursor::iteratorImpl(jsg::Lock& js) {
-  auto& stateRef = *KJ_UNWRAP_OR(state, {
-    if (canceled) {
-      JSG_FAIL_REQUIRE(Error,
-          "SQL cursor was closed because the same statement was executed again. If you need to "
-          "run multiple copies of the same statement concurrently, you must create multiple "
-          "prepared statement objects.");
-    } else if (failed) {
-      JSG_FAIL_REQUIRE(
-          Error, "SQL cursor was closed by an earlier error, before the end of its results.");
-    } else {
-      // Query already done.
-      return kj::none;
-    }
-  });
-
-  auto& query = stateRef.query;
-
-  if (query.isDone()) {
-    endQuery(stateRef);
-    return kj::none;
-  }
-
-  v8::LocalVector<v8::Value> results(js.v8Isolate);
-  results.reserve(query.columnCount());
-  readRow(js, query, results);
-
-  // Proactively iterate to the next row and, if it turns out the query is done, discard it. This
-  // is an optimization to make sure that the statement can be returned to the statement cache once
-  // the application has iterated over all results, even if the application fails to call next()
-  // one last time to get `{done: true}`. A common case where this could happen is if the app is
-  // expecting zero or one results, so it calls `exec(...).next()`. In the case that one result
-  // was returned, the application may not bother calling `next()` again. If we hadn't proactively
-  // iterated ahead by one, then the statement would not be returned to the cache until it was
-  // GC'ed, which might prevent the cache from being effective in the meantime.
-  //
-  // Unfortunately, this does not help with the case where the application stops iterating with
-  // results still available from the cursor. Such applications need to call close().
-  try {
-    query.nextRow();
-  } catch (...) {
-    // Stepping a statement again after an error would start the query over from its first row. Not
-    // KJ_ON_SCOPE_FAILURE, since endQuery() can throw, which would crash during unwinding.
-    failed = true;
-    endQuery(stateRef);
-    throw;
-  }
-  if (query.isDone()) {
-    endQuery(stateRef);
-  }
-
-  return kj::mv(results);
-}
-
-void SqlStorage::Cursor::endQuery(State& stateRef) {
-  // Save off row counts before the query goes away.
-  rowsRead = stateRef.query.getRowsRead();
-  rowsWritten = stateRef.query.getRowsWritten();
-
-  // Clean up the query proactively.
-  state = kj::none;
-}
-
-kj::Array<const SqliteDatabase::Query::ValuePtr> SqlStorage::Cursor::mapBindings(
+kj::Array<const SqliteDatabase::Query::ValuePtr> SqlStorage::Query::State::mapBindings(
     kj::ArrayPtr<BindingValue> values) {
   return KJ_MAP(value, values) -> SqliteDatabase::Query::ValuePtr {
     KJ_IF_SOME(v, value) {
@@ -430,12 +181,7 @@ kj::Array<const SqliteDatabase::Query::ValuePtr> SqlStorage::Cursor::mapBindings
   };
 }
 
-jsg::Ref<SqlStorage::Cursor> SqlStorage::Statement::run(
-    jsg::Lock& js, jsg::Arguments<BindingValue> bindings) {
-  return sqlStorage->exec(js, jsg::JsString(query.getHandle(js)), kj::mv(bindings));
-}
-
-v8::Local<v8::Array> SqlStorage::Handle::getColumnNames(
+v8::Local<v8::Array> SqlStorage::getColumnNames(
     jsg::Lock& js, SqliteDatabase::Query& query, kj::Maybe<CachedStatement&> cached) {
   auto count = query.columnCount();
   KJ_IF_SOME(c, cached) {
@@ -464,7 +210,7 @@ v8::Local<v8::Array> SqlStorage::Handle::getColumnNames(
     KJ_IF_SOME(old, c.columnNames) {
       oldBytes = old.bytes;
     }
-    auto& cache = *storage->statementCache;
+    auto& cache = *statementCache;
     c.statementSize = c.statementSize - oldBytes + nameBytes;
     cache.totalSize = cache.totalSize - oldBytes + nameBytes;
     c.columnNames = CachedStatement::ColumnNames{
@@ -476,7 +222,7 @@ v8::Local<v8::Array> SqlStorage::Handle::getColumnNames(
   return array;
 }
 
-jsg::JsArray SqlStorage::Handle::exec(jsg::Lock& js,
+jsg::JsArray SqlStorage::exec(jsg::Lock& js,
     jsg::JsString querySql,
     jsg::JsArray bindingsArray,
     const jsg::TypeHandler<BindingValue>& bindingHandler,
@@ -490,31 +236,33 @@ jsg::JsArray SqlStorage::Handle::exec(jsg::Lock& js,
   }
   auto bindings = bindingsBuilder.finish();
 
-  // Internalized for the statement cache, as in SqlStorage::exec().
+  // Internalize the string, so that the cache can be keyed by string identity rather than content.
+  // Any string we put into the cache is expected to live there for a while anyway, so even if it
+  // is a one-off, internalizing it (which moves it to the old generation) shouldn't hurt.
   querySql = querySql.internalize(js);
-  auto& db = storage->getDb(js);
-  auto& slot = storage->getCachedStatement(js, db, querySql);
+  auto& db = getDb(js);
+  auto& slot = getCachedStatement(js, db, querySql);
   bool shared = slot->isShared();
   // Hold a ref locally rather than a reference into the table, which trimStatementCache() may
   // mutate.
   kj::Rc<CachedStatement> cached = slot.addRef();
   auto queryId = db.generateQueryId();
 
-  kj::Own<Cursor::State> state;
+  kj::Own<Query::State> state;
   bool reused = false;
   v8::LocalVector<v8::Value> batch(js.v8Isolate);
   v8::Local<v8::Array> names;
   if (shared) {
-    // A cursor is using it, and SQLite can run a statement only once at a time, so compile it again
+    // A query is using it, and SQLite can run a statement only once at a time, so compile it again
     // for this query alone. This is too rare to be worth keeping several copies.
-    state = kj::heap<Cursor::State>(db, SqliteDatabase::StaticRegulator(regulator),
+    state = kj::heap<Query::State>(db, SqliteDatabase::StaticRegulator(regulator),
         js.toString(querySql), kj::mv(bindings), queryId);
     names = getColumnNames(js, state->query, kj::none);
   } else {
-    state = kj::heap<Cursor::State>(cached.addRef(), kj::mv(bindings), queryId);
+    state = kj::heap<Query::State>(cached.addRef(), kj::mv(bindings), queryId);
     reused = cached->useCount++ > 0;
     names = getColumnNames(js, state->query, *cached);
-    storage->trimStatementCache(js);
+    trimStatementCache(js);
   }
 
   auto& query = state->query;
@@ -531,25 +279,13 @@ jsg::JsArray SqlStorage::Handle::exec(jsg::Lock& js,
   return jsg::JsArray(v8::Array::New(js.v8Isolate, batch.data(), batch.size()));
 }
 
-SqlStorage::IngestResult SqlStorage::Handle::ingest(jsg::Lock& js, kj::String query) {
-  return storage->ingest(js, kj::mv(query));
-}
-
-void SqlStorage::Handle::setMaxPageCountForTest(jsg::Lock& js, int count) {
-  storage->setMaxPageCountForTest(js, count);
-}
-
-double SqlStorage::Handle::getDatabaseSize(jsg::Lock& js) {
-  return storage->getDatabaseSize(js);
-}
-
-void SqlStorage::Handle::Query::addCounts(
+void SqlStorage::Query::addCounts(
     jsg::Lock& js, SqliteDatabase::Query& query, v8::LocalVector<v8::Value>& batch) {
   batch.push_back(js.num(static_cast<double>(query.getRowsRead())));
   batch.push_back(js.num(static_cast<double>(query.getRowsWritten())));
 }
 
-jsg::JsArray SqlStorage::Handle::Query::fetch(jsg::Lock& js, uint maxRows) {
+jsg::JsArray SqlStorage::Query::fetch(jsg::Lock& js, uint maxRows) {
   JSG_REQUIRE(maxRows >= 1 && maxRows <= MAX_FETCH_ROWS, RangeError,
       "maxRows must be between 1 and ", MAX_FETCH_ROWS, ".");
   auto& query = getState().query;
@@ -559,8 +295,8 @@ jsg::JsArray SqlStorage::Handle::Query::fetch(jsg::Lock& js, uint maxRows) {
   auto& limitEnforcer = Worker::Isolate::from(js).getLimitEnforcer();
   v8::LocalVector<v8::Value> batch(js.v8Isolate);
   if (maxRows == 1) batch.reserve(query.columnCount() + 3);
-  // There is a current row, or this would be released. Like Cursor::iteratorImpl(), read it and
-  // step to the next one, so that the statement is available again once the last row is read.
+  // There is a current row, or this would be released. Read it and step to the next one, so that the
+  // statement is available again once the last row is read.
   bool more = true;
   for (uint i = 0; i < maxRows && more; i++) {
     readRow(js, query, batch);
@@ -571,19 +307,19 @@ jsg::JsArray SqlStorage::Handle::Query::fetch(jsg::Lock& js, uint maxRows) {
   addCounts(js, query, batch);
   if (!more) {
     // Makes the statement available again even if the application never reads past the last row,
-    // rather than once the cursor is garbage collected.
+    // rather than once the query is garbage collected.
     state = kj::none;
   }
   batch.push_back(js.boolean(more));
   return jsg::JsArray(v8::Array::New(js.v8Isolate, batch.data(), batch.size()));
 }
 
-SqlStorage::Cursor::State& SqlStorage::Handle::Query::getState() {
+SqlStorage::Query::State& SqlStorage::Query::getState() {
   // The TypeScript side drops a query that is done.
   return *JSG_REQUIRE_NONNULL(state, Error, "The query is done.");
 }
 
-void SqlStorage::Handle::Query::close() {
+void SqlStorage::Query::close() {
   KJ_IF_SOME(s, state) {
     // Like every other use of the query, this throws in another Durable Object.
     [[maybe_unused]] auto& checked = *s;

@@ -20,7 +20,6 @@
 #include <kj/async.h>
 
 namespace workerd::api {
-class SqlStorage;
 class SyncKvStorage;
 
 // Forward-declared to avoid dependency cycle (actor.h -> http.h -> basics.h -> actor-state.h)
@@ -237,8 +236,8 @@ class DurableObjectStorage: public jsg::Object, public DurableObjectStorageOpera
 
   jsg::Promise<void> sync(jsg::Lock& js);
 
-  // An object that the per-isolate bootstrap made, under the TS_SQL_STORAGE autogate.
-  kj::OneOf<jsg::Ref<SqlStorage>, jsg::JsObject> getSql(jsg::Lock& js);
+  // The `storage.sql` object that the per-isolate bootstrap makes (src/per_isolate/storage/sql.ts).
+  jsg::JsObject getSql(jsg::Lock& js);
 
   jsg::Ref<SyncKvStorage> getKv(jsg::Lock& js);
 

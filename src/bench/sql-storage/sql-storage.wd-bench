@@ -1,10 +1,10 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Runs the storage.sql benchmarks against the C++ implementation (src/workerd/api/sql.h).
+# Runs the storage.sql benchmarks.
 
 const config :Workerd.Config = (
   services = [
-    ( name = "sql-storage-cpp",
+    ( name = "sql-storage",
       worker = (
         modules = [(name = "worker", esModule = embed "sql-storage.js")],
         durableObjectNamespaces = [

@@ -19,8 +19,7 @@ namespace {
 
 using workerd::TestFixture;
 
-// Calls the method `name` of `object`, as an application would, so that this tests whichever
-// implementation of the API the TS_SQL_STORAGE autogate selects.
+// Calls the method `name` of `object`.
 template <typename... Args>
 jsg::JsObject call(jsg::Lock& js, jsg::JsObject object, kj::StringPtr name, Args&&... args) {
   auto method = KJ_ASSERT_NONNULL(object.get(js, name).tryCast<jsg::JsFunction>());
@@ -162,7 +161,7 @@ KJ_TEST("reading on after an error throws rather than looking like the end of th
   });
 }
 
-KJ_TEST("SqlStorage::Handle enforces native bounds on bindings, fetch size, and frozen names") {
+KJ_TEST("SqlStorage enforces native bounds on bindings, fetch size, and frozen names") {
   TestFixture fixture;
   kj::Own<Database> database;
   fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
@@ -171,7 +170,7 @@ KJ_TEST("SqlStorage::Handle enforces native bounds on bindings, fetch size, and 
     auto storage = js.alloc<DurableObjectStorage>(js,
         IoContext::current().addObject(static_cast<ActorCacheInterface&>(database->actorSqlite)),
         /*enableSql=*/true);
-    auto handle = js.allocWrapped<SqlStorage::Handle>(js.alloc<SqlStorage>(kj::mv(storage)));
+    auto handle = js.allocWrapped<SqlStorage>(kj::mv(storage));
 
     auto expectRangeError = [&](auto&& fn, kj::StringPtr label) {
       bool threw = false;
@@ -209,9 +208,8 @@ KJ_TEST("SqlStorage::Handle enforces native bounds on bindings, fetch size, and 
 
     auto query = KJ_ASSERT_NONNULL(batchArr.get(js, 4).tryCast<jsg::JsObject>());
     expectRangeError([&]() { call(js, query, "fetch"_kj, js.num(0)); }, "fetch(0)");
-    expectRangeError([&]() {
-      call(js, query, "fetch"_kj, js.num(SqlStorage::Handle::MAX_FETCH_ROWS + 1));
-    }, "fetch(MAX_FETCH_ROWS + 1)");
+    expectRangeError([&]() { call(js, query, "fetch"_kj, js.num(SqlStorage::MAX_FETCH_ROWS + 1)); },
+        "fetch(MAX_FETCH_ROWS + 1)");
     expectRangeError(
         [&]() { call(js, query, "fetch"_kj, js.num(4294967295.0)); }, "fetch(0xFFFFFFFF)");
     return kj::READY_NOW;

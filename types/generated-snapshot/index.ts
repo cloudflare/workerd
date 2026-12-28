@@ -3376,33 +3376,6 @@ export declare const WebSocketPair: {
     1: WebSocket;
   };
 };
-export interface SqlStorage {
-  exec<T extends Record<string, SqlStorageValue>>(
-    query: string,
-    ...bindings: any[]
-  ): SqlStorageCursor<T>;
-  get databaseSize(): number;
-  Cursor: typeof SqlStorageCursor;
-  Statement: typeof SqlStorageStatement;
-}
-export declare abstract class SqlStorageStatement {}
-export type SqlStorageValue = ArrayBuffer | string | number | null;
-export interface SqlStorageCursor<
-  T extends Record<string, SqlStorageValue>,
-> extends Disposable {}
-export declare abstract class SqlStorageCursor<
-  T extends Record<string, SqlStorageValue>,
-> {
-  next(): IteratorResult<T, undefined>;
-  toArray(): T[];
-  one(): T;
-  close(): void;
-  raw<U extends SqlStorageValue[]>(): IterableIterator<U>;
-  columnNames: string[];
-  get rowsRead(): number;
-  get rowsWritten(): number;
-  [Symbol.iterator](): IterableIterator<T>;
-}
 export interface Socket {
   get readable(): ReadableStream;
   get writable(): WritableStream;
@@ -17539,6 +17512,34 @@ export interface SecretsStoreSecret {
    * if it exists, or throws an error if it does not exist
    */
   get(): Promise<string>;
+}
+export interface SqlStorage {
+  exec<T extends Record<string, SqlStorageValue>>(
+    query: string,
+    ...bindings: any[]
+  ): SqlStorageCursor<T>;
+  get databaseSize(): number;
+  Cursor: typeof SqlStorageCursor;
+  Statement: typeof SqlStorageStatement;
+}
+export declare abstract class SqlStorageStatement {}
+export type SqlStorageValue = ArrayBuffer | string | number | null;
+// Extends `Disposable` because TypeScript before 5.2 has no `Symbol.dispose`.
+export interface SqlStorageCursor<
+  T extends Record<string, SqlStorageValue>,
+> extends Disposable {}
+export declare abstract class SqlStorageCursor<
+  T extends Record<string, SqlStorageValue>,
+> {
+  next(): IteratorResult<T, undefined>;
+  toArray(): T[];
+  one(): T;
+  close(): void;
+  raw<U extends SqlStorageValue[]>(): IterableIterator<U>;
+  columnNames: string[];
+  get rowsRead(): number;
+  get rowsWritten(): number;
+  [Symbol.iterator](): IterableIterator<T>;
 }
 /**
  * Binding entrypoint for Cloudflare Stream.

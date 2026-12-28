@@ -34,7 +34,7 @@ tests/               # JS integration tests (238 entries); each test = .js + .wd
 | HTMLRewriter                   | `html-rewriter.h`                                     |
 | R2 storage                     | `r2-bucket.h`, `r2-multipart.h`                       |
 | KV / SyncKV                    | `kv.h`, `sync-kv.h`                                   |
-| SQL (DO)                       | `sql.h`                                               |
+| SQL (DO)                       | `src/per_isolate/storage/sql.ts` (TypeScript API); `sql.h` (native side); `types/defines/sql.d.ts` (types) |
 | Body mixin (shared Req/Res)    | `http.h` — `Body` class, `Body::Initializer` OneOf    |
 | Readable/WritableStream from C++ | `js-readable-stream.{h,c++}` + `js-writable-stream.{h,c++}` — `JsReadableStream`/`JsWritableStream` abstractions, plus `JsReadableWritablePair` and `pipeTo`/`pipeThrough`; ALWAYS use these (not `jsg::Ref<ReadableStream>`/`jsg::Ref<WritableStream>`) outside `streams/`. New streams are minted with `JsReadableStream::create()`/`JsWritableStream::create()`; the `workerd-legacy-stream-alloc` clang-tidy check rejects `js.alloc<ReadableStream>`/`js.alloc<WritableStream>` anywhere else |
 

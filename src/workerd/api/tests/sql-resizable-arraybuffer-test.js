@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Regression test for AUTOVULN-CLOUDFLARE-WORKERD-330:
-// SIGSEGV in SqlStorage::Cursor when a resizable ArrayBuffer bound as a
+// SIGSEGV in a SQL cursor when a resizable ArrayBuffer bound as a
 // SQLITE_STATIC blob is shrunk before the cursor is read.
 
 import * as assert from 'node:assert';

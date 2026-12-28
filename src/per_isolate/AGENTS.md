@@ -186,12 +186,11 @@ at context creation, before any user code. C++ entry point:
   prototype chain reaches. `nativeOps('entrypoints')` checks the `ctx`
   argument as the C++ constructors' parameter types do.
   See `src/tests/entrypoints/AGENTS.md`.
-- Under the `TS_SQL_STORAGE` autogate, `storage.sql` of a Durable Object is the
-  object `storage/sql.ts` makes, which C++ loads when a Durable Object first uses
-  it (`DurableObjectStorage::getSql()`). It is the API only: SQLite, the statement
-  cache and the conversion of values stay in C++ (`SqlStorage::Handle` in
-  `api/sql.h`), which returns rows in batches. `api/tests/sql-engine-test.js` and
-  `sql-test.js` run on both.
+- `storage.sql` of a Durable Object is the object `storage/sql.ts` makes, which C++
+  loads when a Durable Object first uses it (`DurableObjectStorage::getSql()`). It
+  is the API only: SQLite, the statement cache and the conversion of values are in
+  C++ (`SqlStorage` in `api/sql.h`), which returns rows in batches. Its published
+  types are in `types/defines/sql.d.ts`.
 - Under `nodejs_compat_v2`, `main-post.ts` defines `Buffer` and `process`
   with `nativeOps('bootstrap').defineNativeDataProperty()`, writable,
   enumerable and configurable. Use it instead of `defineLazyDataProperty()`
