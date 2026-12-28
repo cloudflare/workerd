@@ -926,11 +926,14 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // - The system detects that no further progress will be made in this context (because there is no
   //   more JavaScript to run, and there is no outstanding I/O scheduled with awaitIo()).
   //
-  // If `T` is `IoOwn<U>`, it will be unwrapped to just `U` in the result. If `U` is in turn
-  // `kj::Promise<V>`, then the promises will be chained as usual, so the final result is
-  // `kj::Promise<V>`.
+  // `T` must not be a top-level KJ/Cap'n Proto owning handle (`kj::Own`, `kj::Rc`, `kj::Arc`,
+  // `kj::Promise`, `IoOwn`, or `capnp::Capability::Client`): those must be constructed inside the
+  // 3-argument `awaitJs(js, promise, func)` overload so they are never parked on the V8 heap
+  // between microtasks. This compile-time guard only checks top-level `T` of `awaitJs()` (not
+  // handles nested inside `kj::Maybe`, `kj::Array`, `kj::OneOf`, structs, or `DeferredProxy`);
+  // nested thread-bound handles are checked by the `jsg-thread-bound-member` clang-tidy check.
   template <typename T>
-  kj::_::ReducePromises<RemoveIoOwn<T>> awaitJs(jsg::Lock& js, jsg::Promise<T> promise);
+  kj::_::ReducePromises<T> awaitJs(jsg::Lock& js, jsg::Promise<T> promise);
 
   // Like awaitJs(), but `func(js, T&&)` (or `func(js)` if `T` is void) runs when the JS promise
   // resolves, and the KJ promise resolves to `func`'s result. If `func` throws, the KJ promise
@@ -945,6 +948,11 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // terminated for exceeding a limit), the result stays parked in this IoContext, outliving the
   // request that expected to own it. Here, `func` runs and its result is handed to KJ in the same
   // continuation.
+  //
+  // If `func` is GC-visitable (e.g. `JSG_VISITABLE_LAMBDA`), it is stored in the JS promise
+  // handler so V8 GC can trace its captures and collect reference cycles; its captures must
+  // therefore be safe to destroy during V8 GC. Otherwise `func` is stored in an `IoOwn` on this
+  // `IoContext`, so it may capture `IoContext`-bound state.
   template <typename T, typename Func>
   auto awaitJs(jsg::Lock& js, jsg::Promise<T> promise, Func&& func);
 
@@ -952,14 +960,32 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // Implements both awaitJs() overloads. `func` maps the value `promise` resolves to into a
   // `Result`, which is handed directly to the KJ fulfiller: it's called as `func(js, T&&)`, or
   // `func(js)` if `T` is void. If `Result` is a KJ promise, it's chained into the returned promise.
-  // The plain overload passes a `func` that forwards ordinary values, unwraps IoOwn values, and
-  // handles void; the other overload passes the caller's `func`. See AwaitJsFulfiller for when
-  // `func` runs.
+  // The plain overload passes a `func` that forwards ordinary values and handles void; the other
+  // overload passes the caller's `func`. See AwaitJsFulfiller for when `func` runs.
   template <typename Result, typename T, typename Func>
   kj::_::ReducePromises<Result> awaitJsImpl(jsg::Lock& js, jsg::Promise<T> promise, Func&& func);
 
   template <typename Result, typename Func>
   class AwaitJsFulfiller;
+
+  template <typename T>
+  struct IsKjOwningHandle_: std::false_type {};
+  template <typename T, typename D>
+  struct IsKjOwningHandle_<kj::Own<T, D>>: std::true_type {};
+  template <typename T>
+  struct IsKjOwningHandle_<kj::Rc<T>>: std::true_type {};
+  template <typename T>
+  struct IsKjOwningHandle_<kj::Arc<T>>: std::true_type {};
+  template <typename T>
+  struct IsKjOwningHandle_<IoOwn<T>>: std::true_type {};
+  template <typename T>
+  struct IsKjOwningHandle_<kj::Promise<T>>: std::true_type {};
+
+  template <typename T>
+  static constexpr bool isKjOwningHandle() {
+    return IsKjOwningHandle_<kj::Decay<T>>::value ||
+        std::is_base_of_v<capnp::Capability::Client, kj::Decay<T>>;
+  }
 
  public:
   enum TopUpFlag { NO_TOP_UP, TOP_UP };
@@ -2166,18 +2192,12 @@ void IoContext::awaitIoAndRun(kj::Promise<T> promise, Func&& func) {
 }
 
 template <typename T>
-kj::_::ReducePromises<RemoveIoOwn<T>> IoContext::awaitJs(jsg::Lock& js, jsg::Promise<T> jsPromise) {
+kj::_::ReducePromises<T> IoContext::awaitJs(jsg::Lock& js, jsg::Promise<T> jsPromise) {
   if constexpr (jsg::isVoid<T>()) {
     return awaitJsImpl<void>(js, kj::mv(jsPromise), [](jsg::Lock&) {});
   } else {
-    return awaitJsImpl<RemoveIoOwn<T>>(
-        js, kj::mv(jsPromise), [](jsg::Lock&, T&& result) -> RemoveIoOwn<T> {
-      if constexpr (isIoOwn<T>()) {
-        return kj::mv(*result);
-      } else {
-        return kj::mv(result);
-      }
-    });
+    return awaitJsImpl<T>(
+        js, kj::mv(jsPromise), [](jsg::Lock&, T&& result) -> T { return kj::mv(result); });
   }
 }
 
@@ -2215,16 +2235,16 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
   }
 
   // Called when the JavaScript promise resolves to `result` (nothing, if it's void). Fulfills the
-  // KJ promise with `func(js, result...)`, or rejects it if `func` throws.
+  // KJ promise with `fn(js, result...)`, or rejects it if `fn` throws.
   //
-  // `func` runs and its result is handed to KJ within this one continuation, so no further
+  // `fn` runs and its result is handed to KJ within this one continuation, so no further
   // microtask is needed to transfer the result to the KJ promise chain.
   //
   // If the KJ promise has been destroyed, such as when the wait was canceled or the IoContext's
-  // abort won, `func` doesn't run, since it may refer to state owned by a caller that no longer
-  // exists. This decides whether to run `func`; it isn't a guard for fulfill(), which is
+  // abort won, `fn` doesn't run, since it may refer to state owned by a caller that no longer
+  // exists. This decides whether to run `fn`; it isn't a guard for fulfill(), which is
   // idempotent.
-  void fulfill(jsg::Lock& js, auto&&... result) {
+  void fulfillWith(jsg::Lock& js, auto&& fn, auto&&... result) {
     if (!fulfiller->isWaiting()) {
       // The trace still reports how the JavaScript promise settled, as it does when the promise
       // rejects.
@@ -2234,16 +2254,20 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
 
     js.tryCatch([&]() {
       if constexpr (jsg::isVoid<Result>()) {
-        func(js, kj::fwd<decltype(result)>(result)...);
+        fn(js, kj::fwd<decltype(result)>(result)...);
         fulfiller->fulfill();
       } else {
-        fulfiller->fulfill(func(js, kj::fwd<decltype(result)>(result)...));
+        fulfiller->fulfill(fn(js, kj::fwd<decltype(result)>(result)...));
       }
       settle(AsyncOutcome::OK);
     }, [&](jsg::Value jsException) { rejectWithJsException(js, jsException.getHandle(js)); });
   }
 
-  // Called when the JavaScript promise rejects with `jsException`, or `func` throws it.
+  void fulfill(jsg::Lock& js, auto&&... result) {
+    fulfillWith(js, func, kj::fwd<decltype(result)>(result)...);
+  }
+
+  // Called when the JavaScript promise rejects with `jsException`, or `fn` throws it.
   void rejectWithJsException(jsg::Lock& js, v8::Local<v8::Value> jsException) {
     auto& context = IoContext::current();
 
@@ -2269,8 +2293,10 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
   // Settled when the JavaScript promise settles.
   AsyncResource asyncTraceResource;
   bool isDone = false;
-  // Stored here rather than in its own allocation. It may outlive the KJ wait, although fulfill()
-  // won't invoke it after cancellation, so its captures must remain safe to destroy later.
+  // Stored here rather than in its own allocation when `Func` is not GC-visitable. It may outlive
+  // the KJ wait, although fulfill() won't invoke it after cancellation, so its captures must remain
+  // safe to destroy later. When `Func` is GC-visitable, the JS handler owns it instead and this
+  // member is an empty placeholder.
   Func func;
 
   void settle(AsyncOutcome outcome) {
@@ -2298,25 +2324,61 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
 template <typename Result, typename T, typename Func>
 kj::_::ReducePromises<Result> IoContext::awaitJsImpl(
     jsg::Lock& js, jsg::Promise<T> jsPromise, Func&& func) {
+  static_assert(!isKjOwningHandle<T>(),
+      "awaitJs() must not await a JS promise resolving to a KJ/Cap'n Proto owning handle or IoOwn "
+      "(if execution terminates between .then() and awaitJs(), the handle is stranded on the V8 "
+      "heap or in the IoContext). Have the JS promise resolve to plain data and construct the "
+      "handle inside `func` of the 3-argument awaitJs(js, promise, func) overload.");
+
   auto paf = kj::newPromiseAndFulfiller<Result>();
   auto& isolate = Worker::Isolate::from(js);
-  auto fulfiller = kj::rc<AwaitJsFulfiller<Result, kj::Decay<Func>>>(
-      isolate.getWeakRef(), kj::mv(paf.fulfiller), kj::fwd<Func>(func), makeAwaitJsResource());
 
+  struct NoStoredFunc {};
+  constexpr bool kVisitable = jsg::isGcVisitable<kj::Decay<Func>>();
+  using StoredFunc = std::conditional_t<kVisitable, NoStoredFunc, kj::Decay<Func>>;
+
+  auto makeStoredFunc = [&]() -> StoredFunc {
+    if constexpr (kVisitable) {
+      return NoStoredFunc{};
+    } else {
+      return kj::fwd<Func>(func);
+    }
+  };
+
+  auto fulfiller = kj::rc<AwaitJsFulfiller<Result, StoredFunc>>(
+      isolate.getWeakRef(), kj::mv(paf.fulfiller), makeStoredFunc(), makeAwaitJsResource());
   auto errorHandler = [fulfiller = addObject(fulfiller.addRef())](
                           jsg::Lock& js, jsg::Value jsException) mutable {
     fulfiller->rejectWithJsException(js, jsException.getHandle(js));
   };
 
-  if constexpr (jsg::isVoid<T>()) {
-    jsPromise.then(js, [fulfiller = addObject(kj::mv(fulfiller))](jsg::Lock& js) mutable {
-      fulfiller->fulfill(js);
-    }, kj::mv(errorHandler));
+  if constexpr (kVisitable) {
+    if constexpr (jsg::isVoid<T>()) {
+      jsPromise.then(js,
+          JSG_VISITABLE_LAMBDA(
+              (fulfiller = addObject(kj::mv(fulfiller)), func = kj::fwd<Func>(func)), (func),
+              (jsg::Lock & js) mutable { fulfiller->fulfillWith(js, func); }),
+          kj::mv(errorHandler));
+    } else {
+      jsPromise.then(js,
+          JSG_VISITABLE_LAMBDA(
+              (fulfiller = addObject(kj::mv(fulfiller)), func = kj::fwd<Func>(func)), (func),
+              (jsg::Lock & js, T&& result) mutable {
+                fulfiller->fulfillWith(js, func, kj::mv(result));
+              }),
+          kj::mv(errorHandler));
+    }
   } else {
-    jsPromise.then(
-        js, [fulfiller = addObject(kj::mv(fulfiller))](jsg::Lock& js, T&& result) mutable {
-      fulfiller->fulfill(js, kj::mv(result));
-    }, kj::mv(errorHandler));
+    if constexpr (jsg::isVoid<T>()) {
+      jsPromise.then(js, [fulfiller = addObject(kj::mv(fulfiller))](jsg::Lock& js) mutable {
+        fulfiller->fulfill(js);
+      }, kj::mv(errorHandler));
+    } else {
+      jsPromise.then(
+          js, [fulfiller = addObject(kj::mv(fulfiller))](jsg::Lock& js, T&& result) mutable {
+        fulfiller->fulfill(js, kj::mv(result));
+      }, kj::mv(errorHandler));
+    }
   }
 
   return paf.promise.exclusiveJoin(onAbort().then([]() -> Result { KJ_UNREACHABLE; }));

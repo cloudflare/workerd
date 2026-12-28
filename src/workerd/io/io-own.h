@@ -60,24 +60,6 @@ class IoPtr;
 template <typename T>
 class ReverseIoOwn;
 
-template <typename T>
-struct RemoveIoOwn_ {
-  using Type = T;
-  static constexpr bool is = false;
-};
-template <typename T>
-struct RemoveIoOwn_<IoOwn<T>> {
-  using Type = T;
-  static constexpr bool is = true;
-};
-
-template <typename T>
-constexpr bool isIoOwn() {
-  return RemoveIoOwn_<T>::is;
-}
-template <typename T>
-using RemoveIoOwn = RemoveIoOwn_<T>::Type;
-
 class OwnedObject {
  protected:
   // The list can delete a node without knowing the type of its payload.

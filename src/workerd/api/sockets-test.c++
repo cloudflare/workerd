@@ -1663,11 +1663,21 @@ class GatedWriteStream final: public kj::AsyncIoStream {
   }
   kj::Promise<void> write(kj::ArrayPtr<const kj::byte>) override {
     writeStarted = true;
-    return kj::mv(KJ_ASSERT_NONNULL(writeGate));
+    KJ_IF_SOME(gate, writeGate) {
+      auto promise = kj::mv(gate);
+      writeGate = kj::none;
+      return promise;
+    }
+    return kj::READY_NOW;
   }
   kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>>) override {
     writeStarted = true;
-    return kj::mv(KJ_ASSERT_NONNULL(writeGate));
+    KJ_IF_SOME(gate, writeGate) {
+      auto promise = kj::mv(gate);
+      writeGate = kj::none;
+      return promise;
+    }
+    return kj::READY_NOW;
   }
   kj::Promise<void> whenWriteDisconnected() override {
     return kj::NEVER_DONE;
@@ -1763,5 +1773,189 @@ KJ_TEST("Socket::startTls from another IoContext does not upgrade the owning req
   KJ_EXPECT(streamDestroyed);
 }
 
+KJ_TEST("Socket::startTls rejects opened and stream when tlsStarter is empty") {
+  TestFixture fixture;
+  bool streamDestroyed = false;
+
+  fixture.runInIoContext(kj::Function<kj::Promise<void>(const TestFixture::Environment&)>(
+      [&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto socket = setupSocket(env.js, kj::heap<ObservedIdleStream>(streamDestroyed),
+        kj::str("example.com:5432"), kj::none, kj::none /* tls */, kj::none,
+        kj::heap<kj::TlsStarterCallback>(), SecureTransportKind::STARTTLS, kj::str("example.com"),
+        false /* isDefaultFetchPort */, kj::none);
+    socket->handleProxyStatus(env.js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
+    socket->trackOpenedState(env.js);
+
+    auto upgraded = socket->startTls(env.js, kj::none);
+    auto& handler = KJ_ASSERT_NONNULL(env.js.tryGetTypeHandler<jsg::Ref<Socket>>());
+    auto upgradedObj = KJ_ASSERT_NONNULL(
+        jsg::JsValue(handler.wrap(env.js, kj::mv(upgraded))).tryCast<jsg::JsObject>());
+    auto jsOpened =
+        KJ_ASSERT_NONNULL(upgradedObj.get(env.js, "opened"_kj).tryCast<jsg::JsPromise>());
+    auto openedPromise = env.context.awaitJs(env.js, env.js.toVoidPromise(jsOpened));
+    auto readable =
+        KJ_ASSERT_NONNULL(upgradedObj.get(env.js, "readable"_kj).tryCast<jsg::JsObject>());
+    auto getReader =
+        KJ_ASSERT_NONNULL(readable.get(env.js, "getReader"_kj).tryCast<jsg::JsFunction>());
+    auto reader = KJ_ASSERT_NONNULL(getReader.call(env.js, readable).tryCast<jsg::JsObject>());
+    auto read = KJ_ASSERT_NONNULL(reader.get(env.js, "read"_kj).tryCast<jsg::JsFunction>());
+    auto jsReadPromise = KJ_ASSERT_NONNULL(read.call(env.js, reader).tryCast<jsg::JsPromise>());
+    auto readPromise = env.context.awaitJs(env.js, env.js.toVoidPromise(jsReadPromise));
+    env.js.runMicrotasks();
+
+    bool openedRejected = false;
+    try {
+      co_await openedPromise;
+    } catch (kj::Exception& e) {
+      openedRejected = true;
+      KJ_EXPECT(e.getDescription().contains("startTls() is not supported on this connection."), e);
+    }
+    KJ_EXPECT(openedRejected);
+
+    bool readRejected = false;
+    try {
+      co_await readPromise;
+    } catch (kj::Exception& e) {
+      readRejected = true;
+      KJ_EXPECT(e.getDescription().contains("startTls() is not supported on this connection."), e);
+    }
+    KJ_EXPECT(readRejected);
+  }));
+  KJ_EXPECT(streamDestroyed);
+}
+
+KJ_TEST("Socket::startTls skips upgrade when upgraded socket is GC'd before flush completes") {
+  TestFixture fixture;
+  auto context = fixture.newStatelessIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  auto writeGate = kj::newPromiseAndFulfiller<void>();
+  bool streamDestroyed = false;
+  bool writeStarted = false;
+  bool writeResolved = false;
+  bool secondWriteResolved = false;
+  bool tlsStarterCalled = false;
+  kj::Maybe<jsg::Ref<Socket>> keptSocket;
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto tlsStarter = kj::heap<kj::TlsStarterCallback>(
+        kj::Function<kj::Promise<void>(kj::StringPtr)>([&](kj::StringPtr) -> kj::Promise<void> {
+      tlsStarterCalled = true;
+      return kj::READY_NOW;
+    }));
+    auto socket = setupSocket(env.js,
+        kj::heap<GatedWriteStream>(streamDestroyed, writeStarted, kj::mv(writeGate.promise)),
+        kj::str("example.com:5432"), kj::none, kj::none /* tls */, kj::none, kj::mv(tlsStarter),
+        SecureTransportKind::STARTTLS, kj::str("example.com"), false /* isDefaultFetchPort */,
+        kj::none);
+    socket->handleProxyStatus(env.js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
+    socket->trackOpenedState(env.js);
+
+    // Queue a pending write so writable.flush() waits for writeGate.
+    auto bytes = jsg::JsUint8Array::create(env.js, "x"_kjb);
+    socket->getWritable(env.js)
+        .writeForTest(env.js, bytes)
+        .then(env.js, [&writeResolved](jsg::Lock&) {
+      writeResolved = true;
+    }).markAsHandled(env.js);
+
+    // Start TLS upgrade and immediately discard the returned upgraded socket.
+    (void)socket->startTls(env.js, kj::none);
+    keptSocket = kj::mv(socket);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(writeStarted);
+  KJ_EXPECT(!writeResolved);
+
+  // Collect the discarded upgraded socket before the flush completes, dropping the KJ wait.
+  fixture.enterWorkerLockSynchronously([](Worker::Lock& lock) {
+    lock.getIsolate()->LowMemoryNotification();
+    lock.getIsolate()->LowMemoryNotification();
+  });
+  fixture.pollEventLoop();
+
+  // Complete the write so writable.flush() resolves; awaitJs() should skip the upgrade lambda.
+  writeGate.fulfiller->fulfill();
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(writeResolved);
+  KJ_EXPECT(!tlsStarterCalled);
+  KJ_EXPECT(!streamDestroyed);
+
+  // Original plaintext socket was not detached and remains usable for reading and writing.
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto socket = kj::mv(KJ_ASSERT_NONNULL(keptSocket));
+    keptSocket = kj::none;
+    KJ_EXPECT(!socket->getUpgraded());
+    auto bytes = jsg::JsUint8Array::create(env.js, "y"_kjb);
+    socket->getWritable(env.js)
+        .writeForTest(env.js, bytes)
+        .then(env.js, [&secondWriteResolved](jsg::Lock&) {
+      secondWriteResolved = true;
+    }).markAsHandled(env.js);
+    auto& handler = KJ_ASSERT_NONNULL(env.js.tryGetTypeHandler<jsg::Ref<Socket>>());
+    auto socketObj = KJ_ASSERT_NONNULL(
+        jsg::JsValue(handler.wrap(env.js, kj::mv(socket))).tryCast<jsg::JsObject>());
+    auto readable =
+        KJ_ASSERT_NONNULL(socketObj.get(env.js, "readable"_kj).tryCast<jsg::JsObject>());
+    auto getReader =
+        KJ_ASSERT_NONNULL(readable.get(env.js, "getReader"_kj).tryCast<jsg::JsFunction>());
+    auto reader = KJ_ASSERT_NONNULL(getReader.call(env.js, readable).tryCast<jsg::JsObject>());
+    auto releaseLock =
+        KJ_ASSERT_NONNULL(reader.get(env.js, "releaseLock"_kj).tryCast<jsg::JsFunction>());
+    releaseLock.call(env.js, reader);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(secondWriteResolved);
+
+  request = nullptr;
+  context = nullptr;
+  fixture.pollEventLoop();
+  KJ_EXPECT(streamDestroyed);
+}
+
+KJ_TEST("IoContext::awaitJs traces JSG_VISITABLE_LAMBDA captures to break GC cycles") {
+  TestFixture fixture;
+  auto context = fixture.newStatelessIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  bool lambdaDestroyed = false;
+  kj::Maybe<kj::Promise<void>> kjPromise;
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    // Build a reference cycle: the unresolved JS promise's `.then()` handler captures its own
+    // resolver inside a JSG_VISITABLE_LAMBDA. If awaitJs() stored `func` behind an untraced IoOwn,
+    // the resolver would act as a strong C++ root and the cycle would leak until IoContext
+    // teardown. Keeping visitable `func` in the JS handler lets V8 GC collect the cycle and reject
+    // the KJ promise immediately.
+    auto paf = env.js.newPromiseAndResolver<void>();
+    auto sentinel = kj::defer([&lambdaDestroyed]() { lambdaDestroyed = true; });
+    kjPromise = env.context.awaitJs(env.js, kj::mv(paf.promise),
+        JSG_VISITABLE_LAMBDA((resolver = kj::mv(paf.resolver), sentinel = kj::mv(sentinel)),
+            (resolver), (jsg::Lock&)mutable {}));
+  });
+
+  fixture.enterWorkerLockSynchronously([](Worker::Lock& lock) {
+    lock.getIsolate()->LowMemoryNotification();
+    lock.getIsolate()->LowMemoryNotification();
+  });
+  fixture.pollEventLoop();
+
+  KJ_ASSERT(lambdaDestroyed,
+      "JSG_VISITABLE_LAMBDA cycle leaked until IoContext teardown; awaitJs() must keep visitable "
+      "func GC-traced");
+
+  bool rejectedNeverSettled = false;
+  try {
+    KJ_ASSERT_NONNULL(kjPromise).wait(fixture.getWaitScope());
+  } catch (kj::Exception& e) {
+    rejectedNeverSettled = true;
+    KJ_EXPECT(e.getDescription().contains("never"), e);
+  }
+  KJ_EXPECT(rejectedNeverSettled);
+
+  kjPromise = kj::none;
+  request = nullptr;
+  context = nullptr;
+  fixture.pollEventLoop();
+}
 }  // namespace
 }  // namespace workerd::api
