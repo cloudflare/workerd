@@ -111,10 +111,18 @@ wd_test(
 
 wd_test(
     src = "streams-native-read-ownership-test.wd-test",
-    # Runs both C++ and TypeScript streams, which ts-web-streams would make both TypeScript.
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
     all_autogates_variant_excludes = ["ts-web-streams"],
     args = ["--experimental"],
     data = ["streams-native-read-ownership-test.js"],
+)
+
+wd_test(
+    src = "streams-native-read-ownership-ts-test.wd-test",
+    args = ["--experimental"],
+    data = ["streams-native-read-ownership-test.js"],
+    # streams-native-read-ownership-test already lints streams-native-read-ownership-test.js.
+    lint = False,
 )
 
 # Compile all ts test sources in one project. This is needed to work around https://github.com/aspect-build/rules_ts/issues/664 –

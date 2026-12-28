@@ -5,6 +5,10 @@
 import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
 import { RpcStub } from 'cloudflare:workers';
 
+const isTsStreams =
+  globalThis.Cloudflare.compatibilityFlags['typescript_implemented_streams'] ===
+  true;
+
 export const preventCancelKeepsNativeSourceUsable = {
   async test() {
     const stream = new FixedLengthStream(2);
@@ -40,7 +44,13 @@ export const repeatedBodyTransferKeepsBytes = {
       method: 'POST',
       body: 'healthy',
     });
-    for (let i = 0; i < 10000; i++) request = new Request(request);
+    // C++ streams need 10,000 transfers to catch recursive kj::Own nesting
+    // on destruction. TypeScript streams pass the same native source handle
+    // directly in detachForExtraction() and construct a fresh JS
+    // ReadableStream per iteration; 10,000 iterations can exceed the 15s
+    // medium timeout under arm64 debug + @all-autogates GC verification.
+    const transfers = isTsStreams ? 1000 : 10000;
+    for (let i = 0; i < transfers; i++) request = new Request(request);
     strictEqual(await request.text(), 'healthy');
   },
 };
@@ -132,10 +142,6 @@ export const teeAfterAbandonedPreventCancelPipeReadDoesNotCrash = {
     // rejects while that abandoned read is still pending. TypeScript-implemented streams
     // start pumping in a promise reaction after destination has already errored, so input
     // is idle here and tee() succeeds.
-    const isTsStreams =
-      globalThis.Cloudflare.compatibilityFlags[
-        'typescript_implemented_streams'
-      ] === true;
     if (isTsStreams) {
       const branches = input.tee();
       await Promise.all([branches[0].cancel(), branches[1].cancel()]);
