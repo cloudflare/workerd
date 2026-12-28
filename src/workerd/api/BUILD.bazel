@@ -66,7 +66,6 @@ filegroup(
         exclude = [
             "**/*test*.c++",
             "crypto/crc-impl.c++",
-            "crypto/endianness.c++",
             "streams/compression.c++",
             "streams/encoding.c++",
         ],
@@ -138,7 +137,6 @@ filegroup(
         ],
         exclude = [
             "crypto/crc-impl.h",
-            "crypto/endianness.h",
             "streams/compression.h",
             "streams/encoding.h",
         ],
@@ -253,17 +251,6 @@ wd_cc_library(
     ],
     hdrs = [
         "crypto/crc-impl.h",
-    ],
-    visibility = ["//visibility:public"],
-)
-
-wd_cc_library(
-    name = "crypto-endianness",
-    srcs = [
-        "crypto/endianness.c++",
-    ],
-    hdrs = [
-        "crypto/endianness.h",
     ],
     visibility = ["//visibility:public"],
 )
