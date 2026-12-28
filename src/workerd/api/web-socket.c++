@@ -359,27 +359,28 @@ kj::Maybe<kj::Rc<NonHibernatableWebSocketCount>> checkNonHibernatableWebSocketLi
 
 class LegacyWebSocketAdapter::DisconnectHook final: public IoContext::OrdinaryWebSocketHook {
  public:
-  DisconnectHook(Native& native, IoContext& context): native(native) {
+  DisconnectHook(kj::Ptr<Native> native, IoContext& context): native(kj::mv(native)) {
     attach(context);
-  }
-
-  static kj::Maybe<kj::Own<DisconnectHook>> attachIfActor(Native& native, IoContext& context) {
-    if (context.getActor() == kj::none) return kj::none;
-    return kj::heap<DisconnectHook>(native, context);
   }
 
  protected:
   void disconnectForOnHibernate() override {
     // `IoContext::prepareForOnHibernate()` already detached us before calling. Leave
     // `disconnectHook` owned by `Native` until `~Native()` rather than self-destroying here.
-    native.incoming.markClosed();
-    native.outgoingAborted = true;
-    native.state.init<Released>(Released{.disconnectedForOnHibernate = true});
+    native->incoming.markClosed();
+    native->outgoingAborted = true;
+    native->state.init<Released>(Released{.disconnectedForOnHibernate = true});
   }
 
  private:
-  Native& native;
+  kj::Ptr<Native> native;
 };
+
+void LegacyWebSocketAdapter::Native::attachDisconnectHookIfActor(IoContext& context) {
+  if (context.getActor() != kj::none) {
+    disconnectHook = kj::heap<DisconnectHook>(addPtrToThis(), context);
+  }
+}
 
 void LegacyWebSocketAdapter::Native::release() {
   disconnectHook = kj::none;
@@ -439,7 +440,7 @@ LegacyWebSocketAdapter::LegacyWebSocketAdapter(
       farNative(nullptr) {
   auto& context = IoContext::current();
   auto nativeObj = kj::heap<Native>();
-  nativeObj->disconnectHook = DisconnectHook::attachIfActor(*nativeObj, context);
+  nativeObj->attachDisconnectHookIfActor(context);
   nativeObj->state.init<AwaitingAcceptanceOrCoupling>(kj::mv(native));
   farNative = context.addObject(kj::mv(nativeObj));
 }
@@ -456,7 +457,7 @@ LegacyWebSocketAdapter::LegacyWebSocketAdapter(jsg::Lock& js, WebSocket& shell, 
       farNative(nullptr) {
   auto& context = IoContext::current();
   auto nativeObj = kj::heap<Native>();
-  nativeObj->disconnectHook = DisconnectHook::attachIfActor(*nativeObj, context);
+  nativeObj->attachDisconnectHookIfActor(context);
   nativeObj->state.init<AwaitingConnection>();
   farNative = context.addObject(kj::mv(nativeObj));
 }

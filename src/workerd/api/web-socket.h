@@ -805,7 +805,7 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     State state = State::OPEN;
   };
 
-  struct Native {
+  struct Native final: public kj::PtrTarget {
     // A delayed success callback compares its generation with this one to detect a newer pump,
     // even if that pump has already finished. ensurePumping() assigns the generation before
     // calling pump() so capturing it doesn't depend on the coroutine starting synchronously.
@@ -864,6 +864,7 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     // `IoContext::prepareForOnHibernate()` can disconnect them without destroying the IoContext.
     // Cleared on `release()` and when transitioning to a hibernatable WebSocket.
     kj::Maybe<kj::Own<DisconnectHook>> disconnectHook;
+    void attachDisconnectHookIfActor(IoContext& context);
 
     // Detaches `disconnectHook` and transitions `state` to `Released`.
     void release();
