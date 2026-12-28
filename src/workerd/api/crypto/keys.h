@@ -75,6 +75,12 @@ class AsymmetricKeyCryptoKeyImpl: public CryptoKey::Impl {
   virtual void addSalt(
       EVP_PKEY_CTX* digestCtx, const SubtleCrypto::SignAlgorithm& algorithm) const {}
 
+  // Returns a user-facing description of why sign() failed, if the failure is the key's fault.
+  // Called after the OpenSSL signing call fails, with its errors still queued; must leave them so.
+  virtual kj::Maybe<kj::String> explainSignFailure() const {
+    return kj::none;
+  }
+
   // ---------------------------------------------------------------------------
   // Implementation of CryptoKey
 

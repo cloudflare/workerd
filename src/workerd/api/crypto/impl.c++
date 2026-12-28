@@ -47,8 +47,8 @@ kj::String errorsToString(
 
   return kj::str(": ",
       kj::strArray(
-          KJ_MAP(e, accumulatedErrors) {
-    KJ_SWITCH_ONEOF(accumulatedErrors[0]) {
+          KJ_MAP(error, accumulatedErrors) {
+    KJ_SWITCH_ONEOF(error) {
       KJ_CASE_ONEOF(e, kj::StringPtr) {
         return e;
       }

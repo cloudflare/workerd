@@ -77,6 +77,17 @@ class Rsa final {
 
   static bool isRSAPrivateKey(kj::ArrayPtr<const kj::byte> keyData) KJ_WARN_UNUSED_RESULT;
 
+  // Returns a user-facing description of a problem in the private key parameters, or kj::none if
+  // none is found. Leaves the OpenSSL error queue as it was.
+  kj::Maybe<kj::StringPtr> findKeyProblem() const KJ_WARN_UNUSED_RESULT;
+
+  // Returns the BoringSSL reason name, such as "D_E_NOT_CONGRUENT_TO_1", if RSA_check_key() rejects
+  // the key because of the private exponent d. Such a key can still sign and decrypt, because
+  // BoringSSL usually uses the CRT parameters instead of d. It may also fail to, since
+  // RSA_check_key() stops at the first problem and so may not have checked the CRT parameters.
+  // Leaves the OpenSSL error queue as it was.
+  kj::Maybe<kj::StringPtr> findPrivateExponentProblem() const KJ_WARN_UNUSED_RESULT;
+
  private:
   RSA* rsa;
   const BIGNUM* n = nullptr;

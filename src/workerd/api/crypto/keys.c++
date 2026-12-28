@@ -283,7 +283,14 @@ jsg::JsArrayBuffer AsymmetricKeyCryptoKeyImpl::sign(jsg::Lock& js,
   OSSLCALL(EVP_DigestSignFinal(digestCtx.get(), nullptr, &signatureSize));
 
   KJ_STACK_ARRAY(kj::byte, signature, signatureSize, 256, 256);
-  OSSLCALL(EVP_DigestSignFinal(digestCtx.get(), signature.begin(), &signatureSize));
+  auto throwIfKeyExplainsFailure = [this]() {
+    KJ_IF_SOME(problem, explainSignFailure()) {
+      ERR_clear_error();
+      JSG_FAIL_REQUIRE(DOMOperationError, problem);
+    }
+  };
+  OSSLCALL_ON_FAILURE(throwIfKeyExplainsFailure(),
+      EVP_DigestSignFinal(digestCtx.get(), signature.begin(), &signatureSize));
 
   KJ_ASSERT(signatureSize <= signature.size());
   if (signatureSize < signature.size()) {
