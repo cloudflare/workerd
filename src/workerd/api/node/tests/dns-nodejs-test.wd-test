@@ -8,6 +8,15 @@ const unitTests :Workerd.Config = (
           (name = "worker", esModule = embed "dns-nodejs-test.js")
         ],
         compatibilityFlags = ["nodejs_compat", "nodejs_compat_v2"],
+        globalOutbound = "doh-mock",
+      )
+    ),
+    ( name = "doh-mock",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "dns-nodejs-doh-mock.js")
+        ],
+        compatibilityFlags = ["nodejs_compat"],
       )
     ),
   ],
