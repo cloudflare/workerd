@@ -10,6 +10,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as assert from 'node:assert';
 import { Buffer } from 'node:buffer';
+// This module itself, to find its test cases (see the end of the file).
+import * as cases from 'worker';
 
 const kTexts = [
   '',
@@ -665,10 +667,18 @@ export class Engine extends DurableObject {
     ];
     const keys = [
       ...new Set(edges.flatMap((a) => edges.map((b) => a + b))),
-    ].map((key) => ({ key, bytes: encode(key) }));
+    ].map((key) => {
+      const bytes = encode(key);
+      return {
+        key,
+        bytes,
+        value: JSON.stringify(key),
+        decoded: bytes.toString(),
+      };
+    });
     keys.sort((a, b) => Buffer.compare(a.bytes, b.bytes));
     // A lone surrogate doesn't come back in the key, so this looks at the values.
-    for (const { key } of keys) storage.kv.put(key, JSON.stringify(key));
+    for (const { key, value } of keys) storage.kv.put(key, value);
 
     const bounds = [undefined, 'a', '\ud7ff\ue000', '\udbff', '\u{103ff}b'];
     const prefixes = [undefined, ...edges, 'ab', 'a\u{10ffff}', '\ud800\udbff'];
@@ -684,13 +694,11 @@ export class Engine extends DurableObject {
             : [false, true]) {
             const first = encode((from ?? '') + (startAfter ? '\0' : ''));
             const last = end === undefined ? undefined : encode(end);
-            const expected = matching
-              .filter(
-                ({ bytes }) =>
-                  Buffer.compare(bytes, first) >= 0 &&
-                  (last === undefined || Buffer.compare(bytes, last) < 0)
-              )
-              .map(({ key }) => JSON.stringify(key));
+            const expected = matching.filter(
+              ({ bytes }) =>
+                Buffer.compare(bytes, first) >= 0 &&
+                (last === undefined || Buffer.compare(bytes, last) < 0)
+            );
             const options = {
               prefix,
               end,
@@ -701,16 +709,17 @@ export class Engine extends DurableObject {
             // Different keys with lone surrogates can come back as the same one.
             const unique = [
               ...new Map(
-                expected.map((text) => [
-                  encode(JSON.parse(text)).toString(),
-                  text,
-                ])
+                expected.map(({ decoded, value }) => [decoded, value])
               ).values(),
             ];
             assert.strictEqual(actual.join(), unique.join(), what);
             const reversed = storage.kv.list({ ...options, reverse: true });
             const values = [...reversed].map(([, value]) => value).reverse();
-            assert.strictEqual(values.join(), expected.join(), what);
+            assert.strictEqual(
+              values.join(),
+              expected.map(({ value }) => value).join(),
+              what
+            );
           }
         }
       }
@@ -1550,3 +1559,28 @@ export const accessors = run('accessors');
 export const failedBatches = run('failedBatches');
 export const reflection = run('reflection');
 export default {};
+
+// Bazel runs the cases in shards (`shard_count`). A shard runs every
+// TEST_TOTAL_SHARDS-th case in name order, starting at its TEST_SHARD_INDEX-th;
+// the others pass at once.
+const shardCases = Object.entries(cases)
+  .filter(([, value]) => typeof value?.test === 'function')
+  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+for (const [index, [, testCase]] of shardCases.entries()) {
+  const runCase = testCase.test;
+  testCase.test = async function (ctrl, env, ctx) {
+    const shards = Number(env.TEST_TOTAL_SHARDS ?? 1);
+    const shard = Number(env.TEST_SHARD_INDEX ?? 0);
+    assert.ok(
+      Number.isInteger(shards) &&
+        shards >= 1 &&
+        Number.isInteger(shard) &&
+        shard >= 0 &&
+        shard < shards,
+      `invalid shard ${env.TEST_SHARD_INDEX}/${env.TEST_TOTAL_SHARDS}`
+    );
+    if (index % shards === shard) {
+      await runCase.call(this, ctrl, env, ctx);
+    }
+  };
+}

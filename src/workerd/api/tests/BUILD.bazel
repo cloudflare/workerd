@@ -879,10 +879,15 @@ wd_test(
     ],
 )
 
+# The 25 cases include 1,200 queries that each bind a 1 MB string and a detached buffer (buffers)
+# and 1,800 KV range-list queries (ranges). Four shards keep each run well within the 15s medium
+# timeout in arm64 debug builds.
 wd_test(
     src = "sql-engine-test.wd-test",
     args = ["--experimental"],
     data = ["sql-engine-test.js"],
+    shard_count = 4,
+    supports_sharding = True,
 )
 
 wd_test(
@@ -893,6 +898,8 @@ wd_test(
     generate_all_autogates_variant = False,
     # sql-engine-test already lints sql-engine-test.js.
     lint = False,
+    shard_count = 4,
+    supports_sharding = True,
 )
 
 wd_test(
