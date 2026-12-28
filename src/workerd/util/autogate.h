@@ -18,8 +18,12 @@ namespace workerd::util {
 // Autogates enable gradual rollout of risky code changes independent of full
 // binary releases. Unlike compatibility flags (see src/workerd/io/compatibility-date.capnp),
 // autogates are not intended to be used for long-term feature gating. Instead, autogates
-// are temporary gates that can be toggled on/off via internal tooling during rollout,
+// are temporary gates that can be enabled or disabled via configuration during rollout,
 // then removed once the change is stable.
+//
+// Autogates are initialized once at process startup and are immutable for the lifetime of
+// the process; changing a gate's value requires starting or reloading the process with
+// updated configuration rather than changing it dynamically at runtime.
 //
 // Use an autogate when:
 // - Rolling out a risky internal change gradually.
