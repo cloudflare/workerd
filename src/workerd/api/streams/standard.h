@@ -10,6 +10,7 @@
 #include <workerd/jsg/jsg.h>
 #include <workerd/util/ring-buffer.h>
 #include <workerd/util/state-machine.h>
+#include <workerd/util/strong-bool.h>
 #include <workerd/util/weak-refs.h>
 
 namespace workerd::api {
@@ -266,6 +267,8 @@ class ReadableImpl {
   friend Self;
 };
 
+WD_STRONG_BOOL(FromWriter);
+
 // Utility that provides the core implementation of WritableStreamJsController,
 // separated out for consistency with ReadableStreamJsController/ReadableImpl and
 // to enable it to be more easily reused should new kinds of WritableStream
@@ -290,7 +293,16 @@ class WritableImpl {
     }
   };
 
-  WritableImpl(jsg::Lock& js, kj::Weak<WritableStream> owner, JsAbortSignal abortSignal);
+  struct OwnerRef {
+    jsg::Ref<WritableStream> stream;
+    WritableStreamJsController& controller;
+
+    WritableStreamJsController* operator->() const {
+      return &controller;
+    }
+  };
+
+  WritableImpl(jsg::Lock& js, jsg::WeakRef<WritableStream> owner, JsAbortSignal abortSignal);
 
   jsg::Promise<void> abort(jsg::Lock& js, jsg::Ref<Self> self, jsg::JsValue reason);
 
@@ -322,7 +334,7 @@ class WritableImpl {
 
   void rejectCloseAndClosedPromiseIfNeeded(jsg::Lock& js);
 
-  kj::Maybe<WritableStreamJsController&> tryGetOwner();
+  kj::Maybe<OwnerRef> tryGetOwner(jsg::Lock& js);
 
   void setup(jsg::Lock& js,
       jsg::Ref<Self> self,
@@ -339,7 +351,8 @@ class WritableImpl {
 
   // Writes a chunk to the Writable, possibly queuing the chunk in the internal buffer
   // if there are already other writes pending.
-  jsg::Promise<void> write(jsg::Lock& js, jsg::Ref<Self> self, jsg::JsValue value);
+  jsg::Promise<void> write(
+      jsg::Lock& js, jsg::Ref<Self> self, jsg::JsValue value, FromWriter fromWriter);
 
   // True if the writable is in a state where new chunks can be written
   bool isWritable() const;
@@ -405,7 +418,7 @@ class WritableImpl {
   // uses this WritableImpl. This creates a strong circular reference between jsg::Refs
   // that isn't allowed. GcTracing ends up with a stack overflow as the two jsg::Refs
   // try tracing each other.
-  kj::Weak<WritableStream> owner;
+  jsg::WeakRef<WritableStream> owner;
   JsAbortSignal signal;
   State state = State::template create<Writable>();
   Algorithms algorithms;
@@ -648,7 +661,7 @@ class WritableStreamDefaultController: public jsg::Object {
   using WritableImpl = WritableImpl<WritableStreamDefaultController>;
 
   explicit WritableStreamDefaultController(
-      jsg::Lock& js, kj::Weak<WritableStream> owner, JsAbortSignal abortSignal);
+      jsg::Lock& js, jsg::WeakRef<WritableStream> owner, JsAbortSignal abortSignal);
 
   ~WritableStreamDefaultController() noexcept(false);
 
@@ -679,7 +692,7 @@ class WritableStreamDefaultController: public jsg::Object {
 
   void setup(jsg::Lock& js, UnderlyingSink underlyingSink, StreamQueuingStrategy queuingStrategy);
 
-  jsg::Promise<void> write(jsg::Lock& js, jsg::JsValue value);
+  jsg::Promise<void> write(jsg::Lock& js, jsg::JsValue value, FromWriter fromWriter);
 
   JSG_RESOURCE_TYPE(WritableStreamDefaultController) {
     JSG_READONLY_PROTOTYPE_PROPERTY(signal, getSignal);

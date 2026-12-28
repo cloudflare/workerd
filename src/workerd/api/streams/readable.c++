@@ -341,7 +341,10 @@ jsg::Promise<DrainingReadResult> DrainingReader::read(jsg::Lock& js, size_t maxR
       KJ_FAIL_ASSERT("this reader was never attached");
     }
     KJ_CASE_ONEOF(stream, Attached) {
-      auto& controller = stream->getController();
+      // Pin the stream on the stack across drainingRead(): a synchronous pull() callback can
+      // call releaseLock() (destroying `Attached::stream`) and drop the caller's last ref.
+      auto ref = stream.addRef();
+      auto& controller = ref->getController();
       KJ_IF_SOME(result, controller.drainingRead(js, maxRead)) {
         return kj::mv(result);
       }
@@ -439,6 +442,10 @@ void ReadableStream::visitForGc(jsg::GcVisitor& visitor) {
 
 jsg::Ref<ReadableStream> ReadableStream::addRef() {
   return JSG_THIS;
+}
+
+kj::Maybe<jsg::Ref<ReadableStream>> ReadableStream::tryAddRef(jsg::Lock& js) {
+  return JSG_THIS_WEAK(js).tryAddRef(js);
 }
 
 bool ReadableStream::isDisturbed() {

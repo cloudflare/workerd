@@ -309,6 +309,7 @@ public:
   ReadableStreamController& getController();
 
   jsg::Ref<ReadableStream> addRef();
+  kj::Maybe<jsg::Ref<ReadableStream>> tryAddRef(jsg::Lock& js);
 
   bool isDisturbed();
 

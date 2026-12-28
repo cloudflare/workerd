@@ -381,10 +381,14 @@ impl.controller->runIfAlive(
 - **Why**: The owner holds the controller, so a strong back-reference can create a GC
   tracing cycle or keep the stream alive only through its own controller. A raw
   back-reference can also outlive the owner when async cleanup crosses ownership
-  boundaries.
-- **How**: Store a weak owner reference during stream construction, then re-acquire
-  the owner only at the point of use. This is an internal owner back-link pattern,
-  distinct from weak refs used for handles exposed to user code.
+  boundaries, or dangle mid-call if teardown callbacks drop the last reference and run GC.
+- **How**: `ReadableStreamJsController` and `WritableStreamJsController` (owned directly
+  by the stream via `kj::Own<...Controller>`) store a `kj::Weak` owner back-link and
+  promote it to a strong `jsg::Ref` via `tryAddOwnerRef()` (skipping condemned wrappers)
+  across operations that can enter JavaScript. Separate JSG controller objects that can
+  outlive the stream (`WritableImpl` in `WritableStreamDefaultController`) store
+  `jsg::WeakRef<WritableStream>` and promote via `tryAddRef(js)` for the duration of each
+  owner call.
 
 ```cpp
 ReadableStream::ReadableStream(kj::Own<ReadableStreamController> controller)

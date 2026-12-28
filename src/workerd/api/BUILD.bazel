@@ -1384,6 +1384,14 @@ wd_test(
     data = ["streams/body-read-operation-test.js"],
 )
 
+wd_test(
+    src = "streams/writable-pipe-gc-test.wd-test",
+    # Exercises the C++ streams implementation directly even under @all-autogates.
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    args = ["--experimental"],
+    data = ["streams/writable-pipe-gc-test.js"],
+)
+
 kj_test(
     src = "worker-loader-source-test.c++",
     deps = [
