@@ -217,7 +217,8 @@ export class IncomingMessage extends Readable implements _IncomingMessage {
     for (const header of response.headers.keys()) {
       const values =
         header === 'set-cookie'
-          ? (headers.getSetCookie?.() ?? headers.getAll?.('set-cookie') ?? [
+          ? (headers.getSetCookie?.() ??
+            headers.getAll?.('set-cookie') ?? [
               response.headers.get(header) as string,
             ])
           : [response.headers.get(header) as string];
