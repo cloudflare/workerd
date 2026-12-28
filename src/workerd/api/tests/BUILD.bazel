@@ -2438,8 +2438,9 @@ wd_test(
     data = ["request-signal-passthrough.js"],
 )
 
-# The 28 cases start ~35 dynamic worker isolates. Two shards keep each run well within the 15s
-# medium timeout under @all-autogates in debug builds.
+# The 29 cases start ~36 dynamic worker isolates (8 in isolateUniqueness alone). Six shards keep
+# each run well within the 15s medium timeout on loaded ARM64 debug executors with all autogates
+# enabled.
 wd_test(
     src = "worker-loader-test.wd-test",
     args = ["--experimental"],
@@ -2447,7 +2448,7 @@ wd_test(
         "worker-loader-test.js",
         "worker-loader-wasm-add.js",
     ],
-    shard_count = 2,
+    shard_count = 6,
     supports_sharding = True,
 )
 
