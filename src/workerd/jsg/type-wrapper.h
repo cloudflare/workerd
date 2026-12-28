@@ -266,7 +266,9 @@ class SelfUnwrap {
   template <SelfConvertible T>
   static constexpr decltype(auto) getName(T*) {
     if constexpr (requires { requires webidl::IsRef<typename T::JsgRttiDelegate>; }) {
-      return TypeWrapper::getName(static_cast<T::JsgRttiDelegate*>(nullptr));
+      // This is what TypeWrapper::getName() returns for the Ref. Apple Clang 17 (Xcode 26.3)
+      // crashes when that overloaded function is called from here.
+      return typeid(webidl::RefType<typename T::JsgRttiDelegate>);
     } else {
       return typeid(T);
     }
