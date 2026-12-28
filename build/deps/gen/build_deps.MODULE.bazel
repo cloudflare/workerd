@@ -229,10 +229,10 @@ use_repo(http, "wasm_tools_windows_x64")
 http.archive(
     name = "workers_sdk",
     build_file = "@workerd//build/workers_sdk:BUILD.workers_sdk",
-    sha256 = "922474541713ef446948157bdedd93f781be8aefd44dcccac334cceb03a84469",
-    strip_prefix = "cloudflare-workers-sdk-ba7384c",
+    sha256 = "6f6ddd277a197a789fd34a94849d3f763ed6515e4d5483314159b5d14c27e7fe",
+    strip_prefix = "cloudflare-workers-sdk-caea5dc",
     type = "tgz",
-    url = "https://github.com/cloudflare/workers-sdk/tarball/ba7384c8d0f4706e5e7ef8543994bd258884ee2f",
+    url = "https://github.com/cloudflare/workers-sdk/tarball/caea5dc4a70d190546f15e0365df70dbe43340b2",
 )
 use_repo(http, "workers_sdk")
 
@@ -240,10 +240,10 @@ use_repo(http, "workers_sdk")
 http.archive(
     name = "workers_sdk_pnpm_darwin_arm64",
     build_file_content = "exports_files([\"pnpm\"])",
-    sha256 = "b122680cd2a0c6278567d03318348d4bc7236f59d51b4e875ee433386a6df747",
+    sha256 = "c8163d4856716a7bd40c0048901d6203e139da62bc113339182fdfdeed9270f9",
     strip_prefix = "",
     type = "tgz",
-    url = "https://github.com/pnpm/pnpm/releases/download/v12.30.1/pnpm-darwin-arm64.tar.gz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-darwin-arm64.tar.gz",
 )
 use_repo(http, "workers_sdk_pnpm_darwin_arm64")
 
@@ -251,10 +251,10 @@ use_repo(http, "workers_sdk_pnpm_darwin_arm64")
 http.archive(
     name = "workers_sdk_pnpm_linux_arm64",
     build_file_content = "exports_files([\"pnpm\"])",
-    sha256 = "678a1e17b3c7e2c47222b6b0c64e461bac9aa5a392c093fe86842591a9c48322",
+    sha256 = "5bc2b54b4840527a9490445953c73c15613042f90a17a046aa80d01ea7677327",
     strip_prefix = "",
     type = "tgz",
-    url = "https://github.com/pnpm/pnpm/releases/download/v12.30.1/pnpm-linux-arm64.tar.gz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-linux-arm64.tar.gz",
 )
 use_repo(http, "workers_sdk_pnpm_linux_arm64")
 
@@ -262,9 +262,9 @@ use_repo(http, "workers_sdk_pnpm_linux_arm64")
 http.archive(
     name = "workers_sdk_pnpm_linux_x64",
     build_file_content = "exports_files([\"pnpm\"])",
-    sha256 = "49bb526fbc273538be733746d044ac016f20b12c74bf57dd35f5296c433ca2c2",
+    sha256 = "d944b01e5fd762fef32b70e8ffcfbf52ff59d3c4d68f3c0b0122a4d24ca07c6a",
     strip_prefix = "",
     type = "tgz",
-    url = "https://github.com/pnpm/pnpm/releases/download/v12.30.1/pnpm-linux-x64.tar.gz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-linux-x64.tar.gz",
 )
 use_repo(http, "workers_sdk_pnpm_linux_x64")
