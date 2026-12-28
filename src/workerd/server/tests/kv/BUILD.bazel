@@ -13,6 +13,7 @@ wd_test(
 # `workerd serve` of a wrangler.jsonc's kv_namespaces.
 wd_js_test(
     name = "kv-wrangler-test",
+    size = "large",
     data = ["//src/workerd/server:workerd"],
     entry_point = "kv-wrangler-test.mjs",
     env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
