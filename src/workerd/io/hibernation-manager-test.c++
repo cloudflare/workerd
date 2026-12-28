@@ -120,6 +120,7 @@ namespace {
 // Counts callbacks observed by StubLoopback / StubWorkerInterface so tests can
 // assert dispatch behavior (e.g., auto-response should NOT dispatch).
 struct DispatchStats {
+  kj::Maybe<kj::Function<void()>> onGetWorker;
   uint getWorkerCalls = 0;
   uint customEventCalls = 0;
   bool rejectCustomEvents = false;
@@ -189,6 +190,9 @@ class StubLoopback final: public Worker::Actor::Loopback, public kj::Refcounted 
 
   kj::Own<WorkerInterface> getWorker(IoChannelFactory::SubrequestMetadata metadata) override {
     ++stats.getWorkerCalls;
+    KJ_IF_SOME(callback, stats.onGetWorker) {
+      callback();
+    }
     stats.lastReresolveActorPipeline = metadata.reresolveActorPipeline;
     return kj::heap<StubWorkerInterface>(stats);
   }
@@ -469,6 +473,61 @@ KJ_TEST("HibernationManager: a stale handoff handle leaves a later handoff alone
   KJ_ASSERT(thirdStats.customEventCalls == 1, thirdStats.customEventCalls);
   KJ_ASSERT(secondStats.getWorkerCalls == 0, secondStats.getWorkerCalls);
 
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("HibernationManager: a reentrant handoff separates new waiters from the current batch") {
+  DispatchStats original;
+  DispatchStats replacement;
+  DispatchStats successor;
+  TestFixture fixture(stubLoopbackParams(original, kj::str("reentrant-loopback")));
+  auto hm = makeTestHm(fixture);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
+  auto request = fixture.newIncomingRequest();
+  auto peer KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
+
+  auto wait = [&]() { return HibernationManagerTestAccess::getWorkerForOnlyWebSocket(hmImpl); };
+  auto handoff = hm->beginLoopbackHandoff();
+  auto first = wait();
+  auto canceled = wait();
+  auto remaining = wait();
+  KJ_ASSERT(HibernationManagerTestAccess::loopbackWaiterCount(hmImpl) == 3);
+
+  kj::Own<void> nextHandoff;
+  kj::Own<WorkerInterface> next;
+  replacement.onGetWorker = [&]() {
+    if (replacement.getWorkerCalls != 1) return;
+    // Cancel the waiter being delivered and another waiter in the same batch.
+    // This batch still has one live waiter when the new handoff starts.
+    first = nullptr;
+    canceled = nullptr;
+    nextHandoff = hm->beginLoopbackHandoff();
+    next = wait();
+  };
+  hm->setLoopback(kj::refcounted<StubLoopback>(replacement));
+  replacement.onGetWorker = kj::none;
+  KJ_EXPECT(replacement.getWorkerCalls == 2);
+  KJ_ASSERT(HibernationManagerTestAccess::loopbackWaiterCount(hmImpl) == 1);
+
+  auto dispatch = [](WorkerInterface& worker) {
+    api::HibernatableSocketParams params(kj::str("hello"), kj::str("socket"));
+    return worker.customEvent(
+        kj::rc<api::HibernatableWebSocketCustomEvent>(0, kj::mv(params)).toOwn());
+  };
+  auto& waitScope = fixture.getWaitScope();
+  auto currentEvent = dispatch(*remaining);
+  auto nextEvent = dispatch(*next);
+  KJ_ASSERT(currentEvent.poll(waitScope));
+  KJ_EXPECT(currentEvent.wait(waitScope).outcome == EventOutcome::OK);
+  KJ_EXPECT(replacement.customEventCalls == 1);
+  KJ_EXPECT(!nextEvent.poll(waitScope));
+
+  hm->setLoopback(kj::refcounted<StubLoopback>(successor));
+  KJ_EXPECT(successor.getWorkerCalls == 1);
+  KJ_EXPECT(HibernationManagerTestAccess::loopbackWaiterCount(hmImpl) == 0);
+  KJ_ASSERT(nextEvent.poll(waitScope));
+  KJ_EXPECT(nextEvent.wait(waitScope).outcome == EventOutcome::OK);
+  KJ_EXPECT(successor.customEventCalls == 1);
   fixture.drainAndDestroy(kj::mv(request));
 }
 

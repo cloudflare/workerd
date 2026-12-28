@@ -137,7 +137,8 @@ HibernationManagerImpl::HibernatableWebSocket::~HibernatableWebSocket() noexcept
   }
 }
 
-class HibernationManagerImpl::LoopbackWaiterAdapter final: public LoopbackWaiter {
+class HibernationManagerImpl::LoopbackWaiterAdapter final: public LoopbackWaiter,
+                                                           public kj::PtrTarget {
  public:
   LoopbackWaiterAdapter(kj::PromiseFulfiller<kj::Own<WorkerInterface>>& fulfiller,
       LoopbackWaiterList& waiters,
@@ -149,6 +150,10 @@ class HibernationManagerImpl::LoopbackWaiterAdapter final: public LoopbackWaiter
 
   ~LoopbackWaiterAdapter() noexcept(false) {
     unlink();
+  }
+
+  kj::Weak<LoopbackWaiterAdapter> addWeak() {
+    return addWeakToThis();
   }
 
   void moveTo(LoopbackWaiterList& destination) {
@@ -328,15 +333,25 @@ void HibernationManagerImpl::setLoopback(kj::Own<Worker::Actor::Loopback> loopba
   }
   while (!waiters.empty()) {
     auto& waiter = static_cast<LoopbackWaiterAdapter&>(waiters.front());
+    // getWorker() can reenter the manager and cancel this waiter. Unlink it first
+    // and check that it still exists before settling the promise.
+    auto weakWaiter = waiter.addWeak();
+    auto metadata = kj::mv(waiter.metadata);
+    waiter.unlink();
     // Hand a failure to the waiter it belongs to rather than letting it escape: we run from the
     // actor's constructor, where a throw would fail the construction and abandon the remaining
     // waiters with only a "fulfiller destroyed" exception to show for it.
-    KJ_IF_SOME(exception, kj::runCatchingExceptions([&]() {
-      waiter.fulfiller.fulfill(loopback->getWorker(kj::mv(waiter.metadata)));
-    })) {
-      waiter.fulfiller.reject(kj::mv(exception));
+    KJ_TRY {
+      auto worker = loopback->getWorker(kj::mv(metadata));
+      KJ_IF_SOME(live, weakWaiter.tryGet()) {
+        live.fulfiller.fulfill(kj::mv(worker));
+      }
     }
-    waiter.unlink();
+    KJ_CATCH(exception) {
+      KJ_IF_SOME(live, weakWaiter.tryGet()) {
+        live.fulfiller.reject(kj::mv(exception));
+      }
+    }
   }
 }
 
