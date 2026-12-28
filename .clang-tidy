@@ -93,6 +93,7 @@ Checks: >
   workerd-legacy-abort-signal,
   workerd-legacy-event-dispatch,
   workerd-legacy-stream-alloc,
+  workerd-promise-borrow,
   workerd-promise-ignore-result,
   workerd-unsafe-continuation-capture,
   workerd-use-after-move,

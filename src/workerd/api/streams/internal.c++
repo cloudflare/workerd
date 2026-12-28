@@ -2738,8 +2738,9 @@ jsg::Promise<void> WritableStreamInternalController::Pipe::pipeLoop(jsg::Lock& j
         auto& ioContext = IoContext::current();
         // Capture a ref to the state to keep it alive during async operations.
         auto pipeState = getState();
-        auto promise = KJ_ASSERT_NONNULL(parentRef.state.whenActive(
-            [&](IoOwn<Writable>& writable) { return writable->sink->end(); }));
+        auto promise = KJ_ASSERT_NONNULL(parentRef.state.whenActive([&](IoOwn<Writable>& writable) {
+          return writable->canceler.wrap(writable->sink->end());
+        }));
         IoContext::AwaitIoOperation traceOperation(ioContext, "stream_close"_kj);
         return ioContext.awaitIo(js, kj::mv(promise), [](jsg::Lock&) {})
             .then(js, ioContext.addFunctor([state = pipeState.addRef()](jsg::Lock& js) mutable {

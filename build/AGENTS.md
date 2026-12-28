@@ -98,6 +98,12 @@ that adds workerd-specific static checks:
   implementation's own internals and tests of the legacy implementation
   suppress it with `NOLINT(workerd-legacy-stream-alloc)` plus a comment
   explaining why the allocation has to be legacy.
+- `workerd-promise-borrow`: flags escaping `kj::Promise` (and
+  `kj::Maybe<kj::Promise>`) calls that borrow from a `StateMachine` member, a
+  temporary owning pointer, an unattached owner derived from a `StateMachine`
+  borrow, or a local stack/heap output buffer without attaching an owner or
+  canceling inside the active state. Test:
+  `//tools/clang-tidy:promise-borrow-test`.
 - `workerd-promise-ignore-result` - warns on superfluous `ignoreResult()` calls:
   on promises that are immediately `co_await`ed, and on `capnp::Request::send()`
   results, which should use `sendIgnoringResult()` instead

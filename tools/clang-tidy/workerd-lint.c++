@@ -15,6 +15,7 @@
 //   - legacy-abort-signal.c++: workerd-legacy-abort-signal check
 //   - legacy-event-dispatch.c++: workerd-legacy-event-dispatch check
 //   - legacy-stream-alloc.c++: workerd-legacy-stream-alloc check
+//   - promise-borrow.c++: workerd-promise-borrow check
 //   - promise-ignore-result.c++: workerd-promise-ignore-result check
 //   - shared-visit.c++: jsg-shared-visit check
 //   - thread-bound-member.c++: jsg-thread-bound-member check
@@ -31,6 +32,7 @@
 #include "legacy-abort-signal.h"
 #include "legacy-event-dispatch.h"
 #include "legacy-stream-alloc.h"
+#include "promise-borrow.h"
 #include "promise-ignore-result.h"
 #include "shared-visit.h"
 #include "thread-bound-member.h"
@@ -55,6 +57,7 @@ class WorkerdLintModule: public clang::tidy::ClangTidyModule {
     CheckFactories.registerCheck<LegacyAbortSignalCheck>("workerd-legacy-abort-signal");
     CheckFactories.registerCheck<LegacyEventDispatchCheck>("workerd-legacy-event-dispatch");
     CheckFactories.registerCheck<LegacyStreamAllocCheck>("workerd-legacy-stream-alloc");
+    CheckFactories.registerCheck<PromiseBorrowCheck>("workerd-promise-borrow");
     CheckFactories.registerCheck<PromiseIgnoreResultCheck>("workerd-promise-ignore-result");
     CheckFactories.registerCheck<SharedVisitCheck>("jsg-shared-visit");
     CheckFactories.registerCheck<ThreadBoundMemberCheck>("jsg-thread-bound-member");

@@ -451,8 +451,10 @@ jsg::Ref<DurableObjectClass> DurableObjectClass::deserialize(
       kj::Rc<IoChannelFactory::ActorClassChannel> channel;
 
       if (external.isDelayedActorClassChannelToken()) {
-        auto promise = ioctx.getExternalPusher()->unwrapDelayedChannelToken(
-            external.getDelayedActorClassChannelToken());
+        auto pusher = ioctx.getExternalPusher();
+        auto promise =
+            pusher->unwrapDelayedChannelToken(external.getDelayedActorClassChannelToken())
+                .attach(kj::mv(pusher));
         channel = ioctx.getIoChannelFactory().actorClassFromToken(
             IoChannelFactory::ChannelTokenUsage::RPC, kj::mv(promise));
       } else if (external.isActorClassChannelToken()) {

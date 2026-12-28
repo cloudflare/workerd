@@ -2037,8 +2037,9 @@ jsg::Ref<JsRpcStub> JsRpcStub::deserialize(
       auto& ioctx = IoContext::current();
       kj::Maybe<kj::Rc<IoChannelFactory::RpcChannel>> channel;
       if (rpcTarget.isDelayedChannelToken()) {
-        auto promise = ioctx.getExternalPusher()->unwrapDelayedChannelToken(
-            rpcTarget.getDelayedChannelToken());
+        auto pusher = ioctx.getExternalPusher();
+        auto promise = pusher->unwrapDelayedChannelToken(rpcTarget.getDelayedChannelToken())
+                           .attach(kj::mv(pusher));
         channel = ioctx.getIoChannelFactory().rpcChannelFromToken(
             IoChannelFactory::ChannelTokenUsage::RPC, kj::mv(promise));
       } else if (rpcTarget.hasChannelToken()) {

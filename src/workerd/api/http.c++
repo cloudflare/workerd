@@ -2725,8 +2725,9 @@ jsg::Ref<Fetcher> Fetcher::deserializeImpl(jsg::Lock& js,
       kj::Rc<IoChannelFactory::SubrequestChannel> channel;
 
       if (external.isDelayedSubrequestChannelToken()) {
-        auto promise = ioctx.getExternalPusher()->unwrapDelayedChannelToken(
-            external.getDelayedSubrequestChannelToken());
+        auto pusher = ioctx.getExternalPusher();
+        auto promise = pusher->unwrapDelayedChannelToken(
+            external.getDelayedSubrequestChannelToken()).attach(kj::mv(pusher));
         channel = ioctx.getIoChannelFactory().subrequestChannelFromToken(
             IoChannelFactory::ChannelTokenUsage::RPC, kj::mv(promise));
       } else if (external.isSubrequestChannelToken()) {

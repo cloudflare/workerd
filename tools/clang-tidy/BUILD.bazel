@@ -33,6 +33,9 @@
   - `jsg-traced-own`: flags visitForGc() bodies that visit through a kj::Own,
     and moves of whole containers of jsg::TracedOwn, which leave handles traced
     with nothing visiting them.
+  - `workerd-promise-borrow`: flags escaping `kj::Promise` calls that borrow
+    from variant/optional members, weak lookups, or frame-local storage
+    without attaching an owner or canceling inside the variant.
   - `workerd-promise-ignore-result` - warns on superfluous `ignoreResult()`
     calls: on promises that are immediately `co_await`ed, and on
     `capnp::Request::send()` results, which should use `sendIgnoringResult()`
@@ -70,6 +73,7 @@ filegroup(
         "legacy-abort-signal.c++",
         "legacy-event-dispatch.c++",
         "legacy-stream-alloc.c++",
+        "promise-borrow.c++",
         "promise-ignore-result.c++",
         "shared-visit.c++",
         "thread-bound-member.c++",
@@ -94,6 +98,7 @@ filegroup(
         "legacy-abort-signal.h",
         "legacy-event-dispatch.h",
         "legacy-stream-alloc.h",
+        "promise-borrow.h",
         "promise-ignore-result.h",
         "shared-visit.h",
         "thread-bound-member.h",
@@ -233,6 +238,32 @@ sh_test(
     data = [
         ":ctor-initializer-this-capture-negative-test.c++",
         ":ctor-initializer-this-capture-positive-test.c++",
+        ":toolchain-flags",
+        "@//tools:clang-tidy",
+        "@//tools/clang-tidy:workerd-lint",
+    ] + _TIDY_LIBS,
+    env = {"CLANG_TIDY_LIBS": "$(rlocationpaths @//tools:clang-tidy-runfiles)"} if _TIDY_LIBS else {},
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+sh_test(
+    name = "promise-borrow-test",
+    srcs = ["clang-tidy-test.sh"],
+    args = [
+        "workerd-promise-borrow",
+        "$(rlocationpath @//tools:clang-tidy)",
+        "$(rlocationpath @//tools/clang-tidy:workerd-lint)",
+        "$(rlocationpath :toolchain-flags)",
+        "$(rlocationpath :promise-borrow-negative-test.c++)",
+        "$(rlocationpath :promise-borrow-positive-test.c++)",
+    ],
+    data = [
+        ":promise-borrow-negative-test.c++",
+        ":promise-borrow-positive-test.c++",
         ":toolchain-flags",
         "@//tools:clang-tidy",
         "@//tools/clang-tidy:workerd-lint",
