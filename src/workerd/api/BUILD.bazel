@@ -1304,9 +1304,11 @@ kj_test(
 )
 
 kj_test(
+    # Most cases start two isolates, and with all autogates on in debug builds compiling the
+    # per-isolate bootstrap from source can push a shard past the 15s medium timeout on a loaded
+    # ARM64 executor.
+    size = "large",
     src = "jsrpc-call-retry-test.c++",
-    # Most cases start two isolates. Three shards keep each run well within the 15s medium-test
-    # timeout on a loaded ARM64 machine with all autogates on.
     shard_count = 3,
     deps = [
         "//src/workerd/io",
