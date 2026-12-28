@@ -2529,6 +2529,17 @@ wd_test(
 )
 
 wd_test(
+    src = "worker-loader-validation-substitute-null-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "worker-loader-validation-test.js",
+        "worker-loader-wasm-add.js",
+    ],
+    # worker-loader-validation-test already lints these files.
+    lint = False,
+)
+
+wd_test(
     src = "worker-loader-gc-test.wd-test",
     args = ["--experimental"],
     data = ["worker-loader-gc-test.js"],
