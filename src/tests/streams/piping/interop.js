@@ -9,7 +9,7 @@
 // the identity suite's pipe-integration.js.
 
 import { strictEqual, ok } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const outcomeOf = (p, ms = 250) =>
   Promise.race([
@@ -105,9 +105,10 @@ export const fixedLengthStreamPipeExact = {
   },
 };
 
-// Overflowing a FixedLengthStream: DIVERGENCE — TypeScript rejects the
-// pipe with a RangeError; the C++ pipe never settles (bounded
-// observation).
+// Overflowing a FixedLengthStream: DIVERGENCE — TypeScript with
+// spec_compliant_streams rejects the pipe with a RangeError; the C++ pipe,
+// and the TypeScript one without the flag, never settle (bounded
+// observation): the length is checked as the unread readable is read.
 export const fixedLengthStreamPipeOverflow = {
   async test() {
     const enc = new TextEncoder();
@@ -119,7 +120,7 @@ export const fixedLengthStreamPipeOverflow = {
       },
     });
     const outcome = await outcomeOf(rs.pipeTo(fls.writable));
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(outcome.state, 'rejected');
       strictEqual(outcome.reason.name, 'RangeError');
     } else {
@@ -153,8 +154,9 @@ export const fixedLengthStreamPipeUnderflow = {
 // already-closed dest) wins over closing-backward (dest closed →
 // TypeError), and the pipe FULFILLS — WPT multiple-propagation 'Piping
 // from a closed readable stream to a closed writable stream' pins the
-// fulfillment, and TypeScript conforms. C++ applies the dest-closed
-// TypeError instead.
+// fulfillment, and TypeScript with spec_compliant_streams conforms. C++,
+// and TypeScript without the flag, close the closed destination with a
+// plain close(), which rejects with a TypeError.
 export const closedSourceToClosedDest = {
   async test() {
     const rs = new ReadableStream({
@@ -165,7 +167,7 @@ export const closedSourceToClosedDest = {
     const ws = new WritableStream({});
     await ws.close();
     const outcome = await outcomeOf(rs.pipeTo(ws));
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(outcome.state, 'fulfilled');
     } else {
       strictEqual(outcome.state, 'rejected');

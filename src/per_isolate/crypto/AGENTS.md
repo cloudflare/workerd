@@ -78,13 +78,19 @@ would pass against the C++ implementation too.
 
 ## INTENTIONAL DIVERGENCE
 
-The digest promise is marked handled (`nativeOps('util').markPromiseHandled`),
-so
-abandoning it produces no unhandled-rejection report. The C++ implementation
-does report in that case. This is accepted: consuming `digest` is optional, an
-abort is already surfaced through the writer's `ready`/`closed` promises, and
-marking does not propagate to derived promises — `stream.digest.then(f)` with
-no `catch` still reports.
+With `spec_compliant_streams`, the digest promise is marked handled
+(`nativeOps('util').markPromiseHandled`), so abandoning it produces no
+unhandled-rejection report. The C++ implementation does report in that case.
+This is accepted: consuming `digest` is optional, an abort is already surfaced
+through the writer's `ready`/`closed` promises, and marking does not propagate
+to derived promises — `stream.digest.then(f)` with no `catch` still reports.
+
+Without the flag, the stream keeps an internal promise, unmarked, resolved
+with a null-prototype record holding the ArrayBuffer, and `digest` returns a
+promise derived from it on the first read, as jsg's wrapper of C++'s
+`jsg::Promise<jsg::JsRef<jsg::JsArrayBuffer>>` does. So rejections are
+reported as in C++, and the ArrayBuffer's `then` is looked up where C++ looks
+it up (the digest suite's ledger #2 and #3).
 
 ## ANTI-PATTERNS
 

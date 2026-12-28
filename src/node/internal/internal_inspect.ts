@@ -253,6 +253,28 @@ const builtInObjects = new Set(
   )
 );
 
+const kInternalClass = Symbol.for('cloudflare:internal-class');
+const globalPrototype: object = Object.getPrototypeOf(globalThis);
+
+// Whether `constructor`, the constructor of `proto`, is a global class. The
+// runtime's own classes are on the global's prototype, and on the global too
+// only under spec_compliant_property_attributes. A class implemented in
+// TypeScript, such as the streams under the ts-web-streams autogate, counts
+// in both places, so that its instances print the same with or without the
+// flag. A JSG class counts only on the global, as before those were added.
+function isBuiltInClass(
+  proto: object,
+  constructor: { readonly name: string }
+): boolean {
+  return (
+    builtInObjects.has(constructor.name) ||
+    (Object.hasOwn(proto, kInternalClass) &&
+      !(internal.kResourceTypeInspect in proto) &&
+      Object.getOwnPropertyDescriptor(globalPrototype, constructor.name)
+        ?.value === constructor)
+  );
+}
+
 // https://tc39.es/ecma262/#sec-IsHTMLDDA-internal-slot
 const isUndetectableObject = (v: unknown): boolean =>
   typeof v === 'undefined' && v !== undefined;
@@ -907,7 +929,7 @@ function getConstructorName(
     ) {
       if (
         protoProps !== undefined &&
-        (firstProto !== obj || !builtInObjects.has(descriptor.value.name))
+        (firstProto !== obj || !isBuiltInClass(obj as object, descriptor.value))
       ) {
         addPrototypeProperties(
           ctx,
@@ -979,7 +1001,7 @@ function addPrototypeProperties(
       if (
         descriptor !== undefined &&
         typeof descriptor.value === 'function' &&
-        builtInObjects.has(descriptor.value.name)
+        isBuiltInClass(obj, descriptor.value)
       ) {
         return;
       }

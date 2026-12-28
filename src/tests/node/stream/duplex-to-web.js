@@ -8,7 +8,7 @@
 import { Duplex, Readable, Writable } from 'node:stream';
 import { Buffer } from 'node:buffer';
 import { strictEqual, deepStrictEqual, rejects, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Writes through the web writer reach the duplex's _write(); pushes from
 // its _read() arrive at the web reader.
@@ -111,7 +111,7 @@ export const toWebReadableIsNotByteStream = {
     const { readable } = Duplex.toWeb(new Duplex({ read() {}, write() {} }));
     throws(() => readable.getReader({ mode: 'byob' }), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'BYOB reader can only be used on a stream with a byte source'
         : 'This ReadableStream does not support BYOB reads.',
     });

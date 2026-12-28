@@ -13,7 +13,7 @@
 // both.
 
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const cppBadChunkMsg =
   'This TransformStream is being used as a byte stream, but received a ' +
@@ -83,8 +83,8 @@ export const decoderSharedArrayBufferChunks = {
       'AB€'
     );
     // A bare SharedArrayBuffer (also growable, and a character split across
-    // two of them): TypeScript decodes it; C++ rejects it as an invalid
-    // chunk (ledger #8).
+    // two of them): TypeScript with spec_compliant_streams decodes it; C++
+    // rejects it as an invalid chunk (ledger #8).
     const growable = new SharedArrayBuffer(1, { maxByteLength: 4 });
     new Uint8Array(growable)[0] = 0x44;
     const bare = [
@@ -93,7 +93,7 @@ export const decoderSharedArrayBufferChunks = {
       shared(euro.slice(0, 2)),
       shared(euro.slice(2)),
     ];
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(await decode(bare), 'CD€');
     } else {
       await rejects(decode(bare), (err) => {
@@ -127,7 +127,7 @@ export const decoderRejectsNonBufferSource = {
     const writer = tds.writable.getWriter();
     const reader = tds.readable.getReader();
     const readPromise = reader.read();
-    const expectedMsg = usingTsImpl ? tsBadChunkMsg : cppBadChunkMsg;
+    const expectedMsg = tsSpec ? tsBadChunkMsg : cppBadChunkMsg;
     const check = (err) => {
       strictEqual(err.constructor, TypeError);
       strictEqual(err.message, expectedMsg);

@@ -23,6 +23,15 @@ wd_test(
     data = writable_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "writable-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = writable_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag; the shared
 # modules pin its deltas (sink.type validation, abort signal reason,
 # desiredSize while erroring) via the pedanticWpt branch in which-impl.
@@ -56,6 +65,13 @@ wd_test(
 wd_test(
     size = "large",
     src = "writable-ts-legacy.wd-test",
+    data = writable_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "writable-ts-legacy-writer.wd-test",
     data = writable_suite_srcs,
     generate_all_compat_flags_variant = False,
 )

@@ -39,6 +39,8 @@ import type {
   RingBufferConstructor,
 } from './ring-buffer';
 import type { CommonHelpers } from './common';
+import type { CompatFlags } from './compat';
+import type { Messages } from './messages';
 import type { SerializationHelpers } from '../serialization';
 import type { ViewExtentHelpers } from './view-extent';
 
@@ -46,6 +48,7 @@ const { ObjectDefineProperties, SymbolToStringTag, TypeError, uncurryThis } =
   primordials;
 
 const { isSharedArrayBuffer } = nativeOps('types');
+const { cppCompat } = require('webstreams/compat') as CompatFlags;
 
 // Captured for primordials discipline - ToString coercion per spec.
 const StringCoerce = String;
@@ -68,13 +71,23 @@ const {
   UnderlyingSinkRecord,
   UnderlyingSourceRecord,
   toStringTagProperty,
+  legacyInstanceProperties,
+  defineTransformSides,
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
-const { bufferSourceExtent, copyExtent } =
+const { compressionChunkNotBufferSource, compressionFormatMissing } =
+  require('webstreams/messages') as Messages;
+const { bufferSourceExtent, checkByteChunk, copyExtent } =
   require('webstreams/view-extent') as ViewExtentHelpers;
 const { RingBuffer } = require('webstreams/ring-buffer') as {
   RingBuffer: RingBufferConstructor;
+};
+const { copyByteChunk } = require('webstreams/identity') as {
+  copyByteChunk: (
+    chunk: unknown,
+    invalidMessage: string
+  ) => Uint8Array | undefined;
 };
 
 // --- Bootstrap captures ---------------------------------------------------
@@ -108,7 +121,17 @@ interface CodecHandle {
 
 // The largest chunk the sink enqueues: the size of the pieces a write's
 // output is moved into the readable's queue in.
+//
+// A default read hands over one piece, so up to 64 KiB, with or without
+// spec_compliant_streams. In C++ it takes at most its 4 KiB read buffer
+// (DEFAULT_AUTO_ALLOCATE_CHUNK_SIZE). The bytes are the same, and larger
+// chunks are fewer, so that is not reproduced (compression ledger #16).
 const kPieceSize = 64 * 1024;
+
+// What a chunk counts against the writable's default high-water mark of 1.
+// cpp-compat (CP-8): C++ hands each chunk to the codec inside write(), so
+// nothing counts against it, and desiredSize stays 1 while writable.
+const kChunkSize = cppCompat ? 0 : 1;
 
 // The C++ codec factory, from the bootstrap's nativeOps pseudo-global (never
 // present on globalThis or any user-visible surface).
@@ -131,18 +154,24 @@ const newCodec = nativeOps('compression').newCompressionCodec as (
 // compression-bad-chunks pins the rejection). This is a standard API, so
 // the spec shape wins over parity with the identity streams, which accept
 // shared views by copying.
-function snapshotChunk(chunk: unknown): Uint8Array {
+//
+// Without spec_compliant_streams, a chunk converts as the identity streams'
+// do, as in C++, whose writable is an internal stream: a string writes its
+// UTF-8 bytes, shared memory is copied, and undefined or an empty chunk
+// writes nothing (undefined here).
+function snapshotChunk(chunk: unknown): Uint8Array | undefined {
+  // cpp-compat (CP-1, CP-2)
+  if (cppCompat) return copyByteChunk(chunk, compressionChunkNotBufferSource);
   const extent = bufferSourceExtent(chunk);
   if (extent === undefined || isSharedArrayBuffer(extent.buffer)) {
-    throw new TypeError(
-      'The provided value is not of type (ArrayBuffer or ArrayBufferView)'
-    );
+    // cpp-compat (CP-3): C++'s text.
+    throw new TypeError(compressionChunkNotBufferSource);
   }
   return copyExtent(extent.buffer, extent.byteOffset, extent.byteLength);
 }
 
 type SnapshotEntry =
-  { ok: true; copied: Uint8Array } | { ok: false; error: unknown };
+  { ok: true; copied: Uint8Array | undefined } | { ok: false; error: unknown };
 
 interface CodecPair {
   readable: ReadableStreamType<Uint8Array>;
@@ -153,6 +182,15 @@ function createCodecPair(
   mode: 'compress' | 'decompress',
   format: unknown
 ): CodecPair {
+  // cpp-compat (CP-7): jsg converts the format to a string with ToString,
+  // as below, but rejects undefined first.
+  if (cppCompat && format === undefined) {
+    throw new TypeError(
+      compressionFormatMissing(
+        mode === 'compress' ? 'CompressionStream' : 'DecompressionStream'
+      )
+    );
+  }
   // Spec: format is ToString-coerced, then validated - the handle
   // factory performs the validation with the same TypeError message as
   // the legacy constructor.
@@ -170,6 +208,9 @@ function createCodecPair(
   // would throw, and leaves the rest of the output undelivered.
   let finished = false;
   let finishReason: unknown;
+  // cpp-compat (CP-13): the writes made before the reader's cancel that the
+  // sink has yet to take.
+  let writesBeforeCancel = 0;
   // Whether the pair finished by erroring the readable (a codec failure,
   // an abort, the interop hook) rather than by its reader's cancel.
   let readableErrored = false;
@@ -203,6 +244,8 @@ function createCodecPair(
   // every call site runs either right after a codec step (stream readable)
   // or is unreachable once the pair has failed or been canceled (the
   // errored/canceled writable rejects writes before the sink hooks run).
+  // Without spec_compliant_streams, the writes made before a cancel still
+  // get here, and `finished` stops them.
   const drainStage = (): void => {
     while (!finished) {
       const out = handle.pull(kPieceSize);
@@ -217,7 +260,9 @@ function createCodecPair(
   // receives a piece of it, and erroring then drops what remains queued -
   // the WPT-pinned order: output first, error on later reads.
   const failCodec = (e: unknown): never => {
-    drainStage();
+    // cpp-compat (CP-17): C++ drops that output, and the waiting reads
+    // reject with the error.
+    if (!cppCompat) drainStage();
     failBoth(e);
     throw e;
   };
@@ -232,8 +277,8 @@ function createCodecPair(
   // against a closing/errored stream would copy and then reject without a
   // sink step to shift the entry. Doomed writes are skipped without
   // copying (see willAcceptWrite in writable.ts for the coupling
-  // invariant); terminal transitions clear any entries whose queued
-  // writes the machinery discards.
+  // invariant), and the queue drop hook clears the entries of the queued
+  // writes that the machinery discards.
   const snapshots: RingBufferType<SnapshotEntry> = new RingBuffer();
   let writableRef: object | undefined;
   const sizeAndSnapshot = (chunk: unknown): number => {
@@ -241,14 +286,14 @@ function createCodecPair(
       writableRef === undefined ||
       !writableInternals.willAcceptWrite(writableRef)
     ) {
-      return 1;
+      return kChunkSize;
     }
     try {
       snapshots.push({ ok: true, copied: snapshotChunk(chunk) });
     } catch (error) {
       snapshots.push({ ok: false, error });
     }
-    return 1;
+    return kChunkSize;
   };
 
   const sinkStart = (c: object): void => {
@@ -261,7 +306,13 @@ function createCodecPair(
         'Compression streams internal error: snapshot queue desync'
       );
     }
+    const beforeCancel = writesBeforeCancel > 0;
+    if (beforeCancel) writesBeforeCancel--;
     if (!entry.ok) {
+      // cpp-compat (CP-4): C++ rejects only the invalid chunk's write, and
+      // the stream stays usable, as the identity streams' does.
+      if (cppCompat)
+        throw writableInternals.nonFatalWriteRejection(entry.error);
       // An invalid chunk errors BOTH sides - the spec's transform-time
       // TypeError, which TransformStreamError propagates to the readable
       // and the writable alike (WPT bad-chunks pins the read rejecting
@@ -276,6 +327,13 @@ function createCodecPair(
     // timing. The throw errors the writable via the sink machinery;
     // the readable is errored explicitly, mirroring the legacy
     // cancelInternal path.
+    // Without spec_compliant_streams, an empty write is a no-op.
+    if (entry.copied === undefined) return;
+    // cpp-compat (CP-13): the reason a cancel left for the next write that
+    // has bytes. With the flag, the cancel has errored the writable. A write
+    // made before the cancel has reached C++'s codec inside write(), so it
+    // still goes to the codec, and its output is dropped.
+    if (cppCompat && finished && !beforeCancel) throw finishReason;
     try {
       handle.push(entry.copied);
     } catch (e) {
@@ -291,6 +349,7 @@ function createCodecPair(
     // The teardown has errored the writable, which rejects the writes
     // queued behind this one.
     drainStage();
+    if (beforeCancel) handle.clear();
   };
   const sinkClose = (): void => {
     // Z_FINISH plus the strict-mode end checks; a throw rejects the
@@ -312,31 +371,47 @@ function createCodecPair(
     // writer.close() in turn.
     drainStage();
     if (finished) {
+      // What ending the codec left in the stage has nowhere to go.
+      handle.clear();
       if (readableErrored) throw finishReason;
       return;
     }
     byteControllerClose(readableController);
   };
   const sinkAbort = (reason: unknown): void => {
-    failBoth(reason);
+    // Without spec_compliant_streams, the abort hook below has done this.
+    if (!cppCompat) failBoth(reason);
   };
   const writable = new WritableStream(
     new UnderlyingSinkRecord<unknown>(
       sinkAbort, // abort
       sinkClose, // close
-      sinkStart, // start
+      // cpp-compat: C++'s internal writable has no start step, so its first
+      // write reaches the codec inside write().
+      cppCompat ? undefined : sinkStart, // start
       undefined, // type
       sinkWrite // write
     ),
     new QueuingStrategyRecord(undefined, sizeAndSnapshot)
   );
   writableRef = writable;
+  if (cppCompat) writableController = writableInternals.controllerOf(writable);
 
   // The readable half: a queued byte stream (BYOB-capable) whose queue
   // the sink drains into. highWaterMark 0 documents that production is
   // write-driven; the drains enqueue regardless of desiredSize (unbounded
   // buffering, exactly like the legacy pair).
   const sourceCancel = (reason: unknown): void => {
+    // cpp-compat (CP-13): C++ leaves the writable writable, and the next
+    // write throws the reason, which has come through a KJ exception (see
+    // readableStreamCancel). The writes already made keep their snapshots.
+    if (cppCompat) {
+      finished = true;
+      finishReason = reason;
+      writesBeforeCancel = snapshots.length;
+      handle.clear();
+      return;
+    }
     // Reader-side cancel tears down the write side, mirroring the
     // legacy adapter's cancel -> abortWrite path. Erroring a
     // closed/errored writable is a spec no-op, so no state check is
@@ -355,9 +430,9 @@ function createCodecPair(
       (c: object): void => {
         readableController = c;
         // C++ implements the readable as an internal stream, whose BYOB
-        // reads a worker without streams_byob_reader_detaches_buffer makes
-        // in place.
-        readableInternals.setReadsInPlaceIfLegacy(c);
+        // reads, for one, a worker without
+        // streams_byob_reader_detaches_buffer makes in place.
+        readableInternals.markCppInternal(c);
       }, // start
       'bytes' // type
     ),
@@ -377,6 +452,24 @@ function createCodecPair(
   // What is written comes out of the readable, which a pipe's cycle check
   // follows.
   writableInternals.setPairedReadable(writable, readable);
+  writableInternals.setQueueDropHook(writable, () => {
+    snapshots.clear();
+  });
+  writableInternals.markInternal(writable);
+  if (cppCompat) {
+    // cpp-compat (CP-9, CP-11): C++'s abort errors the readable inside the
+    // call, before a read made next can take what is queued there. The
+    // reason reaches the readable through a KJ exception; the writable keeps
+    // the original.
+    writableInternals.setAbortHook(writable, (converted: unknown) => {
+      if (finished) snapshots.clear();
+      else failBoth(converted);
+    });
+    // cpp-compat (CP-1, CP-2): the chunks snapshotChunk takes.
+    writableInternals.setChunkCheck(writable, (chunk: unknown) =>
+      checkByteChunk(chunk, compressionChunkNotBufferSource)
+    );
+  }
 
   return {
     readable: readable as ReadableStreamType<Uint8Array>,
@@ -386,20 +479,25 @@ function createCodecPair(
 
 let assertIsCompressionStream: (self: CompressionStream) => void;
 let assertIsDecompressionStream: (self: DecompressionStream) => void;
+let isCompressionStream: (value: unknown) => boolean;
+let isDecompressionStream: (value: unknown) => boolean;
 
 class CompressionStream {
   #pair: CodecPair;
 
   static {
+    isCompressionStream = (value) => isActualObject(value) && #pair in value;
     assertIsCompressionStream = function (self: CompressionStream) {
-      if (!isActualObject(self) || !(#pair in self))
-        throw new TypeError('Illegal invocation');
+      if (!isCompressionStream(self)) throw new TypeError('Illegal invocation');
     };
   }
 
   constructor(format: unknown) {
     markUncloneable(this);
     this.#pair = createCodecPair('compress', format);
+    if (legacyInstanceProperties) {
+      defineTransformSides(this, this.#pair.readable, this.#pair.writable);
+    }
   }
 
   get readable(): ReadableStreamType<Uint8Array> {
@@ -417,8 +515,9 @@ class DecompressionStream {
   #pair: CodecPair;
 
   static {
+    isDecompressionStream = (value) => isActualObject(value) && #pair in value;
     assertIsDecompressionStream = function (self: DecompressionStream) {
-      if (!isActualObject(self) || !(#pair in self))
+      if (!isDecompressionStream(self))
         throw new TypeError('Illegal invocation');
     };
   }
@@ -426,6 +525,9 @@ class DecompressionStream {
   constructor(format: unknown) {
     markUncloneable(this);
     this.#pair = createCodecPair('decompress', format);
+    if (legacyInstanceProperties) {
+      defineTransformSides(this, this.#pair.readable, this.#pair.writable);
+    }
   }
 
   get readable(): ReadableStreamType<Uint8Array> {
@@ -456,4 +558,6 @@ ObjectDefineProperties(DecompressionStream.prototype, {
 module.exports = {
   CompressionStream,
   DecompressionStream,
+  isCompressionStream,
+  isDecompressionStream,
 };

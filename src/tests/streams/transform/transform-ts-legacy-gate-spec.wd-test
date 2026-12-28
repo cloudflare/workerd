@@ -1,0 +1,28 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# transform-ts-legacy-gate.wd-test with spec_compliant_streams: the
+# TypeScript implementation's own encoding streams construct without
+# streams_enable_constructors (encoding ledger #10). The BUILD rule disables
+# the @all-compat-flags variant, which would turn the omitted flag back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-transform-ts-legacy-gate-spec",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-gate-main.js"),
+          (name = "legacy-gate", esModule = embed "legacy-gate.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "transformstream_enable_standard_constructor",
+          "spec_compliant_streams",
+          "experimental",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

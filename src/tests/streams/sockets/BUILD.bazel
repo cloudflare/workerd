@@ -42,3 +42,18 @@ wd_test(
         "STREAMS_STALL_PORT",
     ],
 )
+
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "sockets-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = sockets_suite_srcs,
+    sidecar = "echo-server",
+    sidecar_port_bindings = [
+        "STREAMS_ECHO_PORT",
+        "STREAMS_GREET_PORT",
+        "STREAMS_STALL_PORT",
+    ],
+)

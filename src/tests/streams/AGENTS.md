@@ -14,13 +14,14 @@ sense for one implementation's internals belongs elsewhere.
 
 ```
 identity/
-  identity-modules.capnp # THE module list, defined once (see below)
-  identity-cpp.wd-test   # runs the modules against the C++ implementation
-  identity-ts.wd-test    # runs the *same* modules against the TS implementation
-  main.js                # entry point: explicit re-exports of every test
-  which-impl.js          # exports usingTsImpl (see Divergences)
-  <behavior>.js          # one file per behavior, small and single-purpose
-  BUILD.bazel            # wd_test() targets over glob(["*.js"]) + the .capnp
+  identity-modules.capnp     # THE module list, defined once (see below)
+  identity-cpp.wd-test       # runs the modules against the C++ implementation
+  identity-ts.wd-test        # runs the *same* modules against the TS implementation
+  identity-ts-compat.wd-test # the same, with spec_compliant_streams off (see below)
+  main.js                    # entry point: explicit re-exports of every test
+  which-impl.js              # exports usingTsImpl and tsSpec (see Divergences)
+  <behavior>.js              # one file per behavior, small and single-purpose
+  BUILD.bazel                # wd_test() targets over glob(["*.js"]) + the .capnp
 ```
 
 - **One file, one behavior.** Decompose aggressively; the filename names the
@@ -78,6 +79,14 @@ TypeScript cells:
 | `transformstream_enable_standard_constructor` | `transform-ts-legacy`, `transform-ts-legacy-gate` (with this flag but not `streams_enable_constructors`), `encoding-ts-legacy`, `cache-ts-legacy`, and `src/tests/node`'s `stream-ts-legacy` |
 | `strip_bom_in_read_all_text` (consulted by the C++ bridge, which builds a TypeScript-backed body's text()) | `readable-ts-legacy` |
 | `set_tostring_tag` | `identity-ts-legacy`, `digest-ts-legacy`, and in `src/workerd/api/tests`, `webfs-untagged-ts-test` |
+| `internal_writable_stream_abort_clears_queue` (without `spec_compliant_streams` only) | `identity-ts-legacy` |
+| `fixup-transform-stream-backpressure` (without `spec_compliant_streams` only) | `transform-ts-legacy-backpressure`, `encoding-ts-legacy-bp` |
+| `encoder_stream_spec_compliant_backpressure` (without `spec_compliant_streams` only) | `encoding-ts-legacy-hwm`, `encoding-ts-legacy-bp` |
+| `writable_stream_spec_compliant_writer` (without `spec_compliant_streams` only) | `writable-ts-legacy-writer` |
+| `pipe_to_backward_propagation` (without `spec_compliant_streams` only) | `piping-ts-legacy-backward` |
+| `capture_async_api_throws` (without `spec_compliant_streams` only) | `writable-ts-legacy-writer`, `identity-ts-legacy`, `encoding-ts-legacy`, `compression-ts-legacy` |
+| `workers_api_getters_setters_on_prototype` (without `spec_compliant_streams` only) | `readable-ts-legacy`, `writable-ts-legacy`, `transform-ts-legacy`, `identity-ts-legacy`, `encoding-ts-legacy`, `compression-ts-legacy`, `digest-ts-legacy` |
+| `spec_compliant_property_attributes` (without `spec_compliant_streams` only, for the `length` of CompressionStream and DecompressionStream; experimental, so only WPT, which forces it, runs its flagged side, in `src/wpt:compression-ts-compat`) | `compression-ts-compat` |
 
 A TypeScript legacy cell runs only these flags' legacy tests (through an
 entry point of its own, `legacy-ts-main.js`, where the C++ cell's legacy
@@ -135,6 +144,11 @@ implementation). This pins every known divergence: if either implementation
 changes its side, the corresponding cell fails. Document each divergence in
 the header comment of the file that asserts it.
 
+Where `spec_compliant_streams` decides the TypeScript side (see The
+spec_compliant_streams flag), branch on `tsSpec` instead, which is true only
+in a TypeScript cell with the flag on. The `-ts-compat` cell then asserts the C++
+side.
+
 ## Selecting the implementation
 
 The `TS_WEB_STREAMS` autogate swaps in the TypeScript implementation for
@@ -152,38 +166,125 @@ cross-implementation JS RPC tests, cannot use a process-wide autogate. It
 keeps selecting the TypeScript implementation per worker with the
 `typescript_implemented_streams` compatibility flag.
 
+## The spec_compliant_streams flag
+
+With `spec_compliant_streams` on, the TypeScript implementation follows the
+WHATWG Streams spec. With it off, the TypeScript implementation reproduces
+the C++ implementation's behaviors, including where those depart from the
+spec. The flag has no effect on the C++ implementation.
+
+Each suite with a `which-impl.js` runs the TypeScript implementation in both
+modes:
+
+- `<name>-ts.wd-test` pins `spec_compliant_streams`. Without the pin, its
+  default variant, at 2000-01-01, would run with the flag off.
+- `<name>-ts-compat.wd-test` names the flag's disable name, `legacy_streams`,
+  which keeps the flag off at every date, the `@all-compat-flags` variant
+  included. It pins the TypeScript cell's flags and also the ones the C++
+  main cell pins beyond those, so that the C++ expectations it asserts hold
+  under the C++ cell's flags.
+
+The TypeScript legacy cells set neither flag name, so they run with the
+flag off.
+
+WPT runs the same three ways: `src/wpt:streams` (C++, `streams-test.ts`),
+`streams-ts` (the flag on, `streams-test-ts.ts`) and `streams-ts-compat` (the
+flag off, `streams-test-ts-compat.ts`), and likewise `compression`,
+`encoding` and `fetch/api`. WPT targets force
+`pedantic_wpt` and `spec_compliant_property_attributes`, so the `-compat`
+targets check that flag-off TypeScript consults them at C++'s sites. Their
+expectations are the C++ target's, less the tests they pass, plus the
+failures of the C++ behaviors they do not reproduce, each marked with the
+behavior's ID.
+
 ## What enabling TS_WEB_STREAMS changes
 
 The autogate swaps the implementation for every Worker in the process,
-whatever its compatibility date, so a Worker that runs on the C++
-implementation meets every divergence the moment the gate is on; no
-compatibility flag holds any of them back. Enabling it accepts all of
-them. The suites' ledgers are the full list:
+whatever its compatibility date. `spec_compliant_streams` is experimental
+and has no enable date, so every Worker the gate reaches runs the
+TypeScript implementation with the flag off, which reproduces the C++
+behaviors the suites pin: each ledger's Flag off column says which.
+Enabling the gate accepts the behaviors it does not reproduce:
+
+- **`util.inspect` output.** `inspect/` has no ledger: its one divergence
+  is the whole suite, the TypeScript streams having no custom
+  `util.inspect`, so that every stream inspects as a bare `ClassName {}`,
+  with the flag on or off.
+- **Constructor source text**, which is `[native code]` only under C++
+  (`encoding/` #5, and the `api-surface.js` of `identity/` and
+  `compression/`).
+- **Constructor prototypes.** `DigestStream`'s constructor inherits from
+  `WritableStream` (`digest/` #1), and `FixedLengthStream`'s from
+  `IdentityTransformStream`, where C++'s inherit from `Function.prototype`.
+- **Constructor lengths.** `IdentityTransformStream.length` is 3 and
+  `FixedLengthStream.length` is 2, where C++'s are 0.
+- **What only garbage collection shows:** `readable/` #19, `transform/`
+  #18.
+- **C++ defects:** `readable/` #9, #10 and #28 in part, #20, #36 and #37;
+  `readable-byte/` #24, #25 in part, #26, #45 and #46; `transform/` #20 in
+  part; `piping/` #12 and #15.
+- **`byobRequest` and the queued tee model:** there is no request over a
+  tee branch's read (`readable-byte/` #47, `r2-patterns/` #2), nor for a
+  default read of a byte source without `autoAllocateChunkSize`
+  (`readable-byte/` #5), whose read is otherwise served as C++ serves it.
+- **Default read buffers.** A default read of an identity stream, a
+  FixedLengthStream or a native body returns a view over a buffer of the
+  chunk's size, where C++'s view is over a 4096-byte buffer
+  (`value.buffer.byteLength`).
+- **Other rows not reproduced:** `readable/` #40 (a BOM split across
+  chunks) and #41 (reached only through the cross-request warning);
+  `identity/` #27 (the tee buffer limit) and #28 (use from another
+  request); `piping/` #19 (the pipe-cycle warning).
+- **Unpinned details of reproduced rows**, which their Flag off cell
+  names: `identity/` #9, #11, #16 and #20, and `compression/` #7.
+- **Writable promise timing.** C++ settles every promise a writable
+  returns a microtask late; flag-off TypeScript delays only `ready` and
+  `abort()`'s (`writable/` #4 and #6). No suite pins the others; six
+  ordering tests in `src/wpt/streams-test-ts-compat.ts` fail for them.
+- **Read timing.** When `enqueue()` and then `close()` settle a pending
+  read and the reader's `closed`, `closed` settles first, where C++
+  settles the read first. An identity write and the read that takes it
+  settle within microtasks, the read first, where C++ settles them only
+  after a macrotask, the write first if it was made first.
+- **Messages** of the TypeErrors from `ReadableStream.from(5)`,
+  `getReader({ mode: 'x' })`, `new FixedLengthStream()` given -1, NaN or
+  nothing, `new IdentityTransformStream(1)`,
+  `new TextDecoderStream('utf-8', 1)` (whose TypeScript text names
+  `TextDecoder`) and `new CompressionStream(undefined)`, and the text of
+  "Illegal invocation", to which C++ adds a link to its documentation.
+- **Integers past 2 \*\* 53.** C++ holds highWaterMarks and queue totals
+  as 64-bit integers, which flag-off TypeScript holds as doubles, rounding
+  those past 2 \*\* 53 before it narrows a desired size to an `int`: with
+  a highWaterMark of `2n ** 64n - 1n`, a writable's desiredSize is -1 in
+  C++ and 0 flag-off (`readable/` #10 and #44, `writable/` #9).
+- **`@@asyncIterator`**, the same function as `values()` (`readable/`
+  `asyncIteratorShape`), and stack traces, which show the TypeScript
+  implementation's frames.
+- **IDL shape** (see IDL shape below).
+
+With the flag on, every ledger row is a divergence:
 
 | Suite | Ledger rows |
 | --- | --- |
 | `compression/` | 17 |
 | `digest/` | 3 |
 | `encoding/` | 10 |
-| `identity/` | 29 |
-| `piping/` | 19 |
+| `identity/` | 30 |
+| `piping/` | 24 |
 | `r2-patterns/` | 5 |
-| `readable/` | 41 |
-| `readable-byte/` | 48 |
+| `readable/` | 44 |
+| `readable-byte/` | 50 |
 | `strategies/` | 7 |
 | `transform/` | 28 |
-| `writable/` | 21 |
+| `writable/` | 25 |
 
-`inspect/` has no ledger: its one divergence is the whole suite, the
-TypeScript streams having no custom `util.inspect`, so that every stream
-inspects as a bare `ClassName {}`. The node suites (`src/tests/node/`)
-carry ledgers of their own. Some kinds of divergence recur across suites:
+The node suites (`src/tests/node/`) carry ledgers of their own. Some
+kinds of divergence recur across suites:
 
 - **Error messages.** Rows in nine of the ledgers differ only, or also, in
   a message, such as the TypeError a locked stream fails a pipe with
   (`piping/` #18).
-- **Constructor source text**, which is `[native code]` only under C++
-  (`encoding/` #5, and `identity/`'s `api-surface.js`).
+- **Constructor source text**, as above.
 
 ## Running
 
@@ -191,8 +292,8 @@ carry ledgers of their own. Some kinds of divergence recur across suites:
 bazel test //src/tests/streams/...
 ```
 
-Targets per suite: `<name>-cpp@`, `<name>-ts@`, each with an
-`@all-compat-flags` variant, plus `@gc-stress` (off-by-default; run with
+Targets per suite: `<name>-cpp@`, `<name>-ts@`, `<name>-ts-compat@`, each
+with an `@all-compat-flags` variant, plus `@gc-stress` (off-by-default; run with
 `--test_tag_filters=`), and an `@all-autogates` variant, which leaves the
 C++ cells on the C++ implementation.
 `workerd test` requires an exported `test()` handler per case; assertions
@@ -231,4 +332,9 @@ REJECTING rather than throwing on a broken `this` — is enumerated
 per-implementation by WPT's `idlharness.any.js`: the C++ implementation
 carries the known deviations as expectedFailures in
 `src/wpt/streams-test.ts`; the TypeScript implementation matches spec.
+With `spec_compliant_streams` off, it keeps C++'s synchronous throw for a
+foreign `this` on the readers' `read()`, `cancel()` and `closed` (pinned
+in `readable-byte/`'s `reader-brand-checks.js`) and on `pipeTo()`
+(`piping/` #5), whose idlharness failures
+`src/wpt/streams-test-ts-compat.ts` lists.
 The suites do not duplicate that enumeration.

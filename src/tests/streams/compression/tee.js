@@ -6,7 +6,7 @@
 // cancelling one branch leaves the survivor draining to EOF.
 
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const enc = new TextEncoder();
 
@@ -37,12 +37,13 @@ export const cancelOneBranchSurvivorDrains = {
     await writer.close();
     const [a, b] = cs.readable.tee();
     // The single-branch cancel promise carries the identity suite's ledger
-    // #13 divergence: C++ resolves it immediately, TypeScript uses the
-    // WHATWG shared composite promise that settles only when BOTH branches
-    // cancel — so it is only awaited under C++.
+    // #13 divergence: C++ resolves it immediately, as TypeScript does
+    // without spec_compliant_streams; with it, TypeScript uses the WHATWG
+    // shared composite promise that settles only when BOTH branches
+    // cancel — so it is only awaited otherwise.
     const cancelPromise = b.cancel(new Error('done with b'));
     cancelPromise.catch(() => {});
-    if (!usingTsImpl) {
+    if (!tsSpec) {
       await cancelPromise;
     }
     const bytes = await drainBytes(a);

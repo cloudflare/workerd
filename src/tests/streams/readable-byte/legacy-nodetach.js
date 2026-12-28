@@ -14,13 +14,14 @@
 
 import { strictEqual, ok } from 'node:assert';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Asserts that a done read resolved as internal_stream_byob_return_view
-// selects for an internal stream: value undefined without it, under C++.
+// selects for an internal stream: value undefined without it, under C++
+// and TypeScript without spec_compliant_streams.
 function assertInternalEnd(end, view) {
   strictEqual(end.done, true);
-  if (usingTsImpl) {
+  if (tsSpec) {
     // DIVERGENCE (ledger #48): a zero-length view over the caller's
     // buffer, as with the flag.
     ok(end.value instanceof Uint8Array);

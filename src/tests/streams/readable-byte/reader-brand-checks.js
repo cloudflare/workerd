@@ -4,15 +4,17 @@
 
 // Reader members called with a reader of another class as `this` fail
 // WebIDL's brand check with a TypeError 'Illegal invocation' and leave that
-// reader as it was (parity). TypeScript rejects from the members that
-// return a promise, as WebIDL has them; C++ throws from every member, the
-// shape WPT's idlharness pins for a plain `this`. Under TS the draining
-// reader is checked too, as the owner of the members and as `this`.
+// reader as it was (parity). TypeScript with spec_compliant_streams
+// rejects from the members that return a promise, as WebIDL has them; C++
+// throws from every member, the shape WPT's idlharness pins for a plain
+// `this`, as TypeScript does without the flag. Under TS the
+// draining reader is checked too, as the owner of the members and as
+// `this`; C++ has none, so its own members reject under either setting.
 
 /* global ReadableStreamDrainingReader */
 
 import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 const READERS = {
   default: ReadableStreamDefaultReader,
@@ -95,7 +97,8 @@ function settledOrPending(promise) {
 async function checkMember(owner, name, kind) {
   const s = readerOf(kind);
   const call = () => invoke(owner, name, s.reader);
-  if (usingTsImpl && PROMISE_MEMBERS.has(name)) {
+  const rejectsForeignThis = tsSpec || owner === 'draining';
+  if (rejectsForeignThis && PROMISE_MEMBERS.has(name)) {
     await rejects(settledOrPending(call()), ILLEGAL_INVOCATION);
   } else {
     throws(call, ILLEGAL_INVOCATION);

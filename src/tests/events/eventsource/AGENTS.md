@@ -125,8 +125,11 @@ variant. The main cells also pin `nodejs_compat` (`node:assert`,
 `streams_enable_constructors`.
 
 The `-ts-streams` cell reads the TypeScript streams, which the
-`TS_WEB_STREAMS` autogate selects for the whole process. `flags.js` learns
-which streams a cell reads from the cell's `USING_TS_IMPL` binding. The
+`TS_WEB_STREAMS` autogate selects for the whole process, with
+`spec_compliant_streams`. The `-ts-streams-compat` cell reads them with
+the flag off (`legacy_streams`), where they reproduce the C++ behaviors.
+`flags.js` learns which streams a cell reads from the cell's
+`USING_TS_IMPL` binding. The
 other cells' `@all-autogates` variants leave that autogate out
 (`all_autogates_variant_excludes` in `BUILD.bazel`).
 

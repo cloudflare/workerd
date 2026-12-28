@@ -40,9 +40,11 @@ at context creation, before any user code. C++ entry point:
 - Module system is bootstrap CommonJS: `require('webstreams/queue')` +
   `module.exports = {...}`. The `src/node/` ESM-only rule does NOT apply
   here. Circular requires are a FATAL startup error — keep modules
-  acyclic (e.g., `webstreams/ring-buffer` is a leaf, and
-  `webstreams/native` requires only `common`, `ring-buffer`, `queue`,
-  `view-extent` and `abort/abort-internals`).
+  acyclic (e.g., `webstreams/ring-buffer`, `webstreams/compat` and
+  `webstreams/records` are leaves, and `webstreams/view-extent` requires
+  only `records`). `webstreams/compat` reads the flags as it loads, and
+  `messages` and `common` require it, so a module loaded in the main phase
+  takes its null-prototype helpers from `records`, not `common`.
 - TypeScript `import type` / `export type` are used freely for type
   plumbing (fully erased; the loader only sees `module.exports`).
 - `main-post.ts` installs the real stream globals (ReadableStream et al.)
@@ -529,7 +531,7 @@ is made:
   which creates a dictionary-mode object with slow properties.
 - Made per chunk, per operation or per stream, and never reachable by user
   code: an instance of a class passed through `nullPrototypeRecord`
-  (`webstreams/common.ts`), whose constructor sets every member. Any
+  (`webstreams/records.ts`), whose constructor sets every member. Any
   object literal with a `__proto__` member sets its prototype with a
   runtime call each time it is evaluated, about 20 times the cost of a
   plain literal or a class instance.

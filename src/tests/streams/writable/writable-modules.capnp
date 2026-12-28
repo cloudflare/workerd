@@ -26,4 +26,5 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "pollution", esModule = embed "pollution.js"),
   (name = "unhandled-rejection", esModule = embed "unhandled-rejection.js"),
   (name = "released-writer", esModule = embed "released-writer.js"),
+  (name = "internal-streams", esModule = embed "internal-streams.js"),
 ];

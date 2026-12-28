@@ -8,10 +8,11 @@
 // its companions still exist as globals.
 //
 // DIVERGENCE (ledger #20): C++ does not expose
-// WritableStreamDefaultController without the flag; TypeScript does.
+// WritableStreamDefaultController without the flag; TypeScript under
+// spec_compliant_streams does.
 
 import { ok, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const legacyConstructorThrows = {
   test() {
@@ -51,7 +52,7 @@ export const legacyGlobalsStillExist = {
     // it the global is not installed at all.
     strictEqual(
       typeof globalThis.WritableStreamDefaultController,
-      usingTsImpl ? 'function' : 'undefined'
+      tsSpec ? 'function' : 'undefined'
     );
   },
 };

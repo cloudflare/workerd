@@ -16,10 +16,13 @@ const unitTests :Workerd.Config = (
         ],
         compatibilityFlags = [
           "nodejs_compat",
+          # Without it, the TypeScript implementation reproduces the C++ behaviors.
+          "spec_compliant_streams",
           "streams_enable_constructors",
           "transformstream_enable_standard_constructor",
           "set_tostring_tag",
           "no_unhandled_rejection_after_microtask_checkpoint",
+          "experimental",
         ],
         bindings = [(name = "USING_TS_IMPL", json = "true")],
       )

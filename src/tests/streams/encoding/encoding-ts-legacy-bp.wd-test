@@ -1,0 +1,27 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# encoding-cpp-legacy-bp.wd-test against the TypeScript implementation
+# (the TS_WEB_STREAMS autogate) without spec_compliant_streams, which then
+# consults fixup-transform-stream-backpressure and
+# encoder_stream_spec_compliant_backpressure as C++ does.
+# @all-compat-flags disabled in the BUILD rule.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-encoding-ts-legacy-bp",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-bp-main.js"),
+          (name = "legacy-backpressure-original", esModule = embed "legacy-backpressure-original.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

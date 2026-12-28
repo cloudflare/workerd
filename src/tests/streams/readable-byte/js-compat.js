@@ -7,7 +7,7 @@
 // pins between the two reader modes.
 
 import { strictEqual, ok, throws, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // A value (non-byte) stream refuses BYOB readers (migrated
 // readableStreamDefaultNoByob).
@@ -68,16 +68,18 @@ export const closedPromiseByteReaders = {
 // halves of readableStreamCancelReads). DIVERGENCE in the value of a
 // cancelled pending read, for every read kind (ledger #22; close() with
 // a pending default read is #43): C++ resolves a zero-length Uint8Array,
+// as TypeScript does without spec_compliant_streams; with the flag,
 // TypeScript resolves undefined (spec ReadableStreamCancel). WPT's
 // assert_object_equals treats the two as equal, so this pin is the
 // only one guarding it. On a native body C++ rejects the three reads
 // instead, with "Stream was cancelled." for a bare cancel() (as the
-// identity suite's ledger #20 has it), and TypeScript resolves them as
-// on a JS byte source.
+// identity suite's ledger #20 has it), as TypeScript does without
+// spec_compliant_streams; under the flag it resolves them as on a JS byte
+// source.
 export const cancelPendingReadsByteReaders = {
   async test(ctrl, env) {
     const assertCancelledValue = (value) => {
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(value, undefined);
       } else {
         ok(value instanceof Uint8Array);
@@ -121,7 +123,7 @@ export const cancelPendingReadsByteReaders = {
       const reader = body.getReader(mode ? { mode } : undefined);
       const read = startRead(reader);
       const cancelled = reader.cancel();
-      if (usingTsImpl) {
+      if (tsSpec) {
         const { done, value } = await read;
         ok(done);
         strictEqual(value, undefined);
@@ -155,9 +157,10 @@ export const lockedByteStreamOpsThrow = {
 
 // Byte-stream desiredSize accounting: decremented by byteLength on
 // enqueue and credited back as reads drain. DIVERGENCE in default-read
-// delivery: C++ COALESCES all queued chunks into a single read (5
-// bytes), TypeScript delivers chunk-by-chunk (3, then 2). Both restore
-// the full high-water mark once drained.
+// delivery (ledger #17): C++ COALESCES all queued chunks into a single
+// read (5 bytes), as TypeScript does without spec_compliant_streams;
+// with the flag, TypeScript delivers chunk-by-chunk (3, then 2). Both
+// restore the full high-water mark once drained.
 export const byteDesiredSizeAccounting = {
   async test() {
     let controller;
@@ -177,7 +180,7 @@ export const byteDesiredSizeAccounting = {
     strictEqual(controller.desiredSize, 3);
     const reader = rs.getReader();
     const r1 = await reader.read();
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(r1.value.byteLength, 3);
       strictEqual(controller.desiredSize, 6);
       const r2 = await reader.read();

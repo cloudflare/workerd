@@ -1,0 +1,35 @@
+using Workerd = import "/workerd/workerd.capnp";
+using EncodingModules = import "encoding-modules.capnp";
+
+# encoding-ts-compat.wd-test plus the dateless opt-in pedantic_wpt flag: the
+# TypeScript implementation without spec_compliant_streams consults
+# pedantic_wpt where C++ does, so this cell pins the same sides as
+# encoding-cpp-pedantic.wd-test.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-encoding-ts-compat-pedantic",
+      worker = (
+        modules = EncodingModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
+          "text_decoder_cjk_decoder",
+          "expose_draining_reader",
+          "experimental",
+          # Pinned by encoding-cpp.wd-test.
+          "fixup-transform-stream-backpressure",
+          "encoder_stream_spec_compliant_backpressure",
+          "workers_api_getters_setters_on_prototype",
+          "pedantic_wpt",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  v8Flags = ["--expose-gc"],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

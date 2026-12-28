@@ -24,6 +24,15 @@ wd_test(
     data = cache_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "cache-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = cache_suite_srcs,
+)
+
 # Retain the clone-put regression under the original TransformStream alias,
 # in both implementations.
 # The all-compat-flags variant would enable streams_enable_constructors,

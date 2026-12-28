@@ -19,3 +19,4 @@ export {
   brotliCloseWithoutDataRejects,
   brotliTruncatedStreamRejectsClose,
 } from 'brotli';
+export { legacyAttributesAreOwnProperties } from 'legacy-api-surface';

@@ -10,14 +10,15 @@
 // controller reference while its frame was still on the stack.
 
 import { strictEqual, ok, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 // DIVERGENCE (both UAF tests): with a read already PENDING, the
 // TypeScript enqueue hands the chunk directly to the reader without
 // queuing, so the readable-side size() never runs at all — the read
 // fulfills with the chunk and no error ever fires. C++ measures the
 // chunk first: size() runs, errors the transform from inside
-// ReadableStreamDefaultController::enqueue(), and the read rejects.
+// ReadableStreamDefaultController::enqueue(), and the read rejects, as in
+// TypeScript without spec_compliant_streams.
 // (Probed; the sequential shape — write settled before the first read —
 // is parity: both sides reject the read.)
 
@@ -61,7 +62,7 @@ export const sizeCallbackErrorDoesNotUAF = {
     ]);
 
     strictEqual(results[0].status, 'fulfilled');
-    if (usingTsImpl) {
+    if (tsSpec) {
       // Direct handoff to the pending read: size() never consulted.
       strictEqual(sizeCalls, 0);
       strictEqual(results[1].status, 'fulfilled');
@@ -107,7 +108,7 @@ export const sizeCallbackErrorAndThrowDoesNotUAF = {
     ]);
 
     strictEqual(results[0].status, 'fulfilled');
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(results[1].status, 'fulfilled');
       strictEqual(results[1].value.value, 'hello');
     } else {
@@ -260,7 +261,8 @@ export const readableCancelInsideSize = {
 // hooks: the write rejects with the closed readable's stored error,
 // undefined, and the writable is errored with e2. DIVERGENCE (#23): C++
 // swallows the throw (#20), so the write fulfills and the writable is
-// errored with the cancel reason.
+// errored with the cancel reason, as in TypeScript without
+// spec_compliant_streams.
 export const readableCancelInsideThrowingSize = {
   async test() {
     for (const hooks of ['none', 'flush', 'transform']) {
@@ -291,7 +293,7 @@ export const readableCancelInsideThrowingSize = {
       ]);
       strictEqual(await cancelPromise, undefined, hooks);
       strictEqual(closed.status, 'rejected', hooks);
-      if (!usingTsImpl) {
+      if (!tsSpec) {
         strictEqual(write.status, 'fulfilled', hooks);
         strictEqual(closed.reason, reason, hooks);
       } else {
@@ -402,7 +404,8 @@ export const sizeCallbackErrorIdentity = {
 // whatwg/streams#794), the write completes, and size() is not called
 // again for the handed-off chunk. DIVERGENCE in the total size() count:
 // C++ consults size() once more when the enqueued chunk is later pulled,
-// TypeScript never does.
+// as TypeScript does without spec_compliant_streams; with it, TypeScript
+// never does.
 export const readInsideSize = {
   async test() {
     let controller;
@@ -441,13 +444,14 @@ export const readInsideSize = {
     strictEqual(done, false);
     strictEqual(value, 'b');
     await writePromise;
-    strictEqual(calls, usingTsImpl ? 1 : 2);
+    strictEqual(calls, tsSpec ? 1 : 2);
   },
 };
 
 // DIVERGENCE: writer.close() inside the size() triggered by
-// controller.enqueue() (highWaterMark 1). TypeScript (spec): the
-// enqueued chunk is still delivered, then the stream reads done. C++:
+// controller.enqueue() (highWaterMark 1). TypeScript with
+// spec_compliant_streams (spec): the enqueued chunk is still delivered,
+// then the stream reads done. C++, as TypeScript does without the flag:
 // the reentrant close wins immediately — the queued chunk is dropped and
 // the first read is already done. The close promise fulfills either way.
 export const writerCloseInsideSize = {
@@ -475,7 +479,7 @@ export const writerCloseInsideSize = {
     await scheduler.wait(10);
     controller.enqueue('a');
     const r1 = await reader.read();
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(r1.done, false);
       strictEqual(r1.value, 'a');
       const r2 = await reader.read();
@@ -488,9 +492,10 @@ export const writerCloseInsideSize = {
 };
 
 // DIVERGENCE: writable.abort() inside the size() triggered by
-// controller.enqueue() (highWaterMark 1). TypeScript (spec): the queued
-// chunk is still delivered, then reads reject with the abort reason.
-// C++: the reentrant abort wins immediately — the first read already
+// controller.enqueue() (highWaterMark 1). TypeScript with
+// spec_compliant_streams (spec): the queued chunk is still delivered, then
+// reads reject with the abort reason. C++, as TypeScript does without the
+// flag: the reentrant abort wins immediately — the first read already
 // rejects. The reason keeps identity and the abort promise fulfills on
 // both sides.
 export const writableAbortInsideSize = {
@@ -516,7 +521,7 @@ export const writableAbortInsideSize = {
     const reader = ts.readable.getReader();
     await scheduler.wait(10);
     controller.enqueue('a');
-    if (usingTsImpl) {
+    if (tsSpec) {
       const r1 = await reader.read();
       strictEqual(r1.done, false);
       strictEqual(r1.value, 'a');
@@ -536,7 +541,9 @@ export const writableAbortInsideSize = {
 // undefined (it has no stored error). The writable is errored with e2
 // unless an earlier error got there first. DIVERGENCE (#20): C++
 // swallows the throw, so enqueue() returns; with no re-entry it leaves
-// the write pending forever, so that shape is TS only.
+// writer.closed unsettled, so that shape is TS only. TypeScript without
+// spec_compliant_streams returns too, but errors the writable with the
+// readable's error.
 export const enqueueThrowsReadableStoredError = {
   async test() {
     const e1 = new Error('e1');
@@ -576,7 +583,7 @@ export const enqueueThrowsReadableStoredError = {
       );
       const writer = ts.writable.getWriter();
       strictEqual(await writer.write('x'), undefined, name);
-      if (usingTsImpl) {
+      if (tsSpec) {
         ok(typeof outcome === 'object', name);
         strictEqual(outcome.thrown, expectedThrow, name);
       } else {
@@ -588,7 +595,7 @@ export const enqueueThrowsReadableStoredError = {
       );
       if (expectedClosed === TypeError) {
         ok(closedError instanceof TypeError, name);
-      } else if (!usingTsImpl && name === 'cancel') {
+      } else if (!tsSpec && name === 'cancel') {
         // The cancel reason reaches C++'s writable first.
         strictEqual(closedError.message, 'r', name);
       } else {

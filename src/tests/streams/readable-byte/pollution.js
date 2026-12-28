@@ -13,7 +13,7 @@
 // order in which reads resolve.
 
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // A patched controller error() must not stop a pull rejection from
 // erroring the stream.
@@ -480,9 +480,10 @@ export const thenGetterClosesSourceWhileBranchByteReadsFill = {
 // (ledger #34). Answered from the queue, the spec fills the read, pulls
 // (HandleQueueDrain, CallPullIfNeeded) and only then runs its chunk steps,
 // so the pull comes first. Answered by an enqueue(), the spec fulfills the
-// read first and pulls at the end of the enqueue(). TypeScript follows the
-// spec in both. C++ settles the read's promise a microtask later, after the
-// enqueue()'s pull, and makes no pull for a read answered from the queue.
+// read first and pulls at the end of the enqueue(). TypeScript under
+// spec_compliant_streams follows the spec in both. C++, and TypeScript
+// without the flag, settle the read's promise a microtask later, after the
+// enqueue()'s pull, and make no pull for a read answered from the queue.
 export const byobReadThenLookupFollowsItsPull = {
   async test() {
     const log = [];
@@ -528,7 +529,7 @@ export const byobReadThenLookupFollowsItsPull = {
       return pending;
     });
     strictEqual('then' in {}, false, 'interceptor must be removed');
-    if (usingTsImpl) {
+    if (tsSpec) {
       deepStrictEqual(fromQueue, ['pull', 'then']);
       deepStrictEqual(fromEnqueue, ['then', 'pull']);
     } else {

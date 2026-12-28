@@ -8,7 +8,7 @@
 
 import { strictEqual, ok } from 'node:assert';
 import { consume, consumeBytes } from 'helpers';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // start/transform/flush enqueues arrive in order.
 export const simpleTransform = {
@@ -182,7 +182,8 @@ export const prototypeChainTransformer = {
 // marker chained on a promise fulfilled before construction when start()
 // is synchronous, and after the fourth marker chained on the promise
 // start() returns when that fulfills in the same turn (spec; Node
-// agrees). C++ transforms after the first marker in both.
+// agrees). C++ transforms after the first marker in both, as TypeScript
+// does without spec_compliant_streams.
 export const startSettlementTiming = {
   async test() {
     for (const pending of [false, true]) {
@@ -207,7 +208,7 @@ export const startSettlementTiming = {
       resolve();
       await write;
       await scheduler.wait(1);
-      const expected = !usingTsImpl
+      const expected = !tsSpec
         ? '1,transform,2,3,4,5'
         : pending
           ? '1,2,3,4,transform,5'

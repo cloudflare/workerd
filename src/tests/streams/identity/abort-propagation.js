@@ -7,8 +7,9 @@
 // How the abort reason surfaces deliberately diverges between the
 // implementations, and both sides are asserted below (see
 // propagation-helpers.js):
-// - TypeScript: the original reason instance surfaces everywhere — pending
-//   and subsequent reads, both closed promises, and subsequent writes.
+// - TypeScript with spec_compliant_streams: the original reason instance
+//   surfaces everywhere — pending and subsequent reads, both closed
+//   promises, and subsequent writes.
 // - C++: reads and reader.closed reject with a re-created Error carrying the
 //   same message (the reason crosses a kj::Exception boundary), while
 //   writer.closed rejects with the original instance (the writable side
@@ -16,10 +17,11 @@
 //   TypeError ("This WritableStream has been closed."), not the abort
 //   reason. When the abort cancels a write parked in the sink, reads reject
 //   with that cancellation's disconnection error ("Network connection
-//   lost."), which takes hold before the abort reason arrives.
+//   lost."), which takes hold before the abort reason arrives. TypeScript
+//   without the flag does as C++ does.
 
-import { ok, strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { tsSpec } from 'which-impl';
 import { captureRejection, assertRejectsWithReason } from 'propagation-helpers';
 
 // Yields through the event loop, so that every settlement already in flight
@@ -187,8 +189,8 @@ export const abortParkedWriteErrorsReadable = {
     await abortWithoutRead(writer, reason);
     const readError = await captureRejection(reader.read());
     const closedError = await captureRejection(readerClosed);
-    if (usingTsImpl) {
-      // The original abort reason, as for any abort.
+    if (tsSpec) {
+      // The abort reason, as for any abort.
       strictEqual(readError, reason);
       strictEqual(closedError, reason);
     } else {
@@ -202,6 +204,122 @@ export const abortParkedWriteErrorsReadable = {
   },
 };
 
+// DIVERGENCE (ledger #21): reads made in the same turn as an abort() that
+// cancels the next write, once a read has taken the one before it. In C++
+// that write is in the sink by then, so the abort cancels it and its bytes
+// reach no read: the first read rejects with the disconnection error, as
+// does the reader's closed, and a second read made while the first is
+// pending rejects with TypeError. With spec_compliant_streams the first
+// read gets the bytes, and the abort reason errors the readable.
+export const readInAbortTurnGetsNothing = {
+  async test() {
+    const reason = new Error('boom');
+    const { readable, writable } = new IdentityTransformStream();
+    const writer = writable.getWriter();
+    const reader = readable.getReader();
+    const readerClosed = reader.closed;
+    readerClosed.catch(() => {});
+    writer.write(new Uint8Array([1, 2, 3]));
+    const next = writer.write(new Uint8Array([4]));
+    next.catch(() => {});
+    deepStrictEqual(await reader.read(), {
+      done: false,
+      value: new Uint8Array([1, 2, 3]),
+    });
+    writer.abort(reason);
+    const first = reader.read();
+    const second = reader.read();
+    first.catch(() => {});
+    second.catch(() => {});
+    strictEqual(await captureRejection(next), reason);
+    if (tsSpec) {
+      deepStrictEqual(await first, { done: false, value: new Uint8Array([4]) });
+      strictEqual(await captureRejection(second), reason);
+      strictEqual(await captureRejection(readerClosed), reason);
+      return;
+    }
+    for (const promise of [first, readerClosed]) {
+      const err = await captureRejection(promise);
+      ok(err instanceof Error);
+      strictEqual(err.message, 'Network connection lost.');
+    }
+    const secondError = await captureRejection(second);
+    ok(secondError instanceof TypeError);
+    strictEqual(
+      secondError.message,
+      'This ReadableStream only supports a single pending read request at a time.'
+    );
+  },
+};
+
+// DIVERGENCE (ledger #30): when the readable takes the error of an abort,
+// idle or clearing a parked write. C++'s internal readable learns of it only
+// when a read reaches it, and that read rejects a turn later: until then the
+// reader's closed stays pending, a second read made meanwhile rejects as a
+// concurrent read (ledger #16), and cancel() fulfills, closing the stream.
+// TypeScript without spec_compliant_streams does the same. With the flag the
+// abort errors the readable at once.
+export const abortErrorsReadableAtNextRead = {
+  async test() {
+    for (const parked of [false, true]) {
+      const reason = new Error('boom');
+      // The disconnection error when the abort cancels a parked write
+      // (ledger #21), else the reason.
+      const assertRejectsWithError = async (promise) => {
+        if (parked && !tsSpec) {
+          const err = await captureRejection(promise);
+          strictEqual(err.message, 'Network connection lost.');
+        } else {
+          await assertRejectsWithReason(promise, reason);
+        }
+      };
+      const abortedStream = async () => {
+        const stream = new IdentityTransformStream();
+        const writer = stream.writable.getWriter();
+        if (parked) await parkWrite(writer, new Uint8Array([1]));
+        await abortWithoutRead(writer, reason);
+        return stream;
+      };
+      {
+        const { readable } = await abortedStream();
+        const reader = readable.getReader();
+        const closed = reader.closed;
+        let closedSettled = false;
+        closed.then(
+          () => {},
+          () => (closedSettled = true)
+        );
+        await tick();
+        strictEqual(closedSettled, tsSpec);
+        const first = reader.read();
+        const second = reader.read();
+        await assertRejectsWithError(first);
+        if (tsSpec) {
+          await assertRejectsWithError(second);
+        } else {
+          const err = await captureRejection(second);
+          ok(err instanceof TypeError);
+          strictEqual(
+            err.message,
+            'This ReadableStream only supports a single pending read request at a time.'
+          );
+        }
+        await assertRejectsWithError(closed);
+      }
+      {
+        const { readable } = await abortedStream();
+        const cancel = readable.cancel(new Error('later'));
+        if (tsSpec) {
+          await assertRejectsWithError(cancel);
+        } else {
+          strictEqual(await cancel, undefined);
+          strictEqual((await readable.getReader().read()).done, true);
+        }
+      }
+    }
+  },
+};
+
 export const abortRejectsSubsequentWrites = {
   async test() {
     const reason = new Error('boom');
@@ -209,7 +327,7 @@ export const abortRejectsSubsequentWrites = {
     const writer = writable.getWriter();
     await writer.abort(reason);
     const err = await captureRejection(writer.write(new Uint8Array([1])));
-    if (usingTsImpl) {
+    if (tsSpec) {
       // The original abort reason.
       strictEqual(err, reason);
     } else {

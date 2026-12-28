@@ -32,6 +32,15 @@ wd_test(
     data = http_server_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = http_server_size,
+    src = "http-server-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = http_server_suite_srcs,
+)
+
 # Legacy (unflagged) regression guards, one per implementation. The
 # @all-compat-flags variants are disabled: at the 2999-12-31 date the
 # flags these configs deliberately omit would turn on, contradicting their

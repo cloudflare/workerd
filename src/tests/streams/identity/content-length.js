@@ -9,13 +9,13 @@
 // PARITY: the readable, and branches teed before any read, carry the full
 // length.
 //
-// DIVERGENCE (ledger #26): branches teed after a read. C++ carries what each
-// branch has left. TypeScript sends them chunked: its branches share the
-// readable's controller, which knows the declared total but not what is left
-// once something has been read (the readable suite's ledger #35).
+// DIVERGENCE (ledger #26): branches teed after a read. C++, and TypeScript
+// without spec_compliant_streams, carry what each branch has left.
+// TypeScript with the flag sends them chunked, as it does any stream's
+// branches teed after a read (the readable suite's ledger #35).
 
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const enc = new TextEncoder();
 
@@ -67,10 +67,25 @@ export const fixedLengthTeeAfterReadContentLength = {
     const { value } = await reader.read();
     reader.releaseLock();
     strictEqual(new TextDecoder().decode(value), '01234');
-    const length = usingTsImpl ? 'null' : '5';
+    const length = tsSpec ? 'null' : '5';
     for (const branch of readable.tee()) {
       deepStrictEqual(await post(env, branch), [length, '56789']);
     }
+    await written;
+  },
+};
+
+// A branch carries what it holds unread too: once its sibling has read the
+// rest from the source, the other branch still has those bytes to send.
+export const fixedLengthTeeBranchKeepsUnreadLength = {
+  async test(ctrl, env) {
+    const { readable, written } = tenByteFixedLengthStream();
+    const reader = readable.getReader();
+    await reader.read();
+    reader.releaseLock();
+    const [first, second] = readable.tee();
+    strictEqual(await new Response(first).text(), '56789');
+    deepStrictEqual(await post(env, second), [tsSpec ? 'null' : '5', '56789']);
     await written;
   },
 };

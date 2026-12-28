@@ -576,13 +576,13 @@ kj::Promise<DeferredProxy<void>> pumpExtractedSource(
   return pumpOwnedSourceToSink(kj::mv(source), kj::mv(sink), end);
 }
 
-// The reason a queued pump gives its source when the destination goes away: the pump is dropped
-// before it settles, or the sink fails with a plain disconnect (see isPlainDisconnect()). When a
-// client disconnects, the drop, the sink's disconnect watch and a failed write race to cancel the
-// source, so all three report it this way, whichever comes first. A sink failure that carries a
-// JavaScript error, such as an RPC peer's cancel reason, gives the source that error instead. The
-// C++ streams' pump gives the source the sink's exception, which for a plain disconnect
-// JavaScript sees as "Network connection lost.", or, when the pump is dropped, undefined.
+// The reason a queued pump gives its source, with spec_compliant_streams, when the destination
+// goes away: the pump is dropped before it settles, or the sink fails with a plain disconnect
+// (see isPlainDisconnect()). When a client disconnects, the drop, the sink's disconnect watch and
+// a failed write race to cancel the source, so all three report it this way, whichever comes
+// first. A sink failure that carries a JavaScript error, such as an RPC peer's cancel reason,
+// gives the source that error instead. Without the flag, the pump reports it as the C++ streams
+// do; see DisconnectReporting.
 kj::Exception destinationDisconnected() {
   return JSG_KJ_EXCEPTION(
       DISCONNECTED, DOMAbortError, "The stream's destination was disconnected.");
@@ -595,6 +595,76 @@ bool isPlainDisconnect(const kj::Exception& exception) {
       !jsg::isTunneledException(exception.getDescription()) &&
       exception.getDetail(jsg::TUNNELED_EXCEPTION_DETAIL_ID) == kj::none &&
       exception.getDetail(SERIALIZED_CANCEL_REASON_DETAIL_ID) == kj::none;
+}
+
+// What the writer of a C++ IdentityTransformStream sees once a KJ pump of its readable has been
+// dropped, or stopped by its destination's disconnect while it waited for a read. JavaScript sees
+// this plain disconnect as "Network connection lost.".
+kj::Exception readerCanceled() {
+  return KJ_EXCEPTION(DISCONNECTED, "reader canceled");
+}
+
+// How a queued pump reports to its source that the destination went away.
+enum class DisconnectReporting {
+  // With spec_compliant_streams: destinationDisconnected().
+  SPEC,
+  // Without it, for a JavaScript source, as the C++ streams' pump of a JavaScript stream does: the
+  // source is canceled with the sink's exception, which for a plain disconnect JavaScript sees as
+  // "Network connection lost.", or with undefined when the pump is dropped.
+  CPP_JS_SOURCE,
+  // Without it, for a stream C++ implements as an internal one, such as an
+  // IdentityTransformStream's readable: C++ pumps it through KJ. A pump dropped or stopped by the
+  // sink's disconnect drops its read, and the writer sees readerCanceled(), so the source is
+  // canceled with that. A write the sink fails cancels it with the sink's exception, as for a
+  // JavaScript source.
+  CPP_INTERNAL_SOURCE,
+};
+
+// Whether the worker has spec_compliant_streams. Where the lock has no flags, as in some unit
+// tests, it counts as not having it, as it does for the TypeScript streams.
+bool isTypeScriptStreamsSpecCompliant(jsg::Lock& js) {
+  KJ_IF_SOME(flags, FeatureFlags::tryGet(js)) {
+    return flags.getSpecCompliantStreams();
+  }
+  return false;
+}
+
+// The reason to cancel the source with, in place of the sink's `exception`, when a write or end()
+// of the sink fails with it; kj::none to cancel with the exception.
+kj::Maybe<kj::Exception> sinkFailureReplacement(
+    DisconnectReporting reporting, const kj::Exception& exception) {
+  switch (reporting) {
+    case DisconnectReporting::SPEC:
+      if (isPlainDisconnect(exception)) return destinationDisconnected();
+      return kj::none;
+    case DisconnectReporting::CPP_JS_SOURCE:
+    case DisconnectReporting::CPP_INTERNAL_SOURCE:
+      return kj::none;
+  }
+  KJ_UNREACHABLE;
+}
+
+// The reason to cancel the source with when the sink reports `exception` through its disconnect
+// watch, while the pump waits for a read.
+kj::Exception sinkDisconnectCancelReason(DisconnectReporting reporting, kj::Exception exception) {
+  if (reporting == DisconnectReporting::CPP_INTERNAL_SOURCE) return readerCanceled();
+  KJ_IF_SOME(replacement, sinkFailureReplacement(reporting, exception)) {
+    return kj::mv(replacement);
+  }
+  return kj::mv(exception);
+}
+
+// The reason to cancel the source of a dropped pump with, or kj::none for undefined.
+kj::Maybe<kj::Exception> droppedPumpCancelReason(DisconnectReporting reporting) {
+  switch (reporting) {
+    case DisconnectReporting::SPEC:
+      return destinationDisconnected();
+    case DisconnectReporting::CPP_JS_SOURCE:
+      return kj::none;
+    case DisconnectReporting::CPP_INTERNAL_SOURCE:
+      return readerCanceled();
+  }
+  KJ_UNREACHABLE;
 }
 
 // Writes one drained batch to the sink and, when this is the final batch, ends it.
@@ -610,17 +680,28 @@ kj::Promise<void> queuedWriteStep(
 }
 
 struct QueuedPumpState {
-  QueuedPumpState(jsg::JsRef<jsg::JsObject> reader, IoOwn<WritableStreamSink> sink)
+  QueuedPumpState(jsg::JsRef<jsg::JsObject> reader,
+      IoOwn<WritableStreamSink> sink,
+      DisconnectReporting reporting)
       : reader(kj::mv(reader)),
-        sink(kj::mv(sink)) {}
+        sink(kj::mv(sink)),
+        reporting(reporting) {}
 
   jsg::JsRef<jsg::JsObject> reader;
   IoOwn<WritableStreamSink> sink;
-  // Set when a sink operation fails with a plain disconnect (see isPlainDisconnect()), so that the
-  // pump cancels the reader with destinationDisconnected() rather than the sink's exception. The
-  // pump itself still fails with the sink's exception, which is what its consumer sees. Set from
-  // within the operation's promise, through a weak reference to the state; see queuedPumpStep().
-  bool sinkDisconnected = false;
+  // Chosen when the pump is set up, since the KJ-side continuations that report a destination
+  // that went away hold no isolate lock to read the flag with.
+  DisconnectReporting reporting;
+  // Set when a sink operation fails. The loop then cancels the reader, waits for the cancel to
+  // settle and resolves, and the pump fails with this exception; see awaitQueuedPump(). The C++
+  // streams' pump does the same, as does pipeTo() when its destination errors. Rejecting the loop
+  // with the exception instead would convert it to JavaScript and back, and awaiting the loop
+  // would log it as an uncaught exception. Set from within the operation's promise, through a weak
+  // reference to the state; see queuedPumpStep().
+  kj::Maybe<kj::Exception> sinkException;
+  // Set along with sinkException if sinkFailureReplacement() gives a reason in place of the sink's
+  // exception: the loop cancels the reader with it.
+  kj::Maybe<kj::Exception> sinkFailureCancelReason;
   // Wraps each sink operation so that dropping the pump can cancel the one in flight. Declared
   // after `sink` so that it is destroyed first.
   kj::Canceler writeCanceler;
@@ -654,18 +735,24 @@ void cancelReaderFromKj(
 // the legacy implementation's cancelSourceOfDroppedPump(), the cancel runs in a waitUntil task,
 // which keeps the IoContext alive until the source's cancel algorithm has run; nothing waits for
 // plain tasks once the request is done. If the IoContext is gone or being destroyed, or no
-// incoming request is left to run the task, the source is left alone.
+// incoming request is left to run the task, the source is left alone. The reason is `exception`,
+// or undefined for kj::none.
 //
 // Cancellation here is best-effort cleanup. It rejects if the source errored the stream before
 // the drop, and that must not surface as a failed waitUntil task.
-void cancelReaderOfDroppedPump(IoContext::WeakRef& weakContext, jsg::JsRef<jsg::JsObject> reader) {
+void cancelReaderOfDroppedPump(IoContext::WeakRef& weakContext,
+    jsg::JsRef<jsg::JsObject> reader,
+    kj::Maybe<kj::Exception> exception) {
   weakContext.runIfAlive([&](IoContext& context) {
     if (!context.hasCurrentIncomingRequest()) return;
-    context.addWaitUntil(
-        context
-            .run([reader = kj::mv(reader)](Worker::Lock& lock) mutable -> kj::Promise<void> {
+    context.addWaitUntil(context
+                             .run([reader = kj::mv(reader), exception = kj::mv(exception)](
+                                      Worker::Lock& lock) mutable -> kj::Promise<void> {
       jsg::Lock& js = lock;
-      auto reason = exceptionToCancelReason(js, destinationDisconnected());
+      auto reason =
+          exception.map([&](kj::Exception& e) {
+        return exceptionToCancelReason(js, kj::mv(e));
+      }).orDefault(js.undefined());
       auto result = webstreams::invokeMethod(js, reader.getHandle(js), "cancel"_kj, reason);
       KJ_IF_SOME(promise, JSG_TRY_CAST_PROMISE(result)) {
         return IoContext::current().awaitJs(js, js.toVoidPromise(promise));
@@ -678,7 +765,7 @@ void cancelReaderOfDroppedPump(IoContext::WeakRef& weakContext, jsg::JsRef<jsg::
 // Awaits the queued pump's JS loop. Dropping the returned promise before the loop settles (for
 // example, because the client disconnected and the HTTP layer dropped the response body) cancels
 // the sink operation in flight, stops the loop from writing to or ending the sink, and cancels the
-// reader with destinationDisconnected(), so that the source's cancel algorithm runs and it stops
+// reader with droppedPumpCancelReason(), so that the source's cancel algorithm runs and it stops
 // producing data. Dropping the promise alone would do none of this: the JS loop, which owns the
 // pump state, would stay parked on its pending read, or go on writing to a sink nothing consumes.
 //
@@ -693,9 +780,13 @@ kj::Promise<void> awaitQueuedPump(IoContext& context,
   KJ_DEFER(if (invocation.isCanceling()) {
     state->dropped = true;
     state->writeCanceler.cancel(KJ_EXCEPTION(DISCONNECTED, "The pump was canceled."));
-    cancelReaderOfDroppedPump(*weakContext, kj::mv(reader));
+    cancelReaderOfDroppedPump(
+        *weakContext, kj::mv(reader), droppedPumpCancelReason(state->reporting));
   });
   co_await loop;
+  KJ_IF_SOME(exception, state->sinkException) {
+    kj::throwException(kj::mv(exception));
+  }
 }
 
 // One iteration of the queued-backend pump: collect everything the draining reader has
@@ -746,7 +837,8 @@ jsg::Promise<void> queuedPumpStep(jsg::Lock& js, kj::Rc<QueuedPumpState> state, 
             .catch_(
                 [weakState = state.downgrade()](kj::Exception&& exception) -> kj::Promise<void> {
       KJ_IF_SOME(s, weakState.tryGet()) {
-        s.sinkDisconnected = isPlainDisconnect(exception);
+        s.sinkException = exception.clone();
+        s.sinkFailureCancelReason = sinkFailureReplacement(s.reporting, exception);
       }
       return kj::mv(exception);
     }));
@@ -763,50 +855,90 @@ jsg::Promise<void> queuedPumpStep(jsg::Lock& js, kj::Rc<QueuedPumpState> state, 
 // Pumps a queued-backed (JS underlying source) TypeScript stream into the sink by
 // driving the internal ReadableStreamDrainingReader. Isolate-bound (the JS conduit is in
 // the data path), so the deferred-proxy phase is a no-op. Dropping the pump before it settles
-// cancels the source; see awaitQueuedPump().
+// cancels the source; see awaitQueuedPump(). `reporting` says what the source is canceled with
+// when the destination goes away.
 kj::Promise<DeferredProxy<void>> pumpQueuedTsStream(jsg::Lock& js,
     IoContext& context,
     jsg::JsObject reader,
     kj::Own<WritableStreamSink> sink,
-    EndStream end) {
+    EndStream end,
+    DisconnectReporting reporting) {
 
-  auto state = kj::rc<QueuedPumpState>(reader.addRef(js), context.addObject(kj::mv(sink)));
+  auto state =
+      kj::rc<QueuedPumpState>(reader.addRef(js), context.addObject(kj::mv(sink)), reporting);
 
   // Should the sink report that its writes can no longer succeed (for example, the peer of an
-  // RPC-transferred stream canceled it), cancel the reader with the sink's reason rather than
-  // waiting for the source to produce data whose write would fail. The pending read then settles
-  // as done and the loop winds down; its final end() is best-effort against a destination that is
-  // already gone. The watch is owned by the pump state so that it ends with the pump, and it
-  // reaches the IoContext through a weak reference because it fires outside any JS-lock scope.
+  // RPC-transferred stream canceled it), cancel the reader with sinkDisconnectCancelReason() rather
+  // than waiting for the source to produce data whose write would fail. The pending read then
+  // settles as done and the loop winds down; its final end() is best-effort against a destination
+  // that is already gone. The watch is owned by the pump state so that it ends with the pump, and
+  // it reaches the IoContext through a weak reference because it fires outside any JS-lock scope.
   state->sinkDisconnectWatch = context.addObject(kj::heap<kj::Promise<void>>(
       state->sink->whenWriteDisconnected()
           .then([](kj::Exception&& exception) { return kj::mv(exception); },
               [](kj::Exception&& exception) { return kj::mv(exception); })
-          .then([weakContext = context.getWeakRef(), reader = reader.addRef(js)](
-                    kj::Exception exception) mutable {
-    cancelReaderFromKj(*weakContext, kj::mv(reader),
-        isPlainDisconnect(exception) ? destinationDisconnected() : kj::mv(exception));
+          .then([weakContext = context.getWeakRef(), weakState = state.downgrade(),
+                    reader = reader.addRef(js), reporting](kj::Exception exception) mutable {
+    KJ_IF_SOME(s, weakState.tryGet()) {
+      // A dropped pump cancels the reader itself.
+      if (s.dropped) return;
+    }
+    cancelReaderFromKj(
+        *weakContext, kj::mv(reader), sinkDisconnectCancelReason(reporting, kj::mv(exception)));
   }).eagerlyEvaluate(nullptr)));
 
-  auto loop = queuedPumpStep(js, state.addRef(), end)
-                  .catch_(js,
-                      context.addFunctor([state = state.addRef()](jsg::Lock& js, IoContext&,
-                                             jsg::Value exception) mutable {
+  // cpp-compat (BR-4): without spec_compliant_streams, the first read waits for a later turn of
+  // the event loop, as the C++ streams' pump of a JavaScript stream makes its reads through
+  // IoContext::run(). This decides what the receiver of a stream sent over RPC within the process
+  // sees when the source fails at once. A pump that fails at once drops its sink while the RPC
+  // stream is still probing for a shorter path, which cancels the receiver's read ('Network
+  // connection lost.'). One that fails a turn later ends the stream without end(), as C++'s does
+  // ('ReadableStream received over RPC disconnected prematurely.').
+  auto first = isTypeScriptStreamsSpecCompliant(js)
+      ? queuedPumpStep(js, state.addRef(), end)
+      : context.awaitIoWithoutPendingEvent(js, kj::evalLater([]() {}),
+            context.addFunctor([state = state.addRef(), end](jsg::Lock& js, IoContext&) mutable {
+    return state->dropped ? js.resolvedPromise() : queuedPumpStep(js, kj::mv(state), end);
+  }));
+  // The error handler returns a promise, so that the loop can wait for the cancel of the reader to
+  // settle, which catch_() does not allow.
+  auto loop = kj::mv(first).then(js, [](jsg::Lock& js) { return js.resolvedPromise(); },
+      context.addFunctor([state = state.addRef()](jsg::Lock& js, IoContext&,
+                             jsg::Value exception) mutable -> jsg::Promise<void> {
     if (state->dropped) {
       // Nothing awaits the result any more, and the drop cancels the reader itself.
-      return;
+      return js.resolvedPromise();
     }
     // The pump failed: abort the sink, cancel the reader, then propagate the failure.
     auto reason = jsg::JsValue(exception.getHandle(js));
     auto kjException = js.exceptionToKj(reason);
-    if (state->dropped) return;
-    state->sink->abort(kj::mv(kjException));
+    if (state->dropped) return js.resolvedPromise();
 
-    auto cancelReason =
-        state->sinkDisconnected ? exceptionToCancelReason(js, destinationDisconnected()) : reason;
+    auto cancelReason = reason;
+    KJ_IF_SOME(sinkException, state->sinkException) {
+      // The sink has already failed, so there is nothing to abort. The cancel gets the sink's own
+      // exception rather than `reason`, which has been through JavaScript and lost its details,
+      // such as the reason the far end of an RPC-transferred stream canceled with.
+      KJ_IF_SOME(replacement, state->sinkFailureCancelReason) {
+        cancelReason = exceptionToCancelReason(js, replacement.clone());
+      } else {
+        cancelReason = exceptionToCancelReason(js, sinkException.clone());
+      }
+    } else {
+      state->sink->abort(kj::mv(kjException));
+    }
     auto cancelResult =
         webstreams::invokeMethod(js, state->reader.getHandle(js), "cancel"_kj, cancelReason);
-    KJ_IF_SOME(promise, JSG_TRY_CAST_PROMISE(cancelResult)) {
+    auto maybeCancelPromise = JSG_TRY_CAST_PROMISE(cancelResult);
+    if (state->sinkException != kj::none) {
+      // The pump fails with the sink's exception once the cancel settles, or with the cancel's
+      // rejection; see QueuedPumpState::sinkException.
+      KJ_IF_SOME(promise, maybeCancelPromise) {
+        return js.toVoidPromise(promise);
+      }
+      return js.resolvedPromise();
+    }
+    KJ_IF_SOME(promise, maybeCancelPromise) {
       promise.markAsHandled(js);
     }
     js.throwException(kj::mv(exception));
@@ -1418,9 +1550,21 @@ kj::Promise<DeferredProxy<void>> JsReadableStream::pumpTo(
 
       // Queued-backed (JS underlying source): the JS conduit stays in the data path, so
       // drive the internal DrainingReader batch by batch under the isolate lock.
+      auto reporting = DisconnectReporting::SPEC;
+      if (!isTypeScriptStreamsSpecCompliant(js)) {
+        reporting = webstreams::dispatchCall(js, "isReadableStreamCppInternal", handle).isTrue()
+            ? DisconnectReporting::CPP_INTERNAL_SOURCE
+            : DisconnectReporting::CPP_JS_SOURCE;
+      }
       auto reader = KJ_REQUIRE_NONNULL(JSG_TRY_CAST_OBJECT(
           webstreams::dispatchCall(js, "acquireReadableStreamDrainingReader", handle)));
-      return pumpQueuedTsStream(js, context, reader, kj::mv(sink), end);
+      if (reporting != DisconnectReporting::SPEC) {
+        // cpp-compat (BR-4): the first read waits a turn (see pumpQueuedTsStream()), but C++'s
+        // pump disturbs the stream as it starts, so a body is used once cache.put() or
+        // HTMLRewriter's transform() takes it.
+        webstreams::dispatchCall(js, "setReadableStreamDisturbed", handle);
+      }
+      return pumpQueuedTsStream(js, context, reader, kj::mv(sink), end, reporting);
     }
   }
   KJ_UNREACHABLE;
@@ -2009,6 +2153,14 @@ void ReadableStreamNativeSource::cancel(jsg::Lock& js, jsg::Optional<jsg::JsValu
     }
   }
   // Canceling an already-done source is a no-op.
+}
+
+void ReadableStreamNativeSource::release(jsg::Lock& js, jsg::Optional<jsg::JsValue> reason) {
+  if (pullInFlight) {
+    cancel(js, reason);
+  } else {
+    state = kj::none;
+  }
 }
 
 kj::Array<jsg::Ref<ReadableStreamNativeSource>> ReadableStreamNativeSource::tee(jsg::Lock& js) {

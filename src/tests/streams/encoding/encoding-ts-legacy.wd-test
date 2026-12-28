@@ -1,19 +1,26 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# The transformstream_enable_standard_constructor tests of
-# encoding-cpp-legacy.wd-test against the TypeScript implementation (the
-# TS_WEB_STREAMS autogate), with the same flags omitted. The TypeScript
-# implementation consults that flag for the TransformStream constructor,
-# but its encoding streams keep their codecs without it (ledger #9). The
-# BUILD rule disables the @all-compat-flags variant, which would turn the
-# flag back on.
+# encoding-cpp-legacy.wd-test's modules against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate), with the same flags
+# omitted. Without
+# spec_compliant_streams, which is off at this date, the TypeScript
+# implementation builds its encoding streams under C++'s TransformStream
+# constructor rules, so they fall back to identity streams (ledger #9), and
+# takes C++'s fatal default for an options bag. Without
+# capture_async_api_throws, an invalid chunk's write to such a fallback
+# throws synchronously, as C++'s does, and without
+# workers_api_getters_setters_on_prototype, `readable` and `writable` are
+# own properties of each instance. encoding-ts-legacy-spec.wd-test runs
+# the codec and placement tests with the flag. The BUILD rule disables the
+# @all-compat-flags variant, which would turn the flags back on.
 
 const unitTests :Workerd.Config = (
   services = [
     ( name = "streams-encoding-ts-legacy",
       worker = (
         modules = [
-          (name = "main", esModule = embed "legacy-ts-main.js"),
+          (name = "main", esModule = embed "legacy-main.js"),
+          (name = "legacy-api-surface", esModule = embed "legacy-api-surface.js"),
           (name = "legacy-identity-fallback", esModule = embed "legacy-identity-fallback.js"),
           (name = "which-impl", esModule = embed "which-impl.js"),
         ],

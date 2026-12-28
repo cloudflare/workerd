@@ -9,17 +9,18 @@
 // streams-error-edge-cases-test.js.
 
 import { strictEqual, ok, throws, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { consume } from 'helpers';
 
 // DIVERGENCE (same family as the writable suite's ledger #5): a sync
 // start() throw escapes `new TransformStream()` under TypeScript (spec;
 // the WPT errors.any "constructor should throw when start does" case)
-// but is captured by C++, which errors both sides so writes and close
+// but is captured by C++, and by TypeScript without
+// spec_compliant_streams, which error both sides so writes and close
 // reject with the thrown error.
 export const syncErrorDuringStart = {
   async test() {
-    if (usingTsImpl) {
+    if (tsSpec) {
       throws(
         () =>
           new TransformStream({

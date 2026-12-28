@@ -23,6 +23,7 @@ export {
   fatalDefaults,
   invalidLabelThrows,
   labelNormalization,
+  decoderArgumentConversion,
 } from 'construction';
 
 export { encoderCoercesChunksToString } from 'encode-coercion';

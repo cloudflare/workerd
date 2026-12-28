@@ -23,6 +23,15 @@ wd_test(
     data = piping_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "piping-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = piping_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag; probed
 # to produce no observable deltas, so the shared modules run unbranched.
 wd_test(
@@ -50,12 +59,19 @@ wd_test(
     generate_all_compat_flags_variant = False,
 )
 
-# The main C++ cell's flags but pipe_to_backward_propagation. As above,
-# the @all-compat-flags variant would turn it on.
+# The main C++ cell's flags but pipe_to_backward_propagation, for each
+# implementation. As above, the @all-compat-flags variant would turn it on.
 wd_test(
     size = "large",
     src = "piping-cpp-legacy-backward.wd-test",
     all_autogates_variant_excludes = ["ts-web-streams"],
+    data = piping_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "piping-ts-legacy-backward.wd-test",
     data = piping_suite_srcs,
     generate_all_compat_flags_variant = False,
 )
@@ -72,5 +88,14 @@ wd_test(
 
 wd_test(
     src = "piping-ts-rejection-tracking.wd-test",
+    args = ["--experimental"],
+    data = piping_suite_srcs,
+)
+
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    src = "piping-ts-rejection-tracking-compat.wd-test",
+    args = ["--experimental"],
     data = piping_suite_srcs,
 )

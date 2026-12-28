@@ -10,7 +10,7 @@
 import { Writable } from 'node:stream';
 import { Buffer } from 'node:buffer';
 import { strictEqual, deepStrictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -250,7 +250,7 @@ export const writableFromWebLocksTheStream = {
     const ws = new WritableStream();
     Writable.fromWeb(ws);
     strictEqual(ws.locked, true);
-    const lockedMessage = usingTsImpl
+    const lockedMessage = tsSpec
       ? 'Cannot get a writer for a stream that is locked'
       : 'This WritableStream is currently locked to a writer.';
     throws(() => ws.getWriter(), { name: 'TypeError', message: lockedMessage });

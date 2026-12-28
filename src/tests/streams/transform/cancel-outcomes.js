@@ -8,14 +8,15 @@
 // path). The spec reads the writable's state when the cancel algorithm
 // settles (TransformStreamDefaultSourceCancelAlgorithm step 7.1.1): if it
 // has errored by then, the cancel rejects with its stored error.
-// TypeScript follows the spec (Node agrees on every case); C++ diverges
-// (ledger #16), and only the parts stable across its cells are asserted.
+// TypeScript with spec_compliant_streams follows the spec (Node agrees on
+// every case); C++ diverges (ledger #16), as TypeScript does without the
+// flag, and only the parts stable across its cells are asserted.
 // The last two cases are writes that reach the sink after the cancel
 // cleared the algorithms and before it settles, which the spec leaves
 // undefined (ledger #19, #22).
 
 import { strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const outcome = (p) =>
   p.then(
@@ -54,7 +55,8 @@ export const cancelThenAbortSameTurn = {
       const cancel = outcome(ts.readable.cancel(r1));
       const abort = outcome(writer.abort(r2));
       const closed = outcome(writer.closed);
-      if (usingTsImpl) {
+      if (tsSpec) {
+        // The abort returns the cancel's finish promise.
         strictEqual(await cancel, r2);
         strictEqual(await abort, r2);
         strictEqual(await closed, r2);
@@ -79,10 +81,7 @@ export const abortThenCancelSameTurn = {
       const abort = outcome(writer.abort(r2));
       const cancel = outcome(ts.readable.cancel(r1));
       strictEqual(await abort, 'fulfilled');
-      strictEqual(
-        await cancel,
-        !usingTsImpl && hooks === 'none' ? r2 : 'fulfilled'
-      );
+      strictEqual(await cancel, !tsSpec && hooks === 'none' ? r2 : 'fulfilled');
       strictEqual(await outcome(writer.closed), r2);
     }
   },
@@ -98,12 +97,12 @@ export const cancelThenTerminateAfterStart = {
     const { ts, controller } = await startedTransform('cancel');
     const writer = ts.writable.getWriter();
     const cancel = outcome(ts.readable.cancel(reason));
-    if (usingTsImpl) {
+    if (tsSpec) {
       controller.terminate();
-      const err = await cancel;
+      const err = await outcome(writer.closed);
       strictEqual(err.name, 'TypeError');
       strictEqual(err.message, 'The transform stream has been terminated');
-      strictEqual(await outcome(writer.closed), err);
+      strictEqual(await cancel, err);
     } else {
       throws(() => controller.terminate(), {
         name: 'TypeError',
@@ -129,7 +128,7 @@ export const cancelAfterWritableSizeError = {
       const writer = ts.writable.getWriter();
       const write = outcome(writer.write('x'));
       const cancel = outcome(ts.readable.cancel(new Error('r1')));
-      strictEqual(await cancel, usingTsImpl ? sizeError : 'fulfilled');
+      strictEqual(await cancel, tsSpec ? sizeError : 'fulfilled');
       strictEqual(await write, sizeError);
       strictEqual(await outcome(writer.closed), sizeError);
     }
@@ -148,7 +147,7 @@ export const cancelThenCloseSameTurn = {
       const close = outcome(writer.close());
       const closed = outcome(writer.closed);
       strictEqual(await cancel, 'fulfilled');
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(await close, 'fulfilled');
         strictEqual(await closed, 'fulfilled');
       } else if (hooks === 'none') {
@@ -167,10 +166,11 @@ export const cancelThenCloseSameTurn = {
 // writable (the cancel errors it once the cancel hook settles). The spec
 // leaves this undefined. The write rejects in both implementations, so no
 // chunk is dropped while the write reports success (Node fulfills it).
-// TypeScript never calls transform() after cancel() and rejects the write
-// with the writable's stored error, with or without hooks; C++ rejects it
-// with a TypeError and, with a cancel hook, still runs transform() (ledger
-// #19).
+// TypeScript with spec_compliant_streams never calls transform() after
+// cancel() and rejects the write with the writable's stored error, with or
+// without hooks; C++ rejects it with a TypeError and, with a cancel hook,
+// still runs transform() (ledger #19), as TypeScript does without the
+// flag.
 export const writeReachesSinkAfterCancelClearedAlgorithms = {
   async test() {
     for (const hooks of ['none', 'transform', 'cancel', 'cancel-rejects']) {
@@ -210,7 +210,7 @@ export const writeReachesSinkAfterCancelClearedAlgorithms = {
       );
       strictEqual(await outcome(writer.closed), settled);
       const writeOutcome = await write;
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(writeOutcome, settled);
         strictEqual(transformed.length, 0);
       } else {

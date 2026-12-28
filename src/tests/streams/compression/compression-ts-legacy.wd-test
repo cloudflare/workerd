@@ -1,0 +1,27 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# compression-cpp-legacy.wd-test's capture_async_api_throws and
+# workers_api_getters_setters_on_prototype tests against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate), with the same flags
+# omitted: without spec_compliant_streams, the TypeScript implementation
+# consults both as C++ does, so an invalid chunk throws synchronously, and
+# `readable` and `writable` are own properties of each instance. See legacy-ts-main.js. The BUILD rule
+# disables the @all-compat-flags variant, which would turn the omitted
+# flags back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-compression-ts-legacy",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-ts-main.js"),
+          (name = "legacy-api-surface", esModule = embed "legacy-api-surface.js"),
+          (name = "legacy-nonstrict", esModule = embed "legacy-nonstrict.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat"],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

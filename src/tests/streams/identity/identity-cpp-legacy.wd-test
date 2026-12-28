@@ -18,9 +18,9 @@ using Workerd = import "/workerd/workerd.capnp";
 #   synchronously.
 # - set_tostring_tag OFF: instances stringify as [object Object].
 #
-# The TypeScript implementation hard-codes the modern behaviors regardless
-# of these flags, except streams_byob_reader_detaches_buffer, so only the
-# BYOB tests also run against it, in identity-ts-legacy.wd-test. The BUILD
+# The TypeScript implementation without spec_compliant_streams consults
+# some of these flags as C++ does; identity-ts-legacy.wd-test runs their
+# tests against it. The BUILD
 # rule disables the @all-compat-flags variant — at the 2999-12-31 date
 # every one of these flags turns on, which would contradict this config's
 # purpose.

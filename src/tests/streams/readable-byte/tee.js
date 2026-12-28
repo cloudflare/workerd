@@ -8,7 +8,7 @@
 // across it, and one made for a branch's read.
 
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 import { assertFractionalFillError, drainBytes, rejectionOf } from 'helpers';
 
 // Chunks are CLONED per branch: neither branch's chunk shares a buffer
@@ -39,16 +39,15 @@ export const teeClonesChunksPerBranch = {
     strictEqual(v2[0], 1);
 
     // A buffered chunk, read by one branch while the other still needs
-    // it: under TypeScript that branch's copy spans its own buffer,
-    // whatever the original view's offset into a larger one. (C++ reads
-    // the chunk into a buffer of its auto-allocation size.)
+    // it: under TypeScript with spec_compliant_streams that branch's copy
+    // spans its own buffer, whatever the original view's offset into a
+    // larger one. (C++ reads the chunk into a buffer of its
+    // auto-allocation size, as TypeScript does without the flag.)
     controller.enqueue(new Uint8Array(new ArrayBuffer(8), 2, 3).fill(7));
     const copy = (await r1.read()).value;
     deepStrictEqual([...copy], [7, 7, 7]);
-    if (usingTsImpl) {
-      strictEqual(copy.byteOffset, 0);
-      strictEqual(copy.buffer.byteLength, 3);
-    }
+    strictEqual(copy.byteOffset, 0);
+    strictEqual(copy.buffer.byteLength, tsSpec ? 3 : 4096);
     copy[0] = 99;
     deepStrictEqual([...(await r2.read()).value], [7, 7, 7]);
   },
@@ -167,8 +166,9 @@ export const teeByteStreamMixedReaders = {
 // DIVERGENCE (the readable suite's ledger #11, byte flavor): when both
 // branches cancel, the source cancel hook receives an AggregateError of
 // [r1, r2] under TypeScript but only the pair-completing branch's
-// reason under C++. NOTE: never await a lone branch's cancel under
-// TypeScript — it pends until the other branch cancels.
+// reason under C++ and TypeScript without spec_compliant_streams. NOTE:
+// never await a lone branch's cancel under TypeScript with it — it pends
+// until the other branch cancels.
 export const teeCancelComposite = {
   async test() {
     let cancelReason = 'not-called';
@@ -185,7 +185,7 @@ export const teeCancelComposite = {
     b1.cancel('r1');
     b2.cancel('r2');
     await gotCancel;
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(cancelReason instanceof AggregateError);
       deepStrictEqual(cancelReason.errors, ['r1', 'r2']);
     } else {
@@ -222,7 +222,8 @@ export const teeErrorPropagatesToBothBranches = {
 // byte waits in read(view) and its sibling still holds them: the drained
 // branch has closed, so its read resolves done (parity). The sibling is
 // ledger #18 of the readable suite: C++ ignores the error() after the
-// close, while TypeScript errors the sibling.
+// close, as TypeScript does without spec_compliant_streams, while
+// TypeScript with it errors the sibling.
 export const teeCloseThenErrorResolvesDrainedBranchRead = {
   async test() {
     let controller;
@@ -248,7 +249,7 @@ export const teeCloseThenErrorResolvesDrainedBranchRead = {
     strictEqual(end.value.byteLength, 0);
     strictEqual(await reader.closed, undefined);
     const holder = holding.getReader();
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(await rejectionOf(holder.read()), err);
     } else {
       deepStrictEqual([...(await holder.read()).value], [1, 2, 3]);
@@ -372,8 +373,9 @@ async function teeWithReleasedPartialRead() {
 
 // The released bytes reach the branch's next pending read(view) ahead of
 // the next chunk; the sibling is unaffected. DIVERGENCE (ledger #32): the
-// read takes the released bytes and the chunk together under TS (spec);
-// C++ gives it the released bytes alone.
+// read takes the released bytes and the chunk together under TypeScript
+// with spec_compliant_streams (spec); C++ gives it the released bytes
+// alone, as TypeScript does without the flag.
 export const teeReleasedPartialReadByob = {
   async test() {
     const { a, b, controller } = await teeWithReleasedPartialRead();
@@ -381,7 +383,7 @@ export const teeReleasedPartialReadByob = {
     const read = reader.read(new Uint8Array(4));
     controller.enqueue(new Uint8Array([3, 4, 5, 6]));
     controller.close();
-    const [first, second] = usingTsImpl
+    const [first, second] = tsSpec
       ? [
           [1, 2, 3, 4],
           [5, 6],
@@ -496,22 +498,24 @@ async function teeWithHeldByobRequest(filled = []) {
 
 const INVALIDATED = {
   name: 'TypeError',
-  message: usingTsImpl
+  message: tsSpec
     ? 'This BYOB request has been invalidated'
     : 'This ReadableStreamBYOBRequest has been invalidated.',
 };
 
 // A byobRequest held across tee() keeps working, as the spec has it: the
 // responded byte reaches both branches (parity). Ledger #25: C++ leaves
-// the request's view attached (zero-length) and then throws on the
-// source's next enqueue(); TS invalidates it (spec) and delivers the chunk.
+// the request's view in place, detached and zero-length, as TypeScript
+// does without spec_compliant_streams; with the flag TypeScript sets it to
+// null (spec). C++ then throws on the source's next enqueue(); TypeScript
+// invalidates the request and delivers the chunk.
 export const teeKeepsHeldByobRequest = {
   async test() {
     const { a, b, controller, request } = await teeWithHeldByobRequest();
     strictEqual(controller.byobRequest, request);
     request.view[0] = 7;
     request.respond(1);
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(request.view, null);
     } else {
       strictEqual(request.view.byteLength, 0);
@@ -554,9 +558,10 @@ export const teeSoleBranchUsesHeldByobRequest = {
 
 // DIVERGENCE (ledger #29): a native body's reader released while its read
 // is in flight, then tee() or clone(). C++ refuses the release (TypeError:
-// outstanding read promises). TypeScript rejects the read, and both
-// branches receive the whole body, including the bytes the in-flight read
-// produced.
+// outstanding read promises), as TypeScript does without
+// spec_compliant_streams. With the flag, TypeScript rejects the read, and
+// both branches receive the whole body, including the bytes the in-flight
+// read produced.
 export const teeNativeBodyAfterReleaseMidRead = {
   async test(ctrl, env) {
     const text = async (readable) =>
@@ -565,7 +570,7 @@ export const teeNativeBodyAfterReleaseMidRead = {
       const response = await env.SELF.fetch('http://test/delayed');
       const reader = response.body.getReader(mode ? { mode } : undefined);
       const read = mode ? reader.read(new Uint8Array(16)) : reader.read();
-      if (!usingTsImpl) {
+      if (!tsSpec) {
         throws(() => reader.releaseLock(), TypeError);
         await env.SELF.fetch('http://test/release-delayed');
         await read;
@@ -597,11 +602,12 @@ export const teeNativeBodyAfterReleaseMidRead = {
 };
 
 // DIVERGENCE (ledger #7, on a tee branch): a fractional element fill under
-// a branch's read(Uint16Array) at close(). TypeScript errors that branch
-// alone, as the spec's per-branch close does: the read rejects with
-// TypeError, and so does closed, while the source's close() succeeds and
-// the sibling receives every byte. C++ ends the branch cleanly without the
-// trailing byte.
+// a branch's read(Uint16Array) at close(). TypeScript with
+// spec_compliant_streams errors that branch alone, as the spec's
+// per-branch close does: the read rejects with TypeError, and so does
+// closed, while the source's close() succeeds and the sibling receives
+// every byte. C++ ends the branch cleanly without the trailing byte, as
+// TypeScript does without the flag.
 //
 // Two shapes. A read issued after close() (3 bytes enqueued; the first
 // read, issued before or after the enqueue, takes the whole element, and
@@ -632,7 +638,7 @@ export const teeBranchFractionalCloseErrorsBranch = {
       deepStrictEqual([...new Uint8Array(r1.value.buffer, 0, 2)], [1, 2]);
       strictEqual(r1.value.length, 1);
       const r2 = reader.read(new Uint16Array(4));
-      if (usingTsImpl) {
+      if (tsSpec) {
         const error = await rejectionOf(r2);
         assertFractionalFillError(error);
         strictEqual(await rejectionOf(reader.closed), error);
@@ -654,7 +660,7 @@ export const teeBranchFractionalCloseErrorsBranch = {
       await scheduler.wait(5);
       controller.enqueue(new Uint8Array(bytes));
       controller.close();
-      if (usingTsImpl) {
+      if (tsSpec) {
         const error = await rejectionOf(read);
         assertFractionalFillError(error);
         strictEqual(await rejectionOf(reader.closed), error);
@@ -674,7 +680,8 @@ export const teeBranchFractionalCloseErrorsBranch = {
 // cancelled, the branch errors on a fractional fill at close(). The source
 // requested close, and the spec never forwards a branch's error to it: its
 // cancel() never runs, and the sibling's cancel() resolves undefined as the
-// source ends. C++ never errors the branch; the source ends the same way.
+// source ends. C++ never errors the branch, nor does TypeScript without
+// spec_compliant_streams; the source ends the same way.
 // Both shapes of teeBranchFractionalCloseErrorsBranch.
 export const teeSoleBranchFractionalCloseSkipsSourceCancel = {
   async test() {
@@ -699,7 +706,7 @@ export const teeSoleBranchFractionalCloseSkipsSourceCancel = {
       controller.close();
       const last = pendingAtClose ? first : reader.read(new Uint16Array(4));
       if (!pendingAtClose) strictEqual((await first).value.length, 1);
-      if (usingTsImpl) {
+      if (tsSpec) {
         assertFractionalFillError(await rejectionOf(last));
       } else {
         strictEqual((await last).value.byteLength, 0);
@@ -711,10 +718,11 @@ export const teeSoleBranchFractionalCloseSkipsSourceCancel = {
 };
 
 // Ledger #7 on both tee branches at once: each has a read(Uint16Array)
-// pending with one byte at close(). Under TS each branch errors alone, as
-// one would by itself: both reads and both closed promises reject with
-// TypeError, close() succeeds, and the source's cancel() never runs. C++
-// ends both cleanly, each read with an empty view.
+// pending with one byte at close(). Under TypeScript with
+// spec_compliant_streams each branch errors alone, as one would by itself:
+// both reads and both closed promises reject with TypeError, close()
+// succeeds, and the source's cancel() never runs. C++ ends both cleanly,
+// each read with an empty view, as TypeScript does without the flag.
 export const teeBranchesFractionalCloseErrorEach = {
   async test() {
     let controller;
@@ -736,7 +744,7 @@ export const teeBranchesFractionalCloseErrorEach = {
     controller.enqueue(new Uint8Array([1]));
     controller.close();
     for (let i = 0; i < readers.length; i++) {
-      if (usingTsImpl) {
+      if (tsSpec) {
         assertFractionalFillError(await rejectionOf(reads[i]));
         assertFractionalFillError(await rejectionOf(readers[i].closed));
       } else {
@@ -827,15 +835,29 @@ export const teeByobRequestFirstTakenAfterTee = {
 
 // Ledger #32 through a held request: enqueue() retires it, and a branch's
 // pending read(view) takes the released read's bytes and the chunk
-// together under TS (spec). C++ has dropped those bytes (ledger #25).
+// together under TypeScript with spec_compliant_streams (spec), while the
+// sibling's later default read takes the released bytes as their own
+// chunk. Without the flag, TypeScript fills the pending read with the
+// released bytes alone and merges them with the chunk for the later read,
+// as C++ would, but C++ has dropped those bytes (ledger #25).
 export const teeHeldByobRequestEnqueueFillsByobRead = {
   async test() {
     const { a, b, controller } = await teeWithHeldByobRequest([1, 2]);
     const read = a.getReader({ mode: 'byob' }).read(new Uint8Array(8));
     await scheduler.wait(5);
     controller.enqueue(new Uint8Array([9]));
-    deepStrictEqual([...(await read).value], usingTsImpl ? [1, 2, 9] : [9]);
-    const expectedB = usingTsImpl ? [1, 2] : [9];
+    const [expectedA, expectedB] = tsSpec
+      ? [
+          [1, 2, 9],
+          [1, 2],
+        ]
+      : usingTsImpl
+        ? [
+            [1, 2],
+            [1, 2, 9],
+          ]
+        : [[9], [9]];
+    deepStrictEqual([...(await read).value], expectedA);
     deepStrictEqual([...(await b.getReader().read()).value], expectedB);
     controller.error(new Error('cleanup'));
   },
@@ -902,8 +924,9 @@ export const teeHeldByobRequestNewViewAndAutoAllocate = {
 };
 
 // After close() the held request takes only respond(0), which retires it
-// (parity, spec). Ledger #25: error() invalidates it under TS (spec); C++
-// leaves its view attached and rejects respond() as if closed.
+// (parity, spec). Ledger #25: error() invalidates it under TypeScript with
+// spec_compliant_streams (spec); C++ leaves its view attached and rejects
+// respond() as if closed, as TypeScript does without the flag.
 export const teeHeldByobRequestAfterCloseOrError = {
   async test() {
     {
@@ -912,7 +935,7 @@ export const teeHeldByobRequestAfterCloseOrError = {
       strictEqual(controller.byobRequest, request);
       throws(() => request.respond(1), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'bytesWritten must be zero after the stream is closed'
           : 'The bytesWritten must be zero after the stream is closed.',
       });
@@ -923,7 +946,7 @@ export const teeHeldByobRequestAfterCloseOrError = {
     {
       const { controller, request } = await teeWithHeldByobRequest();
       controller.error(new Error('boom'));
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(request.view, null);
         throws(() => request.respond(1), INVALIDATED);
       } else {
@@ -939,13 +962,14 @@ export const teeHeldByobRequestAfterCloseOrError = {
 
 // Ledger #7 through a held request: the released read, which the source's
 // own stream made before tee(), holds one byte of a Uint16Array, both
-// branches live or the sibling cancelled. Under TS close() throws the
-// TypeError and errors the source, as the spec's does, the held read being
+// branches live or the sibling cancelled. Under TypeScript with
+// spec_compliant_streams close() throws the TypeError and errors the
+// source, as the spec's does, the held read being
 // the source's own pull-into: every live branch errors with it, the
 // request is retired, and none is minted over the held read again. A
 // sibling's cancel() resolves undefined, and the source's cancel() never
 // runs. C++ closes, never errors a branch, and keeps the request, over the
-// rest of the read's buffer.
+// rest of the read's buffer, as TypeScript does without the flag.
 export const teeHeldByobRequestFractionalAtClose = {
   async test() {
     const expected = 'Insufficient bytes to fill elements in the given view';
@@ -974,7 +998,7 @@ export const teeHeldByobRequestFractionalAtClose = {
       await scheduler.wait(5);
       strictEqual(controller.byobRequest, request);
       const live = cancelSibling ? [a] : [a, b];
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => controller.close(), {
           name: 'TypeError',
           message: expected,
@@ -1004,11 +1028,12 @@ export const teeHeldByobRequestFractionalAtClose = {
 // The held read taken over from a branch: the source's request, minted
 // while that branch was the only consumer (its sibling cancelled), is
 // held across the branch's own tee(). The held read is the branch's, not
-// the source's own (above): under TS close() succeeds and both of the
-// branch's branches error alone at it, on the fractional fill, as the
-// branch itself would have (ledger #7); the request is retired, and none
-// is minted over the held read again. C++ never errors a branch, and the
-// request stays.
+// the source's own (above): under TypeScript with spec_compliant_streams
+// close() succeeds and both of the branch's branches error alone at it, on
+// the fractional fill, as the branch itself would have (ledger #7); the
+// request is retired, and none is minted over the held read again. C++
+// never errors a branch, and the request stays, as under TypeScript
+// without the flag.
 export const teeHeldByobRequestFromBranchFractionalAtClose = {
   async test() {
     let controller;
@@ -1038,13 +1063,13 @@ export const teeHeldByobRequestFromBranchFractionalAtClose = {
     controller.close();
     for (const branch of branches) {
       const result = branch.getReader().read();
-      if (usingTsImpl) {
+      if (tsSpec) {
         assertFractionalFillError(await rejectionOf(result));
       } else {
         strictEqual((await result).done, true);
       }
     }
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(request.view, null);
       strictEqual(controller.byobRequest, null);
     } else {

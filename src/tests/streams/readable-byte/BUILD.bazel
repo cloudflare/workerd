@@ -23,6 +23,15 @@ wd_test(
     data = readable_byte_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "readable-byte-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = readable_byte_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag; probed to
 # produce no observable deltas on this suite's surface, so the shared
 # modules run unbranched.
@@ -33,12 +42,20 @@ wd_test(
     data = readable_byte_suite_srcs,
 )
 
-# The experimental no-auto-allocate flag cell (C++ only; TypeScript has
-# the behavior unconditionally).
+# The experimental no-auto-allocate flag cells: C++, and TypeScript
+# without spec_compliant_streams, which consults the flag for the size of
+# its default reads' buffer.
 wd_test(
     size = "large",
     src = "readable-byte-cpp-no-auto-allocate.wd-test",
     all_autogates_variant_excludes = ["ts-web-streams"],
+    args = ["--experimental"],
+    data = readable_byte_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "readable-byte-ts-no-auto-allocate.wd-test",
     args = ["--experimental"],
     data = readable_byte_suite_srcs,
 )

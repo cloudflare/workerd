@@ -9,7 +9,7 @@
 // cancelHookErrorFanOut (probed; pedantic_wpt does not change it).
 
 import { strictEqual, ok, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // readable.cancel(reason): the cancel hook (not flush) runs with the
 // reason; the writable side errors with the same reason (parity).
@@ -66,7 +66,7 @@ export const writableAbortRunsCancelHook = {
 // and the cancel fulfills (parity); an async hook's promise settles two
 // microtasks later, after the writable has errored, and the cancel rejects
 // with err (the WPT cancel.any case). DIVERGENCE (ledger #3): C++ fulfills
-// the cancel in both.
+// the cancel in both, as TypeScript does without spec_compliant_streams.
 export const cancelHookErrorFanOut = {
   async test() {
     for (const isAsync of [false, true]) {
@@ -84,7 +84,7 @@ export const cancelHookErrorFanOut = {
       const closeP = ts.writable.close();
       const rs = await Promise.allSettled([cancelP, closeP]);
 
-      if (usingTsImpl && isAsync) {
+      if (tsSpec && isAsync) {
         strictEqual(rs[0].status, 'rejected');
         strictEqual(rs[0].reason.message, 'from-cancel');
       } else {

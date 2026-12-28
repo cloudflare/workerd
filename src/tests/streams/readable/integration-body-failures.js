@@ -13,7 +13,7 @@
 // that diverges (ledger #38).
 
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const enc = new TextEncoder();
 const kNotBytes = 'This ReadableStream did not return bytes.';
@@ -129,11 +129,11 @@ export const nonBytesChunkInClosingBatch = {
 };
 
 // Ledger #21. A TransformStream readable that delivers more than its
-// declared expectedLength: TypeScript rejects the consumer with a
-// RangeError naming the declaration and cancels the readable, which
-// errors the writable side with the same reason (the write itself has
-// already been transformed and fulfilled; the queued close rejects); C++
-// returns everything.
+// declared expectedLength: TypeScript with spec_compliant_streams rejects
+// the consumer with a RangeError naming the declaration and cancels the
+// readable, which errors the writable side with the same reason (the write
+// itself has already been transformed and fulfilled; the queued close
+// rejects); C++ returns everything, as TypeScript does without the flag.
 export const transformExpectedLengthOverflow = {
   async test() {
     let cancelReason;
@@ -150,7 +150,7 @@ export const transformExpectedLengthOverflow = {
     const consumed = new Response(ts.readable).text();
     const written = writer.write(enc.encode('hello'));
     const closed = writer.close();
-    if (usingTsImpl) {
+    if (tsSpec) {
       const expected = {
         name: 'RangeError',
         message: 'stream delivered more bytes than its declared expectedLength',
@@ -188,10 +188,10 @@ export const transformExpectedLengthMet = {
 };
 
 // Ledger #21 for a default source declaring expectedLength: TypeScript
-// rejects the consumer with the same RangeError and cancels the source
-// with it; C++ returns everything. The source's second pull closes it
-// only after a timer, so the stream is still open when TypeScript finds
-// the overflow.
+// with spec_compliant_streams rejects the consumer with the same RangeError
+// and cancels the source with it; C++ returns everything, as TypeScript
+// does without the flag. The source's second pull closes it only after a
+// timer, so the stream is still open when TypeScript finds the overflow.
 export const sourceExpectedLengthOverflow = {
   async test() {
     let pulls = 0;
@@ -211,7 +211,7 @@ export const sourceExpectedLengthOverflow = {
       },
     });
     const consumed = new Response(rs).text();
-    if (usingTsImpl) {
+    if (tsSpec) {
       const expected = {
         name: 'RangeError',
         message: 'stream delivered more bytes than its declared expectedLength',
@@ -228,8 +228,9 @@ export const sourceExpectedLengthOverflow = {
 
 // Ledger #21 for a body that closes short of its declared expectedLength,
 // from a default source and from a TransformStream readable: TypeScript
-// rejects the consumer with a RangeError naming the declaration; C++
-// returns what arrived. The stream has already closed, so there is nothing
+// with spec_compliant_streams rejects the consumer with a RangeError naming
+// the declaration; C++ returns what arrived, as TypeScript does without the
+// flag. The stream has already closed, so there is nothing
 // to cancel: the source's cancel() does not run, and the writable side
 // closes cleanly.
 export const expectedLengthUnderflow = {
@@ -251,7 +252,7 @@ export const expectedLengthUnderflow = {
     const closed = writer.close();
     for (const stream of [rs, ts.readable]) {
       const consumed = new Response(stream).text();
-      if (usingTsImpl) {
+      if (tsSpec) {
         await rejects(consumed, {
           name: 'RangeError',
           message:
@@ -277,7 +278,9 @@ export async function cancelBodyResponse(request) {
 
 // DIVERGENCE (ledger #38): the receiver cancels the body mid-upload, so the
 // pump's next write fails, and the source is canceled with the reason each
-// implementation gives a destination that went away.
+// implementation gives a destination that went away: the sink's error in
+// C++ and in TypeScript without spec_compliant_streams, an AbortError in
+// TypeScript with the flag.
 export const goneDestinationCancelsSource = {
   async test(ctrl, env) {
     const { promise: canceled, resolve } = Promise.withResolvers();
@@ -293,7 +296,7 @@ export const goneDestinationCancelsSource = {
     });
     strictEqual(resp.status, 200);
     const reason = await canceled;
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(reason instanceof DOMException);
       strictEqual(reason.name, 'AbortError');
       strictEqual(reason.message, "The stream's destination was disconnected.");

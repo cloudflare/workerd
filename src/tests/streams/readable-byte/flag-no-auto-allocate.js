@@ -2,11 +2,13 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// The streams_no_default_auto_allocate_chunk_size flag cell (C++ only;
-// the TypeScript implementation has this behavior unconditionally —
-// see controller.js byobRequestOnDefaultRead). With the flag, pull()
-// for a default read sees byobRequest null unless autoAllocateChunkSize
-// is set. Migrated from streams-no-auto-allocate-test.js.
+// The streams_no_default_auto_allocate_chunk_size flag cells. With the
+// flag, pull() for a default read sees byobRequest null unless
+// autoAllocateChunkSize is set, and C++ serves the read through a 16 KiB
+// buffer. The TypeScript implementation never gives such a read a
+// byobRequest (see controller.js byobRequestOnDefaultRead); without
+// spec_compliant_streams, it consults the flag for the buffer's size, as
+// C++ does. Migrated from streams-no-auto-allocate-test.js.
 
 import { strictEqual, ok, deepStrictEqual } from 'node:assert';
 
@@ -75,6 +77,23 @@ export const byobRequestAvailableWithAutoAllocate = {
     );
     strictEqual(result.done, false);
     deepStrictEqual([...result.value], [5, 6, 7, 8]);
+  },
+};
+
+// A default read copies the queued bytes, merged, into a 16 KiB buffer.
+export const defaultReadFillsSixteenKiBBuffer = {
+  async test() {
+    const rs = new ReadableStream({
+      type: 'bytes',
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3]));
+      },
+    });
+    const { value } = await rs.getReader().read();
+    deepStrictEqual([...value], [1, 2, 3]);
+    strictEqual(value.byteOffset, 0);
+    strictEqual(value.buffer.byteLength, 16384);
   },
 };
 

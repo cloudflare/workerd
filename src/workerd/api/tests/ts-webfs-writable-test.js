@@ -43,6 +43,17 @@ export const isRealWritableStreamSubclass = {
       Object.getPrototypeOf(FileSystemWritableFileStream.prototype),
       WritableStream.prototype
     );
+    // No C++ class is left on the global's prototype.
+    const inherited = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(globalThis),
+      'FileSystemWritableFileStream'
+    );
+    strictEqual(
+      inherited?.value,
+      Cloudflare.compatibilityFlags['spec_compliant_streams']
+        ? undefined
+        : FileSystemWritableFileStream
+    );
     // Inherited members must be reachable, not shadowed.
     strictEqual(typeof writable.getWriter, 'function');
     strictEqual(writable.locked, false);
@@ -97,15 +108,11 @@ export const constructorIsNotCallable = {
   },
 };
 
-// JSG unwraps arguments before the method body runs, so a bad option bag is a
-// synchronous throw while an unopenable file is a rejection. The TypeScript
-// createWritable() is deliberately not an async function so it can keep those
-// two shapes distinct.
-export const badOptionsThrowSynchronously = {
+// How a bad option bag fails is covered by webfs-test.js's
+// writableFailuresFollowCaptureAsyncApiThrows.
+export const optionsMayBeAnyObject = {
   async test() {
     const file = await newFile('badopts.txt');
-    throws(() => file.createWritable(5), TypeError);
-    throws(() => file.createWritable('nope'), TypeError);
     // Objects, arrays and functions are all objects to JSG, so they are
     // accepted and simply have no keepExistingData field.
     for (const options of [{}, [], () => {}, null, undefined]) {
@@ -166,17 +173,22 @@ export const methodsAreBrandChecked = {
 // stream that is already locked. seek() and truncate() deliberately do not, so
 // they still work. This preserves the C++ behavior, including the message,
 // which says "reader" despite the stream being writable.
-export const writeRejectsWhenLockedButSeekDoesNot = {
+export const writeFailsWhenLockedButSeekDoesNot = {
   async test() {
     const file = await newFile('locked.txt');
     const writable = await file.createWritable();
     const writer = writable.getWriter();
     strictEqual(writable.locked, true);
 
-    throws(() => writable.write('x'), {
+    const expected = {
       name: 'TypeError',
       message: 'Cannot write to a stream that is locked to a reader',
-    });
+    };
+    if (Cloudflare.compatibilityFlags['capture_async_api_throws']) {
+      await rejects(writable.write('x'), expected);
+    } else {
+      throws(() => writable.write('x'), expected);
+    }
     // Not gated on the lock.
     await writable.seek(0);
     await writable.truncate(0);

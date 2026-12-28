@@ -5,8 +5,8 @@
 // locked/disturbed state coupling between a JS ReadableStream and the
 // Body machinery that adopts it.
 
-import { notStrictEqual, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { notStrictEqual, rejects, strictEqual, throws } from 'node:assert';
+import { tsSpec } from 'which-impl';
 
 const disturbed = { name: 'TypeError', message: /disturbed/ };
 
@@ -57,9 +57,10 @@ export const lockedStreamIntoResponse = {
 };
 
 // Response(body).body returns the SAME stream object; consuming the
-// response flips bodyUsed. DIVERGENCE in the post-consumption lock: C++
-// releases the adopted stream's lock after text() completes, TypeScript
-// keeps it locked.
+// response flips bodyUsed. DIVERGENCE (ledger #15) in the lock: C++, and
+// TypeScript without spec_compliant_streams, consume a stream that is
+// already closed without locking it; TypeScript with the flag locks it
+// and keeps it locked.
 export const bodyIdentityAndLockCoupling = {
   async test() {
     const rs = new ReadableStream({
@@ -73,7 +74,49 @@ export const bodyIdentityAndLockCoupling = {
     strictEqual(resp.bodyUsed, false);
     strictEqual(await resp.text(), '');
     strictEqual(resp.bodyUsed, true);
-    strictEqual(rs.locked, usingTsImpl ? true : false);
+    strictEqual(rs.locked, tsSpec);
+  },
+};
+
+// Ledger #15: the same for an errored default source and a closed byte
+// source. A stream still readable when consumption begins is locked from
+// the start, and stays locked, in both.
+export const settledStreamConsumedWithoutLock = {
+  async test() {
+    const boom = new Error('boom');
+    const errored = new ReadableStream({
+      start(c) {
+        c.error(boom);
+      },
+    });
+    const erroredResponse = new Response(errored);
+    const failed = erroredResponse.text();
+    strictEqual(errored.locked, tsSpec);
+    await rejects(failed, (e) => e === boom);
+    strictEqual(errored.locked, tsSpec);
+    strictEqual(erroredResponse.bodyUsed, true);
+
+    const bytes = new ReadableStream({
+      type: 'bytes',
+      start(c) {
+        c.close();
+      },
+    });
+    const bytesResponse = new Response(bytes);
+    strictEqual((await bytesResponse.arrayBuffer()).byteLength, 0);
+    strictEqual(bytes.locked, tsSpec);
+    strictEqual(bytesResponse.bodyUsed, true);
+
+    const readable = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('a'));
+        c.close();
+      },
+    });
+    const text = new Response(readable).text();
+    strictEqual(readable.locked, true);
+    strictEqual(await text, 'a');
+    strictEqual(readable.locked, true);
   },
 };
 

@@ -13,6 +13,11 @@ const flags = globalThis.Cloudflare.compatibilityFlags;
 // so each cell declares the implementation through its USING_TS_IMPL binding.
 export const usingTsStreams = env.USING_TS_IMPL === true;
 
+// The TypeScript streams follow the spec. Without spec_compliant_streams,
+// they reproduce the C++ behaviors.
+export const usingTsSpecStreams =
+  usingTsStreams && flags['spec_compliant_streams'] === true;
+
 // Prototypes carry Symbol.toStringTag.
 export const setToStringTag = flags['set_tostring_tag'] === true;
 

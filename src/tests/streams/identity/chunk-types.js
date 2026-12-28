@@ -14,7 +14,7 @@
 // stream survives and later writes still flow (ledger #6).
 
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const acceptsUint8Array = {
   async test() {
@@ -111,12 +111,16 @@ export const acceptsStringAsUtf8 = {
   },
 };
 
-// A string containing NUL (ledger #25): TypeScript writes all its UTF-8
-// bytes; C++ (WritableStreamInternalController::write) writes only the bytes
-// before the first NUL.
+// A string containing NUL (ledger #25): TypeScript with
+// spec_compliant_streams writes all its UTF-8 bytes; C++
+// (WritableStreamInternalController::write) writes only the bytes before the
+// first NUL, as TypeScript does without the flag. The write counts toward
+// the high-water mark with the bytes it writes.
 export const stringWithNulDivergence = {
   async test() {
-    const { readable, writable } = new IdentityTransformStream();
+    const { readable, writable } = new IdentityTransformStream({
+      highWaterMark: 100,
+    });
     const writer = writable.getWriter();
     const reader = readable.getReader();
     const bytes = [];
@@ -127,10 +131,12 @@ export const stringWithNulDivergence = {
         bytes.push(...value);
       }
     })();
-    await writer.write('a\0b');
+    const write = writer.write('a\0b');
+    strictEqual(writer.desiredSize, tsSpec ? 97 : 99);
+    await write;
     await writer.close();
     await drained;
-    deepStrictEqual(bytes, usingTsImpl ? [0x61, 0x00, 0x62] : [0x61]);
+    deepStrictEqual(bytes, tsSpec ? [0x61, 0x00, 0x62] : [0x61]);
   },
 };
 

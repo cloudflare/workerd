@@ -32,4 +32,15 @@ jsg::JsValue getAbortedForBootstrap(jsg::Lock& js, jsg::JsValue signal);
 // with the rest of the TypeScript signal's native side.
 void initializeTypeScriptAbortOps(jsg::Lock& js, jsg::JsObject ops);
 
+// The DOM's "signal abort" for the per-isolate bootstrap
+// (nativeOps('abort').signalAbort): aborts `signal` with `reason` as given,
+// `undefined` included, where AbortController.abort() replaces an undefined
+// reason with an AbortError. Does nothing if the signal has aborted. Runs the
+// signal's abort algorithms and dispatches its 'abort' event, which can run
+// JavaScript. See AbortSignal::triggerAbort() in basics.h.
+//
+// Throws a TypeError if `signal` is not an AbortSignal, or is one that never
+// aborts.
+void signalAbortForBootstrap(jsg::Lock& js, jsg::JsValue signal, jsg::JsValue reason);
+
 }  // namespace workerd::api

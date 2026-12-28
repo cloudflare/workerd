@@ -6,7 +6,7 @@
 // evaluation, and validation failures — all BEFORE any locks are taken.
 
 import { strictEqual, rejects, deepStrictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // The four pipe options are read once each, in spec order, before the
 // pipe starts.
@@ -78,7 +78,8 @@ export const invalidSignalRejected = {
 // The pipe options convert as a WebIDL dictionary (parity): null means no
 // options, so the pipe closes the destination; a function's members are
 // read, here preventClose; every other primitive throws TypeError from
-// pipeThrough (messages differ).
+// pipeThrough, and pipeTo rejects with one, with jsg's texts except under
+// TypeScript with spec_compliant_streams.
 export const pipeOptionsShapes = {
   async test() {
     const closed = [];
@@ -101,12 +102,21 @@ export const pipeOptionsShapes = {
       Object.assign(function options() {}, { preventClose: true })
     );
     deepStrictEqual(closed, ['null']);
+    const optionsError = (method) => ({
+      name: 'TypeError',
+      message: tsSpec
+        ? 'Pipe options must be an object'
+        : `Failed to execute '${method}' on 'ReadableStream': parameter 2 ` +
+          "is not of type 'PipeToOptions'.",
+    });
     for (const options of [5, 'x', true, 1n, Symbol('s')]) {
       throws(
         () => new ReadableStream().pipeThrough(new TransformStream(), options),
-        usingTsImpl
-          ? { name: 'TypeError', message: 'Pipe options must be an object' }
-          : TypeError
+        optionsError('pipeThrough')
+      );
+      await rejects(
+        new ReadableStream().pipeTo(new WritableStream(), options),
+        optionsError('pipeTo')
       );
     }
   },
@@ -114,13 +124,14 @@ export const pipeOptionsShapes = {
 
 // Brand checks: pipeTo on a non-stream this, a non-WritableStream
 // destination, and pipeThrough with a bad pair. DIVERGENCE (the WPT
-// general.any brand seed): C++ THROWS the TypeError synchronously from
-// pipeTo, TypeScript returns a rejected promise (spec).
+// general.any brand seed): C++, and TypeScript without
+// spec_compliant_streams, THROW the TypeError synchronously from pipeTo;
+// TypeScript with the flag returns a rejected promise (spec).
 export const brandChecks = {
   async test() {
     const ws = new WritableStream({});
     const rs = new ReadableStream({});
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(ReadableStream.prototype.pipeTo.call({}, ws), {
         name: 'TypeError',
       });
@@ -140,22 +151,22 @@ export const brandChecks = {
   },
 };
 
-// The TypeErrors a pipe fails with on a locked endpoint, with
-// per-implementation messages (ledger #18). C++'s pipeTo drops the period
-// of its locked-destination message.
+// The TypeErrors a pipe fails with on a locked endpoint, with C++'s
+// messages except under TypeScript with spec_compliant_streams (ledger
+// #18). C++'s pipeTo drops the period of its locked-destination message.
 const lockedSourceError = {
   name: 'TypeError',
-  message: usingTsImpl
+  message: tsSpec
     ? 'Cannot pipe a stream that is locked'
     : 'This ReadableStream is currently locked to a reader.',
 };
 const lockedDestinationError = {
   name: 'TypeError',
-  message: usingTsImpl
+  message: tsSpec
     ? 'Cannot pipe to a locked writable stream'
     : 'This WritableStream is currently locked to a writer.',
 };
-const pipeToLockedDestinationError = usingTsImpl
+const pipeToLockedDestinationError = tsSpec
   ? lockedDestinationError
   : {
       name: 'TypeError',

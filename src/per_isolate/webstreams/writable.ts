@@ -25,6 +25,10 @@ import type {
 
 const {
   ArrayBufferPrototypeByteLengthGet,
+  BigInt,
+  BigIntAsIntN,
+  BigIntAsUintN,
+  Number,
   NumberIsNaN,
   ObjectDefineProperties,
   ObjectFreeze,
@@ -41,6 +45,7 @@ const {
 } = primordials;
 
 const { isArrayBuffer, isArrayBufferView } = nativeOps('types');
+const { markPromiseHandled } = nativeOps('util');
 const { utf8Length } = nativeOps('encoding');
 const { getPrivateSymbol } = nativeOps('util');
 
@@ -60,7 +65,9 @@ const {
   kNullProtoObject,
   kEnumerable,
   toStringTagProperty,
-  promiseResolvedWith,
+  legacyInstanceProperties,
+  instanceAccessors,
+  runStartAlgorithm,
   newHandledPending,
   newHandledRejected,
   slotPromise,
@@ -68,6 +75,7 @@ const {
   resolveSlot,
   rejectSlot,
   requireObject,
+  toDictionary,
   convertQueuingStrategy,
   extractHighWaterMark,
   extractSizeAlgorithm,
@@ -75,14 +83,64 @@ const {
   UnderlyingSinkRecord,
   isInternalRecord,
   requireStreamConstructors,
+  nullPrototypeRecord,
+  convertStreamReason,
+  tunnelStreamReason,
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
-const { newAbortController, AbortControllerAbort, AbortControllerSignalGet } =
-  require('abort/abort-internals') as AbortInternals;
+const {
+  newAbortController,
+  AbortControllerAbort,
+  AbortControllerSignalGet,
+  signalAbort,
+} = require('abort/abort-internals') as AbortInternals;
+
+import type { Messages } from './messages';
+const {
+  writerLocked,
+  writerReleased,
+  writeToClosedStream,
+  writeToClosingStream,
+  closeClosedWritable,
+  closeClosingWritable,
+  closeErroredWritable,
+  abortLockedWritable,
+  closeLockedWritable,
+  identityChunkNotBytes,
+  writableSinkNotStruct,
+  writableStrategyNotStruct,
+  sinkTypeInvalid,
+  writableStreamUncloneable,
+} = require('webstreams/messages') as Messages;
+
+import type { CompatFlags } from './compat';
+const { captureAsyncApiThrows, cppCompat, pedanticWpt, specCompliantWriter } =
+  require('webstreams/compat') as CompatFlags;
+
+// cpp-compat: without writable_stream_spec_compliant_writer, the writer of
+// a standard writable keeps C++'s earlier behaviors: its ready at acquire
+// follows the stream's start, a releaseLock() from inside size() does not
+// doom the write, and a release leaves a settled ready in place. C++'s
+// internal writables never consulted the flag.
+const legacyWriter = cppCompat && !specCompliantWriter;
+
+// cpp-compat: without capture_async_api_throws, a throw from inside a C++
+// promise-returning method escapes synchronously: a second close() of a
+// standard writable, and a write of an invalid chunk to an internal one.
+// Their other failures, which C++ returns as rejected promises, still
+// reject.
+const legacyThrows = cppCompat && !captureAsyncApiThrows;
+
+import type { CppConversionHelpers } from './cpp-conversion';
+const {
+  convertJsgUint64,
+  convertQueuingStrategyCpp,
+  convertUnderlyingSinkCpp,
+} = require('webstreams/cpp-conversion') as CppConversionHelpers;
 
 import type { ViewExtentHelpers } from './view-extent';
-const { viewByteLength } =
+const { checkByteChunk, viewByteLength } =
   require('webstreams/view-extent') as ViewExtentHelpers;
 
 const { RingBuffer } = require('webstreams/ring-buffer') as {
@@ -135,6 +193,56 @@ class NonFatalWriteRejection {
   }
 }
 
+// A chunk's size in the controller's queue: a number, or with cppCompat a
+// bigint once it is past the safe integers (see addToCppTotal).
+type ChunkSize = number | bigint;
+
+// cpp-compat (WS-9a, WS-15): a size() call that failed and began erroring a
+// writable stream (controllerGetChunkSize). C++ then rejects the write with
+// the error at once, before it checks the stream's state.
+class ChunkSizeFailure {
+  declare readonly error: unknown;
+
+  constructor(error: unknown) {
+    this.error = error;
+  }
+}
+nullPrototypeRecord(ChunkSizeFailure);
+
+// cpp-compat (WS-9b): C++ keeps a writable's queue total in a size_t, exact
+// and wrapping modulo 2 ** 64, and its desired size, the highWaterMark minus
+// the total, in an ssize_t. A total is a number while it is a safe integer,
+// and a bigint past that.
+const kMaxSafeInteger = 2 ** 53 - 1;
+const kMaxSafeBigInt = BigInt(kMaxSafeInteger);
+
+// The total plus or minus a chunk's size, as a size_t.
+function addToCppTotal(
+  total: ChunkSize,
+  size: ChunkSize,
+  sign: 1 | -1
+): ChunkSize {
+  if (typeof total === 'number' && typeof size === 'number') {
+    // Exact: a sum or difference of integers that rounds into the safe
+    // range was in it before rounding.
+    const result = sign === 1 ? total + size : total - size;
+    if (result >= 0 && result <= kMaxSafeInteger) return result;
+  }
+  const big = BigIntAsUintN(
+    64,
+    sign === 1 ? BigInt(total) + BigInt(size) : BigInt(total) - BigInt(size)
+  );
+  return big <= kMaxSafeBigInt ? Number(big) : big;
+}
+
+// The desired size as an ssize_t.
+function cppDesiredSize(highWaterMark: number, total: ChunkSize): ChunkSize {
+  if (typeof total === 'number' && highWaterMark <= kMaxSafeInteger) {
+    return highWaterMark - total;
+  }
+  return BigIntAsIntN(64, BigInt(highWaterMark) - BigInt(total));
+}
+
 function assertPrivateSymbol(symbol: symbol): void {
   if (symbol !== kPrivateSymbol) {
     throw new TypeError('Illegal constructor');
@@ -162,6 +270,7 @@ interface PendingAbortRequest {
   promise: Promise<void>;
   resolve: () => void;
   reject: (reason: unknown) => void;
+  // What the sink's abort() is passed.
   reason: unknown;
   wasAlreadyErroring: boolean;
 }
@@ -193,6 +302,9 @@ let writableStreamAddWriteRequest: StreamOp<
 >;
 let writableStreamDealWithRejection: StreamOp<[error: unknown], void>;
 let writableStreamStartErroring: StreamOp<[reason: unknown], void>;
+// cpp-compat (TF-29): see WritableStream's #draining.
+let writableStreamErrorAndDrain: StreamOp<[reason: unknown], void>;
+let isWritableStreamDraining: StreamOp<[], boolean>;
 let writableStreamFinishErroringIfNeeded: StreamOp<[], void>;
 let writableStreamMarkFirstWriteRequestInFlight: StreamOp<[], void>;
 let writableStreamFinishInFlightWriteWithNonFatalError: StreamOp<
@@ -214,6 +326,8 @@ let writableStreamCloseQueuedOrInFlight: StreamOp<[], boolean>;
 let getPendingWritableStreamClose: StreamOp<[], Promise<void> | undefined>;
 let writableStreamWriteQueuedOrInFlight: StreamOp<[], boolean>;
 let writableStreamUpdateBackpressure: StreamOp<[backpressure: boolean], void>;
+// cpp-compat (WS-13): rejects the writes still queued with `reason`.
+let writableStreamCancelPendingWrites: StreamOp<[reason: unknown], void>;
 let writableStreamHasOperationMarkedInFlight: StreamOp<[], boolean>;
 let getWritableStreamController: <W>(
   stream: WritableStream<W>
@@ -252,11 +366,11 @@ let detachWritableStream: StreamOp<[], void>;
 let controllerGetChunkSize: <W>(
   controller: WritableStreamDefaultController<W>,
   chunk: W
-) => number;
+) => ChunkSize | ChunkSizeFailure;
 let controllerWrite: <W>(
   controller: WritableStreamDefaultController<W>,
   chunk: W,
-  chunkSize: number
+  chunkSize: ChunkSize
 ) => void;
 let controllerClose: ControllerOp<[], void>;
 let controllerGetDesiredSize: ControllerOp<[], number>;
@@ -271,12 +385,22 @@ let controllerSignalAbort: ControllerOp<[reason: unknown], void>;
 // write queued ahead of it has completed (rejects if the stream errors
 // first). Consumed only via writableStreamFlush (the C++ bridge).
 let controllerFlush: ControllerOp<[], Promise<void>>;
+// cpp-compat (WS-13): drops the writes still queued (see
+// writableStreamCancelPendingWrites).
+let controllerDropQueuedWrites: ControllerOp<[], void>;
+// cpp-compat (TF-29): drops the sink's algorithms (see
+// writableStreamErrorAndDrain).
+let controllerClearAlgorithms: ControllerOp<[], void>;
 
 let writerEnsureReadyPromiseRejected: WriterOp<[error: unknown], void>;
+let writerRejectPendingReadyPromise: WriterOp<[error: unknown], void>;
 let writerEnsureClosedPromiseRejected: WriterOp<[error: unknown], void>;
+let writerRejectPendingClosedPromise: WriterOp<[error: unknown], void>;
 let writerResolveReadyPromise: WriterOp<[], void>;
 let writerResetReadyPromise: WriterOp<[], void>;
 let writerResolveClosedPromise: WriterOp<[], void>;
+// cpp-compat (ID-9, ID-10): see WritableStreamDefaultWriter's #detached.
+let writerDetach: WriterOp<[], void>;
 let getWriterStream: <W>(
   writer: WritableStreamDefaultWriter<W>
 ) => WritableStream<W> | undefined;
@@ -286,7 +410,19 @@ let setWritableStreamReadyHook: StreamOp<
   void
 >;
 let writableStreamCallReadyHook: StreamOp<[], void>;
+let setWritableStreamQueueDropHook: StreamOp<[hook: () => void], void>;
+let writableStreamCallQueueDropHook: StreamOp<[], void>;
 let setWritableStreamAbortHook: StreamOp<
+  [hook: ((reason: unknown) => void) | undefined],
+  void
+>;
+let setWritableStreamPipeAbortHook: StreamOp<
+  [hook: (() => void) | undefined],
+  void
+>;
+let callWritableStreamPipeAbortHook: StreamOp<[request: WriteRequest], void>;
+let getWritableStreamLastWritePromise: StreamOp<[], Promise<void> | undefined>;
+let setWritableStreamCloseHook: StreamOp<
   [hook: (() => void) | undefined],
   void
 >;
@@ -296,6 +432,18 @@ let setWritableStreamInteropErrorHook: StreamOp<
 >;
 let setWritableStreamPairedReadable: StreamOp<[readable: object], void>;
 let getWritableStreamPairedReadable: StreamOp<[], object | undefined>;
+let setWritableStreamInternal: StreamOp<[], void>;
+let setWritableStreamChunkCheck: StreamOp<
+  [check: (chunk: unknown) => void],
+  void
+>;
+let getWritableStreamChunkCheck: StreamOp<
+  [],
+  ((chunk: unknown) => void) | undefined
+>;
+let setWritableStreamIdentitySink: StreamOp<[], void>;
+let isWritableStreamIdentitySink: StreamOp<[], boolean>;
+let isWritableStreamInternal: StreamOp<[], boolean>;
 // Internal writer operations: the pipe implementation must never dispatch
 // through the public prototype methods (user-interceptable once the classes
 // are installed on the global).
@@ -325,6 +473,9 @@ let getWriterClosedPromiseInternal: WriterOp<[], Promise<void>>;
 let extractNativeSink: <W>(this: WritableStream<W>) => object;
 let assertIsWritableStream: <W>(self: WritableStream<W>) => void;
 
+// Under legacyInstanceProperties, the stream's own `locked`.
+let writableStreamOwnProperties: PropertyDescriptorMap | undefined = undefined;
+
 class WritableStream<W = unknown> {
   #controller?: WritableStreamDefaultController<W> | undefined;
   #writer?: WritableStreamDefaultWriter<W> | undefined;
@@ -335,11 +486,26 @@ class WritableStream<W = unknown> {
   #closeRequest: PromiseWithResolversType<void> | undefined;
   #inFlightCloseRequest: PromiseWithResolversType<void> | undefined;
   #pendingAbortRequest: PendingAbortRequest | undefined;
+  // cpp-compat (TF-29): set on an 'errored' stream whose queued writes and
+  // close still run (see writableStreamErrorAndDrain).
+  #draining?: boolean;
+  // cpp-compat (WS-6): the first abort's promise (see writableStreamAbort).
+  #abortPromise?: Promise<void> | undefined;
   #backpressure: boolean = false;
   // A pipe's wake-up (internalsForPipe.setReadyHook).
   #readyHook: (() => void) | undefined;
+  // An internal sink's notification that the queued writes were dropped
+  // (internalsForPipe.setQueueDropHook).
+  #queueDropHook?: () => void;
   // An internal sink's wake-up on abort (internalsForPipe.setAbortHook).
-  #abortHook?: (() => void) | undefined;
+  #abortHook?: ((reason: unknown) => void) | undefined;
+  // cpp-compat (ID-U4): an internal sink's notification that a pipe from a
+  // native or internal source into this stream was aborted
+  // (internalsForPipe.setPipeAbortHook).
+  #pipeAbortHook?: (() => void) | undefined;
+  // cpp-compat (PP-4): a pipe's notification that this stream's close has
+  // completed (internalsForPipe.setCloseHook).
+  #closeHook?: (() => void) | undefined;
   // A transform pair's notification when the Node.js interop hook errors
   // this half (internalsForPipe.setInteropErrorHook). Dropped when the
   // stream reaches 'closed' or 'errored', so a settled half does not retain
@@ -350,6 +516,13 @@ class WritableStream<W = unknown> {
   // cycle check. Dropped with the interop error hook: a settled half passes
   // nothing on.
   #pairedReadable?: object | undefined;
+  // cpp-compat: for an internal writable, throws for a chunk it does not
+  // take (internalsForPipe.setChunkCheck). See refuseInvalidChunk.
+  #chunkCheck?: ((chunk: unknown) => void) | undefined;
+  // cpp-compat (ID-15): the writable half of an identity or
+  // FixedLengthStream (internalsForPipe.markIdentitySink), which C++ refuses
+  // to pipe an identity readable into.
+  #identitySink?: boolean;
   // The Node.js interop closed-promise (see kIsClosedPromise), created on
   // first request and settled when the stream reaches 'closed' or
   // 'errored'.
@@ -366,6 +539,11 @@ class WritableStream<W = unknown> {
   // else -- the teardown's own forceFlush/forceClose/abort stay open.
   // Mirrors ReadableStream's #pendingClosure.
   #pendingClosure: boolean = false;
+  // Whether C++ implements this stream as an internal stream
+  // (WritableStreamInternalController): a native sink's, or the writable
+  // half of an identity, FixedLengthStream or compression stream
+  // (internalsForPipe.markInternal). Kept after a native sink's extraction.
+  #internal: boolean = false;
 
   static {
     assertIsWritableStream = function <W>(self: WritableStream<W>): void {
@@ -397,6 +575,17 @@ class WritableStream<W = unknown> {
       settleWritableStreamClosedPromise(stream);
       stream.#interopErrorHook = undefined;
       stream.#pairedReadable = undefined;
+      detachWriterOfInternal(stream);
+    };
+
+    // cpp-compat (ID-9, ID-10): C++ detaches the writer of an internal writable
+    // when the stream closes or errors. Its internal writables error at
+    // once, so the detach comes when the stream starts erroring.
+    const detachWriterOfInternal = <W>(stream: WritableStream<W>): void => {
+      const writer = stream.#writer;
+      if (cppCompat && stream.#internal && writer !== undefined) {
+        writerDetach(writer);
+      }
     };
 
     setWritableStreamPendingClosure = <W>(stream: WritableStream<W>) => {
@@ -417,8 +606,50 @@ class WritableStream<W = unknown> {
       const hook = stream.#readyHook;
       if (hook !== undefined && !stream.#backpressure) hook();
     };
+    setWritableStreamQueueDropHook = (stream, hook) => {
+      stream.#queueDropHook = hook;
+    };
+    writableStreamCallQueueDropHook = (stream) => {
+      stream.#queueDropHook?.();
+    };
     setWritableStreamAbortHook = (stream, hook) => {
       stream.#abortHook = hook;
+    };
+    setWritableStreamPipeAbortHook = (stream, hook) => {
+      stream.#pipeAbortHook = hook;
+    };
+    callWritableStreamPipeAbortHook = (stream, request) => {
+      if (stream.#inFlightWriteRequest === request) stream.#pipeAbortHook?.();
+    };
+    getWritableStreamLastWritePromise = (stream) => {
+      const requests = stream.#writeRequests;
+      const last =
+        requests.length > 0
+          ? requests.get(requests.length - 1)
+          : stream.#inFlightWriteRequest;
+      // A request writer.write() made carries the promise it returned; a
+      // pipe's has none. Reacting to that promise would mark it handled, and
+      // the write's rejection would go unreported.
+      if (
+        last === undefined ||
+        (last as Partial<PromiseWithResolversType<void>>).promise === undefined
+      ) {
+        return undefined;
+      }
+      const settled = PromiseWithResolvers() as PromiseWithResolversType<void>;
+      const { resolve, reject } = last;
+      last.resolve = () => {
+        resolve();
+        settled.resolve();
+      };
+      last.reject = (reason) => {
+        reject(reason);
+        settled.resolve();
+      };
+      return settled.promise;
+    };
+    setWritableStreamCloseHook = (stream, hook) => {
+      stream.#closeHook = hook;
     };
     setWritableStreamInteropErrorHook = (stream, hook) => {
       stream.#interopErrorHook = hook;
@@ -427,6 +658,18 @@ class WritableStream<W = unknown> {
       stream.#pairedReadable = readable;
     };
     getWritableStreamPairedReadable = (stream) => stream.#pairedReadable;
+    setWritableStreamChunkCheck = (stream, check) => {
+      stream.#chunkCheck = check;
+    };
+    getWritableStreamChunkCheck = (stream) => stream.#chunkCheck;
+    setWritableStreamIdentitySink = (stream) => {
+      stream.#identitySink = true;
+    };
+    isWritableStreamIdentitySink = (stream) => stream.#identitySink === true;
+    setWritableStreamInternal = (stream) => {
+      stream.#internal = true;
+    };
+    isWritableStreamInternal = (stream) => stream.#internal;
     setWritableStreamWriter = (stream, writer) => {
       stream.#writer = writer;
     };
@@ -469,7 +712,8 @@ class WritableStream<W = unknown> {
     // writer released before the detach may still be pending: the one in
     // flight and the queued ones reject with the native sink's disconnect
     // error ("Network connection lost.", as in the legacy implementation)
-    // and never reach the sink.
+    // and never reach the sink. With cppCompat they reject once the write
+    // in flight settles, as in the legacy implementation (see below).
     detachWritableStream = <W>(stream: WritableStream<W>): void => {
       assertIsWritableStream(stream);
       if (isWritableStreamLocked(stream)) {
@@ -508,11 +752,29 @@ class WritableStream<W = unknown> {
         controllerDetachSteps(controller, reason);
       }
       const inFlight = stream.#inFlightWriteRequest;
-      if (inFlight !== undefined) {
-        stream.#inFlightWriteRequest = undefined;
-        inFlight.reject(reason);
+      stream.#inFlightWriteRequest = undefined;
+      // cpp-compat (SK-2): C++ rejects the pending writes once the canceled
+      // write's I/O reports back, at least a turn after the detach, rather
+      // than at once. With no write in flight, it rejects them at once.
+      let sinkWrite: Promise<void> | undefined;
+      if (cppCompat && inFlight !== undefined && controller !== undefined) {
+        sinkWrite = controllerInFlightSinkWrite(controller);
       }
-      stream.#writeRequests.drain((request) => request.reject(reason));
+      if (sinkWrite === undefined) {
+        inFlight?.reject(reason);
+        stream.#writeRequests.drain((request) => request.reject(reason));
+      } else {
+        const pending: WriteRequest[] = [inFlight as WriteRequest];
+        stream.#writeRequests.drain((request) => {
+          pending[pending.length] = request;
+        });
+        const rejectPending = () => {
+          for (let i = 0; i < pending.length; i++) {
+            (pending[i] as WriteRequest).reject(reason);
+          }
+        };
+        PromisePrototypeThen(sinkWrite, rejectPending, rejectPending);
+      }
       enterTerminalState(stream, 'closed');
       // Permanently lock via an internal writer (never exposed, never
       // released), leaving the stream unusable for further writes.
@@ -558,6 +820,47 @@ class WritableStream<W = unknown> {
     };
 
     writableStreamAbort = <W>(stream: WritableStream<W>, reason?: unknown) => {
+      if (!cppCompat) return writableStreamAbortSteps(stream, reason);
+      if (stream.#internal) {
+        // cpp-compat (ID-31): C++ converts the reason to a KJ exception
+        // before it aborts an open internal stream. The conversion can run
+        // user code, a getter on the reason: if that throws, the abort
+        // rejects with what it threw and the stream stays as it was.
+        // The abort hook and the sink get the converted reason, so that the
+        // getters run once.
+        const state = stream.#state;
+        let converted: unknown;
+        if (
+          (state === 'writable' || state === 'erroring') &&
+          stream.#pendingAbortRequest === undefined
+        ) {
+          try {
+            converted =
+              stream.#nativeSink === undefined
+                ? tunnelStreamReason(reason, false)
+                : convertStreamReason(reason);
+          } catch (e) {
+            return PromiseReject(e);
+          }
+        }
+        return writableStreamAbortSteps(stream, reason, converted);
+      }
+      // cpp-compat (WS-6, WS-6b): C++ keeps a standard stream's first
+      // abort() promise for the stream's life, whatever its outcome, and
+      // every call returns a new promise derived from it.
+      let abortPromise = stream.#abortPromise;
+      if (abortPromise === undefined) {
+        abortPromise = writableStreamAbortSteps(stream, reason);
+        stream.#abortPromise = abortPromise;
+      }
+      return PromisePrototypeThen(abortPromise);
+    };
+
+    const writableStreamAbortSteps = <W>(
+      stream: WritableStream<W>,
+      reason: unknown,
+      sinkReason: unknown = reason
+    ): Promise<void> => {
       const state = stream.#state;
       if (state === 'closed' || state === 'errored') {
         return PromiseResolve(undefined);
@@ -574,7 +877,7 @@ class WritableStream<W = unknown> {
       const abortHook = stream.#abortHook;
       if (abortHook !== undefined) {
         stream.#abortHook = undefined;
-        abortHook();
+        abortHook(sinkReason);
       }
       // signalAbort dispatches 'abort' events SYNCHRONOUSLY - the sink may
       // have registered listeners on controller.signal, and that user code
@@ -594,7 +897,7 @@ class WritableStream<W = unknown> {
         promise,
         resolve,
         reject,
-        reason: abortReason,
+        reason: wasAlreadyErroring ? undefined : sinkReason,
         wasAlreadyErroring,
       };
       if (!wasAlreadyErroring) {
@@ -608,14 +911,42 @@ class WritableStream<W = unknown> {
     // queued after the stream has become 'errored', until the sink's
     // abort() settles.
     writableStreamCloseInternal = <W>(stream: WritableStream<W>) => {
-      if (writableStreamCloseQueuedOrInFlight(stream)) {
-        return PromiseReject(new TypeError('Stream is already closing'));
-      }
       const state = stream.#state;
-      if (state === 'closed' || state === 'errored') {
-        return PromiseReject(
-          new TypeError('Cannot close a stream that is closed or errored')
-        );
+      if (cppCompat && !stream.#internal) {
+        // cpp-compat (WS-19): C++ checks a standard stream for 'closed',
+        // then for 'errored', rejecting with the stored error, and only
+        // then for a close already requested. Under pedantic_wpt, C++
+        // rejects an errored stream's close with a TypeError instead, once
+        // a sink's abort() has settled; flag-off does that from the moment
+        // the stream becomes 'errored'.
+        if (state === 'closed') {
+          return PromiseReject(new TypeError(closeClosedWritable));
+        }
+        if (state === 'errored') {
+          return PromiseReject(
+            pedanticWpt
+              ? new TypeError(closeErroredWritable)
+              : stream.#storedError
+          );
+        }
+        if (writableStreamCloseQueuedOrInFlight(stream)) {
+          return PromiseReject(new TypeError(closeClosingWritable));
+        }
+      } else if (cppCompat) {
+        // cpp-compat (WS-25): C++ fulfills an internal stream's close once
+        // the stream is closed or closing, and rejects an errored one's
+        // with the stored error.
+        if (state === 'errored') return PromiseReject(stream.#storedError);
+        if (state === 'closed' || writableStreamCloseQueuedOrInFlight(stream)) {
+          return PromiseResolve();
+        }
+      } else {
+        if (writableStreamCloseQueuedOrInFlight(stream)) {
+          return PromiseReject(new TypeError(closeClosingWritable));
+        }
+        if (state === 'closed' || state === 'errored') {
+          return PromiseReject(new TypeError(closeClosedWritable));
+        }
       }
       const request = PromiseWithResolvers() as PromiseWithResolversType<void>;
       stream.#closeRequest = request;
@@ -639,6 +970,10 @@ class WritableStream<W = unknown> {
       stream: WritableStream<W>,
       error: unknown
     ) => {
+      if (stream.#draining === true) {
+        writableStreamFailDrain(stream, error);
+        return;
+      }
       const state = stream.#state;
       if (state === 'writable') {
         writableStreamStartErroring(stream, error);
@@ -646,6 +981,43 @@ class WritableStream<W = unknown> {
       }
       // state is 'erroring'
       writableStreamFinishErroring(stream);
+    };
+
+    // cpp-compat (TF-29): errors a standard stream as C++'s TransformStream
+    // does without pedantic_wpt. C++ errors the WritableStream and drops the
+    // sink's algorithms, and the controller underneath, which stays
+    // writable, runs what it holds: the write or close in flight settles
+    // with its own outcome, and those queued behind it, having no algorithm
+    // left, fulfill. If one of them fails, its error rejects the rest
+    // (writableStreamFailDrain).
+    writableStreamErrorAndDrain = (stream, reason) => {
+      if (stream.#state !== 'writable') return;
+      const controller = stream.#controller;
+      if (controller !== undefined) controllerClearAlgorithms(controller);
+      stream.#draining = true;
+      stream.#storedError = reason;
+      enterTerminalState(stream, 'errored');
+      const writer = stream.#writer;
+      if (writer !== undefined) {
+        writerRejectPendingClosedPromise(writer, reason);
+        writerResolveReadyPromise(writer);
+      }
+    };
+
+    isWritableStreamDraining = (stream) => stream.#draining === true;
+
+    // cpp-compat (TF-29)
+    const writableStreamFailDrain = <W>(
+      stream: WritableStream<W>,
+      error: unknown
+    ) => {
+      stream.#draining = false;
+      const controller = stream.#controller;
+      if (controller !== undefined) controllerErrorSteps(controller, error);
+      const closeRequest = stream.#closeRequest;
+      stream.#closeRequest = undefined;
+      stream.#writeRequests.drain((request) => request.reject(error));
+      closeRequest?.reject(error);
     };
 
     writableStreamStartErroring = <W>(
@@ -657,8 +1029,15 @@ class WritableStream<W = unknown> {
       stream.#storedError = reason;
       const writer = stream.#writer;
       if (writer !== undefined) {
-        writerEnsureReadyPromiseRejected(writer, reason);
+        if (cppCompat && stream.#internal) {
+          // cpp-compat (WS-26): C++ resolves ready when an internal stream
+          // errors.
+          writerResolveReadyPromise(writer);
+        } else {
+          writerEnsureReadyPromiseRejected(writer, reason);
+        }
       }
+      detachWriterOfInternal(stream);
       const controller = stream.#controller;
       if (
         !writableStreamHasOperationMarkedInFlight(stream) &&
@@ -729,6 +1108,11 @@ class WritableStream<W = unknown> {
       const writer = stream.#writer;
       if (writer !== undefined) {
         writerEnsureClosedPromiseRejected(writer, storedError);
+        // cpp-compat (WS-21): C++ then resolves a standard stream's ready if
+        // it is still pending, as it can be for a writer acquired, without
+        // writable_stream_spec_compliant_writer, while the stream was
+        // erroring before it had started.
+        if (cppCompat && !stream.#internal) writerResolveReadyPromise(writer);
       }
     };
 
@@ -775,6 +1159,7 @@ class WritableStream<W = unknown> {
         .#inFlightCloseRequest as PromiseWithResolversType<void>;
       stream.#inFlightCloseRequest = undefined;
       request.resolve();
+      if (stream.#draining === true) return; // it stays 'errored'
       // assert: state 'writable' or 'erroring'
       if (stream.#state === 'erroring') {
         // The close succeeded - the abort (if any) is moot.
@@ -791,6 +1176,11 @@ class WritableStream<W = unknown> {
         writerResolveClosedPromise(writer);
       }
       // assert: pendingAbortRequest undefined, storedError undefined
+      const closeHook = stream.#closeHook;
+      if (closeHook !== undefined) {
+        stream.#closeHook = undefined;
+        closeHook();
+      }
     };
 
     writableStreamFinishInFlightCloseWithError = (stream, error) => {
@@ -805,6 +1195,16 @@ class WritableStream<W = unknown> {
         stream.#pendingAbortRequest = undefined;
       }
       writableStreamDealWithRejection(stream, error);
+    };
+
+    // C++'s cancelPendingWrites: the write in flight is left to complete.
+    // The queue is emptied before the first rejection can run user code.
+    writableStreamCancelPendingWrites = (stream, reason) => {
+      const requests = stream.#writeRequests;
+      if (requests.length === 0) return;
+      const controller = stream.#controller;
+      if (controller !== undefined) controllerDropQueuedWrites(controller);
+      requests.drain((request) => request.reject(reason));
     };
 
     writableStreamUpdateBackpressure = (stream, backpressure) => {
@@ -828,28 +1228,56 @@ class WritableStream<W = unknown> {
     // The C++-recognition brand (see kWritableStreamBrand). Stamped first
     // so every instance carries it regardless of construction path.
     (this as unknown as Record<symbol, unknown>)[kWritableStreamBrand] = true;
-    markUncloneable(this);
+    markUncloneable(this, writableStreamUncloneable);
+    if (writableStreamOwnProperties !== undefined) {
+      ObjectDefineProperties(this, writableStreamOwnProperties);
+    }
 
-    // WebIDL converts the arguments at the IDL layer, before the constructor
-    // body runs: the sink is typed `object` (null and every other primitive
-    // throw, nothing is read), the strategy is a QueuingStrategy dictionary.
-    requireObject(underlyingSink, 'underlyingSink must be an object');
-    const strategyDict = convertQueuingStrategy(strategy);
-
-    // The body converts the sink to an UnderlyingSink dictionary before it
-    // checks anything, so a bad callback beats an invalid type.
-    const sinkDict = convertUnderlyingSink(underlyingSink);
-    // As in C++, the flag gates the constructor after its arguments are
-    // converted. The implementation's own streams are made from records,
-    // and a C++ native sink makes a stream of the runtime's.
-    if (
+    if (cppCompat) {
+      // cpp-compat (WS-16): jsg converts the sink as an optional struct, so
+      // null is an empty sink, and every other primitive throws before the
+      // strategy is read.
+      underlyingSink = toDictionary(
+        underlyingSink,
+        writableSinkNotStruct
+      ) as UnderlyingSink<W>;
+    } else {
+      // WebIDL converts the arguments at the IDL layer, before the
+      // constructor body runs: the sink is typed `object` (null and every
+      // other primitive throw, nothing is read).
+      requireObject(underlyingSink, 'underlyingSink must be an object');
+    }
+    // The implementation's own streams are made from records, and a C++
+    // native sink makes a stream of the runtime's.
+    const userSink =
       !isInternalRecord(underlyingSink) &&
-      !isNativeUnderlyingSink(underlyingSink)
-    ) {
+      !isNativeUnderlyingSink(underlyingSink);
+    let strategyDict: ReturnType<typeof convertQueuingStrategy>;
+    let sinkDict: UnderlyingSinkDict<W>;
+    if (cppCompat && userSink) {
+      // cpp-compat (WS-1, WS-3, WS-18): jsg converts the sink in C++'s
+      // member order, then the strategy, whose highWaterMark converts as a
+      // uint64.
+      sinkDict = convertUnderlyingSinkCpp(underlyingSink);
+      strategyDict = convertQueuingStrategyCpp(
+        strategy,
+        writableStrategyNotStruct
+      );
+    } else {
+      // The strategy is a QueuingStrategy dictionary, converted at the IDL
+      // layer. The body converts the sink to an UnderlyingSink dictionary
+      // before it checks anything, so a bad callback beats an invalid type.
+      strategyDict = convertQueuingStrategy(strategy);
+      sinkDict = convertUnderlyingSink(underlyingSink);
+    }
+    // As in C++, the flag gates the constructor after its arguments are
+    // converted.
+    if (userSink) {
       requireStreamConstructors('WritableStream');
     }
-    if (sinkDict.type !== undefined) {
-      throw new RangeError('Invalid underlying sink type');
+    // cpp-compat (WS-2): C++ checks the type only under pedantic_wpt.
+    if (sinkDict.type !== undefined && (!cppCompat || pedanticWpt)) {
+      throw new RangeError(sinkTypeInvalid);
     }
     const sizeAlgorithm = extractSizeAlgorithm<W>(strategyDict);
     const highWaterMark = extractHighWaterMark(strategyDict, 1);
@@ -859,6 +1287,7 @@ class WritableStream<W = unknown> {
     // exists for pipe dispatch and extraction only.
     if (isNativeUnderlyingSink(underlyingSink)) {
       this.#nativeSink = underlyingSink;
+      this.#internal = true;
       (this as unknown as Record<symbol, unknown>)[kExtractNativeSink] =
         extractNativeSink;
     }
@@ -882,7 +1311,7 @@ class WritableStream<W = unknown> {
     try {
       assertIsWritableStream(this);
       if (isWritableStreamLocked(this)) {
-        throw new TypeError('Cannot abort a stream that is locked');
+        throw new TypeError(abortLockedWritable);
       }
       return writableStreamAbort(this, reason);
     } catch (e) {
@@ -894,12 +1323,13 @@ class WritableStream<W = unknown> {
     try {
       assertIsWritableStream(this);
       if (isWritableStreamLocked(this)) {
-        throw new TypeError('Cannot close a stream that is locked');
+        throw new TypeError(closeLockedWritable);
       }
-      return writableStreamCloseInternal(this);
     } catch (e) {
       return PromiseReject(e);
     }
+    if (legacyThrows) legacyCloseThrows(this);
+    return writableStreamCloseInternal(this);
   }
 
   getWriter(): WritableStreamDefaultWriterType<W> {
@@ -947,6 +1377,8 @@ class WritableStream<W = unknown> {
 // Started-flag peek used by the stream's erroring machinery; assigned in
 // the controller's static block.
 let controllerStartedOf: ControllerOp<[], boolean>;
+// cpp-compat (SK-2): the sink's promise for the write in flight, if any.
+let controllerInFlightSinkWrite: ControllerOp<[], Promise<void> | undefined>;
 // Whether the controller's queue holds nothing, writes or markers.
 let controllerQueueIsEmpty: ControllerOp<[], boolean>;
 
@@ -955,7 +1387,7 @@ let controllerQueueIsEmpty: ControllerOp<[], boolean>;
 
 interface QueuedWrite<W> {
   value: W | typeof kCloseMarker | typeof kFlushMarker;
-  size: number;
+  size: ChunkSize;
   // Present only on kFlushMarker entries: settled when the marker reaches
   // the queue head (resolve) or the stream errors (reject).
   flushRequest?: PromiseWithResolversType<void>;
@@ -970,7 +1402,13 @@ class WritableStreamDefaultController<
 > implements WritableStreamDefaultControllerType {
   #stream: WritableStream<W>;
   readonly #queue: RingBufferType<QueuedWrite<W>> = new RingBuffer();
-  #queueTotalSize: number = 0;
+  // A number, but a bigint past the safe integers with #cppCounts.
+  #queueTotalSize: ChunkSize = 0;
+  // cpp-compat (WS-9a, WS-9b): sizes convert as C++'s uint64_t does, and
+  // the total and desired size are kept as C++ keeps them (addToCppTotal).
+  // Set when the highWaterMark is an integer, as it always is once
+  // converted with cppCompat; some internal streams' is not.
+  readonly #cppCounts: boolean;
   #started: boolean = false;
   #strategyHWM: number;
   #sizeAlgorithm: ((chunk: W) => number) | undefined;
@@ -1000,6 +1438,9 @@ class WritableStreamDefaultController<
   #abortController: AbortController | undefined = undefined;
   #signalAborted = false;
   #signalAbortReason: unknown = undefined;
+  // cpp-compat (SK-2): the sink's promise for the write in flight, which a
+  // detach waits on. Set only with cppCompat.
+  #inFlightSinkWrite: Promise<void> | undefined = undefined;
 
   static {
     assertIsWritableStreamDefaultController = function <W>(
@@ -1009,17 +1450,27 @@ class WritableStreamDefaultController<
         throw new TypeError('Illegal invocation');
     };
     controllerStartedOf = (controller) => controller.#started;
+    controllerInFlightSinkWrite = (controller) => controller.#inFlightSinkWrite;
 
     controllerQueueIsEmpty = (controller) => controller.#queue.length === 0;
 
     controllerGetDesiredSize = (controller) => {
-      return controller.#strategyHWM - controller.#queueTotalSize;
+      const total = controller.#queueTotalSize;
+      if (!controller.#cppCounts) {
+        return controller.#strategyHWM - (total as number);
+      }
+      // cpp-compat (WS-9b): C++ returns the desired size as an int, which
+      // narrows as ToInt32 does.
+      const desiredSize = cppDesiredSize(controller.#strategyHWM, total);
+      return typeof desiredSize === 'number'
+        ? desiredSize | 0
+        : Number(BigIntAsIntN(32, desiredSize));
     };
 
     controllerSignalAbort = (controller, reason) => {
       const ac = controller.#abortController;
       if (ac !== undefined) {
-        AbortControllerAbort(ac, reason);
+        controller.#abortSignal(ac, reason);
       } else if (!controller.#signalAborted) {
         // Signaling abort a second time is a no-op, as for the signal.
         controller.#signalAborted = true;
@@ -1039,6 +1490,7 @@ class WritableStreamDefaultController<
           (entry.flushRequest as PromiseWithResolversType<void>).reject(reason);
         }
       });
+      writableStreamCallQueueDropHook(controller.#stream);
     };
 
     // detachWritableStream's controller half: nothing reaches the sink
@@ -1050,6 +1502,10 @@ class WritableStreamDefaultController<
     ) => {
       controller.#clearAlgorithms();
       controllerErrorSteps(controller, reason);
+    };
+
+    controllerClearAlgorithms = (controller) => {
+      controller.#clearAlgorithms();
     };
 
     controllerErrorIfNeeded = (controller, reason) => {
@@ -1099,6 +1555,36 @@ class WritableStreamDefaultController<
       return request.promise;
     };
 
+    // Keeps the write in flight, which is the head of the queue until it
+    // completes, and the close and flush markers. Then updates
+    // backpressure, as C++ does.
+    controllerDropQueuedWrites = <W>(
+      controller: WritableStreamDefaultController<W>
+    ) => {
+      const stream = controller.#stream;
+      const queue = controller.#queue;
+      const keepHead = writableStreamHasOperationMarkedInFlight(stream);
+      const length = queue.length;
+      for (let i = 0; i < length; i++) {
+        const entry = queue.shift() as QueuedWrite<W>;
+        if (
+          (i === 0 && keepHead) ||
+          entry.value === kCloseMarker ||
+          entry.value === kFlushMarker
+        ) {
+          queue.push(entry);
+        } else {
+          controller.#subtractFromQueueTotal(entry.size);
+        }
+      }
+      if (
+        getWritableStreamState(stream) === 'writable' &&
+        !writableStreamCloseQueuedOrInFlight(stream)
+      ) {
+        writableStreamUpdateBackpressure(stream, controller.#hasBackpressure());
+      }
+    };
+
     // WritableStreamDefaultControllerGetChunkSize (spec section 5.5.4)
     // Runs the strategy size algorithm; if it throws, errors the stream and
     // returns 1 (spec step 3).  Called BEFORE state checks / write-request
@@ -1108,14 +1594,31 @@ class WritableStreamDefaultController<
     controllerGetChunkSize = <W>(
       controller: WritableStreamDefaultController<W>,
       chunk: W
-    ): number => {
+    ): ChunkSize | ChunkSizeFailure => {
       const sizeAlgorithm = controller.#sizeAlgorithm;
       if (sizeAlgorithm === undefined) return 1;
+      if (!cppCompat) {
+        try {
+          return +sizeAlgorithm(chunk);
+        } catch (e) {
+          controller.#errorIfNeeded(e);
+          return 1;
+        }
+      }
+      // cpp-compat (WS-9a, WS-15): the result converts as a uint64_t, and
+      // a failure of either errors a writable stream and fails the write
+      // at once. On a stream that is no longer writable, C++ fails an
+      // assertion (writable ledger WS-U2); the write then fails the state
+      // checks, as in the spec.
       try {
-        return +sizeAlgorithm(chunk);
+        const size = convertJsgUint64(sizeAlgorithm(chunk));
+        return controller.#cppCounts ? size : Number(size);
       } catch (e) {
+        if (getWritableStreamState(controller.#stream) !== 'writable') {
+          return 1;
+        }
         controller.#errorIfNeeded(e);
-        return 1;
+        return new ChunkSizeFailure(e);
       }
     };
 
@@ -1125,25 +1628,28 @@ class WritableStreamDefaultController<
     controllerWrite = <W>(
       controller: WritableStreamDefaultController<W>,
       chunk: W,
-      chunkSize: number
+      chunkSize: ChunkSize
     ) => {
       // EnqueueValueWithSize: an invalid size errors the stream, which
-      // rejects the write request just added.
-      if (NumberIsNaN(chunkSize) || chunkSize < 0 || chunkSize === Infinity) {
+      // rejects the write request just added. A size converted with
+      // cppCompat is always valid.
+      if (
+        typeof chunkSize === 'number' &&
+        (NumberIsNaN(chunkSize) || chunkSize < 0 || chunkSize === Infinity)
+      ) {
         controller.#errorIfNeeded(new RangeError('Invalid chunk size'));
         return;
       }
       controller.#queue.push({ value: chunk, size: chunkSize });
-      controller.#queueTotalSize += chunkSize;
+      controller.#queueTotalSize = controller.#cppCounts
+        ? addToCppTotal(controller.#queueTotalSize, chunkSize, 1)
+        : (controller.#queueTotalSize as number) + (chunkSize as number);
       const stream = controller.#stream;
       if (
         !writableStreamCloseQueuedOrInFlight(stream) &&
         getWritableStreamState(stream) === 'writable'
       ) {
-        writableStreamUpdateBackpressure(
-          stream,
-          controllerGetDesiredSize(controller) <= 0
-        );
+        writableStreamUpdateBackpressure(stream, controller.#hasBackpressure());
       }
       controller.#advanceQueueIfNeeded();
     };
@@ -1180,29 +1686,50 @@ class WritableStreamDefaultController<
     // Strategy already extracted by caller (WebIDL conversion order).
     this.#sizeAlgorithm = sizeAlgorithm;
     this.#strategyHWM = highWaterMark;
+    this.#cppCounts = cppCompat && highWaterMark % 1 === 0;
 
     // Initial backpressure signal.
-    writableStreamUpdateBackpressure(
-      stream,
-      controllerGetDesiredSize(this) <= 0
-    );
+    writableStreamUpdateBackpressure(stream, this.#hasBackpressure());
 
-    // --- Start (sync throw propagates out of the WritableStream ctor) ---
-    const startResult: unknown =
-      startFn === undefined
-        ? undefined
-        : FunctionPrototypeCall(startFn, underlyingSink, this);
+    // --- Start (a sync throw propagates out of the WritableStream ctor,
+    // except as runStartAlgorithm says) ---
+    const starting = runStartAlgorithm(startFn, underlyingSink, this);
+    if (starting === undefined) {
+      // cpp-compat (WS-7, WS-8): there is no start(), so the stream starts
+      // now, and the first write reaches the sink inside write().
+      this.#started = true;
+      return;
+    }
     PromisePrototypeThen(
-      promiseResolvedWith(startResult),
+      starting,
       () => {
+        if (cppCompat) this.#settleReadyAtStart(false, undefined);
         this.#started = true;
         this.#advanceQueueIfNeeded();
       },
       (e: unknown) => {
+        if (cppCompat) this.#settleReadyAtStart(true, e);
         this.#started = true;
         writableStreamDealWithRejection(this.#stream, e);
       }
     );
+  }
+
+  // cpp-compat (WS-21): C++ settles the writer's ready as start() settles.
+  // A success resolves it while the stream is writable, whatever the
+  // backpressure. A failure rejects it with start()'s reason if it is still
+  // pending, even while the stream is erroring, before the stream errors.
+  // The internal writables have no start step.
+  #settleReadyAtStart(failed: boolean, reason: unknown): void {
+    const stream = this.#stream;
+    if (isWritableStreamInternal(stream)) return;
+    const writer = getWritableStreamWriter(stream);
+    if (writer === undefined) return;
+    if (failed) {
+      writerRejectPendingReadyPromise(writer, reason);
+    } else if (getWritableStreamState(stream) === 'writable') {
+      writerResolveReadyPromise(writer);
+    }
   }
 
   get signal(): AbortSignal {
@@ -1212,7 +1739,7 @@ class WritableStreamDefaultController<
       ac = newAbortController();
       this.#abortController = ac;
       if (this.#signalAborted) {
-        AbortControllerAbort(ac, this.#signalAbortReason);
+        this.#abortSignal(ac, this.#signalAbortReason);
         this.#signalAbortReason = undefined;
       }
     }
@@ -1224,6 +1751,24 @@ class WritableStreamDefaultController<
     this.#errorIfNeeded(reason);
   }
 
+  // Aborts the signal with the abort's reason.
+  #abortSignal(ac: AbortController, reason: unknown): void {
+    // cpp-compat (WS-10): C++ aborts a standard stream's signal with the
+    // reason as given, so an abort() without one leaves signal.reason
+    // undefined, unless pedantic_wpt is set. AbortController.abort()
+    // replaces undefined with an AbortError.
+    if (
+      reason === undefined &&
+      cppCompat &&
+      !pedanticWpt &&
+      !isWritableStreamInternal(this.#stream)
+    ) {
+      signalAbort(AbortControllerSignalGet(ac), undefined);
+      return;
+    }
+    AbortControllerAbort(ac, reason);
+  }
+
   #errorIfNeeded(error: unknown): void {
     if (getWritableStreamState(this.#stream) !== 'writable') return;
     // WritableStreamDefaultControllerError: clear algorithms, start erroring.
@@ -1231,6 +1776,16 @@ class WritableStreamDefaultController<
     // WritableStreamFinishErroring (via controllerErrorSteps).
     this.#clearAlgorithms();
     writableStreamStartErroring(this.#stream, error);
+  }
+
+  // Whether the desired size is 0 or less. With #cppCounts, C++ compares
+  // its ssize_t, so the narrowing of controllerGetDesiredSize does not
+  // apply (writable ledger WS-9b).
+  #hasBackpressure(): boolean {
+    if (!this.#cppCounts) {
+      return this.#strategyHWM - (this.#queueTotalSize as number) <= 0;
+    }
+    return cppDesiredSize(this.#strategyHWM, this.#queueTotalSize) <= 0;
   }
 
   #clearAlgorithms(): void {
@@ -1299,7 +1854,8 @@ class WritableStreamDefaultController<
     const stream = this.#stream;
     if (writableStreamHasOperationMarkedInFlight(stream)) return;
     const state = getWritableStreamState(stream);
-    if (state === 'closed' || state === 'errored') return;
+    if (state === 'closed') return;
+    if (state === 'errored' && !isWritableStreamDraining(stream)) return;
     if (state === 'erroring') {
       writableStreamFinishErroringIfNeeded(stream);
       return;
@@ -1365,17 +1921,37 @@ class WritableStreamDefaultController<
     // Dequeue the close marker; the queue must then be empty.
     this.#queue.shift();
     this.#queueTotalSize = 0;
+    // cpp-compat (WS-23): without pedantic_wpt, C++ completes the close of
+    // a standard stream whose sink has no close() at once, inside the
+    // close() that reaches it, or inside the settlement that started the
+    // stream or completed the write before it.
+    if (
+      cppCompat &&
+      !pedanticWpt &&
+      this.#closeHook === undefined &&
+      !isWritableStreamInternal(stream)
+    ) {
+      this.#clearAlgorithms();
+      writableStreamFinishInFlightClose(stream);
+      return;
+    }
     // As in [[AbortSteps]], the algorithms are cleared after the close
     // algorithm returns: a write made from inside sink.close() consults
     // size() before it rejects.
+    //
+    // cpp-compat (WS-7c): C++ clears them once the close settles
+    // (finishInFlightClose), so a write made while it is in flight
+    // consults size() too.
     const promise = this.#callClose();
-    this.#clearAlgorithms();
+    if (!cppCompat) this.#clearAlgorithms();
     PromisePrototypeThen(
       promise,
       () => {
+        if (cppCompat) this.#clearAlgorithms();
         writableStreamFinishInFlightClose(stream);
       },
       (e: unknown) => {
+        if (cppCompat) this.#clearAlgorithms();
         writableStreamFinishInFlightCloseWithError(stream, e);
       }
     );
@@ -1384,14 +1960,31 @@ class WritableStreamDefaultController<
   #processWrite(chunk: W): void {
     const stream = this.#stream;
     writableStreamMarkFirstWriteRequestInFlight(stream);
+    // cpp-compat (WS-24): without pedantic_wpt, C++ completes a write to a
+    // standard stream whose sink has no write() at once, as it does the
+    // close (WS-23).
+    if (
+      cppCompat &&
+      !pedanticWpt &&
+      this.#writeHook === undefined &&
+      !isWritableStreamInternal(stream)
+    ) {
+      this.#completeInFlightWrite(() => {
+        writableStreamFinishInFlightWrite(stream);
+      }, true);
+      writableStreamCallReadyHook(stream);
+      return;
+    }
     const promise = this.#callWrite(chunk);
+    if (cppCompat) this.#inFlightSinkWrite = promise;
     // A detach (detachWritableStream) closes the stream with this write in
-    // flight, and has already rejected its request and dropped the queue:
-    // the sink's settlement is then ignored. Nothing else closes a stream
-    // while a write is in flight.
+    // flight, and has already taken its request and dropped the queue, whose
+    // requests it rejects: the sink's settlement is then ignored. Nothing
+    // else closes a stream while a write is in flight.
     PromisePrototypeThen(
       promise,
       () => {
+        this.#inFlightSinkWrite = undefined;
         if (getWritableStreamState(stream) === 'closed') return;
         this.#completeInFlightWrite(() => {
           writableStreamFinishInFlightWrite(stream);
@@ -1402,6 +1995,7 @@ class WritableStreamDefaultController<
         writableStreamCallReadyHook(stream);
       },
       (e: unknown) => {
+        this.#inFlightSinkWrite = undefined;
         if (getWritableStreamState(stream) === 'closed') return;
         // Workerd-internal non-fatal rejection (identity-stream invalid
         // chunks): reject THIS write's request but keep the stream
@@ -1413,6 +2007,7 @@ class WritableStreamDefaultController<
           });
           return;
         }
+        this.#inFlightSinkWrite = undefined;
         if (getWritableStreamState(stream) === 'writable') {
           this.#clearAlgorithms();
         }
@@ -1421,22 +2016,46 @@ class WritableStreamDefaultController<
     );
   }
 
+  // A size_t total takes no clamp: it is exact.
+  #subtractFromQueueTotal(size: ChunkSize): void {
+    if (this.#cppCounts) {
+      this.#queueTotalSize = addToCppTotal(this.#queueTotalSize, size, -1);
+      return;
+    }
+    const total = (this.#queueTotalSize as number) - (size as number);
+    this.#queueTotalSize = total < 0 ? 0 : total;
+  }
+
   // Settles the in-flight write request via `finish`, then does the
   // bookkeeping the stream needs regardless of how the request settled:
   // dequeue AFTER the write completes (spec ordering), refresh
   // backpressure, and advance the queue.
-  #completeInFlightWrite(finish: () => void): void {
+  //
+  // cpp-compat (WS-24): for a write C++ completed at once, it advances to
+  // a write queued behind it a microtask later, which keeps a queue of
+  // such writes from recursing.
+  #completeInFlightWrite(finish: () => void, completedAtOnce = false): void {
     const stream = this.#stream;
+    this.#inFlightSinkWrite = undefined;
     finish();
     const state = getWritableStreamState(stream);
     const entry = this.#queue.shift() as QueuedWrite<W>;
-    this.#queueTotalSize -= entry.size;
-    if (this.#queueTotalSize < 0) this.#queueTotalSize = 0;
+    this.#subtractFromQueueTotal(entry.size);
     if (!writableStreamCloseQueuedOrInFlight(stream) && state === 'writable') {
-      writableStreamUpdateBackpressure(
-        stream,
-        controllerGetDesiredSize(this) <= 0
-      );
+      writableStreamUpdateBackpressure(stream, this.#hasBackpressure());
+    }
+    const next = this.#queue.peek();
+    if (
+      completedAtOnce &&
+      (state === 'writable' || isWritableStreamDraining(stream)) &&
+      next !== undefined &&
+      next.value !== kCloseMarker &&
+      next.value !== kFlushMarker
+    ) {
+      PromisePrototypeThen(PromiseResolve(), () => {
+        this.#advanceQueueIfNeeded();
+      });
+      return;
     }
     this.#advanceQueueIfNeeded();
   }
@@ -1459,12 +2078,16 @@ function writeFailed(
 // What a released writer's operations reject or throw with, and what
 // releaseLock() rejects the writer's ready and closed promises with.
 function releasedWriterError(): TypeError {
-  return new TypeError('This writer has been released');
+  return new TypeError(writerReleased);
 }
 
 let assertIsWritableStreamDefaultWriter: <W>(
   self: WritableStreamDefaultWriter<W>
 ) => void;
+
+// Under legacyInstanceProperties, the writer's own `desiredSize`, `ready`
+// and `closed`.
+let writerOwnProperties: PropertyDescriptorMap | undefined = undefined;
 
 class WritableStreamDefaultWriter<
   W = unknown,
@@ -1472,9 +2095,24 @@ class WritableStreamDefaultWriter<
   #stream: WritableStream<W> | undefined;
   #readyPromise!: PromiseSlot;
   #closedPromise!: PromiseSlot;
+  // cpp-compat (WS-4): what the ready getter returns, and the promise of
+  // #readyPromise it derives from.
+  #readyDerived?: Promise<void> | undefined;
+  #readyDerivedFrom?: Promise<void> | undefined;
+  // cpp-compat (ID-9, ID-10): set when this writer's internal writable
+  // closes or errors, as C++ detaches its writer then. The public write() and
+  // close() then reject as for a closed stream, and abort() resolves. A
+  // pipe's or an RPC transfer's writer dispatches to the internal operations,
+  // which ignore it: in C++ neither holds a writer. (Not reproduced: C++
+  // keeps the stream locked, where releaseLock() here unlocks it.)
+  #detached?: boolean;
 
   static {
     getWriterStream = (writer) => writer.#stream;
+
+    writerDetach = (writer) => {
+      writer.#detached = true;
+    };
 
     assertIsWritableStreamDefaultWriter = function <W>(
       self: WritableStreamDefaultWriter<W>
@@ -1521,10 +2159,15 @@ class WritableStreamDefaultWriter<
         controller !== undefined
           ? controllerGetChunkSize(controller, chunk)
           : 1;
+      if (typeof chunkSize === 'object') {
+        // cpp-compat (WS-9a, WS-15)
+        return writeFailed(request, chunkSize.error);
+      }
 
       // Step 5: Re-check writer.[[stream]] - size() may have called
-      // releaseLock().
-      if (writer.#stream !== stream) {
+      // releaseLock(). cpp-compat: C++ makes no such check without
+      // writable_stream_spec_compliant_writer, so the write goes on.
+      if (writer.#stream !== stream && !legacyWriter) {
         return writeFailed(request, releasedWriterError());
       }
 
@@ -1533,11 +2176,19 @@ class WritableStreamDefaultWriter<
       if (state === 'errored') {
         return writeFailed(request, getWritableStreamStoredError(stream));
       }
-      if (writableStreamCloseQueuedOrInFlight(stream) || state === 'closed') {
-        return writeFailed(
-          request,
-          new TypeError('Cannot write to a stream that is closing or closed')
-        );
+      if (state === 'closed') {
+        // cpp-compat (PP-3, NS-2): C++'s text for a closed stream.
+        return writeFailed(request, new TypeError(writeToClosedStream));
+      }
+      if (writableStreamCloseQueuedOrInFlight(stream)) {
+        // cpp-compat (ID-U5, WS-22): once a close is queued, an internal
+        // writable gives C++'s text for a closed stream, and a standard one
+        // the text of C++'s WritableImpl::write().
+        const closing =
+          cppCompat && isWritableStreamInternal(stream)
+            ? writeToClosedStream
+            : writeToClosingStream;
+        return writeFailed(request, new TypeError(closing));
       }
       if (state === 'erroring') {
         return writeFailed(request, getWritableStreamStoredError(stream));
@@ -1579,10 +2230,27 @@ class WritableStreamDefaultWriter<
     ) => {
       const stream = writer.#stream;
       if (stream === undefined) return;
-      writerEnsureReadyPromiseRejected(writer, releaseError);
-      writerEnsureClosedPromiseRejected(writer, releaseError);
-      setWritableStreamWriter(stream, undefined);
+      // The release is complete before anything settles, as for a reader:
+      // settling can run user code, which may lock the stream to another
+      // writer.
       writer.#stream = undefined;
+      if (getWritableStreamWriter(stream) === writer) {
+        setWritableStreamWriter(stream, undefined);
+      }
+      if (!cppCompat) {
+        writerEnsureReadyPromiseRejected(writer, releaseError);
+        writerEnsureClosedPromiseRejected(writer, releaseError);
+        return;
+      }
+      // cpp-compat (WS-26): C++ leaves an internal writer's ready as it is,
+      // and a settled closed promise in place. Without
+      // writable_stream_spec_compliant_writer, it leaves a settled ready in
+      // place too.
+      if (!isWritableStreamInternal(stream)) {
+        if (legacyWriter) writerRejectPendingReadyPromise(writer, releaseError);
+        else writerEnsureReadyPromiseRejected(writer, releaseError);
+      }
+      writerRejectPendingClosedPromise(writer, releaseError);
     };
 
     // Each stores the settled promise before it settles the slot; see
@@ -1603,6 +2271,14 @@ class WritableStreamDefaultWriter<
       rejectSlot(slot, error);
     };
 
+    // cpp-compat: rejects ready if it is still pending, and leaves a
+    // settled one in place.
+    writerRejectPendingReadyPromise = (writer, error) => {
+      const slot = writer.#readyPromise;
+      writer.#readyPromise = slotPromise(slot);
+      rejectSlot(slot, error);
+    };
+
     writerResolveClosedPromise = (writer) => {
       const slot = writer.#closedPromise;
       writer.#closedPromise = slotPromise(slot);
@@ -1614,10 +2290,21 @@ class WritableStreamDefaultWriter<
       writer.#closedPromise = slotRejectedPromise(slot, error);
       rejectSlot(slot, error);
     };
+
+    // cpp-compat: rejects closed if it is still pending, and leaves a
+    // settled one in place.
+    writerRejectPendingClosedPromise = (writer, error) => {
+      const slot = writer.#closedPromise;
+      writer.#closedPromise = slotPromise(slot);
+      rejectSlot(slot, error);
+    };
   }
 
   constructor(stream: WritableStream<W>) {
     markUncloneable(this);
+    if (writerOwnProperties !== undefined) {
+      ObjectDefineProperties(this, writerOwnProperties);
+    }
     if (!isActualObject(stream)) {
       throw new TypeError('stream must be a WritableStream');
     }
@@ -1625,18 +2312,37 @@ class WritableStreamDefaultWriter<
     // inside isWritableStreamLocked throws TypeError for non-WritableStream
     // objects.
     if (isWritableStreamLocked(stream)) {
-      throw new TypeError('Cannot get a writer for a stream that is locked');
+      throw new TypeError(writerLocked);
     }
     this.#stream = stream;
     setWritableStreamWriter(stream, this);
 
     const state = getWritableStreamState(stream);
+    if (
+      legacyWriter &&
+      !isWritableStreamInternal(stream) &&
+      (state === 'writable' || state === 'erroring')
+    ) {
+      // cpp-compat: without writable_stream_spec_compliant_writer, C++
+      // resolves a new writer's ready once the stream has started, even
+      // under backpressure or while erroring, and otherwise leaves it
+      // pending for start() to settle (WS-21).
+      const controller = getWritableStreamController(stream);
+      const started =
+        controller === undefined || controllerStartedOf(controller);
+      this.#readyPromise = started ? PromiseResolve() : newHandledPending();
+      this.#closedPromise = newHandledPending();
+      return;
+    }
     switch (state) {
       case 'writable': {
         this.#closedPromise = newHandledPending();
+        // cpp-compat (WS-26): C++ resolves the ready of a new writer of an
+        // open internal stream, whatever the backpressure.
         if (
           !writableStreamCloseQueuedOrInFlight(stream) &&
-          writableStreamBackpressureOf(stream)
+          writableStreamBackpressureOf(stream) &&
+          !(cppCompat && isWritableStreamInternal(stream))
         ) {
           this.#readyPromise = newHandledPending();
         } else {
@@ -1678,7 +2384,18 @@ class WritableStreamDefaultWriter<
   get ready(): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
-      return slotPromise(this.#readyPromise);
+      const promise = slotPromise(this.#readyPromise);
+      if (!cppCompat) return promise;
+      // cpp-compat (WS-4): C++ returns a promise derived from the ready
+      // promise, the same one until that is replaced, so it settles a
+      // microtask later. It is marked handled, as the ready promise is.
+      if (this.#readyDerivedFrom !== promise) {
+        const derived = PromisePrototypeThen(promise);
+        markPromiseHandled(derived);
+        this.#readyDerived = derived;
+        this.#readyDerivedFrom = promise;
+      }
+      return this.#readyDerived as Promise<void>;
     } catch (e) {
       return PromiseReject(e);
     }
@@ -1690,16 +2407,33 @@ class WritableStreamDefaultWriter<
     if (stream === undefined) {
       throw releasedWriterError();
     }
+    // cpp-compat (ID-9, ID-10): the writer of an internal stream that has
+    // closed or errored reports what C++'s detached writer does.
+    if (this.#detached === true) return 0;
     const state = getWritableStreamState(stream);
-    if (state === 'errored' || state === 'erroring') return null;
+    if (state === 'errored') return null;
+    if (state === 'erroring') {
+      // cpp-compat (WS-11): C++ reports null while a stream is erroring
+      // only under pedantic_wpt. Its internal writables error at once.
+      if (!cppCompat || pedanticWpt || isWritableStreamInternal(stream)) {
+        return null;
+      }
+    }
     if (state === 'closed') return 0;
     const controller = getWritableStreamController(stream);
-    return controller === undefined ? 0 : controllerGetDesiredSize(controller);
+    if (controller === undefined) return 0;
+    const desiredSize = controllerGetDesiredSize(controller);
+    // cpp-compat (ID-24): C++'s internal writables compute it in 64 bits
+    // and return it as an int, which narrows as ToInt32 does.
+    if (cppCompat && isWritableStreamInternal(stream)) return desiredSize | 0;
+    return desiredSize;
   }
 
   abort(reason: unknown = undefined): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
+      // cpp-compat (ID-9, ID-10)
+      if (this.#detached === true) return PromiseResolve();
       return writerAbortInternal(this, reason);
     } catch (e) {
       return PromiseReject(e);
@@ -1709,25 +2443,95 @@ class WritableStreamDefaultWriter<
   close(): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
-      return writerCloseInternal(this);
+      if (this.#detached === true) {
+        // cpp-compat (ID-9, ID-10)
+        return PromiseReject(new TypeError(closeClosedWritable));
+      }
     } catch (e) {
       return PromiseReject(e);
     }
+    const stream = this.#stream;
+    if (legacyThrows && stream !== undefined) legacyCloseThrows(stream);
+    return writerCloseInternal(this);
   }
 
   write(chunk: W = undefined as W): Promise<void> {
     try {
       assertIsWritableStreamDefaultWriter(this);
-      return writerWriteInternal(this, chunk) as Promise<void>;
+      if (this.#detached === true) {
+        // cpp-compat (ID-9, ID-10)
+        return PromiseReject(new TypeError(writeToClosedStream));
+      }
     } catch (e) {
       return PromiseReject(e);
     }
+    const stream = this.#stream;
+    if (cppCompat && stream !== undefined) {
+      const refused = refuseInvalidChunk(stream, chunk);
+      if (refused !== undefined) return refused;
+    }
+    return writerWriteInternal(this, chunk) as Promise<void>;
   }
 
   releaseLock(): void {
     assertIsWritableStreamDefaultWriter(this);
+    const stream = this.#stream;
+    if (
+      cppCompat &&
+      stream !== undefined &&
+      !isWritableStreamInternal(stream) &&
+      !isWritableStreamDraining(stream)
+    ) {
+      // cpp-compat (WS-13): C++ unlocks a standard stream, then rejects the
+      // writes still queued, before it rejects ready and closed. Unlocked
+      // first, the stream's backpressure update leaves ready to them. It
+      // leaves the writes of an errored stream, which still run (TF-29).
+      setWritableStreamWriter(stream, undefined);
+      writableStreamCancelPendingWrites(stream, releasedWriterError());
+    }
     writerReleaseInternal(this);
   }
+}
+
+// cpp-compat: see legacyThrows. C++ checks a standard stream for 'closed'
+// and 'errored' first (WS-19), and rejects for those.
+function legacyCloseThrows<W>(stream: WritableStream<W>): void {
+  if (isWritableStreamInternal(stream)) return;
+  const state = getWritableStreamState(stream);
+  if (
+    state !== 'closed' &&
+    state !== 'errored' &&
+    writableStreamCloseQueuedOrInFlight(stream)
+  ) {
+    throw new TypeError(closeClosingWritable);
+  }
+}
+
+// cpp-compat: C++'s internal writable checks the chunk inside
+// write(), once its own checks have passed. An invalid chunk fails only its
+// own write, which never reaches the sink, and the stream stays writable.
+// Returns the rejected promise, or throws (see legacyThrows); undefined if
+// the write is to go on.
+function refuseInvalidChunk<W>(
+  stream: WritableStream<W>,
+  chunk: W
+): Promise<void> | undefined {
+  const check = getWritableStreamChunkCheck(stream);
+  if (
+    check === undefined ||
+    isWritableStreamPendingClosure(stream) ||
+    getWritableStreamState(stream) !== 'writable' ||
+    writableStreamCloseQueuedOrInFlight(stream)
+  ) {
+    return undefined;
+  }
+  try {
+    check(chunk);
+  } catch (e) {
+    if (legacyThrows) throw e;
+    return PromiseReject(e);
+  }
+  return undefined;
 }
 
 // Spec WritableStreamDefaultWriterCloseWithErrorPropagation - the pipe's
@@ -1777,6 +2581,17 @@ ObjectDefineProperties(WritableStreamDefaultWriter.prototype, {
   releaseLock: kEnumerable,
   [SymbolToStringTag]: toStringTagProperty('WritableStreamDefaultWriter'),
 });
+// cpp-compat: without workers_api_getters_setters_on_prototype, these are
+// own properties of each instance (see legacyInstanceProperties).
+if (legacyInstanceProperties) {
+  writableStreamOwnProperties = instanceAccessors(WritableStream.prototype, [
+    'locked',
+  ]);
+  writerOwnProperties = instanceAccessors(
+    WritableStreamDefaultWriter.prototype,
+    ['desiredSize', 'ready', 'closed']
+  );
+}
 ObjectDefineProperties(WritableStreamDefaultController.prototype, {
   __proto__: kNullProtoObject,
   signal: kEnumerable,
@@ -1882,25 +2697,31 @@ function byteSizeOf(chunk: unknown): number {
 // Backing for JsWritableStream::create()'s TypeScript arm: constructs a
 // WritableStream over a C++ WritableStreamNativeSink (an object carrying the
 // kNativeSink marker; the constructor detects it and installs the extraction
-// marker). The strategy policy lives here rather than in C++: with a
-// highWaterMark the stream gets byte-based sizing (legacy parity, see
-// byteSizeOf); without one the constructor's defaults apply (highWaterMark 1,
-// chunk counting). That default is a deliberate, flag-guarded delta from the
-// legacy controller, which does no backpressure accounting at all when no
-// highWaterMark is configured (desiredSize pinned at 1, ready never pending);
-// the spec-default strategy instead signals backpressure (desiredSize 0,
-// ready pending) whenever a write is queued or in flight.
+// marker). The strategy policy lives here rather than in C++. With a
+// highWaterMark, the stream gets byte-based sizing, as in C++ (see
+// byteSizeOf). Without one, the constructor's defaults apply (highWaterMark
+// 1, counting chunks), so desiredSize is 0 and ready pending while a write is
+// queued or in flight.
+//
+// cpp-compat (WS-27): C++ does no accounting at all without a highWaterMark:
+// desiredSize stays 1, and ready is never replaced.
 function createNativeWritableStream(
   sink: object,
   highWaterMark?: number
 ): WritableStream<unknown> {
-  if (highWaterMark === undefined) {
-    return new WritableStream(sink as UnderlyingSink<unknown>);
+  let strategy: QueuingStrategy<unknown> | undefined;
+  if (highWaterMark !== undefined) {
+    strategy = { highWaterMark, size: byteSizeOf };
+  } else if (cppCompat) {
+    strategy = { highWaterMark: 1, size: () => 0 };
   }
-  return new WritableStream(sink as UnderlyingSink<unknown>, {
-    highWaterMark,
-    size: byteSizeOf,
-  });
+  const stream = new WritableStream(sink as UnderlyingSink<unknown>, strategy);
+  if (cppCompat) {
+    setWritableStreamChunkCheck(stream, (chunk) => {
+      checkByteChunk(chunk, identityChunkNotBytes);
+    });
+  }
+  return stream;
 }
 
 // Runtime-owned value streams do not depend on public constructor exposure.
@@ -1959,6 +2780,13 @@ const cppExports = ObjectFreeze({
     writer: WritableStreamDefaultWriter<W>,
     reason: unknown
   ): Promise<void> => writerAbortInternal(writer, reason),
+  // The spec's release: queued writes still proceed to the sink, under either
+  // setting of the flag (JsWritableStream::writeForTest).
+  writableStreamWriterRelease: <W>(
+    writer: WritableStreamDefaultWriter<W>
+  ): void => {
+    writerReleaseInternal(writer);
+  },
 });
 
 module.exports = {
@@ -1988,6 +2816,19 @@ module.exports = {
       writerWriteInternal(writer, chunk, request);
     },
     writerCloseWithErrorPropagation,
+    // cpp-compat (PP-9): a plain close(), which rejects on a closed or
+    // closing stream. C++'s pipe checks for an errored destination before
+    // closing it, so its stored error wins over pedantic_wpt's TypeError.
+    writerClose: <W>(writer: WritableStreamDefaultWriter<W>) => {
+      const stream = getWriterStream(writer);
+      if (
+        stream !== undefined &&
+        getWritableStreamState(stream) === 'errored'
+      ) {
+        return PromiseReject(getWritableStreamStoredError(stream));
+      }
+      return writerCloseInternal(writer);
+    },
     writerRelease: <W>(
       writer: WritableStreamDefaultWriter<W>,
       releaseError?: TypeError
@@ -2000,6 +2841,10 @@ module.exports = {
     getState: <W>(stream: WritableStream<W>) => getWritableStreamState(stream),
     getStoredError: <W>(stream: WritableStream<W>) =>
       getWritableStreamStoredError(stream),
+    // cpp-compat (TF-29): errors a transform pair's writable, leaving what
+    // is queued in it to run (see writableStreamErrorAndDrain).
+    errorAndDrain: <W>(stream: WritableStream<W>, reason: unknown): void =>
+      writableStreamErrorAndDrain(stream, reason),
     closeQueuedOrInFlight: <W>(stream: WritableStream<W>) =>
       writableStreamCloseQueuedOrInFlight(stream),
     writeQueuedOrInFlight: <W>(stream: WritableStream<W>) =>
@@ -2019,11 +2864,39 @@ module.exports = {
     // An internal sink's wake-up for abort: called synchronously, once, by
     // the first abort requested on a stream that is not closed or errored,
     // right after the controller's signal fires and before the abort moves
-    // the stream to erroring. undefined clears it.
+    // the stream to erroring. It is passed the reason, which without
+    // spec_compliant_streams has come through a KJ exception, as C++'s does.
+    // undefined clears it.
     setAbortHook: <W>(
       stream: WritableStream<W>,
-      hook: (() => void) | undefined
+      hook: ((reason: unknown) => void) | undefined
     ): void => setWritableStreamAbortHook(stream, hook),
+    // cpp-compat (ID-U4): an internal sink's notification that a pipe from
+    // a native or internal source into the stream was aborted by its
+    // signal, called before the pipe waits for its writes. C++ cancels the
+    // write of its kj pump in the sink then. The
+    // pipe passes the request of its writes, and the hook runs only while
+    // the write in flight is the pipe's, not one a released writer left.
+    setPipeAbortHook: <W>(
+      stream: WritableStream<W>,
+      hook: (() => void) | undefined
+    ): void => setWritableStreamPipeAbortHook(stream, hook),
+    callPipeAbortHook: <W>(
+      stream: WritableStream<W>,
+      request: WriteRequest
+    ): void => callWritableStreamPipeAbortHook(stream, request),
+    // A promise that fulfills once the last write queued or in flight has
+    // settled, either way, if writer.write() made it. Writes settle in order,
+    // so every write before it has settled too.
+    lastWritePromise: <W>(stream: WritableStream<W>) =>
+      getWritableStreamLastWritePromise(stream),
+    // cpp-compat (PP-4): a pipe's notification, called synchronously, once,
+    // when the stream's close completes, after the writer's closed promise
+    // has resolved. undefined clears it.
+    setCloseHook: <W>(
+      stream: WritableStream<W>,
+      hook: (() => void) | undefined
+    ): void => setWritableStreamCloseHook(stream, hook),
     // A transform pair's notification, called synchronously with the
     // reason after the Node.js interop hook has errored this stream (the
     // only external error path that bypasses the sink). Fires at most once;
@@ -2042,6 +2915,34 @@ module.exports = {
     // The readable recorded by setPairedReadable, or undefined.
     getPairedReadable: <W>(stream: WritableStream<W>): object | undefined =>
       getWritableStreamPairedReadable(stream),
+    // An internal sink's notification that the stream, erroring, has dropped
+    // the writes still queued, which never reach the sink: a sink that
+    // copies chunks as they are written drops its copies of them.
+    setQueueDropHook: <W>(stream: WritableStream<W>, hook: () => void): void =>
+      setWritableStreamQueueDropHook(stream, hook),
+    // Marks `stream` as one that C++ implements as an internal stream: the
+    // writable half of an identity, FixedLengthStream or compression stream.
+    // (The constructor marks a native sink's stream itself.)
+    markInternal: <W>(stream: WritableStream<W>): void =>
+      setWritableStreamInternal(stream),
+    // Sets the chunk check of an internal writable (see refuseInvalidChunk):
+    // it throws for a chunk that C++'s internal writable throws for.
+    setChunkCheck: <W>(
+      stream: WritableStream<W>,
+      check: (chunk: unknown) => void
+    ): void => setWritableStreamChunkCheck(stream, check),
+    // The stream's controller, for an internal sink built without a start()
+    // to receive it from.
+    controllerOf: <W>(stream: WritableStream<W>): object | undefined =>
+      getWritableStreamController(stream),
+    isInternal: <W>(stream: WritableStream<W>): boolean =>
+      isWritableStreamInternal(stream),
+    // Marks `stream` as the writable half of an identity or
+    // FixedLengthStream (see pipeToInternal's ID-15 wall).
+    markIdentitySink: <W>(stream: WritableStream<W>): void =>
+      setWritableStreamIdentitySink(stream),
+    isIdentitySink: <W>(stream: WritableStream<W>): boolean =>
+      isWritableStreamIdentitySink(stream),
     // Whether a writer.write() issued NOW would be accepted (enqueued for a
     // sink step) rather than rejected by the state checks. The writer
     // machinery runs the strategy size() callback BEFORE those checks, so

@@ -209,7 +209,9 @@ if (
     maybeInstallDrainingReader,
   } = require('webstreams/installer');
   installWebStreams();
-  require('webstreams/streams').removeToStringTagsUnlessFlagged();
+  const streams = require('webstreams/streams');
+  streams.removeToStringTagsUnlessFlagged();
+  streams.matchCppClassShapesUnlessSpecCompliant();
   maybeInstallWebFileSystemStreams();
   maybeInstallDrainingReader();
 } else {
@@ -229,7 +231,9 @@ if (
     'FixedLengthStream',
     'IdentityTransformStream',
   ]);
-  // The TypeScript streams have their controllers whatever this flag says.
+  // The TypeScript streams under spec_compliant_streams have their
+  // controllers whatever this flag says; installWebStreams() follows it
+  // otherwise.
   if (compatFlags['streams_enable_constructors']) {
     installGlobalNestedTypes([
       'ReadableStreamBYOBRequest',

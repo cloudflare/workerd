@@ -293,13 +293,14 @@ function readAttribute(value: unknown, name: string): unknown {
   return (value as Record<string, unknown>)[name];
 }
 
-// The controller operations abort-signal.ts gives. This module loads it when
+// The operations that abort-signal.ts gives. This module loads it when
 // they are first used, since abort-signal.ts requires events/event-target.ts,
 // which requires this module.
 interface ControllerInternals {
   create(): object;
   tryGetSignal(controller: unknown): object | undefined;
   abort(controller: object, reason: unknown): void;
+  signalAbort(signal: object, reason: unknown): void;
 }
 
 let controllerInternals: ControllerInternals | undefined;
@@ -330,6 +331,11 @@ export type AbortInternals = {
   // An object that inherits from a signal stands for it, as it does as an
   // argument of a C++ method.
   getAborted(value: unknown): boolean | undefined;
+  // The DOM's "signal abort" with `reason` as given, undefined included,
+  // where AbortControllerAbort() replaces undefined with an AbortError. Does
+  // nothing if the signal has aborted. Throws a TypeError if `signal` is no
+  // AbortSignal, or is one that never aborts.
+  signalAbort(signal: AbortSignal, reason: unknown): void;
   // What the getters of AbortSignal's `aborted` and `reason` and
   // AbortController's `signal` give, and AbortController's abort() does, as
   // runtime-primordials.ts's captures of the same names do on the C++ classes:
@@ -355,6 +361,18 @@ function typeScriptOperations(): AbortInternals {
     getAborted(value): boolean | undefined {
       const signal = findSignal(value);
       return signal === undefined ? undefined : isAborted(signal);
+    },
+    signalAbort(signal, reason): void {
+      const target = findSignal(signal);
+      if (target === undefined) {
+        throw new TypeErrorCtor('signalAbort() expects an AbortSignal');
+      }
+      if (getFlag(target) === NEVER_ABORTS) {
+        throw new TypeErrorCtor(
+          'signalAbort() expects a signal that can abort'
+        );
+      }
+      getControllerInternals().signalAbort(target, reason);
     },
     AbortSignalAbortedGet(signal): boolean {
       if (isSignal(signal)) return isAborted(signal);
@@ -383,7 +401,7 @@ function typeScriptOperations(): AbortInternals {
 }
 
 function cppOperations(): AbortInternals {
-  const { addAbortAlgorithm, getAborted } = abortOps;
+  const { addAbortAlgorithm, getAborted, signalAbort } = abortOps;
   const {
     AbortController: AbortControllerCtor,
     AbortControllerAbort,
@@ -394,6 +412,7 @@ function cppOperations(): AbortInternals {
   return {
     addAbortAlgorithm,
     getAborted,
+    signalAbort,
     AbortSignalAbortedGet,
     AbortSignalReasonGet,
     newAbortController(): AbortController {
@@ -438,6 +457,7 @@ const operations = kUsesTypeScript ? typeScriptOperations() : cppOperations();
 module.exports = {
   addAbortAlgorithm: operations.addAbortAlgorithm,
   getAborted: operations.getAborted,
+  signalAbort: operations.signalAbort,
   AbortSignalAbortedGet: operations.AbortSignalAbortedGet,
   AbortSignalReasonGet: operations.AbortSignalReasonGet,
   newAbortController: operations.newAbortController,

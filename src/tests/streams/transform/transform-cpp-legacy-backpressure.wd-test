@@ -1,6 +1,7 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Legacy-backpressure combination cell (C++ only): the standard
+# Legacy-backpressure combination cell (C++; transform-ts-legacy-backpressure
+# runs it against TypeScript without spec_compliant_streams): the standard
 # constructor flags are pinned while fixup-transform-stream-backpressure
 # stays off, reproducing the original backpressure bug — enqueues past
 # the readable high-water mark never latch backpressure, so writes

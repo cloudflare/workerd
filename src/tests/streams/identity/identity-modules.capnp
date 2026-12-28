@@ -48,4 +48,5 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "gc-interplay", esModule = embed "gc-interplay.js"),
   (name = "transfer", esModule = embed "transfer.js"),
   (name = "pollution", esModule = embed "pollution.js"),
+  (name = "shutdown-details", esModule = embed "shutdown-details.js"),
 ];

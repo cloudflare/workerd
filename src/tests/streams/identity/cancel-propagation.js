@@ -7,18 +7,20 @@
 // How the cancel reason surfaces deliberately diverges between the
 // implementations, and both sides are asserted below (see
 // propagation-helpers.js):
-// - TypeScript: the original reason instance surfaces everywhere — pending
-//   write, pending close, writer.closed, and subsequent writes.
+// - TypeScript with spec_compliant_streams: the original reason instance
+//   surfaces everywhere — pending write, pending close, writer.closed, and
+//   subsequent writes.
 // - C++: the reason reaches the writable side through a kj::Exception
 //   boundary, so it surfaces as a re-created Error carrying the same
 //   message — unlike abort, where writer.closed sees the original instance.
 //   A write after a plain cancel rejects with that re-created reason (the
 //   stream is in an errored state), but if a close() was already in flight
 //   when the cancel landed, later writes reject with a generic TypeError
-//   ("This WritableStream has been closed.") instead.
+//   ("This WritableStream has been closed.") instead. TypeScript without
+//   the flag does as C++ does.
 
 import { ok, strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { captureRejection, assertRejectsWithReason } from 'propagation-helpers';
 
 export const cancelRejectsPendingWriteAndClose = {
@@ -35,9 +37,10 @@ export const cancelRejectsPendingWriteAndClose = {
     await assertRejectsWithReason(closePromise, reason);
     await assertRejectsWithReason(writerClosed, reason);
     // A write after the (cancelled) close diverges: C++ reports the stream
-    // as closed rather than surfacing the cancel reason.
+    // as closed rather than surfacing the cancel reason, which TypeScript
+    // with spec_compliant_streams surfaces.
     const err = await captureRejection(writer.write(new Uint8Array([1])));
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(err, reason);
     } else {
       ok(err instanceof TypeError);
@@ -48,9 +51,10 @@ export const cancelRejectsPendingWriteAndClose = {
 
 export const cancelRejectsSubsequentWrites = {
   async test() {
-    // With no close() in flight, a cancel leaves the writable errored with
-    // the cancel reason, and later writes reject with it in both
-    // implementations (re-created in C++, original instance in TypeScript).
+    // With no close() in flight, the next write rejects with the cancel
+    // reason in both implementations (re-created in C++ and in TypeScript
+    // without spec_compliant_streams, which error the writable only at
+    // that write).
     const reason = new Error('cancel reason');
     const { readable, writable } = new IdentityTransformStream();
     const writer = writable.getWriter();
@@ -59,13 +63,45 @@ export const cancelRejectsSubsequentWrites = {
   },
 };
 
+export const pipeRejectsWithReasonWithoutFrames = {
+  async test() {
+    // C++ re-creates the reason as the pipe's KJ promise settles, with no
+    // JavaScript on the stack, so its stack has no frames. TypeScript
+    // without spec_compliant_streams does the same; with the flag, the pipe
+    // rejects with the original reason.
+    for (const Type of [
+      Error,
+      EvalError,
+      RangeError,
+      ReferenceError,
+      SyntaxError,
+      TypeError,
+      URIError,
+    ]) {
+      const reason = new Type('canceled');
+      const { readable, writable } = new IdentityTransformStream();
+      await readable.cancel(reason);
+      const err = await captureRejection(
+        new Response('foo bar').body.pipeTo(writable)
+      );
+      if (tsSpec) {
+        strictEqual(err, reason);
+      } else {
+        ok(err !== reason);
+        strictEqual(err.stack, `${Type.name}: canceled`);
+      }
+    }
+  },
+};
+
 export const pipeCancellationWinsOverLaterReadableCancel = {
   async test() {
     // The C++ implementation cancels the pending sink write when pipeTo() is aborted. That
     // disconnection must become the transform's terminal error before a later readable.cancel()
-    // can supply a different reason. The TypeScript implementation has no corresponding KJ
-    // operation.
-    if (usingTsImpl) return;
+    // can supply a different reason. TypeScript without spec_compliant_streams does the same.
+    // With the flag, TypeScript has no corresponding KJ operation: the aborted pipe waits for
+    // its write, which waits for a read (not asserted).
+    if (tsSpec) return;
 
     const source = new Response(new Uint8Array([1])).body;
     const transform = new IdentityTransformStream();
@@ -111,10 +147,11 @@ export const cancelledReaderReadsResolveDone = {
 };
 
 // A read still pending when the canceling reader cancels (ledger #20): the
-// TypeScript implementation resolves it done, per spec; the C++
-// implementation settles it by rejecting it — with the re-created cancel
-// reason, or with "Stream was cancelled." for a bare cancel(). The reader's
-// closed promise resolves in both.
+// TypeScript implementation with spec_compliant_streams resolves it done,
+// per spec; the C++ implementation, and TypeScript without the flag, settle
+// it by rejecting it — with the re-created cancel reason, or with "Stream
+// was cancelled." for a bare cancel(). The reader's closed promise resolves
+// in both.
 export const cancelSettlesPendingRead = {
   async test() {
     for (const reason of [new Error('cancel reason'), undefined]) {
@@ -126,7 +163,7 @@ export const cancelSettlesPendingRead = {
         (error) => ({ error })
       );
       await reader.cancel(reason);
-      if (usingTsImpl) {
+      if (tsSpec) {
         deepStrictEqual(await outcome, {
           result: { value: undefined, done: true },
         });

@@ -12,7 +12,7 @@
 // first flag but not the second (ledger #29).
 
 import { ok, strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // The mid-read destination-mutation tests below exist because the
 // non-detached buffer remains in the caller's hands while the read is
@@ -131,9 +131,11 @@ export const legacyByobEofReturnsUndefined = {
     const backing = new ArrayBuffer(10);
     const result = await reader.read(new Uint8Array(backing));
     strictEqual(result.done, true);
-    if (usingTsImpl) {
-      // DIVERGENCE (ledger #29): a zero-length view over the caller's
-      // buffer, as with internal_stream_byob_return_view.
+    if (tsSpec) {
+      // DIVERGENCE (ledger #29): TypeScript with spec_compliant_streams
+      // gives a zero-length view over the caller's buffer, as with
+      // internal_stream_byob_return_view; C++ and TypeScript without the
+      // flag give undefined.
       ok(result.value instanceof Uint8Array);
       strictEqual(result.value.buffer, backing);
       strictEqual(result.value.byteLength, 0);

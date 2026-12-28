@@ -3,14 +3,15 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Constructor argument handling. The init dictionary is required in both
-// implementations (with different error text); a bag WITHOUT highWaterMark
+// implementations, with C++'s error text except under TypeScript with
+// spec_compliant_streams; a bag WITHOUT highWaterMark
 // diverges: the spec (TypeScript) requires the member, while C++ accepts
 // the bag and reports NaN. The value itself is an unrestricted double —
 // NaN, infinities, negatives, and ToNumber coercions are stored verbatim
 // in both.
 
 import { strictEqual, ok, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const classes = [CountQueuingStrategy, ByteLengthQueuingStrategy];
 
@@ -23,7 +24,7 @@ export const initDictionaryIsRequired = {
           strictEqual(err.constructor, TypeError);
           strictEqual(
             err.message,
-            usingTsImpl
+            tsSpec
               ? 'init must be an object'
               : `Failed to construct '${Ctor.name}': constructor parameter 1 ` +
                   "is not of type 'QueuingStrategyInit'."
@@ -36,19 +37,31 @@ export const initDictionaryIsRequired = {
 };
 
 // init converts as a WebIDL dictionary (parity): a function's members are
-// read, and every other primitive throws TypeError (messages differ).
+// read, and every other primitive throws TypeError. jsg's messages name the
+// class for a primitive and the dictionary for an explicit undefined or
+// null, unlike a missing init (initDictionaryIsRequired).
 export const initDictionaryShapes = {
   test() {
     for (const Ctor of classes) {
       const init = Object.assign(function init() {}, { highWaterMark: 3 });
       strictEqual(new Ctor(init).highWaterMark, 3, Ctor.name);
       for (const bad of [5, 'x', true, 1n, Symbol('s')]) {
-        throws(
-          () => new Ctor(bad),
-          usingTsImpl
-            ? { name: 'TypeError', message: 'init must be an object' }
-            : TypeError
-        );
+        throws(() => new Ctor(bad), {
+          name: 'TypeError',
+          message: tsSpec
+            ? 'init must be an object'
+            : `Failed to construct '${Ctor.name}': constructor parameter 1 ` +
+              "is not of type 'QueuingStrategyInit'.",
+        });
+      }
+      for (const nullish of [undefined, null]) {
+        throws(() => new Ctor(nullish), {
+          name: 'TypeError',
+          message: tsSpec
+            ? 'init must be an object'
+            : 'Cannot initialize QueuingStrategyInit with required members ' +
+              'from an undefined or null value.',
+        });
       }
     }
   },
@@ -57,7 +70,7 @@ export const initDictionaryShapes = {
 export const missingHighWaterMarkDiverges = {
   test() {
     for (const Ctor of classes) {
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => new Ctor({}), {
           name: 'TypeError',
           message: 'init.highWaterMark is required',

@@ -4,16 +4,16 @@
 
 // Helpers for asserting how an abort/cancel reason surfaces on the far side
 // of an identity stream. The two implementations deliberately diverge:
-// - TypeScript: the reason stays in JavaScript, so the original instance
-//   surfaces everywhere.
-// - C++: the reason is tunneled through a kj::Exception, so what surfaces is
-//   a re-created Error carrying the same message, never the original
-//   instance. (Exception: a reason the writable side holds directly as a JS
+// - TypeScript under spec_compliant_streams: the reason stays in
+//   JavaScript, so the original instance surfaces everywhere.
+// - C++, and TypeScript without the flag: the reason is tunneled through a
+//   kj::Exception, so what surfaces is a re-created Error carrying the same
+//   message, never the original instance. (Exception: a reason the writable side holds directly as a JS
 //   value, such as writer.closed after abort — callers assert that case with
 //   plain strictEqual.)
 
 import { ok, strictEqual, notStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Awaits the promise, requires it to reject, and returns the rejection
 // value. (node:assert's rejects() does not return the error.)
@@ -32,10 +32,11 @@ export async function captureRejection(promise) {
 }
 
 // Asserts that the promise rejects with the original reason instance
-// (TypeScript) or with a re-created Error carrying the same message (C++).
+// (TypeScript under spec_compliant_streams) or with a re-created Error
+// carrying the same message (C++, and TypeScript without the flag).
 export async function assertRejectsWithReason(promise, reason) {
   const err = await captureRejection(promise);
-  if (usingTsImpl) {
+  if (tsSpec) {
     strictEqual(err, reason);
   } else {
     notStrictEqual(err, reason);

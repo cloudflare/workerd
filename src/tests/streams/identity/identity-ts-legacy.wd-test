@@ -1,14 +1,13 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Runs the legacy (unflagged) BYOB and toStringTag tests against the
-# TypeScript implementation (the TS_WEB_STREAMS autogate). Of the semantic
-# flags behind identity-cpp-legacy.wd-test's tests, the TypeScript
-# implementation consults only streams_byob_reader_detaches_buffer, without
-# which a BYOB read() fills the caller's buffer in place, as C++'s does,
-# and set_tostring_tag, without which the stream classes have no
-# Symbol.toStringTag. It hard-codes the modern behaviors the others select,
-# so this cell runs legacy-byob.js, whose EOF test pins that divergence for
-# internal_stream_byob_return_view, and legacyToStringTag.
+# Runs legacy (unflagged) identity tests against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate) without
+# spec_compliant_streams. Of the semantic flags behind
+# identity-cpp-legacy.wd-test's tests, it then consults
+# streams_byob_reader_detaches_buffer, internal_stream_byob_return_view,
+# internal_writable_stream_abort_clears_queue, capture_async_api_throws,
+# workers_api_getters_setters_on_prototype and set_tostring_tag as C++
+# does, so this cell runs every legacy test.
 # The BUILD rule disables the @all-compat-flags variant, which would turn
 # the flags back on.
 
@@ -20,6 +19,8 @@ const unitTests :Workerd.Config = (
           (name = "main", esModule = embed "legacy-ts-main.js"),
           (name = "legacy-api-surface", esModule = embed "legacy-api-surface.js"),
           (name = "legacy-byob", esModule = embed "legacy-byob.js"),
+          (name = "legacy-abort", esModule = embed "legacy-abort.js"),
+          (name = "legacy-invalid-chunks", esModule = embed "legacy-invalid-chunks.js"),
           (name = "which-impl", esModule = embed "which-impl.js"),
         ],
         compatibilityFlags = ["nodejs_compat"],

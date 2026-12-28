@@ -1,0 +1,30 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# The transformstream_enable_standard_constructor tests of
+# encoding-ts-legacy.wd-test with spec_compliant_streams: the TypeScript
+# implementation's own encoding streams keep their codecs without that flag
+# (ledger #9), and `readable` and `writable` stay the prototype's accessors
+# without workers_api_getters_setters_on_prototype. The BUILD rule disables the @all-compat-flags variant, which
+# would turn the omitted flags back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-encoding-ts-legacy-spec",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-ts-spec-main.js"),
+          (name = "legacy-api-surface", esModule = embed "legacy-api-surface.js"),
+          (name = "legacy-identity-fallback", esModule = embed "legacy-identity-fallback.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "spec_compliant_streams",
+          "experimental",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

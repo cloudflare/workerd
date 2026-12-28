@@ -22,7 +22,7 @@
 import { finished, addAbortSignal, promises } from 'node:stream';
 import { strictEqual, throws, rejects, ok } from 'node:assert';
 import { withUncaughtGuard } from 'helpers';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 const kIsClosedPromise = Symbol.for('nodejs.webstream.isClosedPromise');
 const kControllerErrorFunction = Symbol.for(
@@ -344,7 +344,8 @@ export const finishedObservesTeedSourceCancel = {
 // The source's error reaches its stream after tee(). An error after
 // close(), while the branches still have chunks to drain, still errors the
 // branches — the source's stream, closed by the close, keeps its
-// settlement.
+// settlement. Without spec_compliant_streams the close is final, as in
+// C++: the error is ignored and the branches drain to a close.
 export const finishedObservesTeedSourceError = {
   async test() {
     if (!usingTsImpl) return;
@@ -368,8 +369,15 @@ export const finishedObservesTeedSourceError = {
         strictEqual(await done, undefined);
         const boom = new Error('errored after close');
         controller.error(boom);
-        await rejects(branch1.getReader().read(), (err) => err === boom);
-        await rejects(branch2.getReader().read(), (err) => err === boom);
+        for (const branch of [branch1, branch2]) {
+          const reader = branch.getReader();
+          if (tsSpec) {
+            await rejects(reader.read(), (err) => err === boom);
+          } else {
+            strictEqual((await reader.read()).done, false);
+            strictEqual((await reader.read()).done, true);
+          }
+        }
       }
     }
   },
@@ -538,7 +546,8 @@ export const addAbortSignalOnTeedSourceErrorsBranches = {
 };
 
 // Once the aborted branch's sibling cancels too, the source has no consumer
-// left and is cancelled — the aborted branch counts as gone.
+// left and is cancelled — the aborted branch counts as gone. Without
+// spec_compliant_streams the source gets the last reason alone, as in C++.
 export const addAbortSignalOnTeeBranchThenSiblingCancel = {
   async test() {
     if (!usingTsImpl) return;
@@ -559,6 +568,10 @@ export const addAbortSignalOnTeeBranchThenSiblingCancel = {
     strictEqual(cancelReason, undefined);
     const bye = new Error('the other consumer leaves too');
     await branch2.cancel(bye);
+    if (!tsSpec) {
+      strictEqual(cancelReason, bye);
+      return;
+    }
     ok(cancelReason instanceof AggregateError);
     ok(cancelReason.errors.includes(bye));
     ok(cancelReason.errors.some((err) => err.name === 'AbortError'));
@@ -571,7 +584,9 @@ export const addAbortSignalOnTeeBranchThenSiblingCancel = {
 // aborted branch is the last consumer, and the source's cancel() still never
 // runs; the sibling's cancel promise settles once the aborted branch has
 // left. Before close the same sequence cancels the source with both reasons
-// (addAbortSignalOnTeeBranchThenSiblingCancel).
+// (addAbortSignalOnTeeBranchThenSiblingCancel). Without
+// spec_compliant_streams the sibling's cancel settles at once, as a tee
+// branch's does in C++.
 export const addAbortSignalOnTeeBranchAfterCloseSkipsSourceCancel = {
   async test() {
     if (!usingTsImpl) return;
@@ -591,10 +606,11 @@ export const addAbortSignalOnTeeBranchAfterCloseSkipsSourceCancel = {
       // branch1 still consumes, so the sibling's cancel promise waits on the
       // source. Close alone does not settle it: branch1 has not drained.
       const cancelled = branch2.cancel(new Error('the other consumer leaves'));
-      strictEqual(await settlement(cancelled), 'pending');
+      const whileOthersRemain = tsSpec ? 'pending' : 'settled';
+      strictEqual(await settlement(cancelled), whileOthersRemain);
       strictEqual(cancelCalls, 0);
       controller.close();
-      strictEqual(await settlement(cancelled), 'pending');
+      strictEqual(await settlement(cancelled), whileOthersRemain);
       const ac = new AbortController();
       addAbortSignal(ac.signal, branch1);
       const reason = new Error('the last consumer gives up');
@@ -622,7 +638,8 @@ export const addAbortSignalOnTeeBranchAfterCloseSkipsSourceCancel = {
 // changes nothing — not for its branches, not for its sibling — and the
 // source is cancelled only once every consumer has left, with each one's
 // reason (before close is requested; after it, see
-// addAbortSignalOnTeeBranchAfterCloseSkipsSourceCancel).
+// addAbortSignalOnTeeBranchAfterCloseSkipsSourceCancel). Without
+// spec_compliant_streams the source gets the last one's reason alone.
 export const addAbortSignalOnTeedAwayBranchIsInert = {
   async test() {
     if (!usingTsImpl) return;
@@ -653,6 +670,10 @@ export const addAbortSignalOnTeedAwayBranchIsInert = {
     const reasons = [new Error('a1'), new Error('a2'), new Error('b')];
     const cancels = readers.map((reader, i) => reader.cancel(reasons[i]));
     await Promise.all(cancels);
+    if (!tsSpec) {
+      strictEqual(cancelReason, reasons[2]);
+      return;
+    }
     ok(cancelReason instanceof AggregateError);
     strictEqual(cancelReason.errors.length, 3);
     for (let i = 0; i < reasons.length; i++) {
@@ -706,6 +727,8 @@ export const addAbortSignalOnTeedAwayByteBranchIsInert = {
 // A branch's cancel() promise settles with the source's cleanup, whether
 // the sibling is aborted before or after the cancel: a deferred cleanup
 // keeps it pending until the cleanup is done, a failing one rejects it.
+// Without spec_compliant_streams only the last branch to leave waits for
+// the cleanup, as in C++: a cancel made before the abort settles at once.
 export const addAbortSignalOnTeeBranchSettlesWithSourceCleanup = {
   async test() {
     if (!usingTsImpl) return;
@@ -732,13 +755,15 @@ export const addAbortSignalOnTeeBranchSettlesWithSourceCleanup = {
         cancelled = b1.cancel('done');
         ac.abort();
       }
+      // Whether this branch's cancel waits for the source's cleanup.
+      const waits = abortFirst || tsSpec;
       let settled = false;
       cancelled.then(
         () => (settled = true),
         () => (settled = true)
       );
       await scheduler.wait(5);
-      strictEqual(settled, false);
+      strictEqual(settled, !waits);
       finishCleanup();
       await cancelled;
 
@@ -762,7 +787,11 @@ export const addAbortSignalOnTeeBranchSettlesWithSourceCleanup = {
         failed = c1.cancel('done');
         ac2.abort();
       }
-      await rejects(failed, (err) => err === cleanupFailure);
+      if (waits) {
+        await rejects(failed, (err) => err === cleanupFailure);
+      } else {
+        strictEqual(await failed, undefined);
+      }
     }
   },
 };

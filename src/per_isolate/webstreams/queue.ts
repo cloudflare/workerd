@@ -49,8 +49,9 @@
 //  - A released reader's filled bytes precede later data. respond() on the
 //     released head re-queues them; enqueue() keeps them in the byte
 //     cursor's own prefix, ahead of the chunk, before any read is served,
-//     so a pending read(view) takes both (spec steps 8.5 and 10). Forks
-//     (tee, detach) copy them.
+//     so a pending read(view) takes both (spec steps 8.5 and 10), or, for
+//     C++'s reads (ByteStreamCursor.reproduceCppReads), the bytes alone.
+//     Forks (tee, detach) copy them.
 //
 // Nothing in this module is ever exposed to user code: queues and cursors
 // are held in #private fields of the stream classes. Method calls on these
@@ -65,10 +66,15 @@ import type {
   RingBuffer as RingBufferType,
   RingBufferConstructor,
 } from './ring-buffer';
+import type { CompatFlags } from './compat';
 
 const {
   ArrayBuffer,
   ArrayBufferPrototypeByteLengthGet,
+  ArrayBufferPrototypeDetachedGet,
+  ArrayBufferPrototypeResizableGet,
+  ArrayBufferPrototypeResize,
+  ArrayBufferPrototypeTransfer,
   ArrayBufferPrototypeTransferToFixedLength,
   ArrayPrototypePush,
   FinalizationRegistry,
@@ -92,6 +98,7 @@ const {
 const { RingBuffer } = require('webstreams/ring-buffer') as {
   RingBuffer: RingBufferConstructor;
 };
+const { cppCompat, pedanticWpt } = require('webstreams/compat') as CompatFlags;
 
 // The read results the backends settle their read promises with. Their
 // prototype chain is ReadResult.prototype, then null, so resolving a promise
@@ -250,6 +257,10 @@ export interface PullIntoDescriptor {
   // delivered result. Independent of readerType: a releaseLock after
   // settlement rewrites readerType to 'none' and must not lose this.
   settledAtEndOfData: boolean;
+  // cpp-compat (RB-21): set when an enqueue() fills part of this read.
+  // C++ offers one byobRequest per read, which that spends, so the
+  // controller offers none for it again.
+  byobRequestSpent: boolean;
   promise: Promise<ReadableStreamReadResult<ArrayBufferView>>;
   resolve: (result: ReadableStreamReadResult<ArrayBufferView>) => void;
   reject: (reason: unknown) => void;
@@ -270,6 +281,45 @@ function fractionalFillError(): TypeError {
   return new TypeError('Insufficient bytes to fill elements in the given view');
 }
 
+// Transfers a pull-into's buffer to a new fixed-length buffer, as the
+// spec's TransferArrayBuffer does. cpp-compat (RB-30): C++ reads into the
+// buffer it was given as it is, so a resizable one stays resizable.
+function transferPullIntoBuffer(buffer: ArrayBuffer): ArrayBuffer {
+  return cppCompat
+    ? ArrayBufferPrototypeTransfer(buffer)
+    : ArrayBufferPrototypeTransferToFixedLength(buffer);
+}
+
+// cpp-compat (RB-30): a pull-into's resizable buffer lets the source
+// resize it through byobRequest.view.buffer. C++ keeps its own record of
+// the buffer's length: respond() and enqueue() refuse a buffer shrunk
+// below the read (see pullIntoBufferCovers), and the buffer a read
+// resolves with has the length the read gave it. So wherever the stream
+// uses the buffer, this first gives it that length back, and no fill,
+// copy or view reaches past its end. A descriptor settled at end-of-data
+// has handed its buffer to the reader, so that buffer is left alone.
+function restorePullIntoBuffer(desc: PullIntoDescriptor): void {
+  if (!cppCompat || desc.settledAtEndOfData) return;
+  const buffer = desc.buffer;
+  if (
+    ArrayBufferPrototypeResizableGet(buffer) &&
+    !ArrayBufferPrototypeDetachedGet(buffer) &&
+    ArrayBufferPrototypeByteLengthGet(buffer) !== desc.bufferByteLength
+  ) {
+    ArrayBufferPrototypeResize(buffer, desc.bufferByteLength);
+  }
+}
+
+// Whether a pull-into's buffer still holds all of the pull-into's bytes:
+// false once the buffer is detached, or, for a resizable one (RB-30),
+// shrunk below them.
+function pullIntoBufferCovers(desc: PullIntoDescriptor): boolean {
+  return (
+    ArrayBufferPrototypeByteLengthGet(desc.buffer) >=
+    desc.byteOffset + desc.byteLength
+  );
+}
+
 // A pull-into's filled bytes as a view of the read's own type, which its
 // read resolves with. The length is in ELEMENTS (bytesFilled /
 // elementSize): passing bytes happens to work for Uint8Array and is wrong
@@ -278,6 +328,7 @@ function fractionalFillError(): TypeError {
 function filledView(desc: PullIntoDescriptor): ArrayBufferView {
   // assert: desc.bytesFilled % desc.elementSize === 0
   // assert: desc.bytesFilled <= desc.byteLength
+  restorePullIntoBuffer(desc); // cpp-compat (RB-30)
   return new desc.viewCtor(
     desc.buffer,
     desc.byteOffset,
@@ -285,9 +336,21 @@ function filledView(desc: PullIntoDescriptor): ArrayBufferView {
   );
 }
 
+// filledView without a fractional element at its end.
+function wholeElementsView(desc: PullIntoDescriptor): ArrayBufferView {
+  restorePullIntoBuffer(desc); // cpp-compat (RB-30)
+  const bytes = desc.bytesFilled - (desc.bytesFilled % desc.elementSize);
+  return new desc.viewCtor(
+    desc.buffer,
+    desc.byteOffset,
+    bytes / desc.elementSize
+  );
+}
+
 // The rest of a pull-into's buffer, still to be filled: the view a
 // byobRequest exposes to the source.
 function unfilledView(desc: PullIntoDescriptor): Uint8Array {
+  restorePullIntoBuffer(desc); // cpp-compat (RB-30)
   return new Uint8Array(
     desc.buffer,
     desc.byteOffset + desc.bytesFilled,
@@ -331,15 +394,22 @@ export interface StreamConsumer<V> {
   // no user code itself. A native pull left without demand is aborted with
   // `abortReason`.
   takeReadsForReader(reader: object, abortReason: unknown): TakenRead[];
+  // Whether a read that `reader` submitted is still pending here.
+  hasReadsForReader(reader: object): boolean;
   // Stream-cancel teardown. The STREAM layer owns the source-cancel policy
   // (tee composite hooks vs direct controller cancel) and passes it as
   // `decideSourceCancel`, invoked with whether this consumer is the last
   // one; the consumer owns the mechanics and the ordering guarantee (the
   // decision runs BEFORE consumer removal, so a reason-carrying cancel
-  // wins any idempotency cache over GC-path hooks).
+  // wins any idempotency cache over GC-path hooks). With
+  // `pendingReadRejection`, the queued consumer rejects its pending reads
+  // with what it returns, called only if any are pending, instead of
+  // answering them done (cpp-compat ID-20, CP-12). The native conduit
+  // decides that itself (cpp-compat SK-1, RB-22).
   cancelStream(
     reason: unknown,
-    decideSourceCancel: (isLastConsumer: boolean) => Promise<void>
+    decideSourceCancel: (isLastConsumer: boolean) => Promise<void>,
+    pendingReadRejection?: () => unknown
   ): Promise<void>;
 }
 
@@ -465,7 +535,7 @@ class StreamQueue<T, V = T> {
       const remaining = (cursors[i] as QueueCursor<T, V>).remainingSize;
       if (remaining > max) max = remaining;
     }
-    return this.#highWaterMark - max;
+    return this.#desiredSizeWith(max);
   }
 
   // The controller's pull condition in one walk: a consumer remains, and
@@ -482,7 +552,15 @@ class StreamQueue<T, V = T> {
       const remaining = cursor.remainingSize;
       if (remaining > max) max = remaining;
     }
-    return this.#highWaterMark - max > 0;
+    return this.#desiredSizeWith(max) > 0;
+  }
+
+  // The desired size with `max` the slowest cursor's backlog. cpp-compat
+  // (RS-44, RB-50): C++'s readable controllers return it as an int, which
+  // narrows as ToInt32 does, and decide with that whether to pull.
+  #desiredSizeWith(max: number): number {
+    const desiredSize = this.#highWaterMark - max;
+    return cppCompat ? desiredSize | 0 : desiredSize;
   }
 
   get length(): number {
@@ -862,6 +940,12 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
     return false;
   }
 
+  // Whether the cursor's stream settles its close a microtask after it
+  // closes (see ByteStreamCursor).
+  get settlesCloseLate(): boolean {
+    return false;
+  }
+
   // Fulfill the first pending read directly with a value, skipping the queue.
   // Spec ReadableStreamFulfillReadRequest: shift + chunk steps.
   fulfillFirstPendingRead(value: V): void {
@@ -897,6 +981,22 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
   // overrides this to build a remainder view honoring #byteOffset.
   protected readEntryValue(entry: QueueEntry<T>): V {
     return entry.value as unknown as V;
+  }
+
+  // What a default read takes from `entry` (which is at the current
+  // position), advancing past what it took. Base implementation: the
+  // entry's value, whole. ByteStreamCursor overrides this for C++'s reads.
+  protected takeEntryValue(entry: QueueEntry<T>): V {
+    const value = this.readEntryValue(entry);
+    this.advancePastEntry();
+    return value;
+  }
+
+  // The value of a default read answered done, at the end of the data or
+  // by a cancel. Base implementation: undefined (spec). ByteStreamCursor
+  // overrides this for C++'s reads.
+  protected readDoneValue(): V | undefined {
+    return undefined;
   }
 
   // Advance past the entry at the current position (whole-entry consume).
@@ -967,8 +1067,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
       return createReadResult(undefined, true);
     }
     if (isQueueEntry(slot)) {
-      const value = this.readEntryValue(slot);
-      this.advancePastEntry();
+      const value = this.takeEntryValue(slot);
       this.#queue.onCursorAdvanced();
       return createReadResult(value, false);
     }
@@ -1009,14 +1108,20 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
         this.#resolvePendingReadsAsDone();
         break;
       }
-      const entry = slot as QueueEntry<T>;
-      const value = this.readEntryValue(entry);
-      this.advancePastEntry();
+      const value = this.takeEntryValue(slot as QueueEntry<T>);
       // assert: pendingReads is non-empty (the while condition guarantees it)
       const pending = this.#pendingReads.shift() as PendingRead<V>;
       pending.resolve(createReadResult(value, false));
     }
     this.#queue.onCursorAdvanced();
+  }
+
+  hasReadsForReader(reader: object): boolean {
+    const pending = this.#pendingReads;
+    for (let i = 0; i < pending.length; i++) {
+      if ((pending.get(i) as PendingRead<V>).reader === reader) return true;
+    }
+    return false;
   }
 
   // Lock release; see StreamConsumer.takeReadsForReader.
@@ -1066,9 +1171,14 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
   // last-consumer determination is queue knowledge, supplied to it here.
   cancelStream(
     _reason: unknown,
-    decideSourceCancel: (isLastConsumer: boolean) => Promise<void>
+    decideSourceCancel: (isLastConsumer: boolean) => Promise<void>,
+    pendingReadRejection?: () => unknown
   ): Promise<void> {
-    this.resolveAllReadsAsDone();
+    if (pendingReadRejection !== undefined && this.hasPendingRead) {
+      this.errorAllReads(pendingReadRejection());
+    } else {
+      this.resolveAllReadsAsDone();
+    }
     const promise = decideSourceCancel(this.#queue.cursorCount === 1);
     this.#queue.removeCursor(this);
     return promise;
@@ -1076,7 +1186,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
 
   #resolvePendingReadsAsDone(): void {
     this.#pendingReads.drain((read) =>
-      read.resolve(createReadResult(undefined, true))
+      read.resolve(createReadResult(this.readDoneValue(), true))
     );
   }
 
@@ -1160,6 +1270,45 @@ class ByteStreamCursor
   // stream directly); it receives the cursor's owner, held weakly here.
   #errorStreamCallback: ErrorStreamCallback | undefined;
 
+  // Zero for the spec's reads; otherwise the size of the buffer a default
+  // read fills (see reproduceCppReads). A fork inherits it, as C++'s tee
+  // branches inherit their source's autoAllocateChunkSize.
+  #cppReadSize: number = 0;
+
+  // Set while the reads that C++'s close settles wait to resolve (see
+  // #answerPullIntosAtEndOfDataLater).
+  #endOfDataAnswersPending: boolean = false;
+
+  constructor(
+    queue: StreamQueue<ByteQueueEntry, Uint8Array>,
+    owner: object,
+    from?: ByteStreamCursor
+  ) {
+    super(queue, owner, from);
+    if (from !== undefined) this.#cppReadSize = from.#cppReadSize;
+  }
+
+  // Makes this cursor read as C++ reads a standard byte stream, for a
+  // worker without spec_compliant_streams (`size` zero restores the
+  // spec's reads):
+  //  - A default read copies the bytes ahead of the cursor, merged, into
+  //     a new buffer of `size` bytes, as many as fit, and never takes a
+  //     chunk whole (C++ serves it as a read into that buffer).
+  //  - A released reader's bytes settle the read waiting at the head
+  //     alone, before the chunk that meets them.
+  //  - A default read answered done at the end of the data or by a cancel
+  //     resolves a zero-length Uint8Array, and a read(view) a cancel
+  //     answers resolves a zero-length view over its buffer.
+  //  - A part of an element never errors the stream. The close settles the
+  //     read(view)s pending then, in the call, each with its whole
+  //     elements (done when it holds no byte), and they fulfill before the
+  //     stream closes; a read(view) made after the close drops less than
+  //     an element at the end, and a released read's part element is
+  //     dropped. The controller's close() checks no fill.
+  reproduceCppReads(size: number): void {
+    this.#cppReadSize = size;
+  }
+
   override get hasPendingRead(): boolean {
     if (super.hasPendingRead) return true;
     // Descriptors with readerType 'none' are leftovers from releaseLock or
@@ -1174,7 +1323,13 @@ class ByteStreamCursor
     return false;
   }
 
+  override get settlesCloseLate(): boolean {
+    return this.#endOfDataAnswersPending;
+  }
+
   override get hasFractionalFill(): boolean {
+    // cpp-compat (RB-7): for C++'s reads, a fill holds no close back.
+    if (this.#cppReadSize !== 0) return false;
     const pending = this.#pendingPullIntos;
     for (let i = 0; i < pending.length; i++) {
       if (hasFractionalFill(pending.get(i) as PullIntoDescriptor)) return true;
@@ -1187,6 +1342,28 @@ class ByteStreamCursor
   // re-pointing happen there, at the trust boundary).
   get headPullInto(): PullIntoDescriptor | undefined {
     return this.#pendingPullIntos.peek();
+  }
+
+  // The BYOB read this cursor answers next: its first pull-into whose read
+  // waits. undefined when its next read is a default read, or none waits.
+  get nextByobRead(): PullIntoDescriptor | undefined {
+    if (super.hasPendingRead) return undefined;
+    const pending = this.#pendingPullIntos;
+    for (let i = 0; i < pending.length; i++) {
+      const desc = pending.get(i) as PullIntoDescriptor;
+      if (desc.readerType === 'byob') return desc;
+    }
+    return undefined;
+  }
+
+  // The first pull-into after the head whose read still waits, if any.
+  get nextWaitingPullInto(): PullIntoDescriptor | undefined {
+    const pending = this.#pendingPullIntos;
+    for (let i = 1; i < pending.length; i++) {
+      const desc = pending.get(i) as PullIntoDescriptor;
+      if (desc.readerType !== 'none') return desc;
+    }
+    return undefined;
   }
 
   // View over the unfilled remainder of the head descriptor - what
@@ -1237,6 +1414,30 @@ class ByteStreamCursor
     return new Uint8Array(v.buffer, byteOffset, byteLength);
   }
 
+  protected override takeEntryValue(
+    entry: QueueEntry<ByteQueueEntry>
+  ): Uint8Array {
+    // cpp-compat (RB-17, RB-20, RB-U8): a default read copies the bytes
+    // ahead into a buffer of C++'s read size (see reproduceCppReads).
+    if (this.#cppReadSize !== 0) return this.#takeCppRead(this.remainingSize);
+    return super.takeEntryValue(entry);
+  }
+
+  protected override readDoneValue(): Uint8Array | undefined {
+    // cpp-compat (RB-22, RB-43)
+    return this.#cppReadSize !== 0 ? new Uint8Array(0) : undefined;
+  }
+
+  // C++'s default read (see reproduceCppReads): the first `count` bytes
+  // ahead of the cursor, as many as fit, copied into a new buffer of
+  // #cppReadSize bytes. `count` is at least 1 and at most the bytes ahead.
+  #takeCppRead(count: number): Uint8Array {
+    const size = this.#cppReadSize;
+    const buffer = new ArrayBuffer(size);
+    const filled = this.#copyFromQueue(buffer, 0, MathMin(count, size));
+    return new Uint8Array(buffer, 0, filled);
+  }
+
   // The prefix is delivered whole, zero-copy (no other cursor holds it).
   #takePrefix(): Uint8Array {
     const prefix = this.#prefix as ByteQueueEntry;
@@ -1257,6 +1458,7 @@ class ByteStreamCursor
         'ReadableStream internal error: released bytes would replace undelivered bytes'
       );
     }
+    restorePullIntoBuffer(desc); // cpp-compat (RB-30)
     this.#prefix = {
       buffer: cloneArrayBuffer(desc.buffer, desc.byteOffset, desc.bytesFilled),
       byteOffset: 0,
@@ -1269,7 +1471,12 @@ class ByteStreamCursor
     reader: object
   ): ReadableStreamReadResult<Uint8Array> | undefined {
     if (this.#prefix !== undefined && !super.hasPendingRead) {
-      return createReadResult(this.#takePrefix(), false);
+      // cpp-compat (RB-17): the prefix and the queued bytes, merged.
+      const value =
+        this.#cppReadSize !== 0
+          ? this.#takeCppRead(this.remainingSize)
+          : this.#takePrefix();
+      return createReadResult(value, false);
     }
     return super.tryReadSync(reader);
   }
@@ -1300,6 +1507,14 @@ class ByteStreamCursor
       this.#pendingPullIntos.shift();
       this.#moveToPrefix(head);
     }
+    // cpp-compat (RB-32)
+    if (this.#cppReadSize !== 0) {
+      const filled = this.#fillHeadFromPrefix();
+      if (filled !== undefined) {
+        filled.resolve(createReadResult(filledView(filled), false));
+      }
+      return;
+    }
     const desc = this.#pendingPullIntos.peek();
     const view = this.#takePrefixForDefaultPullInto();
     if (view !== undefined) {
@@ -1323,6 +1538,21 @@ class ByteStreamCursor
     }
     this.#pendingPullIntos.shift();
     return this.#takePrefix();
+  }
+
+  // For C++'s reads: the read waiting at the head takes a released
+  // reader's bytes alone, copied into its buffer, before the chunk that
+  // meets them. Fills the head pull-into from the prefix, then shifts and
+  // returns it if that met its minimum.
+  #fillHeadFromPrefix(): PullIntoDescriptor | undefined {
+    const prefix = this.#prefix;
+    const head = this.#pendingPullIntos.peek();
+    if (prefix === undefined || head === undefined) return undefined;
+    if (head.readerType === 'none') return undefined;
+    this.#fillFromQueue(head, prefix.byteLength);
+    if (head.bytesFilled < head.minimumFill) return undefined;
+    this.#pendingPullIntos.shift();
+    return head;
   }
 
   // The controller's released head (see its #releasedHead) was responded
@@ -1357,6 +1587,7 @@ class ByteStreamCursor
       head.readerType === 'none' &&
       head.bytesFilled > 0
     ) {
+      restorePullIntoBuffer(head); // cpp-compat (RB-30)
       this.#pendingPullIntos.push({
         buffer: cloneArrayBuffer(
           head.buffer,
@@ -1372,6 +1603,7 @@ class ByteStreamCursor
         viewCtor: head.viewCtor,
         readerType: 'none',
         settledAtEndOfData: head.settledAtEndOfData,
+        byobRequestSpent: head.byobRequestSpent,
         promise: head.promise,
         resolve: head.resolve,
         reject: head.reject,
@@ -1405,10 +1637,14 @@ class ByteStreamCursor
         // The cursor faces the sentinel: no more data can ever arrive
         // for this descriptor.
         if (hasFractionalFill(desc)) {
-          // The read is not listed yet, so the stream's error does not
-          // reach it.
-          desc.reject(this.#errorStreamForFractionalFill());
-          return desc.promise;
+          if (this.#cppReadSize === 0) {
+            // The read is not listed yet, so the stream's error does not
+            // reach it.
+            desc.reject(this.#errorStreamForFractionalFill());
+            return desc.promise;
+          }
+          // cpp-compat (RB-7): C++ drops less than an element.
+          if (desc.bytesFilled < desc.elementSize) desc.bytesFilled = 0;
         }
         // Element-aligned (possibly empty) fill: settle via the deferred
         // end-of-data settlement.
@@ -1476,7 +1712,14 @@ class ByteStreamCursor
         // response. In multi-cursor mode (tee branches), no byobRequest
         // covers a branch's reads and respond(0) cannot reach them, so the
         // deferred settlement is what settles every branch read.
-        this.#scheduleEndOfDataSettlement();
+        if (this.#cppReadSize !== 0 && !pedanticWpt) {
+          // cpp-compat (RB-7, RB-27). Under pedantic_wpt, C++'s close()
+          // keeps the BYOB request for a closed-state response, which the
+          // deferred settlement below allows.
+          this.#answerPullIntosAtEndOfDataLater();
+        } else {
+          this.#scheduleEndOfDataSettlement();
+        }
         break;
       }
       const head = this.#pendingPullIntos.peek() as PullIntoDescriptor;
@@ -1486,6 +1729,18 @@ class ByteStreamCursor
         this.#pendingPullIntos.shift();
         this.#moveToPrefix(head);
         continue;
+      }
+      if (this.#cppReadSize !== 0) {
+        // cpp-compat (RB-32)
+        const filled = this.#fillHeadFromPrefix();
+        if (filled !== undefined) {
+          if (answered === undefined) answered = [];
+          ArrayPrototypePush(answered, {
+            desc: filled,
+            result: createReadResult(filledView(filled), false),
+          });
+          continue;
+        }
       }
       const prefixView = this.#takePrefixForDefaultPullInto();
       if (prefixView !== undefined) {
@@ -1508,8 +1763,14 @@ class ByteStreamCursor
     // Phase 2: resolve every answered read, after the fill loop.
     if (answered !== undefined) resolveAnswered(answered);
     if (errored) return;
-    if (this.#prefix !== undefined && super.hasPendingRead) {
-      this.fulfillFirstPendingRead(this.#takePrefix());
+    const prefix = this.#prefix;
+    if (prefix !== undefined && super.hasPendingRead) {
+      // cpp-compat (RB-17, RB-32): the released bytes alone, copied.
+      this.fulfillFirstPendingRead(
+        this.#cppReadSize !== 0
+          ? this.#takeCppRead(prefix.byteLength)
+          : this.#takePrefix()
+      );
     }
     super.notify();
   }
@@ -1573,6 +1834,30 @@ class ByteStreamCursor
   #settlePullIntosAtEndOfData(): void {
     if (this.queue.getEntry(this.position) !== CLOSE_SENTINEL) return;
     const answered: AnsweredRead[] = [];
+    this.#answerPullIntosAtEndOfData(answered);
+    resolveAnswered(answered);
+  }
+
+  // cpp-compat (RB-7, RB-27): answers the read(view)s pending at the close
+  // sentinel now, as C++'s close() settles them, and resolves them a
+  // microtask later, as C++'s promises resolve: the `then` lookup on a
+  // result runs no user code inside close(). The stream still closes in
+  // the call, but settles its close after them (settlesCloseLate), so
+  // every read fulfills before `closed`.
+  #answerPullIntosAtEndOfDataLater(): void {
+    const answered: AnsweredRead[] = [];
+    this.#answerPullIntosAtEndOfData(answered);
+    if (answered.length === 0) return;
+    this.#endOfDataAnswersPending = true;
+    PromisePrototypeThen(PromiseResolve(), () => {
+      this.#endOfDataAnswersPending = false;
+      resolveAnswered(answered);
+    });
+  }
+
+  // The end-of-data settlement's answers, added to `answered` (see
+  // AnsweredRead).
+  #answerPullIntosAtEndOfData(answered: AnsweredRead[]): void {
     const pending = this.#pendingPullIntos;
     for (let i = 0; i < pending.length; i++) {
       const desc = pending.get(i) as PullIntoDescriptor;
@@ -1584,23 +1869,30 @@ class ByteStreamCursor
       if (desc.readerType === 'default') {
         // Defensive: auto-allocate default reads are normally answered by
         // #answerDefaultPullIntosAsDone before this runs. Default-read
-        // close semantics: done with value undefined, never a view.
-        result = createReadResult(undefined, true);
+        // close semantics: done, never a filled view.
+        result = createReadResult(this.readDoneValue(), true);
       } else {
-        // assert: desc.bytesFilled % desc.elementSize === 0 (fractional
-        // fills errored the stream before settlement could be scheduled)
-        desc.buffer = ArrayBufferPrototypeTransferToFixedLength(desc.buffer);
-        const view = filledView(desc);
+        // The whole elements: a fractional fill errored the stream before
+        // settlement could be scheduled, except for C++'s reads (see
+        // reproduceCppReads).
+        if (ArrayBufferPrototypeDetachedGet(desc.buffer)) {
+          // The source detached it, through the byobRequest's view. The
+          // bytes are gone, and the read ends with the stream, as in C++.
+          result = createReadResult(emptyViewLike(desc), true);
+        } else {
+          desc.buffer = transferPullIntoBuffer(desc.buffer);
+          const view = wholeElementsView(desc);
+          result =
+            desc.bytesFilled > 0
+              ? createReadResult(view, false)
+              : createReadResult(view, true);
+        }
+        // After the view, whose making restores a resized buffer's length.
         desc.settledAtEndOfData = true;
-        result =
-          desc.bytesFilled > 0
-            ? createReadResult(view, false)
-            : createReadResult(view, true);
       }
       desc.readerType = 'none';
       ArrayPrototypePush(answered, { desc, result });
     }
-    resolveAnswered(answered);
   }
 
   // Answer synthetic default-read descriptors (autoAllocateChunkSize) done
@@ -1621,7 +1913,7 @@ class ByteStreamCursor
         desc.readerType = 'none';
         ArrayPrototypePush(answered, {
           desc,
-          result: createReadResult(undefined, true),
+          result: createReadResult(this.readDoneValue(), true),
         });
       }
     }
@@ -1724,6 +2016,9 @@ class ByteStreamCursor
   // so the controller can fulfill the read directly from the enqueued
   // chunk (bypassing the queue and the auto-allocate buffer).
   shiftAutoAllocateDescriptor(): PullIntoDescriptor | undefined {
+    // cpp-compat (RB-17): C++ copies the chunk into the read's buffer, as
+    // the enqueue's notify() fills it from the queue.
+    if (this.#cppReadSize !== 0) return undefined;
     const head = this.#pendingPullIntos.peek();
     if (head === undefined || head.readerType !== 'default') return undefined;
     this.#pendingPullIntos.shift();
@@ -1752,13 +2047,27 @@ class ByteStreamCursor
 
   // Stream cancel: pending BYOB reads resolve { done: true, value:
   // undefined } - partial data and buffers are dropped (spec,
-  // WPT-verified).
+  // WPT-verified). C++'s reads resolve zero-length views instead (see
+  // reproduceCppReads).
   override resolveAllReadsAsDone(): void {
     this.#prefix = undefined;
-    this.#pendingPullIntos.drain((desc) =>
-      desc.resolve(createReadResult(undefined, true))
-    );
+    // cpp-compat (RB-22)
+    const cpp = this.#cppReadSize !== 0;
+    this.#pendingPullIntos.drain((desc) => {
+      const value =
+        cpp && desc.readerType !== 'none' ? cppCancelledView(desc) : undefined;
+      desc.resolve(createReadResult(value, true));
+    });
     super.resolveAllReadsAsDone();
+  }
+
+  override hasReadsForReader(reader: object): boolean {
+    const pending = this.#pendingPullIntos;
+    for (let i = 0; i < pending.length; i++) {
+      const desc = pending.get(i) as PullIntoDescriptor;
+      if (desc.reader === reader && desc.readerType !== 'none') return true;
+    }
+    return super.hasReadsForReader(reader);
   }
 
   // Lock release; see StreamConsumer.takeReadsForReader. The reader's
@@ -1799,15 +2108,17 @@ class ByteStreamCursor
   //     for the next read) - descriptor is then ready;
   //  - otherwise copy everything available (the descriptor may temporarily
   //     end mid-element) and stay pending.
-  // Takes the prefix first. Stops at the CLOSE_SENTINEL. Advances
-  // position/byteOffset for consumed bytes (which triggers GC + backpressure
-  // refresh via setConsumed).
-  #fillFromQueue(desc: PullIntoDescriptor): void {
-    // Byte entries are sized by byteLength, so the running total is exactly
-    // the bytes ahead of this cursor: the prefix, plus the queue up to the
-    // sentinel, less the consumed part of the current entry.
-    const available = this.remainingSize;
+  // Takes the prefix first, and at most `available` bytes (the prefix
+  // alone, for #fillHeadFromPrefix). Stops at the CLOSE_SENTINEL.
+  #fillFromQueue(
+    desc: PullIntoDescriptor,
+    // Byte entries are sized by byteLength, so the running total is
+    // exactly the bytes ahead of this cursor: the prefix, plus the queue
+    // up to the sentinel, less the consumed part of the current entry.
+    available: number = this.remainingSize
+  ): void {
     if (available <= 0) return;
+    restorePullIntoBuffer(desc); // cpp-compat (RB-30)
 
     const maxBytesToCopy = MathMin(
       available,
@@ -1816,20 +2127,32 @@ class ByteStreamCursor
     const maxBytesFilled = desc.bytesFilled + maxBytesToCopy;
     const maxAlignedBytes =
       maxBytesFilled - (maxBytesFilled % desc.elementSize);
-    let remaining =
+    const count =
       maxAlignedBytes >= desc.minimumFill
         ? maxAlignedBytes - desc.bytesFilled
         : maxBytesToCopy;
+    desc.bytesFilled += this.#copyFromQueue(
+      desc.buffer,
+      desc.byteOffset + desc.bytesFilled,
+      count
+    );
+  }
 
+  // Copies `count` bytes ahead of this cursor, the prefix first, into
+  // `dest` at `destOffset`, and consumes them. Advances position/byteOffset
+  // past the bytes taken from the queue (which triggers GC + backpressure
+  // refresh via setConsumed). Returns the number of bytes copied: `count`,
+  // unless the running total overstated the bytes ahead.
+  #copyFromQueue(dest: ArrayBuffer, destOffset: number, count: number): number {
+    let copied = 0;
     const prefix = this.#prefix;
     if (prefix !== undefined) {
-      const n = MathMin(prefix.byteLength, remaining);
+      const n = MathMin(prefix.byteLength, count);
       TypedArrayPrototypeSet(
-        new Uint8Array(desc.buffer, desc.byteOffset + desc.bytesFilled, n),
+        new Uint8Array(dest, destOffset, n),
         new Uint8Array(prefix.buffer, prefix.byteOffset, n)
       );
-      desc.bytesFilled += n;
-      remaining -= n;
+      copied += n;
       this.addToTotalSize(-n);
       if (n === prefix.byteLength) {
         this.#prefix = undefined;
@@ -1841,22 +2164,18 @@ class ByteStreamCursor
 
     let pos = this.position;
     let off = this.byteOffset;
-    while (remaining > 0) {
+    while (copied < count) {
       const slot = this.queue.getEntry(pos);
       // The running total guarantees a data entry here; running out means
       // the accounting is off, and stopping loses less than reading on.
       if (!isQueueEntry(slot)) break;
       const entry = slot.value;
-      const n = MathMin(entry.byteLength - off, remaining);
-      const dest = new Uint8Array(
-        desc.buffer,
-        desc.byteOffset + desc.bytesFilled,
-        n
+      const n = MathMin(entry.byteLength - off, count - copied);
+      TypedArrayPrototypeSet(
+        new Uint8Array(dest, destOffset + copied, n),
+        new Uint8Array(entry.buffer, entry.byteOffset + off, n)
       );
-      const src = new Uint8Array(entry.buffer, entry.byteOffset + off, n);
-      TypedArrayPrototypeSet(dest, src);
-      desc.bytesFilled += n;
-      remaining -= n;
+      copied += n;
       off += n;
       if (off === entry.byteLength) {
         pos++;
@@ -1864,7 +2183,26 @@ class ByteStreamCursor
       }
     }
     this.setConsumed(pos, off);
+    return copied;
   }
+}
+
+// An empty view of the kind the read asked for, for a read whose buffer has
+// been detached.
+function emptyViewLike(desc: PullIntoDescriptor): ArrayBufferView {
+  return new desc.viewCtor(new ArrayBuffer(0), 0, 0);
+}
+
+// What a read that C++ cancels resolves with (see reproduceCppReads): for
+// a read(view), a zero-length view over its buffer, as C++ slices the
+// read's view (a detached buffer, which the source could have caused
+// through the byobRequest's view, leaves a view over an empty one); for a
+// default read, a zero-length Uint8Array.
+function cppCancelledView(desc: PullIntoDescriptor): ArrayBufferView {
+  if (desc.readerType === 'default') return new Uint8Array(0);
+  if (ArrayBufferPrototypeDetachedGet(desc.buffer)) return emptyViewLike(desc);
+  restorePullIntoBuffer(desc); // cpp-compat (RB-30)
+  return new desc.viewCtor(desc.buffer, desc.byteOffset, 0);
 }
 
 // Type-only exports (fully erased at runtime - the loader sees only the
@@ -1875,6 +2213,8 @@ export type {
   ByteStreamCursor,
   createReadResult,
   filledView,
+  pullIntoBufferCovers,
+  transferPullIntoBuffer,
   unfilledView,
 };
 
@@ -1885,6 +2225,8 @@ module.exports = {
   filledView,
   fractionalFillError,
   hasFractionalFill,
+  pullIntoBufferCovers,
+  transferPullIntoBuffer,
   unfilledView,
   StreamQueue,
   QueueCursor,

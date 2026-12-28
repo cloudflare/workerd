@@ -6,7 +6,7 @@
 // GeneratorWrapper::tryUnwrap(), Generator and GeneratorNext. So user code
 // (@@iterator, the iterator's methods, the getters of each step and what the
 // element converter reads) runs when and as often as under C++, and each
-// error has C++'s text. It requires only is-object and webstreams/common,
+// error has C++'s text. It requires only is-object and webstreams/records,
 // for its null-prototype records.
 //
 // jsg::Sequence is not ported to Rust JSG: an API whose TypeScript facade
@@ -31,7 +31,7 @@
 // tryConvertSequence()).
 
 import type { IsObjectHelpers } from './is-object';
-import type { CommonHelpers } from './webstreams/common';
+import type { RecordHelpers } from './webstreams/records';
 
 const {
   ErrorCaptureStackTrace,
@@ -44,7 +44,7 @@ const {
 
 const { isObject } = require('is-object') as IsObjectHelpers;
 const { kNullProtoObject, nullPrototypeRecord } =
-  require('webstreams/common') as CommonHelpers;
+  require('webstreams/records') as RecordHelpers;
 
 // What an element converter returns for a value that is not of its type, as
 // a C++ TypeWrapper's tryUnwrap() returns kj::none, and what

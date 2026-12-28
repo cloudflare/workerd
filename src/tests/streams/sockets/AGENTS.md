@@ -28,7 +28,7 @@ service allowing `private`. The suite's `.wd-test` files take no
 
 ## Coverage
 
-Four implementation divergences are pinned:
+Five implementation divergences are pinned:
 
 1. `cancelReadableSettlesSocket`: canceling a pending read rejects with a
    re-created `Error` carrying the cancel reason under C++, while
@@ -51,12 +51,19 @@ Four implementation divergences are pinned:
 4. `closeSettlesPendingRead`: `socket.close()` with a read
    pending rejects the read with the socket's `TypeError` ("This socket
    has been closed.") under C++, while TypeScript resolves it done.
+5. `invalidChunkFailsOnlyItsWrite`: a write of a chunk that is neither
+   bytes nor a string rejects alone under C++, at once, and the writable
+   stays usable; TypeScript errors the writable, as the spec does when a
+   sink's `write()` fails.
 
 | Test | Shape |
 | --- | --- |
 | `echoRoundTrip` | native writable brands/extractors are not reflected; write ×2, half-close via writer.close(), drain echo to EOF |
 | `degenerateViewsWithHighWaterMark` | byte-counting writable (`highWaterMark`): detached/out-of-bounds typed-array and DataView views count and send nothing; the stream keeps writing |
+| `nativeWritableHasNoBackpressure` | without a `highWaterMark`, a write in flight applies no backpressure (C++; writable ledger #27) |
 | `stringSizesWithHighWaterMark` | byte-counting writable: a string counts its UTF-8 bytes (multi-byte sequences; 3 per lone surrogate, sent as U+FFFD) |
+| `invalidChunkFailsOnlyItsWrite` | an object chunk behind a write in flight: diverges (5); without `spec_compliant_streams`, both valid writes are echoed |
+| `nativeEndsConvertReasonOnce` | canceling a socket's readable and aborting its writable each run the reason's getters once; a getter that throws the second time does not matter |
 | `greetReadsToEof` | server-initiated EOF: greeting then done, tail read `{done: true, value: undefined}` |
 | `echoByobReads` | BYOB reader with recycled views over the socket readable, byte-exact |
 | `echoReadAtLeast` | readAtLeast accumulates across TCP fragmentation |
@@ -64,7 +71,7 @@ Four implementation divergences are pinned:
 | `pipeJsSourceToSocketWritable` | JS ReadableStream → socket writable, echo drained concurrently |
 | `pipeSocketThroughJsTransform` | socket → JS TransformStream → JS sink |
 | `pipeSocketToSocket` | greet socket's readable piped into the echo socket's writable |
-| `pipeSocketToSocketClosesSource` | the same native-to-native pipe leaves the source locked and (TS, via the interop closed-promise) closed at the start |
+| `pipeSocketToSocketClosesSource` | the same native-to-native pipe leaves the source locked and (TS, via the interop closed-promise) closed at the start; without `spec_compliant_streams`, still readable, as in C++ |
 | `pipeBehindUnawaitedWrite` | header write not awaited, writer released, Response body piped in: echo is header then body; both endpoints unlocked after the pipe |
 | `nativePipeReleasesEndpoints` | a Response body, an idle socket's readable (aborted mid-pipe), a Response body with an already-aborted signal, and a service-binding body that fails, each piped into a socket writable: both endpoints unlocked after the pipe; the writable closed or errored with the pipe's error (C++: untouched by the already-aborted signal); the source's state diverges (3) |
 | `pipeBehindWriteBeforeStart` | the same within connect()'s turn, with the header still queued before the writable starts |

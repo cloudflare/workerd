@@ -51,3 +51,20 @@ wd_test(
         "no-ubsan",
     ],
 )
+
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "enormous",
+    src = "scaling-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = scaling_suite_srcs,
+    generate_gc_stress_variant = False,
+    shard_count = 7,
+    supports_sharding = True,
+    tags = [
+        "no-asan",
+        "no-tsan",
+        "no-ubsan",
+    ],
+)

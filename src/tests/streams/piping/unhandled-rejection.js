@@ -250,6 +250,30 @@ export const unhandledPipeIntoIdentityTransformStreamIsReported = {
   },
 };
 
+// A pipe queued behind a write that a released writer left in flight (ledger
+// #21) does not handle that write's rejection.
+export const unhandledWriteBeforePipeIsReported = {
+  async test() {
+    await expectUnhandledRejectionOf(async () => {
+      const { readable, writable } = new IdentityTransformStream();
+      const writer = writable.getWriter();
+      writer.closed.catch(() => {});
+      const promise = writer.write(new Uint8Array(3));
+      writer.releaseLock();
+      const pipe = new ReadableStream({
+        start(c) {
+          c.enqueue(new Uint8Array(1));
+          c.close();
+        },
+      }).pipeTo(writable);
+      pipe.catch(() => {});
+      await scheduler.wait(0);
+      await readable.cancel(new Error('write failed'));
+      return { promise };
+    }, 'write failed');
+  },
+};
+
 export const unhandledReadOfAbortedIdentityReadableIsReported = {
   async test() {
     await expectUnhandledRejectionOf(async () => {

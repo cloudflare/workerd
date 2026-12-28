@@ -9,10 +9,11 @@
 //
 // DIVERGENCE (encoding ledger #9): C++'s TextEncoderStream and
 // TextDecoderStream pass their codec transformers to that constructor, so
-// they log the warning; TypeScript's build standard pairs and don't.
+// they log the warning, as TypeScript's do without spec_compliant_streams;
+// with the flag, TypeScript's build standard pairs and don't.
 
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const WARNING =
   'To use the new TransformStream() constructor with a custom transformer, ' +
@@ -42,11 +43,11 @@ export const legacyFallbackWarnsOnce = {
     // C++'s encoders log the one warning, leaving /arguments none.
     deepStrictEqual(
       await warningsServing(env, '/encoders'),
-      usingTsImpl ? [] : [WARNING]
+      tsSpec ? [] : [WARNING]
     );
     deepStrictEqual(
       await warningsServing(env, '/arguments'),
-      usingTsImpl ? [WARNING] : []
+      tsSpec ? [WARNING] : []
     );
     deepStrictEqual(await warningsServing(env, '/arguments?again'), []);
   },

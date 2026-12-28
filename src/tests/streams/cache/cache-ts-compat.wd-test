@@ -1,0 +1,39 @@
+using Workerd = import "/workerd/workerd.capnp";
+using CacheModules = import "cache-modules.capnp";
+
+# Runs the same modules as cache-ts.wd-test against the TypeScript
+# streams implementation with spec_compliant_streams off, where it reproduces
+# the C++ implementation's behaviors. The cell names the flag's disable name,
+# legacy_streams, so the flag stays off at every compatibility date, including
+# in the @all-compat-flags variant.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-cache-ts-compat",
+      worker = (
+        modules = CacheModules.modules,
+        cacheApiOutbound = "cache-backend",
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "experimental",
+          "fixup-transform-stream-backpressure",
+        ],
+        bindings = [
+          ( name = "MOCK", service = "cache-backend" ),
+        ],
+      )
+    ),
+    ( name = "cache-backend",
+      worker = (
+        modules = [
+          (name = "backend", esModule = embed "cache-backend.js"),
+        ],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

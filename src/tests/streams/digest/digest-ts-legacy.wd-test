@@ -1,18 +1,19 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# legacyToStringTag from digest-cpp-legacy.wd-test against the TypeScript
+# The tests of digest-cpp-legacy.wd-test against the TypeScript
 # implementation (the TS_WEB_STREAMS autogate), with the same flags
-# omitted: without set_tostring_tag, which the TypeScript implementation
-# consults as C++ does, instances stringify as [object Object]. The BUILD
-# rule disables the @all-compat-flags variant, which would turn the flag
-# back on.
+# omitted. Without spec_compliant_streams, the TypeScript implementation
+# consults set_tostring_tag and workers_api_getters_setters_on_prototype
+# as C++ does: instances stringify as [object Object], and `digest` and
+# `locked` are own properties of each instance. The BUILD rule disables
+# the @all-compat-flags variant, which would turn the flags back on.
 
 const unitTests :Workerd.Config = (
   services = [
     ( name = "streams-digest-ts-legacy",
       worker = (
         modules = [
-          (name = "main", esModule = embed "legacy-ts-main.js"),
+          (name = "main", esModule = embed "legacy-main.js"),
           (name = "legacy-shape", esModule = embed "legacy-shape.js"),
         ],
         compatibilityFlags = ["nodejs_compat"],

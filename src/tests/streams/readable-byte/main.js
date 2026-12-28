@@ -185,6 +185,7 @@ export {
   conversionErrorPrecedence,
   byteHwmDefaultIsZero,
   syncStartThrow,
+  byteDesiredSizeNarrowsToInt,
 } from 'construction';
 
 export {
@@ -207,8 +208,10 @@ export {
   closeWithPendingDefaultRead,
   controllerType,
   errorAfterCloseWithQueuedBytes,
+  cancelAfterCloseWithQueuedBytes,
   cancelWithPartiallyFilledPull,
   readViewThenCancelOrdering,
+  byteControllerCloseTerminality,
 } from 'controller';
 
 export {
@@ -269,6 +272,8 @@ export {
   readableStreamByteRespond,
   respondAfterCloseFromLaterMicrotask,
   respondAfterCloseAndReleaseFromLaterMicrotask,
+  byobRequestAfterError,
+  respondToReleasedReadDetachesView,
   readableStreamByteRespondWithNewView,
   readableStreamByteRespondWithNewViewUsesNewElementSize,
   respondRemainderSettlesHeadFirst,
@@ -291,12 +296,14 @@ export {
 
 export {
   byobMin,
+  fractionalByteCounts,
   readMinStagedFulfillment,
   readMinValidation,
   byobReadOptionsShapes,
   closeBelowMin,
   closedOrderAtEndOfData,
   closedOrderAtNativeEndOfData,
+  teeAfterShortNativeReadAtLeast,
   minMetThenClose,
   readAtLeastDefaultReaderThrows,
   byobReaderConstraints,
@@ -347,6 +354,8 @@ export {
   readResizableView,
   resizableByobRequestCannotShrink,
   resizableBuffersDeliveredFixedLength,
+  resizedByobRequestBuffer,
+  detachedByobRequestBufferClose,
   sharedBuffersRejected,
   nonViewArgumentsRejected,
   viewConvertedBeforeMethodSteps,

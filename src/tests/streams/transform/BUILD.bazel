@@ -23,6 +23,15 @@ wd_test(
     data = transform_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "transform-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = transform_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag; probed to
 # produce no observable deltas on this suite's surface, so the shared
 # modules run unbranched.
@@ -52,6 +61,15 @@ wd_test(
     generate_all_compat_flags_variant = False,
 )
 
+# The TypeScript legacy cell with spec_compliant_streams.
+wd_test(
+    size = "large",
+    src = "transform-ts-legacy-spec.wd-test",
+    args = ["--experimental"],
+    data = transform_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
 wd_test(
     size = "large",
     src = "transform-cpp-legacy-gate.wd-test",
@@ -67,10 +85,26 @@ wd_test(
     generate_all_compat_flags_variant = False,
 )
 
+# The TypeScript legacy-gate cell with spec_compliant_streams.
+wd_test(
+    size = "large",
+    src = "transform-ts-legacy-gate-spec.wd-test",
+    args = ["--experimental"],
+    data = transform_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
 wd_test(
     size = "large",
     src = "transform-cpp-legacy-backpressure.wd-test",
     all_autogates_variant_excludes = ["ts-web-streams"],
+    data = transform_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "transform-ts-legacy-backpressure.wd-test",
     data = transform_suite_srcs,
     generate_all_compat_flags_variant = False,
 )

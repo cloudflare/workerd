@@ -17,6 +17,8 @@ const unitTests :Workerd.Config = (
           "enable_weak_ref",
           "streams_enable_constructors",
           "transformstream_enable_standard_constructor",
+          # An invalid chunk's write() rejects rather than throwing.
+          "capture_async_api_throws",
         ],
         bindings = [
           (name = "SIDECAR_HOSTNAME", fromEnvironment = "SIDECAR_HOSTNAME"),

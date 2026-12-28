@@ -1,0 +1,51 @@
+using Workerd = import "/workerd/workerd.capnp";
+using PipingModules = import "piping-modules.capnp";
+
+# Runs the same modules as piping-ts.wd-test against the TypeScript streams
+# implementation with spec_compliant_streams off, where the TypeScript
+# implementation reproduces the C++ implementation's behaviors. The cell names
+# the flag's disable name, legacy_streams, so the flag stays off at every
+# compatibility date, including in the @all-compat-flags variant.
+#
+# Its flags are those of piping-ts.wd-test plus the ones piping-cpp.wd-test
+# pins beyond them, so that where a test branches on tsSpec, the C++
+# expectation this cell asserts holds under the C++ cell's flags.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-piping-ts-compat",
+      worker = (
+        modules = PipingModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
+          "unhandled_rejection_after_microtask_checkpoint",
+          "experimental",
+          # Pinned by piping-cpp.wd-test.
+          "capture_async_api_throws",
+          "workers_api_getters_setters_on_prototype",
+          "fixup-transform-stream-backpressure",
+          "writable_stream_spec_compliant_writer",
+          "pipe_to_backward_propagation",
+        ],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "true"),
+          (name = "SELF", service = "streams-piping-ts-compat"),
+          (name = "TAIL", service = "streams-piping-ts-compat-tail"),
+        ],
+        # For cycles.js.
+        streamingTails = ["streams-piping-ts-compat-tail"],
+      )
+    ),
+    ( name = "streams-piping-ts-compat-tail",
+      worker = (
+        modules = [(name = "cycle-tail", esModule = embed "cycle-tail.js")],
+        compatibilityFlags = ["nodejs_compat"],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

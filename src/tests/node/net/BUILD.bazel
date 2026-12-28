@@ -45,6 +45,17 @@ wd_test(
     sidecar_port_bindings = net_ports,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "net-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = net_suite_srcs,
+    sidecar = "tcp-servers",
+    sidecar_port_bindings = net_ports,
+)
+
 # Legacy (unflagged) regression guards, against both implementations. The
 # @all-compat-flags variants are disabled: at the 2999-12-31 date the BYOB
 # flags these configs deliberately omit would turn on, contradicting their

@@ -16,6 +16,8 @@ const unitTests :Workerd.Config = (
         modules = PipingModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          # Without it, the TypeScript implementation reproduces the C++ behaviors.
+          "spec_compliant_streams",
           "streams_enable_constructors",
           "transformstream_enable_standard_constructor",
           "set_tostring_tag",

@@ -1,0 +1,48 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs the same modules as js-rpc-writable-teardown-ts-test.wd-test against the TypeScript
+# streams implementation with spec_compliant_streams off, where it reproduces
+# the C++ implementation's behaviors. The cell names the flag's disable name,
+# legacy_streams, so the flag stays off at every compatibility date, including
+# in the @all-compat-flags variant.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "runner",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-writable-teardown-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "experimental",
+          "streams_enable_constructors",
+          "rpc",
+        ],
+        bindings = [
+          (name = "PEER", service = (name = "peer", entrypoint = "Peer")),
+          (name = "USING_TS_IMPL", json = "true"),
+        ],
+      )
+    ),
+    ( name = "peer",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-writable-teardown-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "experimental",
+          "streams_enable_constructors",
+          "rpc",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

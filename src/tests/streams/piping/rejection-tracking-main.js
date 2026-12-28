@@ -17,4 +17,5 @@ export {
   unhandledPipeIntoDigestStreamIsReported,
   unhandledPipeIntoIdentityTransformStreamIsReported,
   unhandledReadOfAbortedIdentityReadableIsReported,
+  unhandledWriteBeforePipeIsReported,
 } from 'unhandled-rejection';

@@ -16,6 +16,8 @@ const unitTests :Workerd.Config = (
         modules = ScalingModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          # Without it, the TypeScript implementation reproduces the C++ behaviors.
+          "spec_compliant_streams",
           "streams_enable_constructors",
           "set_tostring_tag",
           "streams_byob_reader_detaches_buffer",

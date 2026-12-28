@@ -960,6 +960,18 @@ jsg::JsValue getAbortedForBootstrap(jsg::Lock& js, jsg::JsValue signal) {
   return js.undefined();
 }
 
+void signalAbortForBootstrap(jsg::Lock& js, jsg::JsValue signal, jsg::JsValue reason) {
+  // AbortSignal is registered in EW_BASICS_ISOLATE_TYPES, so the handler is always present.
+  auto& signalHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<AbortSignal>>(),
+      "AbortSignal is missing from the isolate type list");
+  auto target = JSG_REQUIRE_NONNULL(
+      signalHandler.tryUnwrap(js, signal), TypeError, "signalAbort() expects an AbortSignal");
+  // triggerAbort() asserts that the signal can abort.
+  JSG_REQUIRE(
+      !target->getNeverAborts(), TypeError, "signalAbort() expects a signal that can abort");
+  target->triggerAbort(js, reason);
+}
+
 AbortSignal::Cancellation AbortSignal::newCanceler(jsg::Lock& js) {
   if (getNeverAborts()) {
     return {

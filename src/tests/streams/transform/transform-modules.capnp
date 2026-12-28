@@ -28,4 +28,5 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "transfer", esModule = embed "transfer.js"),
   (name = "pollution", esModule = embed "pollution.js"),
   (name = "expected-length", esModule = embed "expected-length.js"),
+  (name = "overlapping-shutdown", esModule = embed "overlapping-shutdown.js"),
 ];

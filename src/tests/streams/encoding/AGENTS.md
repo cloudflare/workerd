@@ -41,7 +41,8 @@ interface TextDecoderStream {
 Interface notes:
 
 - **Inheritance divergence (ledger #2):** in C++ both classes extend
-  `TransformStream`; in TypeScript they are standalone (the
+  `TransformStream`, as in TypeScript without `spec_compliant_streams`;
+  in TypeScript with the flag they are standalone (the
   `CompressionStream`/`IdentityTransformStream` convention).
 - `encoding`/`fatal`/`ignoreBOM` are own enumerable get-accessors on the
   class prototype in both implementations. `readable`/`writable` placement
@@ -121,9 +122,10 @@ HWM 1 (count-based) and readable HWM 0 under
 - The decoder's readable yields **strings**: consuming it as a body rejects
   with `TypeError` "This ReadableStream did not return bytes." while the
   write settles normally. The failing consumer cancels the readable with
-  that error; in TypeScript and under `pedantic_wpt` the cancel propagates
-  to the writable and `close()`/`closed` reject with the same error, while
-  the default C++ transform resolves the close.
+  that error; in TypeScript with `spec_compliant_streams` and under
+  `pedantic_wpt` the cancel propagates to the writable and
+  `close()`/`closed` reject with the same error, while the default C++
+  transform, and TypeScript without the flag, resolve the close.
   `response.body.pipeThrough(tds)` is the working direction.
 - Piping a byte body **into** the encoder's writable is a footgun, not an
   error: each `Uint8Array` chunk is ToString-coerced (`"120,121"`) and that
@@ -156,25 +158,29 @@ variants prove indifference to the rest.
 
 | Flag (enable date) | Selects | Unflagged behavior tested by |
 | --- | --- | --- |
-| `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | the standard TransformStream machinery running the codec transformer (C++ only; ledger #9) | `legacy-identity-fallback.js` (both legacy cells) |
+| `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | the standard TransformStream machinery running the codec transformer (C++, and TypeScript without `spec_compliant_streams`; ledger #9) | `legacy-identity-fallback.js` (the legacy cells) |
 | `fixup-transform-stream-backpressure` (2024-12-16) | effective TransformStream backpressure | `legacyAllWritesSettleWithoutDemand` |
 | `encoder_stream_spec_compliant_backpressure` (2026-03-24) | readable-side HWM 0 | `legacyFirstWriteSettlesEagerly` |
 | `text_decoder_cjk_decoder` (2026-03-03) | dedicated CJK decoder for non-UTF-8 labels (codec primitive, both cells) | — |
-| `workers_api_getters_setters_on_prototype` (2022-01-31), `set_tostring_tag` (2024-09-26) | prototype accessors / branding (pinned; generic JSG behaviors, unflagged sides guarded by the identity suite's legacy cells; the TypeScript cell pins `set_tostring_tag`, which it consults) | — |
+| `workers_api_getters_setters_on_prototype` (2022-01-31) | prototype accessors (pinned; the TypeScript implementation consults it without `spec_compliant_streams`) | `legacyAttributesAreOwnProperties` (the fully unflagged cells): `readable` and `writable` are own read-only data properties, writable first, and no prototype has them; `encoding`, `fatal` and `ignoreBOM` stay prototype accessors at any date. With `spec_compliant_streams`, TypeScript keeps the prototype accessors |
+| `set_tostring_tag` (2024-09-26) | branding (pinned; a generic JSG behavior, unflagged side guarded by the identity suite's legacy cells; the TypeScript cell pins it, as TypeScript consults it) | — |
 
 `pedantic_wpt` (opt-in only, no date) aligns C++ behaviors with the spec
 where the production default deviates, and is consulted throughout the
 standard-streams machinery these classes are built on.
 `encoding-cpp-pedantic.wd-test` runs the FULL shared module set with it
-added to the main cell's pinned flags; on this suite's surface it changes
-exactly two things, both pinned:
+added to the main cell's pinned flags, and `encoding-ts-compat-pedantic.wd-test`
+does the same for TypeScript without `spec_compliant_streams`, which consults
+it where C++ does. On this suite's surface it changes exactly two things,
+both pinned:
 
 - the TDS fatal default with an options bag lacking `fatal` becomes the
   spec's `false` (ledger #1; `fatalDefaults` asserts per mode, the
   unflagged side is also pinned by `legacyFatalDefaultsTrueWithOptionsBag`)
 - a failing body consumer's cancel propagates to the writable, so
   `close()`/`closed` reject with the consumer's TypeError instead of
-  resolving, as in TypeScript (`decoderReadableAsBodyRejectsText`)
+  resolving, as in TypeScript with `spec_compliant_streams`
+  (`decoderReadableAsBodyRejectsText`)
 
 Production workers never get `pedantic_wpt`, so the main cell continues to
 assert the defaults.
@@ -189,25 +195,30 @@ streams. No such global exists under the C++ implementation;
 
 Every entry is asserted on both sides via the `which-impl` pattern.
 
-| # | Area | C++ | TypeScript | Pinned in |
-| --- | --- | --- | --- | --- |
-| 1 | TDS `fatal` default with an options bag lacking `fatal` | `true` (spec's `false` only under `pedantic_wpt`) | `false` (spec) | `fatalDefaults` (per mode), `legacyFatalDefaultsTrueWithOptionsBag` |
-| 2 | `TransformStream` inheritance | subclass; `instanceof` true | standalone | `transformStreamInheritance` |
-| 3 | `readable`/`writable` placement | inherited from `TransformStream.prototype` | own enumerable accessors on the class prototype | `accessorPlacement` |
-| 4 | Invalid TDS chunk `TypeError` message | "This TransformStream is being used as a byte stream, but received a value that is not a BufferSource." | "TextDecoderStream: chunk must be a BufferSource" | `decoderRejectsNonBufferSource` |
-| 5 | Constructor source text | native code | not | `constructorSurface` |
-| 6 | Thenable check during read resolution | `Object.prototype.then` getter consulted once per read | same | `thenInterceptionDuringReadResolution` |
-| 7 | In-flight write rejection when the readable is cancelled mid-transform | `TypeError` "The readable side of this TransformStream is no longer readable." | `TypeError` "Cannot enqueue a chunk into a stream that is closed or has been errored" | `cancelReadableFromChunkToString` |
-| 8 | Bare `SharedArrayBuffer` TDS chunk | rejected as an invalid chunk (ledger #4 message); the stream errors | decoded like an `ArrayBuffer` (the spec's `AllowSharedBufferSource`, as in Node) | `decoderSharedArrayBufferChunks` |
-| 9 | Both classes without `transformstream_enable_standard_constructor` | identity streams: no cross-chunk surrogate pairing, a BYOB-capable readable, bytes pass undecoded; the constructor-fallback warning is logged | encode and decode as with the flag (the implementation's own transforms are always standard); no warning | `legacy-identity-fallback.js` |
-| 10 | Both classes with `transformstream_enable_standard_constructor` but without `streams_enable_constructors` | throw the ReadableStream constructor-gate `Error` | construct | `legacyStandardConstructorGated` (src/tests/streams/transform) |
+The Flag off column is what the TypeScript implementation does with
+`spec_compliant_streams` off, as the `-ts-compat` cell pins it; the
+TypeScript column is the flag on. "as C++" means it reproduces the C++
+column.
+
+| # | Area | C++ | TypeScript | Flag off | Pinned in |
+| --- | --- | --- | --- | --- | --- |
+| 1 | TDS `fatal` default with an options bag lacking `fatal` | `true` (spec's `false` only under `pedantic_wpt`); a `null` bag counts as present | `false` (spec) | as C++ | `fatalDefaults` (per mode), `legacyFatalDefaultsTrueWithOptionsBag` |
+| 2 | `TransformStream` inheritance | subclass; `instanceof` true | standalone | as C++ | `transformStreamInheritance` |
+| 3 | `readable`/`writable` placement | inherited from `TransformStream.prototype` | own enumerable accessors on the class prototype | as C++ | `accessorPlacement` |
+| 4 | Invalid TDS chunk `TypeError` message | "This TransformStream is being used as a byte stream, but received a value that is not a BufferSource." | "TextDecoderStream: chunk must be a BufferSource" | as C++ | `decoderRejectsNonBufferSource` |
+| 5 | Constructor source text | native code | not | as TypeScript: a JavaScript class's source text | `constructorSurface` |
+| 6 | Thenable check during read resolution | `Object.prototype.then` getter consulted once per read | same | no divergence | `thenInterceptionDuringReadResolution` |
+| 7 | In-flight write rejection when the readable is cancelled mid-transform | `TypeError` "The readable side of this TransformStream is no longer readable." | `TypeError` "Cannot enqueue a chunk into a stream that is closed or has been errored" | as C++ | `cancelReadableFromChunkToString` |
+| 8 | Bare `SharedArrayBuffer` TDS chunk | rejected as an invalid chunk (ledger #4 message); the stream errors | decoded like an `ArrayBuffer` (the spec's `AllowSharedBufferSource`, as in Node) | as C++ | `decoderSharedArrayBufferChunks` |
+| 9 | Both classes without `transformstream_enable_standard_constructor` | identity streams: no cross-chunk surrogate pairing, a BYOB-capable readable, bytes pass undecoded; the constructor-fallback warning is logged | encode and decode as with the flag (the implementation's own transforms are always standard); no warning | as C++ | `legacy-identity-fallback.js` |
+| 10 | Both classes with `transformstream_enable_standard_constructor` but without `streams_enable_constructors` | throw the ReadableStream constructor-gate `Error` | construct | as C++ | `legacyStandardConstructorGated` (src/tests/streams/transform) |
 
 ## Assertion catalogue
 
 | Module | Asserts |
 | --- | --- |
 | `api-surface.js` | encoding getter; toStringTag branding; inheritance (ledger #2); accessor placement (ledger #3); side stability + no own instance props; getter brand checks; `node:stream/web` re-exports are the same classes; constructor name/length/source (ledger #5) |
-| `construction.js` | option reflection + `utf-16` alias; fatal defaults (ledger #1) incl. explicit values and ignoreBOM default; invalid label `RangeError` with exact message; label whitespace/case/alias normalization |
+| `construction.js` | option reflection + `utf-16` alias; fatal defaults (ledger #1) incl. a `null` bag, explicit values and ignoreBOM default; invalid label `RangeError` with exact message; label whitespace/case/alias normalization; the label converts before the options are read, and a function is an options bag (parity) |
 | `chunk-types.js` | TDS BufferSource acceptance across view types with offsets; shared-memory views (parity) and bare `SharedArrayBuffer` chunks (ledger #8); detached-buffer no-op; non-BufferSource rejection (ledger #4) with errored-stream aftermath; TES symbol chunk `TypeError` errors the stream |
 | `encode-coercion.js` | ToString coercion of undefined/number/object chunks |
 | `encode-surrogates.js` | pair split across writes → single astral chunk; lone high + BMP → replacement-plus-char in one chunk; lone low → replacement; pending high at close → flush replacement |
@@ -231,14 +242,17 @@ Every entry is asserted on both sides via the `which-impl` pattern.
 ## Legacy (pre-flag) behaviors
 
 One cell per flag window, each with
-`generate_all_compat_flags_variant = False`. Only the fully unflagged window
-has a TypeScript twin, since TypeScript consults neither backpressure flag.
+`generate_all_compat_flags_variant = False`. TypeScript without
+`spec_compliant_streams` consults both backpressure flags as C++ does, so
+each window has a TypeScript twin. The fully unflagged window also has
+`encoding-ts-legacy-spec.wd-test`, which turns `spec_compliant_streams` on
+and runs only the codec tests.
 
 | Cell | Window | Behavior | Asserted by |
 | --- | --- | --- | --- |
-| `encoding-cpp-legacy.wd-test`, `encoding-ts-legacy.wd-test` | pre-2022-11-30 (fully unflagged) | C++ (TypeScript keeps its codecs, ledger #9): the codec transformer is dropped: both classes are identity streams. TES still UTF-8-encodes strings (identity encodes string writes) but with no cross-chunk surrogate pairing, and its readable supports BYOB; TDS passes bytes through undecoded; invalid chunks throw synchronously (no `capture_async_api_throws`) and the stream survives; option getters still reflect the real decoder, including the non-pedantic fatal quirk (options bag lacking `fatal` → `true`) | `legacy-identity-fallback.js` |
-| `encoding-cpp-legacy-bp.wd-test` | 2022-11-30..2024-12-16 | real codec, but no effective TransformStream backpressure: every write settles without read demand | `legacyAllWritesSettleWithoutDemand` |
-| `encoding-cpp-legacy-hwm.wd-test` | 2024-12-16..2026-03-24 | fixed backpressure with readable HWM 1: the first write settles without demand, later writes park | `legacyFirstWriteSettlesEagerly` |
+| `encoding-cpp-legacy.wd-test`, `encoding-ts-legacy.wd-test`, `encoding-ts-legacy-spec.wd-test` | pre-2022-11-30 (fully unflagged) | C++, and TypeScript without `spec_compliant_streams` (with it, TypeScript keeps its codecs, ledger #9): the codec transformer is dropped: both classes are identity streams. TES still UTF-8-encodes strings (identity encodes string writes) but with no cross-chunk surrogate pairing, and its readable supports BYOB; TDS passes bytes through undecoded; invalid chunks throw synchronously (no `capture_async_api_throws`) and the stream survives; option getters still reflect the real decoder, including the non-pedantic fatal quirk (options bag lacking `fatal` → `true`), which TypeScript without `spec_compliant_streams` shares; `readable` and `writable` are own data properties (no `workers_api_getters_setters_on_prototype`; see the flag table) | `legacy-identity-fallback.js`, `legacyAttributesAreOwnProperties` |
+| `encoding-cpp-legacy-bp.wd-test`, `encoding-ts-legacy-bp.wd-test` | 2022-11-30..2024-12-16 | real codec, but no effective TransformStream backpressure: every write settles without read demand | `legacyAllWritesSettleWithoutDemand` |
+| `encoding-cpp-legacy-hwm.wd-test`, `encoding-ts-legacy-hwm.wd-test` | 2024-12-16..2026-03-24 | fixed backpressure with readable HWM 1: the first write settles without demand, later writes park | `legacyFirstWriteSettlesEagerly` |
 
 Generic pre-flag JSG behaviors (own-instance property placement, `[object
 Object]` stringification) are guarded by the identity suite's legacy cell

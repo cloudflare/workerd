@@ -16,7 +16,7 @@
 // rejects it with the abort reason. Several tests below pin both sides.
 
 import { strictEqual, ok, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Aborting rejects pending writes with the reason, fires the controller
 // signal, and leaves the stream persistently errored.
@@ -113,8 +113,9 @@ export const writableStreamAbortWhileStarting = {
 
 // An abort() hook error while a write is pending rejects the abort
 // promise; the abort hook is not re-run. The pending write diverges per
-// the startedness model: in flight under C++ (fulfills), still queued
-// under TypeScript (rejects with the abort reason, undefined).
+// the startedness model: in flight under C++, and under TypeScript without
+// spec_compliant_streams (fulfills); still queued under TypeScript with it
+// (rejects with the abort reason, undefined).
 export const writableStreamAbortWhileWriting = {
   async test() {
     const ws = new WritableStream({
@@ -132,7 +133,7 @@ export const writableStreamAbortWhileWriting = {
 
     await rejects(writer.abort(), { message: 'boom' });
 
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(write, (err) => err === undefined);
     } else {
       await write;
@@ -229,9 +230,9 @@ export const writableStreamAbortTiming = {
 
 // Aborting with a write and close pending: the close is aborted, the
 // abort succeeds, and the sink abort hook runs in both implementations.
-// The write diverges per the startedness model: in flight under C++
-// (finishes), still queued under TypeScript (rejected with the abort
-// reason).
+// The write diverges per the startedness model: in flight under C++, and
+// under TypeScript without spec_compliant_streams (finishes); still queued
+// under TypeScript with it (rejected with the abort reason).
 export const writableStreamAbortWriteClosePending = {
   async test() {
     let abortCalled = false;
@@ -252,7 +253,7 @@ export const writableStreamAbortWriteClosePending = {
     const res = await Promise.allSettled([write, close, abort]);
     ok(abortCalled);
 
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(res[0].status, 'rejected'); // Queued write is aborted
       strictEqual(res[0].reason, undefined);
     } else {
@@ -447,8 +448,8 @@ export const abortRejectsOutstandingWriteWithReason = {
       ),
       scheduler.wait(100).then(() => 'pending'),
     ]);
-    strictEqual(writeCallCount, usingTsImpl ? 0 : 1);
-    if (usingTsImpl) {
+    strictEqual(writeCallCount, tsSpec ? 0 : 1);
+    if (tsSpec) {
       // abort() lands before start() settles, so neither sink write runs.
       // The queue is flushed: the queued write rejects with the abort
       // reason and the abort itself fulfills.
@@ -457,8 +458,10 @@ export const abortRejectsOutstandingWriteWithReason = {
       strictEqual(abortOutcome, 'fulfilled');
     } else {
       // DIVERGENCE (the WPT 'outstanding write() promises' failure):
-      // C++ leaves the queued write PENDING and the abort itself waits
-      // on the parked in-flight write forever (both bounded).
+      // C++, like TypeScript without spec_compliant_streams, runs the
+      // first write at once, so it leaves the queued write PENDING and the
+      // abort itself waits on the parked in-flight write forever (both
+      // bounded).
       strictEqual(outcome.state, 'pending');
       strictEqual(abortOutcome, 'pending');
     }

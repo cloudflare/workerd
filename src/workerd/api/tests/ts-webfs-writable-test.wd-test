@@ -17,6 +17,25 @@ const unitTests :Workerd.Config = (
         ]
       )
     ),
+    ( name = "ts-webfs-writable-test-spec",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "ts-webfs-writable-test.js")
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          # The TypeScript class then goes on the global itself only.
+          "spec_compliant_streams",
+          # The failures follow this one, whichever way the other is set.
+          "capture_async_api_throws",
+          "streams_enable_constructors",
+          "set_tostring_tag",
+          "enable_web_file_system",
+          "experimental",
+          "global_navigator",
+        ]
+      )
+    ),
   ],
   autogates = ["workerd-autogate-ts-web-streams"],
 );

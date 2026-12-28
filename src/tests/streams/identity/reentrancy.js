@@ -18,7 +18,7 @@
 // read outright, while TypeScript parks it and serves it in order.
 
 import { ok, strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Installs an Object.prototype.then accessor for the duration of fn().
 // The getter returns undefined (a non-thenable answer), so intercepted
@@ -106,9 +106,12 @@ export const closeWriterFromThenInterceptorDuringRead = {
 export const abortWriterFromThenInterceptorDuringRead = {
   async test() {
     // The interceptor aborts the writer while a BYOB read is being answered
-    // with the bytes of the write in flight. Under TypeScript that read is
-    // answered from inside the write itself, so the write must reject with
-    // the abort reason rather than settle as read.
+    // with the bytes of the write in flight. The read gets them, and the
+    // write rejects with the abort reason rather than settle as read, in
+    // both implementations: under TypeScript with spec_compliant_streams
+    // the read is answered from inside the write itself, and C++ settles
+    // the write's promise only once the read's result has reached
+    // JavaScript, as TypeScript without the flag does.
     const its = new IdentityTransformStream();
     const writer = its.writable.getWriter();
     const reader = its.readable.getReader({ mode: 'byob' });
@@ -134,11 +137,9 @@ export const abortWriterFromThenInterceptorDuringRead = {
         const outcome = await writeOutcome;
         await abortPromise;
         ok(fired >= 1, 'the interceptor must have fired');
-        if (usingTsImpl) {
-          strictEqual(r.done, false);
-          deepStrictEqual([...r.value], [7, 8]);
-          strictEqual(outcome, reason);
-        }
+        strictEqual(r.done, false);
+        deepStrictEqual([...r.value], [7, 8]);
+        strictEqual(outcome, reason);
       }
     );
   },
@@ -149,9 +150,11 @@ export const closeFromReadContinuationWithSecondReadParked = {
     // Closing the writer from inside a read continuation is safe in both
     // implementations. What happens to a SECOND read issued while the
     // first is still pending diverges (ledger #16):
-    // - C++ rejects the second read at read() time: identity readables
-    //   support only a single pending read request.
-    // - TypeScript parks it and serves it in order — here, the close.
+    // - C++, and TypeScript without spec_compliant_streams, reject the
+    //   second read at read() time: identity readables support only a
+    //   single pending read request.
+    // - TypeScript with the flag parks it and serves it in order — here,
+    //   the close.
     const its = new IdentityTransformStream();
     const writer = its.writable.getWriter();
     const reader = its.readable.getReader();
@@ -160,7 +163,7 @@ export const closeFromReadContinuationWithSecondReadParked = {
       return r;
     });
     const second = reader.read();
-    if (usingTsImpl) {
+    if (tsSpec) {
       await writer.write(new Uint8Array([122]));
       const r1 = await first;
       deepStrictEqual([...r1.value], [122]);

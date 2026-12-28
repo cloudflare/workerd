@@ -7,29 +7,31 @@
 // argument-conversion ORDER and validation types.
 
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // DIVERGENCE: a null underlyingSource is accepted by C++, which converts
-// it as a WebIDL dictionary (no source), but rejected by TypeScript
-// (spec: the argument is typed `object`, which null is not). Every other
-// primitive throws TypeError, and a function is accepted and its members
-// read, in both (spec).
+// it as a WebIDL dictionary (no source), and by TypeScript without
+// spec_compliant_streams, but rejected with the flag (spec: the argument
+// is typed `object`, which null is not). Every other primitive throws
+// TypeError, with jsg's text except with the flag, and a function is
+// accepted and its members read, in both (spec).
+const sourceError = tsSpec
+  ? { name: 'TypeError', message: 'underlyingSource must be an object' }
+  : {
+      name: 'TypeError',
+      message:
+        "Failed to construct 'ReadableStream': constructor parameter 1 is " +
+        "not of type 'UnderlyingSource'.",
+    };
 export const garbageSourceValidation = {
   test() {
-    const sourceError = {
-      name: 'TypeError',
-      message: 'underlyingSource must be an object',
-    };
-    if (usingTsImpl) {
+    if (tsSpec) {
       throws(() => new ReadableStream(null), sourceError);
     } else {
       new ReadableStream(null);
     }
     for (const source of [42, 'x', true, 1n, Symbol('s')]) {
-      throws(
-        () => new ReadableStream(source),
-        usingTsImpl ? sourceError : TypeError
-      );
+      throws(() => new ReadableStream(source), sourceError);
     }
     let started = false;
     new ReadableStream(
@@ -44,27 +46,37 @@ export const garbageSourceValidation = {
 };
 
 // An invalid underlyingSource.type throws TypeError on both sides, with
-// different messages.
+// C++'s message except under TypeScript with spec_compliant_streams.
 export const invalidTypeValidation = {
   test() {
     throws(() => new ReadableStream({ type: 'potato' }), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'Invalid underlying source type: potato'
         : '"potato" is not a valid type of ReadableStream.',
     });
-    // undefined is valid (default value stream).
+    // undefined is valid (default value stream), and so is an empty type
+    // except under the spec.
     new ReadableStream({ type: undefined });
+    if (tsSpec) {
+      throws(() => new ReadableStream({ type: '' }), {
+        name: 'TypeError',
+        message: 'Invalid underlying source type: ',
+      });
+    } else {
+      new ReadableStream({ type: '' });
+    }
   },
 };
 
 // DIVERGENCE: argument conversion order (the WPT constructor.any seed),
-// every member of a default source logged. The spec (TypeScript) converts
-// the queuingStrategy FIRST (highWaterMark and its ToNumber, then size),
-// then the source; C++ converts the source first, then the strategy in
-// the same order. Both read every member of the source: C++ in its own
-// order, TypeScript in the spec's lexicographic order (a byte source:
-// the readable-byte suite's argumentConversionOrder).
+// every member of a default source logged. The spec (TypeScript with
+// spec_compliant_streams) converts the queuingStrategy FIRST
+// (highWaterMark and its ToNumber, then size), then the source; C++
+// converts the source first, then the strategy in the same order. Both
+// read every member of the source: C++ in its own order, the spec in its
+// lexicographic order (a byte source: the readable-byte suite's
+// argumentConversionOrder).
 export const argumentConversionOrder = {
   test() {
     const order = [];
@@ -102,7 +114,7 @@ export const argumentConversionOrder = {
     const strategy = ['strategy.hwm', 'hwm.valueOf', 'strategy.size'];
     deepStrictEqual(
       order,
-      usingTsImpl
+      tsSpec
         ? [
             ...strategy,
             'source.autoAllocateChunkSize',
@@ -180,7 +192,8 @@ export const proxyArgumentsRunNoPrototypeTrap = {
 
 // The strategy argument converts as a WebIDL dictionary in both (spec):
 // null means no strategy, a function's members are read, and every other
-// primitive throws TypeError (messages differ).
+// primitive throws TypeError, with jsg's text except under TypeScript with
+// spec_compliant_streams.
 export const strategyArgumentShapes = {
   test() {
     const desiredSize = (strategy) => {
@@ -197,15 +210,13 @@ export const strategyArgumentShapes = {
     };
     strictEqual(desiredSize(null), 1);
     for (const strategy of [5, 'x', true, 1n, Symbol('s')]) {
-      throws(
-        () => desiredSize(strategy),
-        usingTsImpl
-          ? {
-              name: 'TypeError',
-              message: 'The queuing strategy must be an object.',
-            }
-          : TypeError
-      );
+      throws(() => desiredSize(strategy), {
+        name: 'TypeError',
+        message: tsSpec
+          ? 'The queuing strategy must be an object.'
+          : "Failed to construct 'ReadableStream': constructor parameter 2 " +
+            "is not of type 'StreamQueuingStrategy'.",
+      });
     }
     const strategy = Object.assign(function strategy() {}, {
       highWaterMark: 3,
@@ -217,10 +228,10 @@ export const strategyArgumentShapes = {
 // DIVERGENCE: which error wins when two are possible. Both reject a
 // primitive source before reading the strategy, so its TypeError beats a
 // throwing strategy getter (spec). An invalid type and a non-callable
-// size beat an invalid highWaterMark under TypeScript, as the spec's
-// ExtractHighWaterMark range check comes after both; C++ converts
-// highWaterMark to an integer before validating anything else, so its
-// TypeError wins. Both convert every member of the source before they
+// size beat an invalid highWaterMark under the spec (TypeScript with
+// spec_compliant_streams), as its ExtractHighWaterMark range check comes
+// after both; C++ converts highWaterMark to an integer before validating
+// anything else, so its TypeError wins. Both convert every member of the source before they
 // check the type or the highWaterMark (spec), so a non-callable pull
 // (TypeError, messages differ) or a throwing pull getter beats an
 // invalid type, and a non-callable pull beats an invalid highWaterMark.
@@ -229,7 +240,7 @@ export const conversionErrorPrecedence = {
     const boom = new Error('boom');
     const pullError = {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'underlyingSource.pull must be a function'
         : "Incorrect type for the 'pull' field on 'UnderlyingSource': the provided value is not of type 'function'.",
     };
@@ -240,22 +251,20 @@ export const conversionErrorPrecedence = {
             throw boom;
           },
         }),
-      usingTsImpl
-        ? { name: 'TypeError', message: 'underlyingSource must be an object' }
-        : TypeError
+      sourceError
     );
     throws(
       () => new ReadableStream({ type: 'potato' }, { highWaterMark: -1 }),
       {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'Invalid underlying source type: potato'
           : 'The value cannot be converted because it is negative and this API expects a positive bigint.',
       }
     );
     throws(() => new ReadableStream({}, { size: 'x', highWaterMark: NaN }), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'strategy.size must be a function'
         : 'The value cannot be converted because it is not an integer.',
     });
@@ -284,10 +293,11 @@ export const conversionErrorPrecedence = {
 // expectedLength as a uint64, so 'abc' and -1 throw TypeError (messages
 // differ; the readable-byte suite's ledger #35), and
 // autoAllocateChunkSize as a number whose fraction truncates, so 0, 1.5
-// and 2 ** 31 - 1 are accepted. C++ converts autoAllocateChunkSize as an
-// int: it accepts -1, 'abc', NaN and Infinity, and throws from 2 ** 31.
-// TypeScript converts it as the spec's [EnforceRange] unsigned long long:
-// it throws for those, and accepts up to 2 ** 53 - 1.
+// and 2 ** 31 - 1 are accepted. C++, and TypeScript without
+// spec_compliant_streams, convert autoAllocateChunkSize as an int: they
+// accept -1, 'abc', NaN and Infinity, and throw from 2 ** 31. With the
+// flag, TypeScript converts it as the spec's [EnforceRange] unsigned long
+// long: it throws for those, and accepts up to 2 ** 53 - 1.
 export const byteMembersOnDefaultSource = {
   test() {
     const outOfRange = {
@@ -305,7 +315,7 @@ export const byteMembersOnDefaultSource = {
     }
     for (const autoAllocateChunkSize of [-1, 'abc', NaN, Infinity]) {
       const construct = () => new ReadableStream({ autoAllocateChunkSize });
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(construct, outOfRange);
       } else {
         construct();
@@ -313,14 +323,14 @@ export const byteMembersOnDefaultSource = {
     }
     const beyondInt = () =>
       new ReadableStream({ autoAllocateChunkSize: 2 ** 31 });
-    if (usingTsImpl) {
+    if (tsSpec) {
       beyondInt();
     } else {
       throws(beyondInt, outOfIntRange);
     }
     throws(
       () => new ReadableStream({ autoAllocateChunkSize: 2 ** 53 }),
-      usingTsImpl ? outOfRange : outOfIntRange
+      tsSpec ? outOfRange : outOfIntRange
     );
     for (const [expectedLength, message] of [
       ['abc', 'The value cannot be converted because it is not an integer.'],
@@ -331,7 +341,7 @@ export const byteMembersOnDefaultSource = {
     ]) {
       throws(() => new ReadableStream({ expectedLength }), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'expectedLength must be a non-negative number that fits in a uint64'
           : message,
       });
@@ -342,16 +352,17 @@ export const byteMembersOnDefaultSource = {
 
 // DIVERGENCE (the transform suite's ledger #6/#9 mirrored onto
 // ReadableStream): invalid highWaterMark values throw RangeError under
-// TypeScript and TypeError under C++, and Infinity — valid per spec —
-// is accepted by TypeScript but rejected by the C++ integer conversion.
+// TypeScript with spec_compliant_streams and TypeError under C++, and
+// Infinity — valid per spec — is accepted there but rejected by the C++
+// integer conversion.
 export const highWaterMarkValidated = {
   test() {
     for (const hwm of [-1, NaN]) {
       throws(() => new ReadableStream({}, { highWaterMark: hwm }), {
-        name: usingTsImpl ? 'RangeError' : 'TypeError',
+        name: tsSpec ? 'RangeError' : 'TypeError',
       });
     }
-    if (usingTsImpl) {
+    if (tsSpec) {
       new ReadableStream({}, { highWaterMark: Infinity });
     } else {
       throws(() => new ReadableStream({}, { highWaterMark: Infinity }), {

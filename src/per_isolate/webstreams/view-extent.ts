@@ -12,9 +12,9 @@
 // TypeError. These helpers give a DataView the typed arrays' answer, so
 // such a view reads as empty whichever kind it is - as it does in the C++
 // implementation, which treats it as zero-length. A detached ArrayBuffer
-// is empty too: its byteLength getter reports 0. Requires only common.
+// is empty too: its byteLength getter reports 0. Requires only records.
 
-import type { CommonHelpers } from './common';
+import type { RecordHelpers } from './records';
 
 const {
   ArrayBufferPrototypeByteLengthGet,
@@ -26,14 +26,15 @@ const {
   TypedArrayPrototypeGetByteOffset,
   TypedArrayPrototypeGetSymbolToStringTag,
   TypedArrayPrototypeSet,
+  TypeError,
   Uint8Array,
 } = primordials;
 
 const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
   nativeOps('types');
 
-const { nullPrototypeRecord } = require('webstreams/common') as Pick<
-  CommonHelpers,
+const { nullPrototypeRecord } = require('webstreams/records') as Pick<
+  RecordHelpers,
   'nullPrototypeRecord'
 >;
 
@@ -129,11 +130,22 @@ function copyExtent(
   return copy;
 }
 
+// Throws invalidMessage for a chunk that copyByteChunk (identity.ts) does not
+// take, without copying: an internal writable's chunk check (see
+// refuseInvalidChunk in writable.ts).
+function checkByteChunk(chunk: unknown, invalidMessage: string): void {
+  if (chunk === undefined || typeof chunk === 'string') return;
+  if (bufferSourceExtent(chunk) === undefined) {
+    throw new TypeError(invalidMessage);
+  }
+}
+
 export type ViewExtentHelpers = {
   viewByteLength: typeof viewByteLength;
   viewByteExtent: typeof viewByteExtent;
   bufferSourceExtent: typeof bufferSourceExtent;
   copyExtent: typeof copyExtent;
+  checkByteChunk: typeof checkByteChunk;
 };
 
 module.exports = {
@@ -141,4 +153,5 @@ module.exports = {
   viewByteExtent,
   bufferSourceExtent,
   copyExtent,
+  checkByteChunk,
 };

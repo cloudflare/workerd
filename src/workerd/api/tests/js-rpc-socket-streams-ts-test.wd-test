@@ -70,6 +70,8 @@ const unitTests :Workerd.Config = (
 
 const compatibilityFlags :List(Text) = [
   "nodejs_compat",
+  # Without it, the TypeScript implementation reproduces the C++ behaviors.
+  "spec_compliant_streams",
   "fetcher_no_get_put_delete",
   "enable_abortsignal_rpc",
   "enhanced_error_serialization",

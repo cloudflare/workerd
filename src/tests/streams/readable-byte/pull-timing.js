@@ -6,7 +6,7 @@
 // "Automatic pull()" seeds) and pull error handling.
 
 import { strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { rejectionOf } from 'helpers';
 
 // DIVERGENCE (same shape as the readable suite's ledger #4): both sides
@@ -34,7 +34,7 @@ export const pullCountShape = {
     strictEqual(pulls, 1);
     const reader = rs.getReader();
     strictEqual((await reader.read()).value[0], 1);
-    strictEqual(pulls, usingTsImpl ? 2 : 1);
+    strictEqual(pulls, tsSpec ? 2 : 1);
     strictEqual((await reader.read()).value[0], 2);
     strictEqual(pulls, 3);
   },
@@ -74,7 +74,8 @@ export const pullThrowIgnoredIfErrored = {
 // enqueues pulls until desiredSize crosses zero (4 pulls, 12 bytes,
 // desiredSize -2). Delivery of the buffered bytes then diverges per the
 // suite's coalescing finding (ledger #17): C++ hands all 12 bytes to the
-// first read, TypeScript delivers the first 3-byte chunk (migrated from
+// first read, as TypeScript does without spec_compliant_streams; with the
+// flag, TypeScript delivers the first 3-byte chunk (migrated from
 // streams-backpressure-test.js, strengthened to exact counts).
 export const backpressureByteStreamHwm = {
   async test() {
@@ -99,7 +100,7 @@ export const backpressureByteStreamHwm = {
     strictEqual(controller.desiredSize, -2);
     const reader = rs.getReader();
     const { value } = await reader.read();
-    strictEqual(value.byteLength, usingTsImpl ? 3 : 12);
+    strictEqual(value.byteLength, tsSpec ? 3 : 12);
     reader.releaseLock();
   },
 };
@@ -108,10 +109,11 @@ export const backpressureByteStreamHwm = {
 // source): the controller settles a new promise with start()'s result, so
 // a returned promise starts the stream later than adopting it would:
 // the first pull runs after the second marker chained on it (spec; Node
-// agrees). C++ adopts the promise and pulls before the first marker.
+// agrees). C++ adopts the promise and pulls before the first marker, as
+// TypeScript does without spec_compliant_streams.
 export const startPromiseSettledInNewPromise = {
   async test() {
-    const expected = usingTsImpl ? '1,2,pull,3,4' : 'pull,1,2,3,4';
+    const expected = tsSpec ? '1,2,pull,3,4' : 'pull,1,2,3,4';
     // start() returning a fulfilled promise, and one fulfilled later.
     for (const pending of [false, true]) {
       const log = [];

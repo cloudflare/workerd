@@ -238,7 +238,9 @@ class FailingSink final: public WritableStreamSink {
     return reason.clone();
   }
 
-  void abort(kj::Exception reason) override {}
+  void abort(kj::Exception reason) override {
+    KJ_FAIL_EXPECT("aborted a sink that had already failed", reason);
+  }
 
  private:
   kj::Exception reason;
@@ -1856,12 +1858,19 @@ KJ_TEST("ReadableStreamNativeSource instances carry the kNativeSource marker") {
 // implementation does, for the JavaScript-backed streams the tests construct.
 WD_STRONG_BOOL(StripBomInReadAllText);
 
-TestFixture makeTsStreamsFixture(StripBomInReadAllText stripBom = StripBomInReadAllText::NO) {
+struct TsStreamsOptions {
+  StripBomInReadAllText stripBom = StripBomInReadAllText::NO;
+  // Off by default, so the TypeScript streams reproduce the C++ implementation's behaviors.
+  bool specCompliantStreams = false;
+};
+
+TestFixture makeTsStreamsFixture(TsStreamsOptions options = {}) {
   // The fixture copies the flags as it is constructed.
   capnp::MallocMessageBuilder flagsMessage;
   auto flags = flagsMessage.initRoot<CompatibilityFlags>();
   flags.setStreamsJavaScriptControllers(true);
-  flags.setStripBomInReadAllText(static_cast<bool>(stripBom));
+  flags.setStripBomInReadAllText(static_cast<bool>(options.stripBom));
+  flags.setSpecCompliantStreams(options.specCompliantStreams);
   return TestFixture({
     .featureFlags = flags.asReader(),
     .autogateKeys = kj::arr(util::AutogateKey::TS_WEB_STREAMS),
@@ -2144,10 +2153,15 @@ struct QueuedSourceCancels {
   kj::String reason;
 };
 
-// What a queued pump cancels its source with when the destination goes away and the sink gives no
-// JavaScript reason.
+// What a queued pump cancels its source with, with spec_compliant_streams, when the destination
+// goes away and the sink gives no JavaScript reason.
 constexpr kj::StringPtr kDestinationDisconnected =
     "AbortError: The stream's destination was disconnected."_kj;
+
+// What JavaScript sees for a plain DISCONNECTED exception. Without spec_compliant_streams, a queued
+// pump of a JavaScript stream cancels it with the sink's exception, as the C++ streams do, and so
+// with this when the sink fails with a plain disconnect.
+constexpr kj::StringPtr kNetworkConnectionLost = "Error: Network connection lost."_kj;
 
 // Builds a plain-JS underlying source (the queued backend) that enqueues kData once as bytes,
 // then closes if `close` is set or otherwise stays open with nothing more to produce, recording
@@ -2181,11 +2195,12 @@ jsg::JsValue makeCancelTrackingQueuedSource(
   return jsg::JsValue(underlying);
 }
 
-KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream cancels it when dropped") {
-  // When the consumer of a pump goes away (e.g. the client disconnects and the HTTP layer drops
-  // the response-body pump) while the source is idle, the source's cancel algorithm must run so
-  // that it stops producing data.
-  auto fixture = makeTsStreamsFixture();
+// When the consumer of a pump goes away (e.g. the client disconnects and the HTTP layer drops the
+// response-body pump) while the source is idle, the source's cancel algorithm must run so that it
+// stops producing data. Without spec_compliant_streams, it is canceled with undefined, as the C++
+// streams cancel the source of a dropped pump.
+void testDroppedQueuedPumpCancelsSource(bool specCompliantStreams) {
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
   QueuedSourceCancels cancels;
   kj::Vector<kj::byte> collected;
   bool ended = false;
@@ -2211,15 +2226,21 @@ KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream cancels it when d
 
   fixture.drainAndDestroy(kj::mv(request));
   KJ_EXPECT(cancels.count == 1);
-  KJ_EXPECT(cancels.reason == kDestinationDisconnected, cancels.reason);
+  auto expected = specCompliantStreams ? kDestinationDisconnected : "undefined"_kj;
+  KJ_EXPECT(cancels.reason == expected, cancels.reason);
   KJ_EXPECT(!ended);
 }
 
-KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream dropped during a write") {
-  // Dropping the pump while the sink is still writing cancels that write, and the loop touches
-  // the sink no more: no further write, no end() that would make the truncated body look
-  // complete, and no abort().
-  auto fixture = makeTsStreamsFixture();
+KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream cancels it when dropped") {
+  testDroppedQueuedPumpCancelsSource(false);
+  testDroppedQueuedPumpCancelsSource(true);
+}
+
+// Dropping the pump while the sink is still writing cancels that write, and the loop touches the
+// sink no more: no further write, no end() that would make the truncated body look complete, and
+// no abort().
+void testQueuedPumpDroppedDuringWrite(bool specCompliantStreams) {
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
   QueuedSourceCancels cancels;
   StallingSinkCalls calls;
   kj::Maybe<kj::Promise<DeferredProxy<void>>> pump;
@@ -2244,16 +2265,22 @@ KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream dropped during a 
 
   fixture.drainAndDestroy(kj::mv(request));
   KJ_EXPECT(cancels.count == 1);
-  KJ_EXPECT(cancels.reason == kDestinationDisconnected, cancels.reason);
+  auto expected = specCompliantStreams ? kDestinationDisconnected : "undefined"_kj;
+  KJ_EXPECT(cancels.reason == expected, cancels.reason);
   KJ_EXPECT(calls.writes == 1);
   KJ_EXPECT(!calls.ended);
   KJ_EXPECT(!calls.aborted);
 }
 
+KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream dropped during a write") {
+  testQueuedPumpDroppedDuringWrite(false);
+  testQueuedPumpDroppedDuringWrite(true);
+}
+
 // Pumps a queued TypeScript stream that stays open into a sink that, once the source is idle,
 // reports a disconnection with `exception`, and returns what the source was canceled with.
-kj::String cancelReasonOnSinkDisconnect(kj::Exception exception) {
-  auto fixture = makeTsStreamsFixture();
+kj::String cancelReasonOnSinkDisconnect(kj::Exception exception, bool specCompliantStreams) {
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
   QueuedSourceCancels cancels;
   auto disconnect = kj::newPromiseAndFulfiller<void>();
   kj::Maybe<kj::Promise<DeferredProxy<void>>> pump;
@@ -2286,24 +2313,35 @@ kj::String cancelReasonOnSinkDisconnect(kj::Exception exception) {
 KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream whose sink disconnects") {
   // A sink that disconnects without a JavaScript reason, as an HTTP response body does when the
   // client goes away, cancels the source with the pump's AbortError, rather than with KJ's
-  // description of the disconnect.
-  auto reason = cancelReasonOnSinkDisconnect(KJ_EXCEPTION(DISCONNECTED, "connection reset"));
-  KJ_EXPECT(reason == kDestinationDisconnected, reason);
+  // description of the disconnect. Without spec_compliant_streams, it cancels the source with the
+  // sink's exception, as the C++ streams do.
+  for (bool specCompliantStreams: {false, true}) {
+    auto reason = cancelReasonOnSinkDisconnect(
+        KJ_EXCEPTION(DISCONNECTED, "connection reset"), specCompliantStreams);
+    auto expected = specCompliantStreams ? kDestinationDisconnected : kNetworkConnectionLost;
+    KJ_EXPECT(reason == expected, reason);
+  }
 }
 
 KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream keeps a sink's JavaScript reason") {
   // A disconnect that carries a JavaScript error, as the peer of an RPC-transferred stream
   // reports a cancel, cancels the source with that error.
-  auto reason = cancelReasonOnSinkDisconnect(
-      JSG_KJ_EXCEPTION(DISCONNECTED, Error, "The peer canceled the stream."));
-  KJ_EXPECT(reason == "Error: The peer canceled the stream.", reason);
+  for (bool specCompliantStreams: {false, true}) {
+    auto reason = cancelReasonOnSinkDisconnect(
+        JSG_KJ_EXCEPTION(DISCONNECTED, Error, "The peer canceled the stream."),
+        specCompliantStreams);
+    KJ_EXPECT(reason == "Error: The peer canceled the stream.", reason);
+  }
 }
 
-KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream whose write disconnects") {
-  // A write that fails with a plain disconnect cancels the source with the same AbortError as the
-  // sink's disconnect watch and the pump's drop, which race it when a client goes away. The pump
-  // itself still fails with the sink's exception.
-  auto fixture = makeTsStreamsFixture();
+// A write that fails with a plain disconnect cancels the source with the same AbortError as the
+// sink's disconnect watch and the pump's drop, which race it when a client goes away; without
+// spec_compliant_streams, with the sink's exception, as the C++ streams do. The pump itself fails
+// with the sink's exception, as the C++ streams' pump does, and not with that exception converted
+// to JavaScript and back, which awaiting the pump's JavaScript loop would log as an uncaught
+// exception.
+void testQueuedPumpWriteDisconnects(bool specCompliantStreams) {
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
   QueuedSourceCancels cancels;
   fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
@@ -2316,12 +2354,179 @@ KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream whose write disco
       KJ_FAIL_REQUIRE("expected the pump to reject");
     }, [](kj::Exception&& exception) {
       KJ_EXPECT(exception.getType() == kj::Exception::Type::DISCONNECTED);
-      KJ_EXPECT(exception.getDescription() == "jsg.Error: Network connection lost.",
-          exception.getDescription());
+      KJ_EXPECT(exception.getDescription() == "connection reset", exception.getDescription());
     });
   });
   KJ_EXPECT(cancels.count == 1);
-  KJ_EXPECT(cancels.reason == kDestinationDisconnected, cancels.reason);
+  auto expected = specCompliantStreams ? kDestinationDisconnected : kNetworkConnectionLost;
+  KJ_EXPECT(cancels.reason == expected, cancels.reason);
+}
+
+KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream whose write disconnects") {
+  testQueuedPumpWriteDisconnects(false);
+  testQueuedPumpWriteDisconnects(true);
+}
+
+// A write that fails because the far end of an RPC-transferred stream canceled it carries the reason
+// serialized in the exception's detail. The source is canceled with that value, not with the
+// exception converted to a JavaScript error, which has lost it.
+KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream cancels with a write's RPC reason") {
+  for (bool specCompliantStreams: {false, true}) {
+    auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
+    QueuedSourceCancels cancels;
+    fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      auto& js = env.js;
+      auto reason = KJ_EXCEPTION(DISCONNECTED, "the peer canceled the stream");
+      jsg::Serializer serializer(js, jsg::Serializer::Options{.version = 15});
+      serializer.write(js, jsg::JsValue(js.str("enough"_kj)));
+      reason.setDetail(SERIALIZED_CANCEL_REASON_DETAIL_ID, serializer.release().data);
+      auto stream = makeTsStream(js, makeCancelTrackingQueuedSource(js, cancels, false));
+      return stream.pumpTo(js, kj::heap<FailingSink>(kj::mv(reason)), EndStream::YES)
+          .then([](DeferredProxy<void> proxy) {
+        return kj::mv(proxy.proxyTask);
+      }).then([]() {
+        KJ_FAIL_REQUIRE("expected the pump to reject");
+      }, [](kj::Exception&& exception) {
+        KJ_EXPECT(exception.getType() == kj::Exception::Type::DISCONNECTED);
+      });
+    });
+    KJ_EXPECT(cancels.count == 1);
+    KJ_EXPECT(cancels.reason == "enough", cancels.reason);
+  }
+}
+
+// Once a write fails, the pump fails only when the cancel of its source settles, as the C++
+// streams' pump does, and as pipeTo() does when its destination errors.
+void testQueuedPumpFailsOnceCancelSettles(bool specCompliantStreams) {
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
+  kj::Maybe<kj::Promise<DeferredProxy<void>>> pump;
+  kj::Maybe<jsg::JsRef<jsg::JsFunction>> settleCancel;
+  // Stands in for I/O the source's cancel would be waiting on, so that the IoContext does not
+  // abort the request as hung.
+  kj::Own<void> pendingEvent;
+
+  auto request = fixture.newIncomingRequest();
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    pendingEvent = env.context.registerPendingEvent();
+    auto parts = KJ_ASSERT_NONNULL(jsg::NonModuleScript::compile(js, R"js(
+      (() => {
+        let settle;
+        const source = {
+          start(controller) { controller.enqueue(new Uint8Array([1])); },
+          cancel() { return new Promise((resolve) => { settle = resolve; }); },
+        };
+        return { source, settleCancel() { settle(); } };
+      })()
+    )js"_kj,
+        "cancel-settles.js"_kj)
+                                       .runAndReturn(js)
+                                       .tryCast<jsg::JsObject>());
+    settleCancel =
+        KJ_ASSERT_NONNULL(parts.get(js, "settleCancel"_kj).tryCast<jsg::JsFunction>()).addRef(js);
+    auto sink = kj::heap<FailingSink>(KJ_EXCEPTION(DISCONNECTED, "connection reset"));
+    pump = makeTsStream(js, parts.get(js, "source"_kj)).pumpTo(js, kj::mv(sink), EndStream::YES);
+  });
+
+  fixture.pollEventLoop();
+  auto& promise = KJ_ASSERT_NONNULL(pump);
+  KJ_EXPECT(!promise.poll(fixture.getWaitScope()), "the pump failed before the cancel settled");
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    auto settle = KJ_ASSERT_NONNULL(kj::mv(settleCancel));
+    settleCancel = kj::none;
+    settle.getHandle(js).call(js, js.undefined());
+  });
+
+  KJ_IF_SOME(exception,
+      kj::runCatchingExceptions([&]() { promise.wait(fixture.getWaitScope()); })) {
+    KJ_EXPECT(exception.getType() == kj::Exception::Type::DISCONNECTED);
+    KJ_EXPECT(exception.getDescription() == "connection reset", exception.getDescription());
+  } else {
+    KJ_FAIL_EXPECT("expected the pump to reject");
+  }
+  pump = kj::none;
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream fails once its cancel settles") {
+  testQueuedPumpFailsOnceCancelSettles(false);
+  testQueuedPumpFailsOnceCancelSettles(true);
+}
+
+// An IdentityTransformStream's readable is a stream C++ implements as an internal one, which it
+// pumps through KJ and never cancels: once the pump is dropped, the stream's writer sees a plain
+// disconnect on its next write. Without spec_compliant_streams, the queued pump of the TypeScript
+// stream cancels it with that disconnect; with the flag, with the pump's AbortError. Returns what
+// the writer's next write rejects with.
+kj::String lateIdentityWriteError(bool specCompliantStreams) {
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
+  kj::Vector<kj::byte> collected;
+  bool ended = false;
+  kj::Maybe<kj::Promise<DeferredProxy<void>>> pump;
+  // Stands in for I/O the idle stream would be waiting on, so that the IoContext does not abort
+  // the request as hung.
+  kj::Own<void> pendingEvent;
+  kj::Maybe<jsg::JsRef<jsg::JsObject>> writer;
+  kj::String error;
+
+  auto request = fixture.newIncomingRequest();
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    pendingEvent = env.context.registerPendingEvent();
+    auto identity =
+        KJ_ASSERT_NONNULL(KJ_ASSERT_NONNULL(tryGetBootstrapExport(js, "webstreams/identity"))
+                              .tryCast<jsg::JsObject>());
+    auto constructor = KJ_ASSERT_NONNULL(
+        identity.get(js, "IdentityTransformStream"_kj).tryCast<jsg::JsFunction>());
+    auto pair = constructor.newInstance(js);
+    auto readable = KJ_ASSERT_NONNULL(pair.get(js, "readable"_kj).tryCast<jsg::JsObject>());
+    auto writable = KJ_ASSERT_NONNULL(pair.get(js, "writable"_kj).tryCast<jsg::JsObject>());
+    writer = KJ_ASSERT_NONNULL(
+        JSG_TRY_CAST_OBJECT(webstreams::invokeMethod(js, writable, "getWriter"_kj)))
+                 .addRef(js);
+    pump = JsReadableStream(js, readable.addRef(js))
+               .pumpTo(js, kj::heap<CollectingSink>(collected, ended), EndStream::YES);
+  });
+
+  // Drop the pump while it is parked waiting for a write, and let its cancel run.
+  fixture.pollEventLoop();
+  pump = kj::none;
+  fixture.pollEventLoop();
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    auto ref = KJ_ASSERT_NONNULL(kj::mv(writer));
+    writer = kj::none;
+    auto write = KJ_ASSERT_NONNULL(JSG_TRY_CAST_PROMISE(webstreams::invokeMethod(
+        js, ref.getHandle(js), "write"_kj, jsg::JsUint8Array::create(js, kData.asBytes()))));
+    auto settled =
+        js.toPromise(v8::Local<v8::Value>(write)).then(js, [&error](jsg::Lock&, jsg::Value) {
+      error = kj::str("fulfilled");
+    }, [&error](jsg::Lock& js, jsg::Value reason) {
+      auto value = jsg::JsValue(reason.getHandle(js));
+      KJ_IF_SOME(object, value.tryCast<jsg::JsObject>()) {
+        error = kj::str(object.get(js, "name"_kj).toString(js), ": ",
+            object.get(js, "message"_kj).toString(js));
+      } else {
+        error = value.toString(js);
+      }
+    });
+    settled.markAsHandled(js);
+  });
+
+  fixture.pollEventLoop();
+  fixture.drainAndDestroy(kj::mv(request));
+  KJ_EXPECT(!ended);
+  return kj::mv(error);
+}
+
+KJ_TEST("JsReadableStream pumpTo of a TypeScript IdentityTransformStream fails a late write") {
+  auto withoutFlag = lateIdentityWriteError(false);
+  KJ_EXPECT(withoutFlag == kNetworkConnectionLost, withoutFlag);
+  auto withFlag = lateIdentityWriteError(true);
+  KJ_EXPECT(withFlag == kDestinationDisconnected, withFlag);
 }
 
 KJ_TEST("JsReadableStream pumpTo of a queued TypeScript stream does not cancel it once done") {
@@ -2603,7 +2808,7 @@ KJ_TEST("JsReadableStream text() strips a native stream's BOM across several rea
   for (auto stripBom: {StripBomInReadAllText::YES, StripBomInReadAllText::NO}) {
     auto expected = stripBom ? data.slice(UTF8_BOM_SIZE) : data.asPtr();
     for (auto declared: {kj::Maybe<uint64_t>(data.size()), kj::Maybe<uint64_t>(kj::none)}) {
-      auto fixture = makeTsStreamsFixture(stripBom);
+      auto fixture = makeTsStreamsFixture({.stripBom = stripBom});
       kj::Vector<size_t> minimums;
       kj::Maybe<kj::Exception> canceled;
       fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
@@ -2815,7 +3020,9 @@ KJ_TEST("TypeScript native stream errors when its source responds with zero byte
 }
 
 KJ_TEST("TypeScript native stream pulls its source one pull at a time") {
-  auto fixture = makeTsStreamsFixture();
+  // Without spec_compliant_streams, a second read of a native stream rejects while one is
+  // pending, as in C++, so two reads wait together only with the flag.
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = true});
   fixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
     // ReadableStreamNativeSource rejects a pull while one is in flight (above), so a read
     // made while a pull is pending waits for it to settle.
@@ -2838,7 +3045,9 @@ KJ_TEST("TypeScript native stream pulls its source one pull at a time") {
 }
 
 KJ_TEST("TypeScript native stream waits out a pull its reader abandoned") {
-  auto fixture = makeTsStreamsFixture();
+  // Without spec_compliant_streams, releaseLock() throws while a read of a native stream is
+  // pending, as in C++, so a reader abandons a pull only with the flag.
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = true});
   fixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
     // Releasing the reader aborts its pull, and ReadableStreamNativeSource keeps the bytes
     // that pull would have delivered for the next one. The next pull starts once the
@@ -2872,7 +3081,9 @@ KJ_TEST("TypeScript native stream waits out a pull its reader abandoned") {
 }
 
 KJ_TEST("TypeScript native stream starts every pull with an unaborted signal") {
-  auto fixture = makeTsStreamsFixture();
+  // Without spec_compliant_streams, releaseLock() throws while a read of a native stream is
+  // pending, as in C++, so a reader abandons a pull only with the flag.
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = true});
   fixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
     // A pull whose signal settles unaborted hands it on to the next pull; a pull after an
     // aborted one gets a new signal.
@@ -2907,7 +3118,9 @@ KJ_TEST("TypeScript native stream starts every pull with an unaborted signal") {
 }
 
 KJ_TEST("TypeScript native stream errors when a pull its reader abandoned fails") {
-  auto fixture = makeTsStreamsFixture();
+  // Without spec_compliant_streams, releaseLock() throws while a read of a native stream is
+  // pending, as in C++, so a reader abandons a pull only with the flag.
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = true});
   fixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
     // Any other rejection of the aborted pull is the source's error, as a live pull's is:
     // ReadableStreamNativeSource rejects with the failure of its read. The stream errors at
@@ -3000,7 +3213,9 @@ KJ_TEST("TypeScript native stream errors when its source ends short of its expec
 }
 
 KJ_TEST("TypeScript native stream settles every read a cancel or close answers") {
-  auto fixture = makeTsStreamsFixture();
+  // Under spec_compliant_streams, which resolves the reads a cancel answers. Without it, they
+  // reject with the reason, as in C++, and a rejection looks up no then.
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = true});
   fixture.runInIoContext([](const TestFixture::Environment& env) -> kj::Promise<void> {
     // cancel(), and the source's close(), answer every pending read at once. A then getter
     // that releases the reader from the first read's result reaches none of the others: the

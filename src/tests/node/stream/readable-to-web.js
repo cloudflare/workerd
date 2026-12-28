@@ -10,7 +10,7 @@
 import { Readable, Writable, Duplex } from 'node:stream';
 import { Buffer } from 'node:buffer';
 import { strictEqual, deepStrictEqual, rejects, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { once, withUncaughtGuard } from 'helpers';
 
 const enc = new TextEncoder();
@@ -330,9 +330,10 @@ export const toWebUnreadableSourceYieldsCancelledStream = {
 // reject with it. Under TypeScript the failed enqueue also throws, inside
 // the 'data' delivery; the adapter catches it and destroys the source with
 // the error — in Node it escapes as an uncaught exception, once per chunk
-// the source keeps pushing. Under C++ the enqueue swallows the failure
-// (streams readable ledger #8/#9): the stream errors all the same but
-// nothing is thrown, and the source is left paused, alive (ledger #6).
+// the source keeps pushing. Under C++, and TypeScript without
+// spec_compliant_streams, the enqueue swallows the failure (streams
+// readable ledger #8/#9): the stream errors all the same but nothing is
+// thrown, and the source is left paused, alive (ledger #6).
 export const toWebLyingStrategyDestroysSource = {
   async test() {
     await withUncaughtGuard(async () => {
@@ -346,8 +347,7 @@ export const toWebLyingStrategyDestroysSource = {
         ],
         [
           () => NaN,
-          (err) =>
-            strictEqual(err.name, usingTsImpl ? 'RangeError' : 'TypeError'),
+          (err) => strictEqual(err.name, tsSpec ? 'RangeError' : 'TypeError'),
         ],
       ];
       for (const [size, check] of cases) {
@@ -372,7 +372,7 @@ export const toWebLyingStrategyDestroysSource = {
         }
         check(failure);
         await rejects(reader.closed, (err) => err === failure);
-        if (usingTsImpl) {
+        if (tsSpec) {
           if (!source.closed) await once(source, 'close');
           strictEqual(source.destroyed, true);
           strictEqual(source.errored, failure);
@@ -425,9 +425,9 @@ export const toWebCancelFromDataListenerIsQuiet = {
 };
 
 // A source misreporting its readableHighWaterMark (NaN, negative) makes the
-// web stream's construction throw — a RangeError under TypeScript, the C++
-// implementation's TypeError (streams readable ledger #3; ∞ is valid under
-// TypeScript only). The web stream is constructed before the source is
+// web stream's construction throw — a RangeError under TypeScript with
+// spec_compliant_streams, the C++ implementation's TypeError otherwise
+// (streams readable ledger #3; ∞ is valid there only). The web stream is constructed before the source is
 // touched, so the throw leaves the source as it was: not paused, no
 // listeners, still consumable. A getter that throws surfaces its own error
 // the same way.
@@ -436,8 +436,8 @@ export const toWebInvalidHighWaterMarkLeavesSourceUntouched = {
     await withUncaughtGuard(async () => {
       const boom = new Error('hwm boom');
       const cases = [
-        [NaN, { name: usingTsImpl ? 'RangeError' : 'TypeError' }],
-        [-1, { name: usingTsImpl ? 'RangeError' : 'TypeError' }],
+        [NaN, { name: tsSpec ? 'RangeError' : 'TypeError' }],
+        [-1, { name: tsSpec ? 'RangeError' : 'TypeError' }],
         [
           () => {
             throw boom;
@@ -466,7 +466,7 @@ export const toWebInvalidHighWaterMarkLeavesSourceUntouched = {
       Object.defineProperty(infinite, 'readableHighWaterMark', {
         get: () => Infinity,
       });
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(Readable.toWeb(infinite) instanceof ReadableStream, true);
       } else {
         throws(() => Readable.toWeb(infinite), { name: 'TypeError' });

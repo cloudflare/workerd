@@ -8,7 +8,8 @@
 // this module carries the workerd-side checks migrated from
 // streams-js-test.js.
 
-import { deepStrictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, ok, rejects, throws } from 'node:assert';
+import { tsSpec } from 'which-impl';
 
 // The three writable classes are installed as globals.
 export const writableGlobalsExist = {
@@ -54,6 +55,27 @@ export const runtimeClassMark = {
         },
         cls.name
       );
+    }
+  },
+};
+
+// The messages of abort() and close() on a locked stream (ledger #28).
+export const lockedStreamMessages = {
+  async test() {
+    const cpp = 'This WritableStream is currently locked to a writer.';
+    for (const writable of [
+      new WritableStream(),
+      new IdentityTransformStream().writable,
+    ]) {
+      writable.getWriter();
+      await rejects(writable.abort(), {
+        name: 'TypeError',
+        message: tsSpec ? 'Cannot abort a stream that is locked' : cpp,
+      });
+      await rejects(writable.close(), {
+        name: 'TypeError',
+        message: tsSpec ? 'Cannot close a stream that is locked' : cpp,
+      });
     }
   },
 };

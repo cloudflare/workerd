@@ -686,6 +686,9 @@ const controllerInternals = ObjectFreeze({
       controllerInternals.abort
     );
   },
+  signalAbort(signal: object, reason: unknown): void {
+    signalAbort(signal, reason, true, controllerInternals.signalAbort);
+  },
 });
 
 export type AbortSignalExports = {

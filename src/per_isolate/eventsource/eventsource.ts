@@ -161,10 +161,14 @@ const kEventStreamMimeType = 'text/event-stream';
 
 // What a draining read of each streams implementation throws for a chunk
 // that is not bytes; a non-byte chunk fails the EventSource with it.
+// cpp-compat (OP-U1): the TypeScript implementation throws the C++ text
+// without spec_compliant_streams. This module loads per context, from
+// main-post, where the flags are known.
+const kCompatFlags = nativeOps('bootstrap').getCompatFlags();
 const kNotBytes =
-  autogates['ts-web-streams'] === true ||
-  nativeOps('bootstrap').getCompatFlags()['typescript_implemented_streams'] ===
-    true
+  (autogates['ts-web-streams'] === true ||
+    kCompatFlags['typescript_implemented_streams'] === true) &&
+  kCompatFlags['spec_compliant_streams'] === true
     ? 'This ReadableStream did not return bytes.'
     : 'Draining read encountered a value that cannot be converted to bytes';
 

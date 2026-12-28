@@ -11,6 +11,14 @@ import { env } from 'cloudflare:workers';
 // USING_TS_IMPL binding.
 export const usingTsImpl = env.USING_TS_IMPL === true;
 
+// True when the TypeScript implementation follows the spec, under
+// spec_compliant_streams. Without the flag, the TypeScript implementation
+// reproduces the C++ behaviors, so a test of a divergence the flag removes
+// branches on this rather than on usingTsImpl.
+export const tsSpec =
+  usingTsImpl &&
+  globalThis.Cloudflare.compatibilityFlags['spec_compliant_streams'] === true;
+
 // True when the C++ implementation propagates destination errors and closure backward through
 // a pipe as the spec requires (ledger #4 and #7 in AGENTS.md), under
 // pipe_to_backward_propagation. The C++ main cells pin the flag.

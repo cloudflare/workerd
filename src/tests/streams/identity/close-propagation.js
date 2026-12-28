@@ -5,7 +5,7 @@
 // Closing the writable side propagates cleanly to the readable side.
 
 import { strictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const closeResolvesPendingRead = {
   async test() {
@@ -65,7 +65,7 @@ export const writesAfterQueuedCloseReject = {
     const readPromise = reader.read();
     await writer.write(Uint8Array.of(0x6b));
     const closePromise = writer.close();
-    const expectedMsg = usingTsImpl
+    const expectedMsg = tsSpec
       ? 'Cannot write to a stream that is closing or closed'
       : 'This WritableStream has been closed.';
     const rejections = [];

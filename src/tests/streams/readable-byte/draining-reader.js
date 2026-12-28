@@ -16,14 +16,16 @@
 // reports done and closes the stream in that call (the readable suite
 // pins the same for value streams); with autoAllocateChunkSize set
 // the conduit's wait-read synthesizes the auto-allocate descriptor, so
-// pull observes a byobRequest (without it, pull sees null — ledger #5);
+// pull observes a byobRequest (without it, pull sees null — ledger #5),
+// though without spec_compliant_streams a read first pulls with no read
+// pending, as C++'s pump does, and that pull sees null;
 // a byte stream that declares no expectedLength reads undefined, and a
 // declared one passes through as the exact bigint, across the uint64 range.
 
 /* global ReadableStreamDrainingReader */
 
 import { strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { usingTsImpl, tsSpec } from 'which-impl';
 
 export const drainingReaderSweepsByteBacklog = {
   async test() {
@@ -116,11 +118,14 @@ export const drainingReaderDrivesBytePull = {
       strictEqual(typeof ReadableStreamDrainingReader, 'undefined');
       return;
     }
-    // The conduit's demand drives pull() like a default reader's: with
-    // autoAllocateChunkSize set, each wait-read synthesizes the
-    // auto-allocate descriptor, so every pull observes a byobRequest.
-    // The source may still enqueue() — the enqueued chunk fulfills the
-    // read directly and the auto-allocated buffer is discarded.
+    // With spec_compliant_streams, the conduit's demand drives pull()
+    // like a default reader's: with autoAllocateChunkSize set, each
+    // wait-read synthesizes the auto-allocate descriptor, so every pull
+    // observes a byobRequest. The source may still enqueue() — the
+    // enqueued chunk fulfills the read directly and the auto-allocated
+    // buffer is discarded. Without the flag, each read first pulls with
+    // no read pending, as C++'s pump does, and this source answers every
+    // such pull, so no pull observes a byobRequest.
     const byobRequests = [];
     let pulls = 0;
     const rs = new ReadableStream({
@@ -141,7 +146,10 @@ export const drainingReaderDrivesBytePull = {
       if (done) break;
     }
     deepStrictEqual(seen, [1, 2]);
-    deepStrictEqual(byobRequests, ['present', 'present', 'present']);
+    deepStrictEqual(
+      byobRequests,
+      tsSpec ? ['present', 'present', 'present'] : ['null', 'null', 'null']
+    );
   },
 };
 

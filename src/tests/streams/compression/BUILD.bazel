@@ -23,6 +23,15 @@ wd_test(
     data = compression_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "compression-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = compression_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag, enforcing
 # that pedantic mode changes nothing on this suite's surface.
 wd_test(
@@ -39,6 +48,13 @@ wd_test(
     size = "large",
     src = "compression-cpp-legacy.wd-test",
     all_autogates_variant_excludes = ["ts-web-streams"],
+    data = compression_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "compression-ts-legacy.wd-test",
     data = compression_suite_srcs,
     generate_all_compat_flags_variant = False,
 )

@@ -10,11 +10,11 @@
 
 import { strictEqual, ok, rejects, deepStrictEqual, throws } from 'node:assert';
 import { mock } from 'node:test';
-import { usingTsImpl, pipeToBackwardPropagation } from 'which-impl';
+import { tsSpec, pipeToBackwardPropagation } from 'which-impl';
 
-// Writing to a closed JS WritableStream rejects with per-implementation
-// messages.
-const CLOSED_WRITE_MSG = usingTsImpl
+// Writing to a closed JS WritableStream rejects with C++'s message except
+// under TypeScript with spec_compliant_streams.
+const CLOSED_WRITE_MSG = tsSpec
   ? 'Cannot write to a stream that is closing or closed'
   : 'This WritableStream has been closed.';
 
@@ -34,12 +34,14 @@ export const pipeThroughJsToInternal = {
     const readable = rs.pipeThrough(transform);
 
     const output = [];
-    if (usingTsImpl) {
+    if (tsSpec) {
       // Both implementations UTF-8-encode the string chunk through the
-      // identity writable and fail the pipe at the NUMBER chunk (whose
-      // write rejects non-fatally; the pipe aborts the destination with
-      // the validation error, so downstream reads reject). Message per
-      // implementation.
+      // identity writable and fail the pipe at the NUMBER chunk. Under
+      // TypeScript with spec_compliant_streams its write rejects
+      // non-fatally, and the pipe aborts the destination with the
+      // validation error, so downstream reads reject. C++, and TypeScript
+      // without the flag, check the chunk before writing it and error the
+      // destination with their own text.
       const reader = readable.getReader();
       for (let i = 0; i < 3; i++) {
         output.push(dec.decode((await reader.read()).value));
@@ -85,7 +87,9 @@ export const pipeThroughJsToInternalErroredSource = {
     await rejects(reader.read(), { message: 'boom' });
 
     // Released once the pipe's abort of the writable has settled (#16).
-    strictEqual(transform.writable.locked, usingTsImpl);
+    // Without spec_compliant_streams that is before the read's rejection,
+    // which settles a microtask later (readable ledger #16).
+    strictEqual(transform.writable.locked, tsSpec);
     await scheduler.wait(0);
     ok(!transform.writable.locked);
 
@@ -114,7 +118,9 @@ export const pipeToJsToInternalErroredSource = {
     await rejects(reader.read(), { message: 'boom' });
 
     // Released once the pipe's abort of the writable has settled (#16).
-    strictEqual(writable.locked, usingTsImpl);
+    // Without spec_compliant_streams that is before the read's rejection,
+    // which settles a microtask later (readable ledger #16).
+    strictEqual(writable.locked, tsSpec);
     await rejects(pipe, { message: 'boom' });
     ok(!writable.locked);
 
@@ -290,8 +296,9 @@ export const pipeThroughJsToInternalCloses = {
       // consume all chunks
     }
 
-    // DIVERGENCE: after the pipe completes, C++ keeps the writable
-    // locked forever (getWriter throws). TypeScript follows the spec's
+    // DIVERGENCE: after the pipe completes, C++, and TypeScript without
+    // spec_compliant_streams, keep the writable locked forever (getWriter
+    // throws). TypeScript with the flag follows the spec's
     // pipe finalize: both locks release when the pipe settles. The
     // release cascades through microtasks that are not synchronized
     // with the OUTPUT's done delivery (pipeThrough discards the pipe
@@ -299,7 +306,7 @@ export const pipeThroughJsToInternalCloses = {
     // one macrotask later the state is deterministically settled —
     // unlocked, getWriter succeeds. (.locked and getWriter() share one
     // predicate and can never disagree at a single instant.)
-    if (usingTsImpl) {
+    if (tsSpec) {
       await scheduler.wait(0);
       strictEqual(transform.writable.locked, false);
       transform.writable.getWriter();
@@ -758,9 +765,10 @@ export const pipeToJsToJsCancel = {
 // Test pipeTo cancelable during operation (JS to native)
 //
 // DIVERGENCE: the abort comes from the pull that the pipe's read of
-// 'hello' triggers. TypeScript writes that already-read chunk before
-// aborting the destination (spec), so the pending read receives it and
-// the next read rejects; C++ drops it and the pending read rejects.
+// 'hello' triggers. TypeScript with spec_compliant_streams writes that
+// already-read chunk before aborting the destination (spec), so the
+// pending read receives it and the next read rejects; C++, and TypeScript
+// without the flag, drop it and the pending read rejects.
 export const pipeToJsToNativeCancel = {
   async test() {
     const controller = new AbortController();
@@ -793,7 +801,7 @@ export const pipeToJsToNativeCancel = {
     strictEqual(promises[0].status, 'rejected');
     strictEqual(promises[0].reason.message, 'boom');
 
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(promises[1].status, 'fulfilled');
       strictEqual(new TextDecoder().decode(promises[1].value.value), 'hello');
       await rejects(reader.read(), { message: 'boom' });
@@ -1050,10 +1058,10 @@ export const pipeToJsToJsCloseQueuedDestination = {
     const closed = ws.close();
     const pipePromise = rs.pipeTo(ws);
 
-    if (usingTsImpl) {
-      // DIVERGENCE: TypeScript rejects the pipe IMMEDIATELY on a
-      // closing destination — no locks are ever observed held — and
-      // cancels the source with the same TypeError.
+    if (tsSpec) {
+      // DIVERGENCE: TypeScript with spec_compliant_streams rejects the
+      // pipe IMMEDIATELY on a closing destination — no locks are ever
+      // observed held — and cancels the source with the same TypeError.
       await rejects(pipePromise, {
         name: 'TypeError',
         message: 'Destination closed before the pipe completed',
@@ -1134,7 +1142,7 @@ export const pipeToJsToJsCloseQueuedDestinationPreventCancel = {
     const closed = ws.close();
     const pipePromise = rs.pipeTo(ws, { preventCancel: true });
 
-    if (usingTsImpl) {
+    if (tsSpec) {
       // DIVERGENCE: immediate rejection as in the non-prevent variant;
       // preventCancel additionally suppresses the source cancel.
       await rejects(pipePromise, {

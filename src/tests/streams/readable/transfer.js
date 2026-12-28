@@ -13,7 +13,7 @@
 // (ledger #13). The original stream is untouched either way.
 
 import { strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 function notSerializable(type) {
   return {
@@ -39,7 +39,7 @@ export const structuredCloneReadable = {
       });
       throws(
         () => structuredClone(rs),
-        usingTsImpl
+        tsSpec
           ? notSerializable('ReadableStream')
           : {
               name: 'DataCloneError',
@@ -101,9 +101,7 @@ export const structuredCloneReadableParts = {
     throws(
       () => structuredClone(iterator),
       notSerializable(
-        usingTsImpl
-          ? 'ReadableStream AsyncIterator'
-          : 'ReadableStreamAsyncIterator'
+        tsSpec ? 'ReadableStream AsyncIterator' : 'ReadableStreamAsyncIterator'
       )
     );
     await iterator.return();

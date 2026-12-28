@@ -7,17 +7,18 @@
 // pipeThrough chain.
 //
 // FixedLengthStream length enforcement diverges (src/tests/streams/identity
-// ledger #11): the C++ implementation errors the readable side with a
-// TypeError while the offending write and the close succeed, so the node
-// Writable adapted over the FixedLengthStream's writable never learns of it;
-// the TypeScript implementation rejects the write or close eagerly with a
+// ledger #11): the C++ implementation, and the TypeScript one without
+// spec_compliant_streams, error the readable side with a TypeError while the
+// offending write and the close succeed, so the node Writable adapted over
+// the FixedLengthStream's writable never learns of it; the TypeScript
+// implementation with the flag rejects the write or close eagerly with a
 // RangeError, which the adapter surfaces as the node Writable's error, and
 // the readable errors with the same RangeError.
 
 import { Readable, Writable } from 'node:stream';
 import { Buffer } from 'node:buffer';
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -149,7 +150,7 @@ export const fromWebFixedLengthOverwrite = {
     const text = new Response(fixed.readable).text();
     const message =
       'Attempt to write too many bytes through a FixedLengthStream.';
-    if (usingTsImpl) {
+    if (tsSpec) {
       const errored = once(w, 'error');
       const written = new Promise((resolve) =>
         w.write(Buffer.from('abcd'), resolve)
@@ -183,7 +184,7 @@ export const fromWebFixedLengthUnderwrite = {
     const text = new Response(fixed.readable).text();
     const message =
       'FixedLengthStream did not see all expected bytes before close().';
-    if (usingTsImpl) {
+    if (tsSpec) {
       const errored = once(w, 'error');
       w.end('hi');
       const err = await errored;

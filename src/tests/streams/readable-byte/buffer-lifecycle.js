@@ -15,7 +15,7 @@
 // (ledger #41).
 
 import { deepStrictEqual, strictEqual, throws, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 function byteStream(source = {}) {
   let controller;
@@ -38,7 +38,7 @@ export const enqueueDetachedBuffer = {
     buf.transfer();
     throws(() => controller().enqueue(view), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'chunk must have a non-zero byteLength'
         : 'Cannot enqueue a zero-length ArrayBuffer.',
     });
@@ -55,9 +55,9 @@ export const readDetachedView = {
     buf.transfer();
     await rejects(reader.read(view), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'view must have a non-zero byteLength'
-        : /positive-sized TypedArray/,
+        : 'You must call read() on a "byob" reader with a positive-sized TypedArray object.',
     });
   },
 };
@@ -75,7 +75,7 @@ export const respondAfterViewDetached = {
     req.view.buffer.transfer();
     throws(() => req.respond(2), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? /detached ArrayBuffer/
         : 'Cannot respond with a zero-length or detached view',
     });
@@ -92,7 +92,10 @@ export const respondAfterViewDetached = {
 // before it changes anything (spec ReadableByteStreamControllerEnqueue
 // step 8.2): the byobRequest stays, the read stays pending, and the
 // refused chunk counts toward no expectedLength, so a close() falls short
-// of it. C++ does not enforce expectedLength (ledger #42).
+// of it. C++ does not enforce expectedLength (ledger #42), nor does
+// TypeScript without spec_compliant_streams. Ledger #18: C++ refuses the
+// chunk before it detaches it, as TypeScript does without the flag; with
+// the flag TypeScript has transferred the chunk already (spec step 7).
 export const enqueueWithDetachedPullIntoChangesNothing = {
   async test() {
     let controller;
@@ -107,14 +110,16 @@ export const enqueueWithDetachedPullIntoChangesNothing = {
     const read = reader.read(new Uint8Array(4));
     const request = controller.byobRequest;
     request.view.buffer.transfer();
-    throws(() => controller.enqueue(new Uint8Array([1])), {
+    const chunk = new Uint8Array([1]);
+    throws(() => controller.enqueue(chunk), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? "The pending read's buffer has been detached"
         : 'The byobRequest.view is zero-length or was detached',
     });
+    strictEqual(chunk.buffer.detached, tsSpec);
     strictEqual(controller.byobRequest, request);
-    if (usingTsImpl) {
+    if (tsSpec) {
       throws(() => controller.close(), {
         name: 'RangeError',
         message:
@@ -140,7 +145,7 @@ export const respondWithNewViewForeignBuffer = {
     const req = controller().byobRequest;
     throws(() => req.respondWithNewView(new Uint8Array([9, 9])), {
       name: 'RangeError',
-      message: usingTsImpl
+      message: tsSpec
         ? /same byteLength as the request/
         : 'The underlying ArrayBuffer is not the correct length.',
     });
@@ -173,7 +178,9 @@ export const enqueueResizableBuffer = {
   },
 };
 
-// read(view) with a view over a resizable buffer works on both sides.
+// read(view) with a view over a resizable buffer works on both sides. Its
+// result stays resizable, except in TypeScript with spec_compliant_streams
+// (ledger #30).
 export const readResizableView = {
   async test() {
     const { rs, controller } = byteStream();
@@ -192,13 +199,14 @@ export const readResizableView = {
     strictEqual(done, false);
     strictEqual(value.byteLength, 1);
     strictEqual(value[0], 3);
-    strictEqual(value.buffer.resizable, !usingTsImpl);
+    strictEqual(value.buffer.resizable, !tsSpec);
   },
 };
 
-// A read(view) over a resizable buffer: TS exposes a fixed-length
-// byobRequest buffer, so the source cannot shrink it and respond() works;
-// C++ lets it shrink and respond() then throws (ledger #30).
+// A read(view) over a resizable buffer: TypeScript with
+// spec_compliant_streams exposes a fixed-length byobRequest buffer, so the
+// source cannot shrink it and respond() works; C++ lets it shrink and
+// respond() then throws, as TypeScript does without the flag (ledger #30).
 export const resizableByobRequestCannotShrink = {
   async test() {
     for (const release of [false, true]) {
@@ -210,9 +218,9 @@ export const resizableByobRequestCannotShrink = {
       read.catch(() => {});
       await scheduler.wait(5);
       const req = controller().byobRequest;
-      strictEqual(req.view.buffer.resizable, !usingTsImpl);
+      strictEqual(req.view.buffer.resizable, !tsSpec);
       if (release) reader.releaseLock();
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => req.view.buffer.resize(0), TypeError);
         req.view.set([1, 2, 3, 4]);
         req.respond(4);
@@ -243,8 +251,8 @@ export const resizableByobRequestCannotShrink = {
 };
 
 // Results built over a resizable buffer handed in by respondWithNewView()
-// or by read(view) on a closed stream are fixed-length on TS only
-// (ledger #30).
+// or by read(view) on a closed stream are fixed-length only in TypeScript
+// with spec_compliant_streams (ledger #30).
 export const resizableBuffersDeliveredFixedLength = {
   async test() {
     {
@@ -257,7 +265,7 @@ export const resizableBuffersDeliveredFixedLength = {
       controller().byobRequest.respondWithNewView(new Uint8Array(rab));
       const { value } = await read;
       deepStrictEqual([...value], [1, 2, 3, 4]);
-      strictEqual(value.buffer.resizable, !usingTsImpl);
+      strictEqual(value.buffer.resizable, !tsSpec);
     }
     {
       const { rs, controller } = byteStream();
@@ -267,7 +275,75 @@ export const resizableBuffersDeliveredFixedLength = {
         .read(new Uint8Array(new ArrayBuffer(4, { maxByteLength: 16 })));
       strictEqual(done, true);
       strictEqual(value.byteLength, 0);
-      strictEqual(value.buffer.resizable, !usingTsImpl);
+      strictEqual(value.buffer.resizable, !tsSpec);
+    }
+  },
+};
+
+// A source resizes the buffer of a read(view) over a resizable buffer
+// through byobRequest.view.buffer (ledger #30). In C++, as in TypeScript
+// without spec_compliant_streams, enqueue() throws while the buffer is
+// shorter than the read and leaves the read pending; the buffer the read
+// settles with has the length the read gave it again, after close(),
+// cancel() or a respond() over a grown buffer. In TypeScript with the flag
+// the buffer is fixed-length, so resize() throws.
+export const resizedByobRequestBuffer = {
+  async test() {
+    const setup = async () => {
+      const pulled = Promise.withResolvers();
+      const { rs, controller } = byteStream({ pull: () => pulled.resolve() });
+      const reader = rs.getReader({ mode: 'byob' });
+      const read = reader.read(
+        new Uint8Array(new ArrayBuffer(8, { maxByteLength: 16 }))
+      );
+      await pulled.promise;
+      return { reader, read, controller: controller() };
+    };
+    if (tsSpec) {
+      const { read, controller } = await setup();
+      throws(() => controller.byobRequest.view.buffer.resize(2), TypeError);
+      controller.enqueue(new Uint8Array([1, 2, 3]));
+      const { value } = await read;
+      deepStrictEqual([...value], [1, 2, 3]);
+      return;
+    }
+    for (const end of ['close', 'cancel']) {
+      const { reader, read, controller } = await setup();
+      controller.byobRequest.view.buffer.resize(2);
+      const chunk = new Uint8Array([1, 2, 3]);
+      throws(() => controller.enqueue(chunk), {
+        name: 'TypeError',
+        message: 'The byobRequest.view is zero-length or was detached',
+      });
+      strictEqual(chunk.buffer.detached, false);
+      let settled = false;
+      read.then(
+        () => (settled = true),
+        () => (settled = true)
+      );
+      await scheduler.wait(1);
+      strictEqual(settled, false);
+      if (end === 'close') {
+        controller.close();
+      } else {
+        await reader.cancel('cleanup');
+      }
+      const { value, done } = await read;
+      strictEqual(done, true);
+      strictEqual(value.byteLength, 0);
+      strictEqual(value.buffer.byteLength, 8);
+      strictEqual(value.buffer.resizable, true);
+    }
+    {
+      const { read, controller } = await setup();
+      const request = controller.byobRequest;
+      request.view.buffer.resize(12);
+      request.view.set([1, 2]);
+      request.respond(2);
+      const { value } = await read;
+      deepStrictEqual([...value], [1, 2]);
+      strictEqual(value.buffer.byteLength, 8);
+      strictEqual(value.buffer.resizable, true);
     }
   },
 };
@@ -275,15 +351,16 @@ export const resizableBuffersDeliveredFixedLength = {
 // SharedArrayBuffer-backed views, typed arrays and DataViews alike, are
 // rejected with TypeError by read(view), readAtLeast(), enqueue() and
 // respondWithNewView(): an explicit message under TS, never one leaked
-// from a captured getter. Under TS respondWithNewView() also rejects one
-// after close(), where the pending read's descriptor stays available for a
-// closed-state response (#19); C++ has no byobRequest there.
+// from a captured getter. Under TS with spec_compliant_streams
+// respondWithNewView() also rejects one after close(), where the pending
+// read's descriptor stays available for a closed-state response (#19);
+// C++ has no byobRequest there, nor does TS without the flag.
 export const sharedBuffersRejected = {
   async test() {
-    const viewMessage = usingTsImpl
+    const viewMessage = tsSpec
       ? 'view must not be backed by a SharedArrayBuffer'
       : 'Unabled to use non-detachable ArrayBuffer.';
-    const respondMessage = usingTsImpl
+    const respondMessage = tsSpec
       ? 'view must not be backed by a SharedArrayBuffer'
       : 'Unable to use non-detachable ArrayBuffer.';
     const kinds = {
@@ -304,7 +381,7 @@ export const sharedBuffersRejected = {
       });
       throws(() => controller().enqueue(sharedView()), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'chunk must not be backed by a SharedArrayBuffer'
           : 'The provided ArrayBuffer must be detachable.',
       });
@@ -317,7 +394,7 @@ export const sharedBuffersRejected = {
       controller().enqueue(new Uint8Array([5]));
       deepStrictEqual([...(await read).value], [5], kind);
 
-      if (usingTsImpl) {
+      if (tsSpec) {
         reader.read(new Uint8Array(4));
         await scheduler.wait(5);
         controller().close();
@@ -343,7 +420,8 @@ export const sharedBuffersRejected = {
 // buffer: enqueue() detaches it and delivers its bytes, and
 // respondWithNewView() accepts one of the request's buffer length. TS
 // rejects it as any other non-view: the buffer stays attached, nothing is
-// enqueued, and the pending read is left for a later response.
+// enqueued, and the pending read is left for a later response. TS without
+// spec_compliant_streams does as C++ does, with C++'s messages.
 export const nonViewArgumentsRejected = {
   async test() {
     for (const value of ['x', {}, undefined, new ArrayBuffer(4)]) {
@@ -351,13 +429,13 @@ export const nonViewArgumentsRejected = {
       const reader = rs.getReader({ mode: 'byob' });
       await rejects(reader.read(value), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'view must be an ArrayBufferView'
           : "Failed to execute 'read' on 'ReadableStreamBYOBReader': parameter 1 is not of type 'ArrayBufferView'.",
       });
       await rejects(reader.readAtLeast(1, value), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'view must be an ArrayBufferView'
           : "Failed to execute 'readAtLeast' on 'ReadableStreamBYOBReader': parameter 2 is not of type 'ArrayBufferView'.",
       });
@@ -366,7 +444,7 @@ export const nonViewArgumentsRejected = {
       const { rs, controller } = byteStream();
       throws(() => controller().enqueue(value), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'chunk must be an ArrayBufferView'
           : "Failed to execute 'enqueue' on 'ReadableByteStreamController': parameter 1 is not of type 'BufferSource'.",
       });
@@ -375,7 +453,7 @@ export const nonViewArgumentsRejected = {
       await scheduler.wait(5);
       throws(() => controller().byobRequest.respondWithNewView(value), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'view must be an ArrayBufferView'
           : "Failed to execute 'respondWithNewView' on 'ReadableStreamBYOBRequest': parameter 1 is not of type 'BufferSource'.",
       });
@@ -386,7 +464,7 @@ export const nonViewArgumentsRejected = {
     {
       const { rs, controller } = byteStream();
       const buffer = new Uint8Array([1, 2, 3]).buffer;
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => controller().enqueue(buffer), {
           name: 'TypeError',
           message: 'chunk must be an ArrayBufferView',
@@ -405,7 +483,7 @@ export const nonViewArgumentsRejected = {
       const read = rs.getReader({ mode: 'byob' }).read(new Uint8Array(4));
       await scheduler.wait(5);
       const buffer = new Uint8Array([9, 8, 7, 6]).buffer;
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => controller().byobRequest.respondWithNewView(buffer), {
           name: 'TypeError',
           message: 'view must be an ArrayBufferView',
@@ -426,7 +504,8 @@ export const nonViewArgumentsRejected = {
 // that is not a view fails as such at respondWithNewView() on an
 // invalidated request, and at enqueue() once the stream has closed or
 // errored; so does a zero-length chunk, which enqueue() checks (spec steps
-// 1-2) before the stream's state. Parity, messages aside.
+// 1-2) before the stream's state. Parity; TS uses C++'s messages without
+// spec_compliant_streams.
 export const viewConvertedBeforeMethodSteps = {
   async test() {
     const { rs, controller } = byteStream();
@@ -438,7 +517,7 @@ export const viewConvertedBeforeMethodSteps = {
     await read;
     throws(() => request.respondWithNewView('x'), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'view must be an ArrayBufferView'
         : "Failed to execute 'respondWithNewView' on 'ReadableStreamBYOBRequest': parameter 1 is not of type 'BufferSource'.",
     });
@@ -448,13 +527,13 @@ export const viewConvertedBeforeMethodSteps = {
       end(controller());
       throws(() => controller().enqueue('x'), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'chunk must be an ArrayBufferView'
           : "Failed to execute 'enqueue' on 'ReadableByteStreamController': parameter 1 is not of type 'BufferSource'.",
       });
       throws(() => controller().enqueue(new Uint8Array(0)), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'chunk must have a non-zero byteLength'
           : 'Cannot enqueue a zero-length ArrayBuffer.',
       });
@@ -471,7 +550,7 @@ export const nonDetachableBuffersRejected = {
     const view = new Uint8Array(mem.buffer, 0, 4);
     throws(() => controller().enqueue(view), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'ArrayBuffer is not detachable and could not be cloned.'
         : 'The provided ArrayBuffer must be detachable.',
     });
@@ -480,10 +559,29 @@ export const nonDetachableBuffersRejected = {
       rs2.getReader({ mode: 'byob' }).read(new Uint8Array(mem.buffer, 0, 4)),
       {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'ArrayBuffer is not detachable and could not be cloned.'
           : 'Unabled to use non-detachable ArrayBuffer.',
       }
     );
+  },
+};
+
+// A source that detaches the buffer of a pending read(view), through
+// byobRequest.view, and then closes: the read resolves done with an empty
+// view, though the bytes' memory is gone (parity).
+export const detachedByobRequestBufferClose = {
+  async test() {
+    const { rs, controller } = byteStream();
+    const reader = rs.getReader({ mode: 'byob' });
+    const read = reader.read(new Uint8Array(8));
+    await scheduler.wait(0);
+    const { buffer } = controller().byobRequest.view;
+    structuredClone(buffer, { transfer: [buffer] });
+    controller().close();
+    const { value, done } = await read;
+    strictEqual(done, true);
+    strictEqual(value.byteLength, 0);
+    await reader.closed;
   },
 };

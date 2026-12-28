@@ -9,9 +9,10 @@
 // only while nothing has been read before the fork.
 //
 // DIVERGENCE (ledger #35): forks made before any read carry the declared
-// length in TypeScript; C++ gives tee branches no length, so they go out
-// chunked. Once anything has been read before a fork, the fork and its
-// own forks go out chunked in both (PARITY). A partly read stream itself
+// length in TypeScript with spec_compliant_streams; C++ gives tee branches
+// no length, so they go out chunked, as TypeScript does without the flag.
+// Once anything has been read before a fork, the fork and its own forks go
+// out chunked in both (PARITY). A partly read stream itself
 // (ledger #36, a C++ defect) is pinned in js-rpc-streams-crossflag-test.js,
 // as no consumer here accepts one.
 //
@@ -29,7 +30,7 @@
 // the declaration is the Content-Length, which the transport enforces.
 
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 const enc = new TextEncoder();
 
@@ -66,7 +67,7 @@ function requestWith(body) {
 
 export const forkBeforeReadKeepsDeclaredLength = {
   async test(ctrl, env) {
-    const expected = usingTsImpl ? '10' : 'null';
+    const expected = tsSpec ? '10' : 'null';
     const [a, b] = tenByteSource().tee();
     const [c, d] = a.tee();
     for (const request of [
@@ -175,7 +176,8 @@ export const forkAfterReadSendsChunked = {
     }
 
     // A branch read, then teed again: its branches go out chunked, while
-    // its unread sibling keeps the declared length (ledger #35).
+    // its unread sibling keeps the declared length in TypeScript with
+    // spec_compliant_streams (ledger #35).
     {
       const [a, b] = tenByteSource().tee();
       strictEqual(await readChunk(a), '01234');
@@ -184,7 +186,7 @@ export const forkAfterReadSendsChunked = {
         deepStrictEqual(await post(env, request), ['null', '56789']);
       }
       deepStrictEqual(await post(env, requestWith(b)), [
-        usingTsImpl ? '10' : 'null',
+        tsSpec ? '10' : 'null',
         '0123456789',
       ]);
     }

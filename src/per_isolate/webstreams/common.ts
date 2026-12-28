@@ -1,6 +1,8 @@
 'use strict';
 
-// Helpers shared by the webstreams modules. Leaf module: requires nothing.
+// Helpers shared by the webstreams modules, which also exports those of
+// records. Requires only records, compat and messages, which requires only
+// compat.
 
 import type {
   PromiseWithResolvers as PromiseWithResolversType,
@@ -13,56 +15,48 @@ import type {
 const {
   BigInt,
   Error,
+  ErrorCaptureStackTrace,
   NumberIsFinite,
   NumberIsNaN,
+  ObjectDefineProperty,
   ObjectFreeze,
-  ObjectSetPrototypeOf,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetPrototypeOf,
+  PromiseReject,
   PromiseWithResolvers,
+  EvalError,
   RangeError,
+  ReferenceError,
+  SyntaxError,
   TypeError,
+  URIError,
   FunctionPrototypeCall,
 } = primordials;
 
 const { isPromise } = nativeOps('types');
 const { markPromiseHandled } = nativeOps('util');
+const { tunnelStreamReason: tunnelStreamReasonOp } = nativeOps('streams');
+
+import type { RecordHelpers } from './records';
+const { kNullProtoObject, nullPrototypeRecord } =
+  require('webstreams/records') as RecordHelpers;
+
+import type { CompatFlags } from './compat';
+const { cppCompat, gettersSettersOnPrototype, streamsEnableConstructors } =
+  require('webstreams/compat') as CompatFlags;
+
+import type { Messages } from './messages';
+const { invalidReadableStreamType, strategySizeNotFunction } =
+  require('webstreams/messages') as Messages;
 
 function isActualObject(value: unknown): value is object {
   return value != null && typeof value === 'object';
 }
 
-// What an omitted (or null) dictionary argument stands for. Null-prototype:
-// WebIDL reads nothing for an omitted dictionary, so neither may we.
-const kNullProtoObject: object = ObjectFreeze({ __proto__: null });
-
 const kEnumerable: PropertyDescriptor = ObjectFreeze({
   __proto__: kNullProtoObject,
   enumerable: true,
 });
-
-// Makes a class's instances null-prototype records: detaches its prototype
-// from Object.prototype, deletes its `constructor` and freezes it, once, so a
-// record that reached user code could not be used to give every record a
-// member. For internal objects only: a record has no Object.prototype
-// methods, and its prototype is shared by every record of the class.
-//
-// An object literal with a __proto__ member (`{ __proto__: kNullProtoObject,
-// ... }`) sets its prototype with a runtime call every time it is evaluated,
-// and `{ __proto__: null, ... }` creates a dictionary-mode object. A record
-// class costs no more to instantiate than a plain literal, and its instances
-// keep fast, in-object properties, so it is the shape for internal objects
-// created per chunk, per operation or per stream. Its constructor must set
-// every member, undefined when absent, so the shape is stable and no member
-// is looked up on the prototype. Declare the fields with `declare`, so the
-// class has no field initializers to run before the constructor's stores.
-function nullPrototypeRecord<
-  C extends abstract new (...args: never[]) => object,
->(recordClass: C): C {
-  const prototype = recordClass.prototype as { constructor?: unknown };
-  ObjectSetPrototypeOf(prototype, null);
-  delete prototype.constructor;
-  ObjectFreeze(prototype);
-  return recordClass;
-}
 
 // WebIDL "a promise resolved with" a value: a new promise resolved with it.
 // For a promise or thenable, its reactions run one microtask after the
@@ -76,6 +70,38 @@ function promiseResolvedWith(value: unknown): Promise<void> {
     PromiseWithResolvers() as PromiseWithResolversType<void>;
   resolve(value as void);
   return promise;
+}
+
+// Calls a source's or sink's start(), if it has one, and returns the
+// promise that the stream starts on. Per spec, a synchronous throw escapes
+// the constructor, and the stream settles a new promise with the result.
+//
+// cpp-compat (RS-6, RS-23, RB-4, RB-33, RB-U1, WS-5, WS-7, WS-14): C++
+// calls start() through maybeRunAlgorithm. Without a start(), that starts
+// the stream at once, and this returns undefined. A synchronous throw
+// becomes a rejection. C++ converts the result to a jsg::Promise, which
+// adopts a native promise as is, so the stream's reaction to it runs
+// before any chained on it later.
+function runStartAlgorithm(
+  start: Function | undefined,
+  receiver: unknown,
+  controller: unknown
+): Promise<unknown> | undefined {
+  if (!cppCompat) {
+    return promiseResolvedWith(
+      start === undefined
+        ? undefined
+        : FunctionPrototypeCall(start, receiver, controller)
+    );
+  }
+  if (start === undefined) return undefined;
+  let result: unknown;
+  try {
+    result = FunctionPrototypeCall(start, receiver, controller);
+  } catch (e) {
+    return PromiseReject(e);
+  }
+  return isPromise(result) ? result : promiseResolvedWith(result);
 }
 
 // A promise slot (a writer's ready and closed promises, a reader's closed
@@ -150,6 +176,75 @@ function toStringTagProperty(tag: string): PropertyDescriptor {
   } as PropertyDescriptor;
 }
 
+// cpp-compat: without workers_api_getters_setters_on_prototype, JSG makes
+// each attribute a stream class registers with
+// JSG_READONLY_INSTANCE_PROPERTY an own property of every instance, not an
+// accessor of the prototype: enumerable, configurable and read-only. The
+// classes then define those properties on every instance they construct,
+// and streams.ts removes the prototype accessors, once every module has
+// captured the getters it uses. V8 lists such properties in the reverse of
+// the order JSG registers them, which the classes follow.
+const legacyInstanceProperties = cppCompat && !gettersSettersOnPrototype;
+
+// The descriptors that define the accessors `names` of `proto` on an
+// instance, as own enumerable accessors, in the order given. They are for
+// an attribute whose value changes: JSG's property is a data property
+// whose getter runs on every read, which no JavaScript property can be.
+// Called once, as the module loads, before streams.ts removes the
+// accessors.
+function instanceAccessors(
+  proto: object,
+  names: readonly string[]
+): PropertyDescriptorMap {
+  const descriptors = { __proto__: null } as unknown as PropertyDescriptorMap;
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i] as string;
+    const get = ObjectGetOwnPropertyDescriptor(proto, name)?.get;
+    if (get === undefined) {
+      throw new TypeError(`The prototype has no ${name} getter`);
+    }
+    descriptors[name] = ObjectFreeze({
+      __proto__: kNullProtoObject,
+      get,
+      set: undefined,
+      enumerable: true,
+      configurable: true,
+    } as unknown as PropertyDescriptor);
+  }
+  return ObjectFreeze(descriptors);
+}
+
+// A descriptor of a read-only, enumerable, configurable data property. JSG's
+// instance property looks like one when its value never changes.
+class InstanceDataProperty {
+  declare value: unknown;
+  declare writable: boolean;
+  declare enumerable: boolean;
+  declare configurable: boolean;
+
+  constructor(value: unknown) {
+    this.value = value;
+    this.writable = false;
+    this.enumerable = true;
+    this.configurable = true;
+  }
+}
+nullPrototypeRecord(InstanceDataProperty);
+
+// Defines `readable` and `writable` as own data properties of `self`,
+// under legacyInstanceProperties, as JSG does for a TransformStream and
+// every class derived from it. They never change, so the values are the
+// ones the getters return. JSG registers readable first, so V8 lists
+// writable first.
+function defineTransformSides(
+  self: object,
+  readable: unknown,
+  writable: unknown
+): void {
+  ObjectDefineProperty(self, 'writable', new InstanceDataProperty(writable));
+  ObjectDefineProperty(self, 'readable', new InstanceDataProperty(readable));
+}
+
 const kMaxUint64 = 0xffff_ffff_ffff_ffffn;
 
 // Converts the non-standard expectedLength extension: the total bytes a
@@ -159,8 +254,6 @@ const kMaxUint64 = 0xffff_ffff_ffff_ffffn;
 // bigint must fit in a uint64. Anything else goes through ToNumber (so '5' is
 // 5, null is 0, and an object's valueOf runs), must be finite and
 // non-negative, and is truncated (1.5 is 1). Every failure is a TypeError.
-// One difference: C++'s range check lets the number 2 ** 64 through to a cast
-// whose result is undefined; here it is a TypeError.
 function normalizeExpectedLength(value: unknown): bigint | undefined {
   if (value === undefined) return undefined;
   if (typeof value === 'bigint') {
@@ -255,7 +348,7 @@ function convertQueuingStrategy(value: unknown): QueuingStrategyDict {
     rawHighWaterMark === undefined ? undefined : +(rawHighWaterMark as number);
   const size: unknown = strategy.size;
   if (size !== undefined && typeof size !== 'function') {
-    throw new TypeError('strategy.size must be a function');
+    throw new TypeError(strategySizeNotFunction);
   }
   return new QueuingStrategyRecord(
     highWaterMark,
@@ -395,7 +488,7 @@ class TransformerRecord<I, O> {
   }
 }
 nullPrototypeRecord(TransformerRecord);
-type TransformerDict<I, O> = TransformerRecord<I, O>;
+export type TransformerDict<I, O> = TransformerRecord<I, O>;
 
 function convertTransformer<I, O>(
   transformer: Transformer<I, O>
@@ -424,7 +517,7 @@ function convertReadableStreamType(value: unknown): 'bytes' | undefined {
   if (value === undefined) return undefined;
   const type = `${value as string}`;
   if (type !== 'bytes') {
-    throw new TypeError(`Invalid underlying source type: ${type}`);
+    throw new TypeError(invalidReadableStreamType(type));
   }
   return type;
 }
@@ -511,23 +604,54 @@ function isInternalRecord(value: unknown): boolean {
 
 // Throws C++'s Error for a JavaScript-backed ReadableStream or
 // WritableStream (`name`) that user code constructs in a worker without
-// streams_enable_constructors. The flag is read at each call: this module
-// loads before the flags are known.
+// streams_enable_constructors.
 function requireStreamConstructors(
   name: 'ReadableStream' | 'WritableStream'
 ): void {
-  if (
-    nativeOps('bootstrap').getCompatFlags()['streams_enable_constructors'] ===
-    true
-  ) {
-    return;
-  }
+  if (streamsEnableConstructors) return;
   throw new Error(
     `To use the new ${name}() constructor, enable the ` +
       'streams_enable_constructors compatibility flag. Refer to the docs ' +
       'for more information: https://developers.cloudflare.com/workers/' +
       'platform/compatibility-dates/#compatibility-flags'
   );
+}
+
+// cpp-compat (ID-31): `reason` converted to a KJ exception and back, for a
+// native source or sink, which converts what it is given to a KJ exception
+// itself. The getters on the reason so run only here, before the stream
+// changes, and the exception still reports the reason's own stack. A
+// primitive has no getters, and the conversion would make it an Error.
+function convertStreamReason(reason: unknown): unknown {
+  if (!isActualObject(reason)) return reason;
+  return tunnelStreamReasonOp(reason, false);
+}
+
+// Never called, so never on the stack.
+function notOnStack(): void {}
+
+// cpp-compat (ID-8): `reason` re-created as the C++ implementation delivers a
+// reason it passes through a KJ exception; for a cancel, undefined becomes an
+// Error "Stream was cancelled.". C++ re-creates it as it settles a promise
+// from KJ, with no JavaScript on the stack, so an error it re-creates has no
+// frames in its stack.
+function tunnelStreamReason(reason: unknown, isCancel: boolean): unknown {
+  const tunneled = tunnelStreamReasonOp(reason, isCancel);
+  if (tunneled === reason || !isActualObject(tunneled)) return tunneled;
+  const prototype = ObjectGetPrototypeOf(tunneled);
+  if (
+    prototype === Error.prototype ||
+    prototype === TypeError.prototype ||
+    prototype === RangeError.prototype ||
+    prototype === EvalError.prototype ||
+    prototype === ReferenceError.prototype ||
+    prototype === SyntaxError.prototype ||
+    prototype === URIError.prototype
+  ) {
+    // Skips every frame up to a call of notOnStack(), which there is none of.
+    ErrorCaptureStackTrace(tunneled, notOnStack);
+  }
+  return tunneled;
 }
 
 export type CommonHelpers = {
@@ -540,7 +664,11 @@ export type CommonHelpers = {
   TransformerRecord: typeof TransformerRecord;
   UnderlyingSourceRecord: typeof UnderlyingSourceRecord;
   toStringTagProperty: typeof toStringTagProperty;
+  legacyInstanceProperties: boolean;
+  instanceAccessors: typeof instanceAccessors;
+  defineTransformSides: typeof defineTransformSides;
   promiseResolvedWith: typeof promiseResolvedWith;
+  runStartAlgorithm: typeof runStartAlgorithm;
   newHandledPending: typeof newHandledPending;
   newHandledRejected: typeof newHandledRejected;
   slotPromise: typeof slotPromise;
@@ -562,6 +690,8 @@ export type CommonHelpers = {
   convertUnderlyingSource: typeof convertUnderlyingSource;
   isInternalRecord: typeof isInternalRecord;
   requireStreamConstructors: typeof requireStreamConstructors;
+  convertStreamReason: typeof convertStreamReason;
+  tunnelStreamReason: typeof tunnelStreamReason;
 };
 
 module.exports = ObjectFreeze({
@@ -574,7 +704,11 @@ module.exports = ObjectFreeze({
   TransformerRecord,
   UnderlyingSourceRecord,
   toStringTagProperty,
+  legacyInstanceProperties,
+  instanceAccessors,
+  defineTransformSides,
   promiseResolvedWith,
+  runStartAlgorithm,
   newHandledPending,
   newHandledRejected,
   slotPromise,
@@ -596,4 +730,6 @@ module.exports = ObjectFreeze({
   convertUnderlyingSource,
   isInternalRecord,
   requireStreamConstructors,
+  convertStreamReason,
+  tunnelStreamReason,
 });

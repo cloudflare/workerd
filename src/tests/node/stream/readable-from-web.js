@@ -10,7 +10,7 @@
 import { Readable } from 'node:stream';
 import { Buffer } from 'node:buffer';
 import { strictEqual, deepStrictEqual, rejects, throws, ok } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -130,7 +130,7 @@ export const fromWebLocksTheStream = {
     strictEqual(rs.locked, true);
     throws(() => rs.getReader(), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'Cannot get a reader for a stream that is locked'
         : 'This ReadableStream is currently locked to a reader.',
     });
@@ -145,7 +145,7 @@ export const fromWebLockedInputThrows = {
     rs.getReader();
     throws(() => Readable.fromWeb(rs), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'Cannot get a reader for a stream that is locked'
         : 'This ReadableStream is currently locked to a reader.',
     });

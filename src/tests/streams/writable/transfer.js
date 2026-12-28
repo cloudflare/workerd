@@ -9,7 +9,7 @@
 // readable/transfer.js for the family).
 
 import { strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 function notSerializable(type) {
   return {
@@ -32,7 +32,7 @@ export const structuredCloneWritable = {
     });
     throws(
       () => structuredClone(ws),
-      usingTsImpl
+      tsSpec
         ? notSerializable('WritableStream')
         : {
             name: 'DataCloneError',

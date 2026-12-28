@@ -10,7 +10,7 @@
 // The size()-errors-the-stream shapes live in bad-strategies.js.
 
 import { strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { drainToArray } from 'helpers';
 
 // enqueue() inside size() (parity): the nested enqueue lands first, so
@@ -99,8 +99,9 @@ export const cancelInsideSize = {
 // The reentrant read is registered after the spec's pending-read check,
 // so under TypeScript (spec, the WPT expectation) the in-flight chunk
 // still goes to the QUEUE and the reentrant read is fulfilled by the
-// NEXT enqueue, which bypasses the queue. C++ hands the in-flight chunk
-// to the reentrant read directly, so deliveries are swapped.
+// NEXT enqueue, which bypasses the queue. C++, and TypeScript without
+// spec_compliant_streams, hand the in-flight chunk to the reentrant read
+// directly, so deliveries are swapped.
 export const readInsideSize = {
   async test() {
     let controller;
@@ -128,7 +129,7 @@ export const readInsideSize = {
     controller.enqueue('b');
     const inner = await innerRead;
     const next = await reader.read();
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(inner.value, 'b');
       strictEqual(next.value, 'a');
     } else {
@@ -179,13 +180,14 @@ async function settledValue(promise) {
 
 // DIVERGENCE (ledger #30): close() inside size() with a chunk already
 // queued. The close is only requested, so the in-flight chunk is still
-// readable under TypeScript (spec; Node agrees). C++ drops it.
+// readable under TypeScript (spec; Node agrees). C++ drops it, as
+// TypeScript does without spec_compliant_streams.
 export const closeInsideSizeWithQueuedChunk = {
   async test() {
     const { rs, controller } = closingInSize('y');
     controller().enqueue('x');
     controller().enqueue('y');
-    deepStrictEqual(await drainToArray(rs), usingTsImpl ? ['x', 'y'] : ['x']);
+    deepStrictEqual(await drainToArray(rs), tsSpec ? ['x', 'y'] : ['x']);
   },
 };
 
@@ -226,7 +228,7 @@ export const closeInsideSizeTeeBranchesBehind = {
     const [b1, b2] = rs.tee();
     controller().enqueue('x');
     controller().enqueue('y');
-    const expected = usingTsImpl ? ['x', 'y'] : ['x'];
+    const expected = tsSpec ? ['x', 'y'] : ['x'];
     deepStrictEqual(await drainToArray(b1), expected);
     deepStrictEqual(await drainToArray(b2), expected);
   },

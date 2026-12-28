@@ -1,22 +1,49 @@
 'use strict';
 
+import type { CompatFlags } from './compat';
 import type { NativeStreamInternals } from './native';
 
-const { FunctionPrototypeCall, ObjectCreate, ObjectDefineProperties } =
-  primordials;
+const {
+  FunctionPrototypeCall,
+  ObjectCreate,
+  ObjectDefineProperties,
+  ObjectDefineProperty,
+  ObjectGetPrototypeOf,
+  ObjectKeys,
+} = primordials;
 
 let installed = false;
 
-function getDescriptor(value: unknown) {
-  return {
-    __proto__: null,
-    configurable: true,
-    enumerable: false,
-    writable: true,
-    value,
+// Installs `classes` as globals. As Web IDL has them, they are non-enumerable
+// own properties of the global.
+//
+// cpp-compat (RS-46): without spec_compliant_streams, they go where
+// JSG_NESTED_TYPE puts C++'s: on the global's prototype with all three
+// attributes true, and, under spec_compliant_property_attributes, also on the
+// global itself as above. See installGlobalNestedTypes() in main-post.ts.
+function defineGlobalClasses(classes: { [name: string]: unknown }): void {
+  const { cppCompat, specCompliantPropertyAttributes } =
+    require('webstreams/compat') as CompatFlags;
+  const names = ObjectKeys(classes);
+  const define = (target: object, enumerable: boolean): void => {
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i] as string;
+      ObjectDefineProperty(target, name, {
+        __proto__: null,
+        configurable: true,
+        enumerable,
+        writable: true,
+        value: classes[name],
+      } as PropertyDescriptor);
+    }
   };
+  if (cppCompat) define(ObjectGetPrototypeOf(globalThis) as object, true);
+  if (!cppCompat || specCompliantPropertyAttributes) define(globalThis, false);
 }
 
+// Without spec_compliant_streams, the controller and BYOB request classes
+// are globals only under streams_enable_constructors, as JSG installs C++'s.
+// Reads the flags; main-post.ts calls this.
 function installWebStreams() {
   if (installed) return;
 
@@ -42,34 +69,36 @@ function installWebStreams() {
     DecompressionStream,
   } = require('webstreams/streams');
 
-  ObjectDefineProperties(globalThis, {
-    __proto__: null,
-    ReadableStream: getDescriptor(ReadableStream),
-    ReadableStreamDefaultReader: getDescriptor(ReadableStreamDefaultReader),
-    ReadableStreamBYOBReader: getDescriptor(ReadableStreamBYOBReader),
-    ReadableStreamDefaultController: getDescriptor(
-      ReadableStreamDefaultController
-    ),
-    ReadableByteStreamController: getDescriptor(ReadableByteStreamController),
-    ReadableStreamBYOBRequest: getDescriptor(ReadableStreamBYOBRequest),
-    ByteLengthQueuingStrategy: getDescriptor(ByteLengthQueuingStrategy),
-    CountQueuingStrategy: getDescriptor(CountQueuingStrategy),
-    WritableStream: getDescriptor(WritableStream),
-    WritableStreamDefaultWriter: getDescriptor(WritableStreamDefaultWriter),
-    WritableStreamDefaultController: getDescriptor(
-      WritableStreamDefaultController
-    ),
-    TransformStream: getDescriptor(TransformStream),
-    TransformStreamDefaultController: getDescriptor(
-      TransformStreamDefaultController
-    ),
-    IdentityTransformStream: getDescriptor(IdentityTransformStream),
-    FixedLengthStream: getDescriptor(FixedLengthStream),
-    TextEncoderStream: getDescriptor(TextEncoderStream),
-    TextDecoderStream: getDescriptor(TextDecoderStream),
-    CompressionStream: getDescriptor(CompressionStream),
-    DecompressionStream: getDescriptor(DecompressionStream),
+  // In the order main-post.ts installs C++'s, which enumeration shows.
+  defineGlobalClasses({
+    ReadableStreamDefaultReader,
+    ReadableStreamBYOBReader,
+    ReadableStream,
+    WritableStream,
+    WritableStreamDefaultWriter,
+    TransformStream,
+    ByteLengthQueuingStrategy,
+    CountQueuingStrategy,
+    CompressionStream,
+    DecompressionStream,
+    TextEncoderStream,
+    TextDecoderStream,
+    FixedLengthStream,
+    IdentityTransformStream,
   });
+  // cpp-compat (RS-39, WS-20, ID-U11): C++ makes the controller and BYOB
+  // request classes globals only under streams_enable_constructors.
+  const { cppCompat, streamsEnableConstructors } =
+    require('webstreams/compat') as CompatFlags;
+  if (!cppCompat || streamsEnableConstructors) {
+    defineGlobalClasses({
+      ReadableStreamBYOBRequest,
+      ReadableStreamDefaultController,
+      ReadableByteStreamController,
+      WritableStreamDefaultController,
+      TransformStreamDefaultController,
+    });
+  }
 
   // Bootstrap the cpp exports module
   const cppExports = require('webstreams/cpp_exports');
@@ -163,9 +192,17 @@ function maybeInstallWebFileSystemStreams() {
     createWritable,
   } = require('webfs/writable-file-stream');
 
-  ObjectDefineProperties(globalThis, {
-    __proto__: null,
-    FileSystemWritableFileStream: getDescriptor(FileSystemWritableFileStream),
+  // main-post.ts has put the C++ class on the global's prototype. Without
+  // spec_compliant_streams, the TypeScript one takes its place there; with
+  // it, that one goes on the global only.
+  const { cppCompat } = require('webstreams/compat') as CompatFlags;
+  if (!cppCompat) {
+    delete (ObjectGetPrototypeOf(globalThis) as Record<string, unknown>)[
+      'FileSystemWritableFileStream'
+    ];
+  }
+  defineGlobalClasses({
+    FileSystemWritableFileStream,
   });
 
   // The attributes match what JSG_METHOD installs (all three true), so the
@@ -190,9 +227,8 @@ function maybeInstallDrainingReader() {
     return;
 
   const { ReadableStreamDrainingReader } = require('webstreams/streams');
-  ObjectDefineProperties(globalThis, {
-    __proto__: null,
-    ReadableStreamDrainingReader: getDescriptor(ReadableStreamDrainingReader),
+  defineGlobalClasses({
+    ReadableStreamDrainingReader,
   });
 }
 

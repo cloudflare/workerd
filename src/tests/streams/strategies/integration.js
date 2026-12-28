@@ -6,7 +6,7 @@
 // highWaterMark and size and applies them to desiredSize accounting.
 
 import { strictEqual, ok } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const strategiesDriveReadableDesiredSize = {
   test() {
@@ -84,7 +84,8 @@ export const fractionalAndZeroHighWaterMarks = {
     {
       // Divergence: the strategy object reflects a fractional highWaterMark
       // faithfully, but the C++ stream truncates it to an integer in its
-      // queue accounting; TypeScript keeps the spec's fractional value.
+      // queue accounting, as does TypeScript without spec_compliant_streams;
+      // with it, TypeScript keeps the spec's fractional value.
       let observed;
       new ReadableStream(
         {
@@ -94,7 +95,7 @@ export const fractionalAndZeroHighWaterMarks = {
         },
         new CountQueuingStrategy({ highWaterMark: 0.5 })
       );
-      strictEqual(observed, usingTsImpl ? 0.5 : 0);
+      strictEqual(observed, tsSpec ? 0.5 : 0);
     }
     {
       let observed;

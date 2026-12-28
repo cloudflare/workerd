@@ -2021,4 +2021,18 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # Makes `WebSocket.send()` convert a string message to a USVString, as the WHATWG WebSockets spec
   # requires, so each unpaired surrogate is sent as U+FFFD. Without the flag an unpaired surrogate
   # is sent as its WTF-8 bytes, which makes the text frame invalid UTF-8.
+
+  specCompliantStreams @222 :Bool
+      $compatEnableFlag("spec_compliant_streams")
+      $compatDisableFlag("legacy_streams")
+      $experimental;
+  # Makes the TypeScript streams implementation (selected by the TS_WEB_STREAMS autogate or the
+  # typescript_implemented_streams flag) follow the WHATWG Streams spec: ReadableStream,
+  # WritableStream, TransformStream and the streams built on them (IdentityTransformStream,
+  # FixedLengthStream, CompressionStream, DecompressionStream, TextEncoderStream, TextDecoderStream
+  # and crypto.DigestStream). Without the flag, the TypeScript implementation keeps the behaviors
+  # workers have had from the C++ streams implementation, including where those depart from the
+  # spec. The flag has no effect on the C++ implementation.
+  #
+  # The flag has no enable date because no date has been committed to yet.
 }

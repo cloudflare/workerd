@@ -87,8 +87,9 @@ void detachWritableStream(jsg::Lock& js, jsg::JsObject obj) {
 // same ergonomic extension the legacy controller applies). Returns kj::none for absent
 // or empty chunks -- nothing to write. Throws the legacy byte-types TypeError for
 // anything else (on the TS path this rejects the write hook's promise, which errors the
-// stream -- a deliberate, flag-guarded delta from the legacy controller's sync throw
-// that leaves the stream writable).
+// stream -- a deliberate, flag-guarded delta from the legacy controller, which fails only
+// that write. Without spec_compliant_streams, the writer's write() refuses such a chunk
+// itself, as the legacy controller does, so it does not get here).
 kj::Maybe<kj::Array<kj::byte>> chunkToBytes(jsg::Lock& js, jsg::Optional<jsg::JsValue>& value) {
   KJ_IF_SOME(chunk, value) {
     KJ_IF_SOME(ab, chunk.tryCast<jsg::JsArrayBuffer>()) {
@@ -511,17 +512,21 @@ jsg::Promise<void> JsWritableStream::writeForTest(jsg::Lock& js, jsg::JsValue ch
       return stream->getController().write(js, chunk);
     }
     KJ_CASE_ONEOF(obj, jsg::JsRef<jsg::JsObject>) {
-      // Drive the write through the ordinary writer machinery: acquire, write, release.
-      // Releasing with the write still in flight is fine -- in-flight writes proceed to
-      // the sink regardless (only the writer's own promises detach).
-      auto handle = obj.getHandle(js);
-      auto writer = KJ_REQUIRE_NONNULL(
-          JSG_TRY_CAST_OBJECT(webstreams::invokeMethod(js, handle, "getWriter"_kj)),
-          "getWriter() did not return an object");
-      auto writeResult = webstreams::invokeMethod(js, writer, "write"_kj, chunk);
-      auto promise = js.toPromise(v8::Local<v8::Value>(KJ_REQUIRE_NONNULL(
-          JSG_TRY_CAST_PROMISE(writeResult), "write() did not return a promise")));
-      webstreams::invokeMethod(js, writer, "releaseLock"_kj);
+      // The legacy arm writes with no writer at all. Here a writer is acquired, written to
+      // and released through the internal algorithms. The release is the spec's, which
+      // leaves queued and in-flight writes to proceed to the sink (only the writer's own
+      // promises detach), unlike the public releaseLock() under legacy_streams, which
+      // cancels queued writes as the legacy writer does.
+      auto writer = KJ_REQUIRE_NONNULL(JSG_TRY_CAST_OBJECT(webstreams::dispatchCall(
+                                           js, "acquireWritableStreamWriter", obj.getHandle(js))),
+          "acquireWritableStreamWriter did not return an object");
+      auto writeResult =
+          webstreams::dispatchCall(js, "writableStreamWriterWrite", jsg::JsValue(writer), chunk);
+      auto promise =
+          js.toPromise(v8::Local<v8::Value>(KJ_REQUIRE_NONNULL(JSG_TRY_CAST_PROMISE(writeResult),
+              "writableStreamWriterWrite did not return a promise")));
+      auto released KJ_UNUSED =
+          webstreams::dispatchCall(js, "writableStreamWriterRelease", jsg::JsValue(writer));
       return promise.then(js, [](jsg::Lock& js, jsg::Value) {});
     }
   }

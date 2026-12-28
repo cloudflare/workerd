@@ -169,6 +169,33 @@ wpt_test(
     size = "large",
     autogates = ["workerd-autogate-ts-web-streams"],
     compat_flags = [
+        "spec_compliant_streams",
+        "fetch_invalid_response_type_error",
+        "fetch_redirect_error",
+        "strip_bom_in_read_all_text",
+    ],
+    config = "fetch/api-test-ts.ts",
+    served_wpt_files = _FETCH_API_SERVED_WPT_FILES,
+    # Unsharded, the 157 test files plus wptserve startup take ~24 s on arm64 debug
+    # builds and can exceed the 60 s timeout on a loaded executor.
+    shard_count = 4,
+    start_server = True,
+    target_compatible_with = select({
+        # TODO(later): Provide a Windows version of the sidecar script we wrote to invoke wptserve.
+        # Currently we only have a Unix shell script.
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    wpt_directory = "fetch/api",
+)
+
+# The same without spec_compliant_streams, as streams-ts-compat runs the streams.
+wpt_test(
+    name = "fetch/api-ts-compat",
+    size = "large",
+    autogates = ["workerd-autogate-ts-web-streams"],
+    compat_flags = [
+        "legacy_streams",
         "fetch_invalid_response_type_error",
         "fetch_redirect_error",
         "strip_bom_in_read_all_text",
@@ -286,7 +313,24 @@ wpt_test(
     name = "compression-ts",
     size = "large",
     autogates = ["workerd-autogate-ts-web-streams"],
+    compat_flags = ["spec_compliant_streams"],
     config = "compression-test-ts.ts",
+    served_wpt_files = ["media/test-av-384k-44100Hz-1ch-320x240-30fps-10kfr.webm"],
+    start_server = True,
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    wpt_directory = "compression",
+)
+
+# The TypeScript pair without spec_compliant_streams, as streams-ts-compat runs the streams.
+wpt_test(
+    name = "compression-ts-compat",
+    size = "large",
+    autogates = ["workerd-autogate-ts-web-streams"],
+    compat_flags = ["legacy_streams"],
+    config = "compression-test-ts-compat.ts",
     served_wpt_files = ["media/test-av-384k-44100Hz-1ch-320x240-30fps-10kfr.webm"],
     start_server = True,
     target_compatible_with = select({
@@ -300,7 +344,24 @@ wpt_test(
     name = "streams-ts",
     size = "large",
     autogates = ["workerd-autogate-ts-web-streams"],
+    compat_flags = ["spec_compliant_streams"],
     config = "streams-test-ts.ts",
+    wpt_directory = "streams",
+)
+
+# The TypeScript streams without spec_compliant_streams, where they reproduce the C++
+# implementation's behaviors. wpt_test forces pedantic_wpt, so this checks that they consult
+# it at C++'s sites too. Its expectations are the C++ target's, less the entries this
+# implementation does not reproduce, each annotated.
+wpt_test(
+    name = "streams-ts-compat",
+    size = "large",
+    autogates = ["workerd-autogate-ts-web-streams"],
+    compat_flags = [
+        "legacy_streams",
+        "writable_stream_spec_compliant_writer",
+    ],
+    config = "streams-test-ts-compat.ts",
     wpt_directory = "streams",
 )
 
@@ -308,8 +369,28 @@ wpt_test(
     name = "encoding-ts",
     size = "large",
     autogates = ["workerd-autogate-ts-web-streams"],
-    compat_flags = ["text_decoder_cjk_decoder"],
+    compat_flags = [
+        "spec_compliant_streams",
+        "text_decoder_cjk_decoder",
+    ],
     config = "encoding-test-ts.ts",
+    # The shards divide the test files. Unsharded, the suite took 25 s under TSan, and 50-80 s on a
+    # slow executor.
+    shard_count = 4,
+    wpt_directory = "encoding",
+)
+
+# The same without spec_compliant_streams, as streams-ts-compat runs the streams, so with the C++
+# target's expectations.
+wpt_test(
+    name = "encoding-ts-compat",
+    size = "large",
+    autogates = ["workerd-autogate-ts-web-streams"],
+    compat_flags = [
+        "legacy_streams",
+        "text_decoder_cjk_decoder",
+    ],
+    config = "encoding-test.ts",
     # The shards divide the test files. Unsharded, the suite took 25 s under TSan, and 50-80 s on a
     # slow executor.
     shard_count = 4,

@@ -1,0 +1,39 @@
+using Workerd = import "/workerd/workerd.capnp";
+using HttpServerModules = import "http-server-modules.capnp";
+
+# Runs the same modules as http-server-ts.wd-test against the TypeScript
+# streams implementation with spec_compliant_streams off, where the TypeScript
+# implementation reproduces the C++ implementation's behaviors. The cell names
+# the flag's disable name, legacy_streams, so the flag stays off at every
+# compatibility date, including in the @all-compat-flags variant.
+#
+# Its flags are those of http-server-ts.wd-test plus the ones
+# http-server-cpp.wd-test pins beyond them, so that where a test branches on
+# tsSpec, the C++ expectation this cell asserts holds under the C++ cell's
+# flags.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "node-http-server-ts-compat",
+      worker = (
+        modules = HttpServerModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "enable_nodejs_http_modules",
+          "enable_nodejs_http_server_modules",
+          "experimental",
+          # Pinned by http-server-cpp.wd-test.
+          "unhandled_rejection_after_microtask_checkpoint",
+        ],
+        bindings = [
+          (name = "SERVICE", service = "node-http-server-ts-compat"),
+          (name = "USING_TS_IMPL", json = "true"),
+        ],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

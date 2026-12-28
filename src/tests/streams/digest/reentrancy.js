@@ -7,12 +7,14 @@
 // thenable check), and the digest promise resolves with an ArrayBuffer —
 // an object — so a patched Object.prototype.then getter fires exactly once
 // against it in both implementations, but at DIFFERENT stages: TypeScript
-// resolves the digest deferred inside close() (the check fires while close
-// settles), while C++ surfaces it when the digest promise is awaited. The
-// constructor's options bag is the one user hook on the construction path.
+// with spec_compliant_streams resolves the digest deferred inside close()
+// (the check fires while close settles), while C++, and TypeScript without
+// the flag, surface it when the digest promise is first read, here when it
+// is awaited. The constructor's options bag is the one user hook on the
+// construction path.
 
 import { strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { digestOf } from 'digest-vectors';
 
 async function withThenInterceptor(onGet, fn) {
@@ -42,10 +44,10 @@ export const thenInterceptionDuringDigestResolution = {
         await writer.write('ab');
         strictEqual(fired, 0, 'write resolutions carry undefined');
         await writer.close();
-        strictEqual(fired, usingTsImpl ? 1 : 0, 'close-time check');
+        strictEqual(fired, tsSpec ? 1 : 0, 'close-time check');
         fired = 0;
         strictEqual((await stream.digest).byteLength, 16);
-        strictEqual(fired, usingTsImpl ? 0 : 1, 'await-time check');
+        strictEqual(fired, tsSpec ? 0 : 1, 'await-time check');
       }
     );
   },

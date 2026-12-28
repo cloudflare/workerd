@@ -59,7 +59,10 @@ const {
   MathMax,
   MathMin,
   Number,
+  MathTrunc,
+  NumberIsFinite,
   NumberIsNaN,
+  Object: ObjectCtor,
   ObjectCreate,
   ObjectDefineProperty,
   ObjectDefineProperties,
@@ -92,7 +95,8 @@ const {
 
 const { isArrayBuffer, isArrayBufferView, isSharedArrayBuffer } =
   nativeOps('types');
-const { getPrivateSymbol, markPromiseHandled } = nativeOps('util');
+const { getPrivateSymbol, markPromiseHandled, queueReaction } =
+  nativeOps('util');
 const { addAbortAlgorithm, AbortSignalAbortedGet, AbortSignalReasonGet } =
   require('abort/abort-internals') as AbortInternals;
 const { logWarningOnce } = nativeOps('warnings');
@@ -110,6 +114,8 @@ const {
   createReadResult,
   fractionalFillError,
   hasFractionalFill,
+  pullIntoBufferCovers,
+  transferPullIntoBuffer,
   unfilledView,
 } = require('webstreams/queue');
 
@@ -133,7 +139,10 @@ const {
   nullPrototypeRecord,
   UnderlyingSourceRecord,
   toStringTagProperty,
+  legacyInstanceProperties,
+  instanceAccessors,
   promiseResolvedWith,
+  runStartAlgorithm,
   newHandledPending,
   newHandledRejected,
   slotPromise,
@@ -148,9 +157,81 @@ const {
   convertUnderlyingSource,
   isInternalRecord,
   requireStreamConstructors,
+  convertStreamReason,
+  tunnelStreamReason,
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
+
+import type { CompatFlags } from './compat';
+const {
+  byobDetachesBuffer,
+  byobReturnView,
+  cppCompat,
+  fastJsgStruct,
+  noAutoAllocateChunkSize,
+  pedanticWpt,
+  pipeToBackwardPropagation,
+} = require('webstreams/compat') as CompatFlags;
+
+import type { Messages } from './messages';
+const {
+  byobReaderNeedsByteStream,
+  pipeSourceLocked,
+  pipeDestinationClosed,
+  pipeChunkNotBytes,
+  pipeThroughDestinationLocked,
+  pipeToDestinationLocked,
+  readerLocked,
+  readerReleased,
+  defaultControllerCloseClosed,
+  defaultControllerEnqueueClosed,
+  byteControllerCloseClosed,
+  byteControllerEnqueueClosed,
+  iteratorReturnNotFunction,
+  asyncIteratorReturnNotObject,
+  syncIteratorReturnNotObject,
+  byobRequestInvalidated,
+  respondNonZeroAfterClose,
+  pullIntoBufferDetached,
+  newViewBufferWrongLength,
+  readViewShared,
+  readViewNotDetachable,
+  readViewEmpty,
+  enqueueChunkShared,
+  enqueueChunkNotDetachable,
+  enqueueChunkEmpty,
+  newViewShared,
+  readViewNotView,
+  readAtLeastViewNotView,
+  enqueueChunkNotView,
+  newViewNotView,
+  readMinZero,
+  readableStreamUncloneable,
+  readableSourceNotStruct,
+  readableStrategyNotStruct,
+  autoAllocateChunkSizeZero,
+  readerOptionsNotObject,
+  valuesOptionsNotObject,
+  cancelLockedReadable,
+  teeLockedReadable,
+  iterateLockedReadable,
+  byobReadOptionsNotObject,
+  pipeToOptionsNotObject,
+  pipeThroughOptionsNotObject,
+} = require('webstreams/messages') as Messages;
+
+const kSinglePendingRead =
+  'This ReadableStream only supports a single pending read request at a time.';
+
+import type { CppConversionHelpers } from './cpp-conversion';
+const {
+  convertJsgInt,
+  convertJsgUint64,
+  convertQueuingStrategyCpp,
+  convertUnderlyingSourceCpp,
+  convertReadableStreamTypeCpp,
+} = require('webstreams/cpp-conversion') as CppConversionHelpers;
 
 import type { ViewExtentHelpers } from './view-extent';
 const { viewByteExtent } =
@@ -170,8 +251,10 @@ const {
   nativeControllerPullIfNeeded,
   nativeControllerCancelSteps,
   nativeControllerError,
+  nativeControllerErrorAndRelease,
   nativeControllerMaybeCloseStream,
   nativeControllerOnReaderRelease,
+  nativeControllerCloseIfEnded,
   nativeControllerTeeSource,
   nativeControllerExtractSource,
   nativeControllerExpectedLength,
@@ -257,6 +340,9 @@ let readableStreamReaderGenericRelease: (
 // so it neither reaches nor retains the moved source. Legacy C++ leaves the
 // same streams locked, disturbed and closed.
 let closeReadableStreamHusk: <R>(stream: ReadableStream<R>) => void;
+// closeReadableStreamHusk's first step: drops the controller and consumer,
+// leaving the stream's state as it is.
+let dropReadableStreamController: <R>(stream: ReadableStream<R>) => void;
 
 // Errors a queued tee branch alone (see [kControllerErrorFunction]).
 let readableStreamErrorBranch: <R>(
@@ -359,6 +445,9 @@ let queuedCoreOf: (
   controller: AnyReadableController
 ) => QueuedControllerCore<unknown, unknown> | undefined;
 let controllerPullIfNeeded: (controller: AnyReadableController) => void;
+// cpp-compat (HR-1): a pull whatever the queue's desired size (see
+// QueuedControllerCore.callForcePull); a native controller's pull if needed.
+let controllerForcePull: (controller: AnyReadableController) => void;
 let controllerCancelSteps: (
   controller: AnyReadableController,
   reason: unknown
@@ -368,6 +457,8 @@ let controllerMaybeCloseStream: (
   controller: AnyReadableController,
   readBy?: ReadableStream<unknown>
 ) => void;
+// tee() forked the queue's consumer (see QueuedControllerCore.markTeed).
+let controllerMarkTeed: (controller: AnyReadableController) => void;
 // A reader released its lock. The native controller drops its cached
 // byobRequest; the queued byte controller keeps its own (spec).
 let controllerOnReaderRelease: (controller: AnyReadableController) => void;
@@ -415,7 +506,10 @@ let getReaderStream: <R>(reader: object) => ReadableStream<R> | undefined;
 // (extractNativeSourceForCollection). Assigned in ReadableStream's static
 // block (needs private-field access).
 let extractNativeSource: <R>(this: ReadableStream<R>) => object;
-let extractReadableStreamNativeSource: <R>(stream: ReadableStream<R>) => object;
+let extractReadableStreamNativeSource: <R>(
+  stream: ReadableStream<R>,
+  keepHuskOpen?: boolean
+) => object;
 // Takes over a stream's onEof subscription (see getReadableStreamOnEof).
 let takeReadableStreamOnEof: <R>(
   stream: ReadableStream<R>
@@ -438,29 +532,37 @@ let byteControllerSetConsumptionHook: (
   controller: ReadableByteStreamController,
   hook: (() => void) | undefined
 ) => void;
-// Whether a BYOB read() of the controller's stream fills the caller's
-// buffer in place in a worker without streams_byob_reader_detaches_buffer
-// (see byobReadsInPlace): true for the streams that C++ implements as
-// internal streams, the native ones and the readables of the identity and
-// compression streams (byteControllerSetReadsInPlaceIfLegacy). Chained:
-// the queued byte controller's arm, then native (joined in ReadableStream's
-// static block).
-let controllerReadsInPlaceIfLegacy: (
-  controller: AnyReadableController
-) => boolean;
-let byteControllerSetReadsInPlaceIfLegacy: (
+// Whether C++ implements the controller's stream as an internal stream,
+// rather than over a JavaScript source: the native streams and the
+// readables of the identity and compression streams
+// (byteControllerMarkCppInternal). Some C++ behaviors depend on it, such
+// as a BYOB read() filling the caller's buffer in place in a worker
+// without streams_byob_reader_detaches_buffer (see byobReadsInPlace).
+// Chained: the queued byte controller's arm, then native (joined in
+// ReadableStream's static block).
+let controllerIsCppInternal: (controller: AnyReadableController) => boolean;
+let byteControllerMarkCppInternal: (
   controller: ReadableByteStreamController
 ) => void;
-// controllerReadsInPlaceIfLegacy for the stream's controller, or, for a
+// controllerIsCppInternal for the stream's controller, or, for a
 // stream without one, for the controller it had or copies: a husk
 // (closeReadableStreamHusk), or a shell made without one (a closed or
 // errored stream's tee branch or detached copy).
-let readableStreamReadsInPlaceIfLegacy: <R>(
-  stream: ReadableStream<R>
-) => boolean;
+let readableStreamIsCppInternal: <R>(stream: ReadableStream<R>) => boolean;
 let byteControllerPullSettled: (
   controller: ReadableByteStreamController
 ) => void;
+let byteControllerPullingByobRead: (
+  controller: ReadableByteStreamController
+) => PullIntoDescriptor | undefined;
+// cpp-compat (ID-26): what a byte stream declaring expectedLength has left
+// to deliver to `consumer`: what its source has yet to deliver, plus what
+// `consumer` has not read of what it has delivered. undefined for any
+// other controller, or when none is declared.
+let controllerLengthLeft: (
+  controller: AnyReadableController,
+  consumer: StreamConsumerType<unknown> | undefined
+) => bigint | undefined;
 let defaultControllerCanCloseOrEnqueue: <R>(
   controller: ReadableStreamDefaultController<R>
 ) => boolean;
@@ -610,11 +712,208 @@ function runAfterOngoing(
   return current;
 }
 
+// cpp-compat (RS-22, RS-24, RS-26): the C++ iterator is JSG's
+// AsyncIteratorBase over ReadableStream's nextFunction and returnFunction,
+// which these functions follow. A call made while another is outstanding
+// runs its steps once the latest outstanding one fulfills; if that one
+// rejects, the call rejects with its error instead. Once return() is called,
+// every later call resolves done at once, and once a read reports done or a
+// return's steps complete, the iterator is finished and does the same. A
+// rejected read does not finish it: the reader stays locked, and later reads
+// reject with the stored error. Internal promises settle with backend
+// results, whose `then` no patched Object.prototype supplies, and each
+// call's promise settles with one plain result, as JSG converts the C++ one.
+interface CppIteratorState {
+  reader: ReadableStreamDefaultReaderType | undefined;
+  preventCancel: boolean;
+  finished: boolean;
+  returning: boolean;
+  // AsyncIteratorImpl's pendingStack, which each read and each chained
+  // next() is pushed onto, and which loses its oldest entry as each one
+  // settles. Its newest entry is the latest one pushed, so a count and that
+  // entry stand in for it.
+  pendingCount: number;
+  latest: Promise<void> | undefined;
+}
+
+const cppIteratorStateMap = new SafeWeakMap() as WeakMap<
+  object,
+  CppIteratorState
+>;
+
+// AsyncIteratorBase::pushCurrent.
+function cppIteratorPush(s: CppIteratorState, promise: Promise<unknown>) {
+  const settled = PromisePrototypeThen(
+    promise,
+    () => {
+      if (!s.finished) s.pendingCount--;
+      return PromiseResolve();
+    },
+    (e: unknown) => {
+      if (!s.finished) s.pendingCount--;
+      return PromiseReject(e);
+    }
+  ) as Promise<void>;
+  markPromiseHandled(settled);
+  s.pendingCount++;
+  s.latest = settled;
+}
+
+// JSG drops the iterator's state, its reader and pending entries included.
+function cppIteratorFinish(s: CppIteratorState) {
+  s.finished = true;
+  s.reader = undefined;
+  s.latest = undefined;
+}
+
+// ReadableStream::nextFunction: a read that reports done releases the
+// reader. Like each JSG continuation here, the continuation returns a
+// promise, so the promise `then` made settles two microtasks after it runs.
+function cppIteratorRead(
+  s: CppIteratorState
+): Promise<ReadableStreamReadResult<unknown>> {
+  const reader = s.reader;
+  if (reader === undefined) {
+    return PromiseResolve(createReadResult(undefined, true));
+  }
+  const stream = getReaderStream(reader);
+  if (stream === undefined) {
+    return PromiseReject(
+      new TypeError('The reader is not bound to a ReadableStream')
+    );
+  }
+  return PromisePrototypeThen(
+    defaultReaderReadInternal(reader, stream),
+    (result: ReadableStreamReadResult<unknown>) => {
+      if (result.done) {
+        readableStreamReaderGenericRelease(reader, kInternalReleaseError);
+      }
+      return PromiseResolve(result);
+    }
+  ) as Promise<ReadableStreamReadResult<unknown>>;
+}
+
+// The steps AsyncIteratorBase::nextImpl runs for a call.
+function cppIteratorNextSteps(
+  s: CppIteratorState
+): Promise<ReadableStreamReadResult<unknown>> {
+  if (s.finished) return PromiseResolve(createReadResult(undefined, true));
+  const read = cppIteratorRead(s);
+  cppIteratorPush(s, read);
+  return PromisePrototypeThen(
+    read,
+    (result: ReadableStreamReadResult<unknown>) => {
+      if (result.done) cppIteratorFinish(s);
+      return PromiseResolve(result);
+    }
+  ) as Promise<ReadableStreamReadResult<unknown>>;
+}
+
+// ReadableStream::returnFunction.
+function cppIteratorCancel(s: CppIteratorState, value: unknown) {
+  const reader = s.reader;
+  if (reader === undefined) return PromiseResolve();
+  s.reader = undefined;
+  if (s.preventCancel) {
+    readableStreamReaderGenericRelease(reader, kInternalReleaseError);
+    return PromiseResolve();
+  }
+  const cancelled = cancelReadableStreamGenericReader(reader, value);
+  readableStreamReaderGenericRelease(reader, kInternalReleaseError);
+  const result = PromisePrototypeThen(cancelled, () => PromiseResolve());
+  markPromiseHandled(result);
+  return result;
+}
+
+// The steps AsyncIteratorBase::returnImpl runs for a call.
+function cppIteratorReturnSteps(
+  s: CppIteratorState,
+  value: unknown
+): Promise<ReadableStreamReadResult<unknown>> {
+  if (s.finished) return PromiseResolve(createReadResult(value, true));
+  return PromisePrototypeThen(cppIteratorCancel(s, value), () => {
+    cppIteratorFinish(s);
+    return PromiseResolve(createReadResult(value, true));
+  }) as Promise<ReadableStreamReadResult<unknown>>;
+}
+
+// JSG's conversion of the C++ result: `done` comes first. Without
+// enable_fast_jsg_struct, `value` is left out when the C++ result has none,
+// as for a read that reported done or a return() given undefined.
+function toCppIteratorResult(
+  result: ReadableStreamReadResult<unknown>
+): IteratorResult<unknown> {
+  if (!result.done) return { done: false, value: result.value };
+  if (result.value === undefined && !fastJsgStruct) {
+    return { done: true } as IteratorResult<unknown>;
+  }
+  return { done: true, value: result.value };
+}
+
+// AsyncIteratorBase::nextImpl. A call made with nothing outstanding runs
+// its steps at once.
+function cppIteratorNext(
+  s: CppIteratorState
+): Promise<IteratorResult<unknown>> {
+  let step: Promise<ReadableStreamReadResult<unknown>>;
+  if (s.finished || s.returning) {
+    step = PromiseResolve(createReadResult(undefined, true));
+  } else if (s.pendingCount > 0) {
+    step = PromisePrototypeThen(s.latest, () =>
+      cppIteratorNextSteps(s)
+    ) as Promise<ReadableStreamReadResult<unknown>>;
+    cppIteratorPush(s, step);
+  } else {
+    try {
+      step = cppIteratorNextSteps(s);
+    } catch (e) {
+      step = PromiseReject(e);
+    }
+  }
+  return PromisePrototypeThen(step, toCppIteratorResult) as Promise<
+    IteratorResult<unknown>
+  >;
+}
+
+// AsyncIteratorBase::returnImpl. Unlike next(), a return() is not pushed.
+function cppIteratorReturn(
+  s: CppIteratorState,
+  value: unknown
+): Promise<IteratorResult<unknown>> {
+  let step: Promise<ReadableStreamReadResult<unknown>>;
+  if (s.finished || s.returning) {
+    step = PromiseResolve(createReadResult(value, true));
+  } else {
+    s.returning = true;
+    if (s.pendingCount > 0) {
+      step = PromisePrototypeThen(s.latest, () =>
+        cppIteratorReturnSteps(s, value)
+      ) as Promise<ReadableStreamReadResult<unknown>>;
+    } else {
+      try {
+        step = cppIteratorReturnSteps(s, value);
+      } catch (e) {
+        step = PromiseReject(e);
+      }
+    }
+  }
+  return PromisePrototypeThen(step, toCppIteratorResult) as Promise<
+    IteratorResult<unknown>
+  >;
+}
+
 // WebIDL: next() and return() called on anything but one of these
 // iterators return a rejected promise rather than throwing.
 const ReadableStreamAsyncIteratorPrototype = ObjectSetPrototypeOf(
   {
     next(this: object) {
+      // cpp-compat (RS-25): JSG checks the receiver as the call is made,
+      // and throws.
+      if (cppCompat) {
+        const c = cppIteratorStateMap.get(this);
+        if (c === undefined) throw new TypeError('Illegal invocation');
+        return cppIteratorNext(c);
+      }
       const s = iteratorStateMap.get(this);
       if (s === undefined) {
         return PromiseReject(new TypeError('Illegal invocation'));
@@ -623,6 +922,12 @@ const ReadableStreamAsyncIteratorPrototype = ObjectSetPrototypeOf(
     },
 
     return(this: object, error: unknown) {
+      // cpp-compat (RS-25): as for next().
+      if (cppCompat) {
+        const c = cppIteratorStateMap.get(this);
+        if (c === undefined) throw new TypeError('Illegal invocation');
+        return cppIteratorReturn(c, error);
+      }
       const s = iteratorStateMap.get(this);
       if (s === undefined) {
         return PromiseReject(new TypeError('Illegal invocation'));
@@ -711,14 +1016,14 @@ class ReadableStreamReaderBase<R> {
       const base = getReaderBase(reader);
       const stream = base.#stream;
       if (stream === undefined) {
-        return PromiseReject(new TypeError('This reader has been released'));
+        return PromiseReject(new TypeError(readerReleased));
       }
       return readableStreamCancel(stream, reason);
     };
 
     readableStreamReaderGenericRelease = (
       reader: object,
-      releaseError = new TypeError('This reader has been released')
+      releaseError = new TypeError(readerReleased)
     ) => {
       const base = getReaderBase(reader);
       const stream = base.#stream;
@@ -756,7 +1061,11 @@ class ReadableStreamReaderBase<R> {
         base.#closedPromise = slotPromise(slot);
         rejectSlot(slot, releaseError);
       } else {
-        base.#closedPromise = newHandledRejected(releaseError);
+        // cpp-compat (RS-7): the reader of a closed or errored stream
+        // keeps its closed promise, settled as the end settles it.
+        base.#closedPromise = cppCompat
+          ? slotPromise(slot)
+          : newHandledRejected(releaseError);
         if (state === 'closed') {
           resolveSlot(slot);
         } else {
@@ -789,6 +1098,10 @@ function pendingClosureError(): TypeError {
 // Spec PullSteps for a chunk (or the end of the stream) already at the
 // consumer: dequeue, pull trigger, then drain-then-close, all synchronous.
 // Undefined when the read would have to wait.
+//
+// Without spec_compliant_streams there is no pull trigger: C++ pulls only
+// for a read that waits, after an enqueue() and when a pull asks again,
+// never for a read the queue answers.
 function readBufferedSync<R>(
   reader: object,
   stream: ReadableStream<R>,
@@ -798,7 +1111,10 @@ function readBufferedSync<R>(
   const result = consumer.tryReadSync(reader) as
     ReadableStreamReadResult<R> | undefined;
   if (result === undefined) return undefined;
-  if (controller !== undefined) controllerPullIfNeeded(controller);
+  // cpp-compat (RS-4, RS-5)
+  if (controller !== undefined && !cppCompat) {
+    controllerPullIfNeeded(controller);
+  }
   readCompletionSteps(stream, controller, result.done);
   return result;
 }
@@ -859,9 +1175,23 @@ function defaultReaderReadSteps<R>(
   // synchronous call, so reader.closed resolves in the same call. This
   // includes byte streams with autoAllocateChunkSize: queued bytes are
   // handed over as the head chunk, uncopied; only an empty queue allocates.
+  // (Without spec_compliant_streams, a byte stream's cursor copies them
+  // into a buffer instead, as C++ does: see reproduceCppReads.)
   const syncResult = readBufferedSync<R>(reader, stream, consumer, controller);
   if (syncResult !== undefined) {
     return PromiseResolve(present(syncResult));
+  }
+
+  // cpp-compat (ID-16, CP-14): C++'s internal streams take one pending read
+  // at a time, and reject a second user read at once. Pipes and the async
+  // iterator read through kj in C++, so their reads are not checked.
+  if (
+    cppCompat &&
+    present === toUserReadResult &&
+    consumer.hasReadsForReader(reader) &&
+    readableStreamIsCppInternal(stream)
+  ) {
+    return PromiseReject(new TypeError(kSinglePendingRead));
   }
 
   // --- The read waits ---
@@ -871,10 +1201,32 @@ function defaultReaderReadSteps<R>(
   const pending = PromiseWithResolvers() as PromiseWithResolversType<
     ReadableStreamReadResult<R>
   >;
+  // Without spec_compliant_streams, the user's promise settles a microtask
+  // after the call that answers the read, as C++'s does, so its `then`
+  // lookup follows that call. A rejection waits as long, so the reads keep
+  // their order. An internal reader's result looks up no `then`.
+  // TODO(perf): queueReaction() calls into C++ for each such read, which
+  // makes a default read that waits about 1.5 times as slow as under
+  // spec_compliant_streams. Look for a cheaper way to get the same order.
+  // cpp-compat (RS-16)
+  const deferred = cppCompat && present === toUserReadResult;
   const resolve = (result: ReadableStreamReadResult<unknown>): void => {
     readCompletionSteps(stream, controller, result.done);
+    if (deferred) {
+      queueReaction(() => {
+        pending.resolve(present(result as ReadableStreamReadResult<R>));
+      });
+      return;
+    }
     pending.resolve(present(result as ReadableStreamReadResult<R>));
   };
+  const reject = deferred
+    ? (reason: unknown): void => {
+        queueReaction(() => {
+          pending.reject(reason);
+        });
+      }
+    : pending.reject;
   const autoAllocateChunkSize =
     controller !== undefined
       ? getByteControllerAutoAllocateChunkSize(controller)
@@ -894,11 +1246,11 @@ function defaultReaderReadSteps<R>(
           ReadableStreamReadResult<ArrayBufferView>
         >,
         resolve: resolve as (value: unknown) => void,
-        reject: pending.reject,
+        reject,
       }
     );
   } else {
-    consumer.submitRead({ resolve, reject: pending.reject, reader });
+    consumer.submitRead({ resolve, reject, reader });
   }
   // A read request is a pull trigger (spec PullSteps ordering: the pull's
   // synchronous side-effects run before the read result is delivered).
@@ -962,6 +1314,7 @@ function readViaAutoAllocateDescriptor(
     viewCtor: Uint8Array,
     readerType: 'default',
     settledAtEndOfData: false,
+    byobRequestSpent: false,
     promise: withResolvers.promise,
     resolve: withResolvers.resolve,
     reject: withResolvers.reject,
@@ -992,6 +1345,9 @@ function readCompletionSteps<R>(
 
 // The user's read result: a plain object (Object.prototype), unlike the
 // results the backends settle internal reads with (createReadResult).
+// cpp-compat (RS-43): without enable_fast_jsg_struct, JSG leaves out the
+// optional field a C++ struct leaves empty, so a done read without a value
+// has no `value`.
 function userReadResult<T>(value: T, done: false): { value: T; done: false };
 function userReadResult<T>(
   value: T | undefined,
@@ -1000,22 +1356,29 @@ function userReadResult<T>(
 function userReadResult<T>(
   value: T | undefined,
   done: boolean
+): ReadableStreamReadResult<T>;
+function userReadResult<T>(
+  value: T | undefined,
+  done: boolean
 ): ReadableStreamReadResult<T> {
+  if (done && value === undefined && cppCompat && !fastJsgStruct) {
+    return { done } as ReadableStreamReadResult<T>;
+  }
   return { value, done } as ReadableStreamReadResult<T>;
 }
 
 function toUserReadResult<T>(
   result: ReadableStreamReadResult<T>
 ): ReadableStreamReadResult<T> {
-  return {
-    value: result.value,
-    done: result.done,
-  } as ReadableStreamReadResult<T>;
+  return userReadResult(result.value, result.done);
 }
 
 let assertIsReadableStreamDefaultReader: <R>(
   self: ReadableStreamDefaultReader<R>
 ) => void;
+
+// Under legacyInstanceProperties, the reader's own `closed`.
+let defaultReaderOwnProperties: PropertyDescriptorMap | undefined = undefined;
 
 class ReadableStreamDefaultReader<
   R,
@@ -1042,9 +1405,12 @@ class ReadableStreamDefaultReader<
 
   constructor(stream: ReadableStream<R>) {
     markUncloneable(this);
+    if (defaultReaderOwnProperties !== undefined) {
+      ObjectDefineProperties(this, defaultReaderOwnProperties);
+    }
     this.#base = new ReadableStreamReaderBase();
     if (isReadableStreamLocked(stream)) {
-      throw new TypeError('Cannot get a reader for a stream that is locked');
+      throw new TypeError(readerLocked);
     }
     setReadableStreamReader(
       stream,
@@ -1054,6 +1420,8 @@ class ReadableStreamDefaultReader<
   }
 
   get closed(): Promise<void> {
+    // cpp-compat (RB-U6): C++ throws for a foreign `this`.
+    if (cppCompat) assertIsReadableStreamDefaultReader(this);
     try {
       assertIsReadableStreamDefaultReader(this);
       return getGenericReaderClosedPromise(this);
@@ -1063,6 +1431,8 @@ class ReadableStreamDefaultReader<
   }
 
   cancel(reason: unknown = undefined): Promise<void> {
+    // cpp-compat (RB-U6): C++ throws for a foreign `this`.
+    if (cppCompat) assertIsReadableStreamDefaultReader(this);
     try {
       assertIsReadableStreamDefaultReader(this);
       return cancelReadableStreamGenericReader(this, reason);
@@ -1072,11 +1442,13 @@ class ReadableStreamDefaultReader<
   }
 
   read(): Promise<ReadableStreamReadResult<R>> {
+    // cpp-compat (RB-U6): C++ throws for a foreign `this`.
+    if (cppCompat) assertIsReadableStreamDefaultReader(this);
     try {
       assertIsReadableStreamDefaultReader(this);
       const stream = getReaderStream<R>(this);
       if (stream === undefined) {
-        return PromiseReject(new TypeError('This reader has been released'));
+        return PromiseReject(new TypeError(readerReleased));
       }
       return defaultReaderRead<R>(this, stream);
     } catch (e) {
@@ -1086,11 +1458,15 @@ class ReadableStreamDefaultReader<
 
   releaseLock(): void {
     assertIsReadableStreamDefaultReader(this);
+    if (cppCompat) checkCppReleaseLock(this); // cpp-compat (RB-29)
     readableStreamReaderGenericRelease(this);
   }
 }
 
 let assertIsReadableStreamBYOBReader: (self: ReadableStreamBYOBReader) => void;
+
+// Under legacyInstanceProperties, the reader's own `closed`.
+let byobReaderOwnProperties: PropertyDescriptorMap | undefined = undefined;
 
 class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
   #base: ReadableStreamReaderBase<ArrayBufferView>;
@@ -1114,9 +1490,12 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
 
   constructor(stream: ReadableStream<ArrayBufferView>) {
     markUncloneable(this);
+    if (byobReaderOwnProperties !== undefined) {
+      ObjectDefineProperties(this, byobReaderOwnProperties);
+    }
     this.#base = new ReadableStreamReaderBase();
     if (isReadableStreamLocked(stream)) {
-      throw new TypeError('Cannot get a reader for a stream that is locked');
+      throw new TypeError(readerLocked);
     }
     const controller = getReadableStreamController(stream);
     // The byte-CAPABLE gate (see isByteCapableController): queued byte
@@ -1126,12 +1505,15 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
     // with no controller passes too, as in C++: it is a shell of a closed or
     // errored stream (makeShell), which #read settles without one; the
     // other kind, a handed-off husk, is locked. A closed or errored stream
-    // that still has a default controller is refused, as the spec has it,
-    // though C++ accepts it.
-    if (controller !== undefined && !isByteCapableController(controller)) {
-      throw new TypeError(
-        'BYOB reader can only be used on a stream with a byte source'
-      );
+    // that still has a default controller is refused, as the spec has it.
+    // cpp-compat (RB-37): C++ accepts it; #read settles it before it uses
+    // the consumer.
+    if (
+      controller !== undefined &&
+      !isByteCapableController(controller) &&
+      !(cppCompat && getReadableStreamGetState(stream) !== 'readable')
+    ) {
+      throw new TypeError(byobReaderNeedsByteStream);
     }
     setReadableStreamReader(
       stream,
@@ -1141,6 +1523,8 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
   }
 
   get closed(): Promise<void> {
+    // cpp-compat (RB-U6): C++ throws for a foreign `this`.
+    if (cppCompat) assertIsReadableStreamBYOBReader(this);
     try {
       assertIsReadableStreamBYOBReader(this);
       return getGenericReaderClosedPromise(this);
@@ -1150,6 +1534,8 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
   }
 
   cancel(reason: unknown = undefined): Promise<void> {
+    // cpp-compat (RB-U6): C++ throws for a foreign `this`.
+    if (cppCompat) assertIsReadableStreamBYOBReader(this);
     try {
       assertIsReadableStreamBYOBReader(this);
       return cancelReadableStreamGenericReader(this, reason);
@@ -1162,6 +1548,8 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
     view: T,
     options: ReadableStreamBYOBReaderReadOptions = kNullProtoObject as ReadableStreamBYOBReaderReadOptions
   ): Promise<ReadableStreamReadResult<T>> {
+    // cpp-compat (RB-U6): C++ throws for a foreign `this`.
+    if (cppCompat) assertIsReadableStreamBYOBReader(this);
     try {
       assertIsReadableStreamBYOBReader(this);
       return this.#read(view, options, true);
@@ -1189,36 +1577,44 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
     // steps read the view, whose buffer the min getter may detach or
     // shrink. The dictionary reads min once.
     if (!isArrayBufferView(view)) {
-      throw new TypeError('view must be an ArrayBufferView');
+      throw new TypeError(readViewNotView);
     }
     options = toDictionary(
       options,
-      'options must be an object'
+      byobReadOptionsNotObject
     ) as ReadableStreamBYOBReaderReadOptions;
     const minMember = options.min;
     let min = 1;
     if (minMember !== undefined) {
-      min = +minMember;
-      if (NumberIsNaN(min) || min % 1 !== 0 || min < 0) {
+      // WebIDL's [EnforceRange], and C++'s conversion, drop the fraction.
+      min = MathTrunc(+minMember);
+      if (!NumberIsFinite(min) || min < 0) {
         throw new TypeError('options.min must be a non-negative integer');
       }
     }
     // --- View validation (spec read(view, options) steps 1-3) ---
-    const info = getNonEmptyUnsharedViewInfo(view, 'view');
+    const info = getNonEmptyUnsharedViewInfo(
+      view,
+      readViewNotView,
+      readViewShared,
+      readViewEmpty
+    );
     // --- min validation (steps 4-6). min is in ELEMENTS for typed arrays
     // (bytes for DataView, where info.length === byteLength). NO clamping:
     // out-of-range is an error, not a request to do less.
     if (min === 0) {
-      throw new TypeError('options.min must be greater than 0');
+      throw new TypeError(readMinZero);
     }
     if (min > info.length) {
+      // cpp-compat (RB-11): C++'s TypeError.
+      if (cppCompat) checkCppReadMinimum(min, info);
       throw new RangeError(
         'options.min must not exceed the length of the view'
       );
     }
     const stream = getReaderStream(this);
     if (stream === undefined) {
-      throw new TypeError('This reader has been released');
+      throw new TypeError(readerReleased);
     }
     if (isReadableStreamPendingClosure(stream)) {
       throw pendingClosureError();
@@ -1228,18 +1624,38 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
       throw getReadableStreamStoredError(stream);
     }
     const controller = getReadableStreamController(stream);
+    // cpp-compat (RB-28): C++ reads one of its internal streams as bytes.
+    const byteRead = cppCompat && readableStreamIsCppInternal(stream);
+    const readInfo = byteRead ? byteViewInfo(info) : info;
+    // cpp-compat (ID-16, CP-14): as for a default read (see
+    // defaultReaderRead), one pending read at a time.
+    if (
+      byteRead &&
+      getReadableStreamConsumer(stream)?.hasReadsForReader(this) === true
+    ) {
+      throw new TypeError(kSinglePendingRead);
+    }
     const inPlace = mayReadInPlace && byobReadsInPlace(stream);
     // Transfer the buffer regardless of state (spec step), unless the read
     // leaves it with the caller.
     const transferred = inPlace
       ? info.buffer
-      : ArrayBufferPrototypeTransferToFixedLength(info.buffer);
+      : transferBuffer(
+          info.buffer,
+          readViewNotDetachable,
+          transferPullIntoBuffer
+        );
     if (getReadableStreamGetState(stream) === 'closed') {
       // Closed or cancelled alike: a zero-length view over the transferred
       // buffer (spec ReadableByteStreamControllerPullInto "closed" branch),
       // or over the caller's, which an in-place read leaves with it.
-      const emptyView = new info.viewCtor(transferred, info.byteOffset, 0);
-      return PromiseResolve(userReadResult(emptyView as T, true));
+      const emptyView = new readInfo.viewCtor(
+        transferred,
+        readInfo.byteOffset,
+        0
+      );
+      const value = byteRead ? cppInternalEndValue(emptyView) : emptyView;
+      return PromiseResolve(userReadResult(value as T, true));
     }
     // What the read fills: the transferred buffer, or a temporary of the
     // view's length that deliverInPlace() copies into the caller's buffer.
@@ -1254,20 +1670,41 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
     const withResolvers = PromiseWithResolvers() as PromiseWithResolversType<
       ReadableStreamReadResult<ArrayBufferView>
     >;
+    const toUser = (result: ReadableStreamReadResult<ArrayBufferView>) => {
+      const user = inPlace
+        ? deliverInPlace(readInfo, result)
+        : toUserReadResult(result);
+      if (byteRead && user.done) {
+        return userReadResult(cppInternalEndValue(user.value), true);
+      }
+      return user;
+    };
     const answer = (result: ReadableStreamReadResult<ArrayBufferView>) => {
-      withResolvers.resolve(
-        inPlace ? deliverInPlace(info, result) : toUserReadResult(result)
-      );
+      withResolvers.resolve(toUser(result));
     };
     // Set while readBYOB() runs: a result it hands over then is one answered
     // from the queue, and the spec (PullInto, HandleQueueDrain) pulls before
     // it runs the chunk steps, so it is held until after the pull below. A
     // later result (an enqueue(), a respond(), a close) settles at once, as
-    // the spec fulfills the read before that call pulls.
+    // the spec fulfills the read before that call pulls. Without
+    // spec_compliant_streams it settles a microtask later instead, after
+    // that call's pull, as C++'s promise does: its `then` lookup follows the
+    // pull.
     let submitting = true;
     let answeredFromQueue:
       ReadableStreamReadResult<ArrayBufferView> | undefined;
     const resolve = (result: ReadableStreamReadResult<ArrayBufferView>) => {
+      if (cppCompat && descriptor.settledAtEndOfData) {
+        // cpp-compat (RB-27): a read the end of the data settles fulfills
+        // at once, ahead of `closed`, as C++'s does: no pull follows it.
+        // The cursor has already waited a microtask (see
+        // reproduceCppReads).
+        answer(result);
+        if (controller !== undefined) {
+          controllerMaybeCloseStream(controller, stream);
+        }
+        return;
+      }
       // Drain-then-close (spec HandleQueueDrain): a BYOB fill that consumed
       // the last queued bytes with close requested must transition the
       // stream - without this, the NEXT read(view) would pend forever (BYOB
@@ -1279,7 +1716,25 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
         answeredFromQueue = result;
         return;
       }
+      if (cppCompat) {
+        // cpp-compat (RB-34)
+        const userResult = toUser(result);
+        queueReaction(() => {
+          withResolvers.resolve(userResult);
+        });
+        return;
+      }
       answer(result);
+    };
+    // A later rejection waits as long, so the reads keep their order.
+    const reject = (reason: unknown): void => {
+      if (cppCompat && !submitting) {
+        queueReaction(() => {
+          withResolvers.reject(reason);
+        });
+        return;
+      }
+      withResolvers.reject(reason);
     };
     const descriptor: PullIntoDescriptor = {
       buffer,
@@ -1288,18 +1743,23 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
       byteLength: info.byteLength,
       bytesFilled: 0,
       minimumFill: min * info.elementSize,
-      elementSize: info.elementSize,
-      viewCtor: info.viewCtor,
+      elementSize: readInfo.elementSize,
+      viewCtor: readInfo.viewCtor,
       readerType: 'byob',
       settledAtEndOfData: false,
+      byobRequestSpent: false,
       promise: withResolvers.promise,
       resolve,
-      reject: withResolvers.reject,
+      reject,
       reader: this,
     };
     consumer.readBYOB(descriptor);
     submitting = false;
-    if (controller !== undefined) controllerPullIfNeeded(controller);
+    // Without spec_compliant_streams, no pull for a read the queue answered,
+    // as in readBufferedSync.
+    // cpp-compat (RB-3)
+    const pulls = !cppCompat || answeredFromQueue === undefined;
+    if (controller !== undefined && pulls) controllerPullIfNeeded(controller);
     if (answeredFromQueue !== undefined) answer(answeredFromQueue);
     return withResolvers.promise as unknown as Promise<
       ReadableStreamReadResult<T>
@@ -1310,8 +1770,25 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
     minElements: number,
     view: T
   ): Promise<ReadableStreamReadResult<T>> {
+    // cpp-compat (RB-U6): C++ throws for a foreign `this`.
+    if (cppCompat) assertIsReadableStreamBYOBReader(this);
     try {
       assertIsReadableStreamBYOBReader(this);
+      if (cppCompat) {
+        // cpp-compat (ID-18): C++'s reader converts the minimum as a jsg
+        // int and checks it against the view before the read.
+        const min = convertJsgInt(minElements);
+        checkCppReadMinimum(
+          min,
+          getNonEmptyUnsharedViewInfo(
+            view,
+            readAtLeastViewNotView,
+            readViewShared,
+            readViewEmpty
+          )
+        );
+        return this.#read(view, { min }, false);
+      }
       return this.#read(view, { min: minElements }, false);
     } catch (e) {
       return PromiseReject(e);
@@ -1320,6 +1797,7 @@ class ReadableStreamBYOBReader implements ReadableStreamBYOBReaderType {
 
   releaseLock(): void {
     assertIsReadableStreamBYOBReader(this);
+    if (cppCompat) checkCppReleaseLock(this); // cpp-compat (RB-29)
     readableStreamReaderGenericRelease(this);
   }
 }
@@ -1400,12 +1878,18 @@ interface ViewInfo {
 // A view's ViewInfo at the byte-stream trust boundaries (read(view),
 // enqueue(), respondWithNewView()), after WebIDL's ArrayBufferView
 // conversion, without [AllowShared], so a value that is not a view, or a
-// view backed by a SharedArrayBuffer, throws. `what` names the argument in
-// messages. Every ArrayBufferView is either a typed array (identified via
-// the internal [[TypedArrayName]] slot) or a DataView.
-function getUnsharedViewInfo(view: unknown, what: string): ViewInfo {
+// view backed by a SharedArrayBuffer, throws. notViewMessage and
+// sharedMessage are the caller's messages for a value that is not a view
+// and for a SharedArrayBuffer-backed view. Every
+// ArrayBufferView is either a typed array (identified via the internal
+// [[TypedArrayName]] slot) or a DataView.
+function getUnsharedViewInfo(
+  view: unknown,
+  notViewMessage: string,
+  sharedMessage: string
+): ViewInfo {
   if (!isArrayBufferView(view)) {
-    throw new TypeError(`${what} must be an ArrayBufferView`);
+    throw new TypeError(notViewMessage);
   }
   let info: ViewInfo;
   const name = TypedArrayPrototypeGetSymbolToStringTag(view);
@@ -1434,7 +1918,7 @@ function getUnsharedViewInfo(view: unknown, what: string): ViewInfo {
     };
   }
   if (isSharedArrayBuffer(info.buffer)) {
-    throw new TypeError(`${what} must not be backed by a SharedArrayBuffer`);
+    throw new TypeError(sharedMessage);
   }
   return info;
 }
@@ -1445,29 +1929,100 @@ function getUnsharedViewInfo(view: unknown, what: string): ViewInfo {
 // because a view's [[ByteLength]] slot keeps its value once the buffer is
 // detached. Here the byteLength getters read 0 for a detached or
 // out-of-bounds typed array (a DataView's throw), and a view that holds
-// bytes lies within its buffer, so those checks cannot fail.
-function getNonEmptyUnsharedViewInfo(view: unknown, what: string): ViewInfo {
-  const info = getUnsharedViewInfo(view, what);
+// bytes lies within its buffer, so those checks cannot fail. emptyMessage
+// is the caller's message for a view with no bytes.
+function getNonEmptyUnsharedViewInfo(
+  view: unknown,
+  notViewMessage: string,
+  sharedMessage: string,
+  emptyMessage: string
+): ViewInfo {
+  const info = getUnsharedViewInfo(view, notViewMessage, sharedMessage);
   if (info.byteLength === 0) {
-    throw new TypeError(`${what} must have a non-zero byteLength`);
+    throw new TypeError(emptyMessage);
   }
   return info;
+}
+
+// cpp-compat (RB-11, ID-18): C++'s check of a read's minimum, in elements,
+// against the view. It refuses 0, then a minimum that exceeds the view's
+// byte length when compared as an unsigned 64-bit integer, so that a
+// negative one shows sign-extended, and then one whose bytes exceed it.
+function checkCppReadMinimum(min: number, info: ViewInfo): void {
+  if (min === 0) {
+    throw new TypeError(readMinZero);
+  }
+  const byteLength = info.byteLength;
+  let atLeast: number | bigint = min;
+  if (min < 0) {
+    atLeast = BigInt(min) + 2n ** 64n;
+  } else if (min <= byteLength) {
+    atLeast = min * info.elementSize;
+  }
+  if (min < 0 || atLeast > byteLength) {
+    throw new TypeError(
+      `Minimum bytes to read (${atLeast}) exceeds size of buffer ` +
+        `(${byteLength}).`
+    );
+  }
+}
+
+// Transfers buffer with `transfer`, which detaches it, as the spec's
+// TransferArrayBuffer does. A buffer that cannot be detached, such as a
+// WebAssembly.Memory's, throws V8's TypeError. cpp-compat (RB-18): C++
+// throws its own text for one, notDetachableMessage.
+function transferBuffer(
+  buffer: ArrayBuffer,
+  notDetachableMessage: string,
+  transfer: (buffer: ArrayBuffer) => ArrayBuffer
+): ArrayBuffer {
+  if (!cppCompat) return transfer(buffer);
+  try {
+    return transfer(buffer);
+  } catch {
+    throw new TypeError(notDetachableMessage);
+  }
+}
+
+// A byte view of the same bytes as `info`'s: how C++ reads one of its
+// internal streams (RB-28), into a Uint8Array whatever the view's type.
+function byteViewInfo(info: ViewInfo): ViewInfo {
+  return {
+    buffer: info.buffer,
+    byteOffset: info.byteOffset,
+    byteLength: info.byteLength,
+    elementSize: 1,
+    length: info.byteLength,
+    viewCtor: Uint8Array,
+  };
+}
+
+// The value of a done read(view) of one of C++'s internal streams (RB-48):
+// its empty view only with internal_stream_byob_return_view.
+function cppInternalEndValue<T>(view: T): T | undefined {
+  return byobReturnView ? view : undefined;
+}
+
+// C++ refuses to release the reader of one of its internal streams while a
+// read of it is pending.
+function checkCppReleaseLock(reader: object): void {
+  const stream = getReaderStream(reader);
+  if (stream === undefined || !readableStreamIsCppInternal(stream)) return;
+  if (getReadableStreamConsumer(stream)?.hasReadsForReader(reader) === true) {
+    throw new TypeError(
+      'Cannot call releaseLock() on a reader with outstanding read promises.'
+    );
+  }
 }
 
 // Whether a BYOB read() leaves the caller's buffer attached, filling a
 // temporary whose bytes deliverInPlace() copies into it when the read
 // completes, rather than transferring it. C++ reads in place in a worker
 // without streams_byob_reader_detaches_buffer, from its internal streams
-// only (readableStreamReadsInPlaceIfLegacy), closed ones included;
+// only (readableStreamIsCppInternal), closed ones included;
 // readAtLeast(), and every other stream, transfer the buffer.
 function byobReadsInPlace<R>(stream: ReadableStream<R>): boolean {
-  return (
-    readableStreamReadsInPlaceIfLegacy(stream) &&
-    // Read at each call: this module loads before the flags are known.
-    nativeOps('bootstrap').getCompatFlags()[
-      'streams_byob_reader_detaches_buffer'
-    ] !== true
-  );
+  return !byobDetachesBuffer && readableStreamIsCppInternal(stream);
 }
 
 // C++'s warnings for an in-place read whose buffer the caller detached or
@@ -1501,7 +2056,11 @@ function deliverInPlace(
   const { value, done } = result;
   // A cancel answers with no view.
   if (value === undefined) return toUserReadResult(result);
-  const read = getUnsharedViewInfo(value, 'value');
+  const read = getUnsharedViewInfo(
+    value,
+    'value must be an ArrayBufferView',
+    'value must not be backed by a SharedArrayBuffer'
+  );
   const { buffer, elementSize, viewCtor } = info;
   let byteOffset = info.byteOffset;
   let amount = read.byteLength;
@@ -1623,7 +2182,8 @@ class QueuedControllerCore<T, R> {
   #stream: ReadableStream<R>;
   #queue: StreamQueueType<T, R>;
   // Algorithms are cleared on close-complete, error, and cancel, per spec
-  // ClearAlgorithms. Only a default controller sizes its chunks.
+  // ClearAlgorithms, and flag-off at close() (see requestClose). Only a
+  // default controller sizes its chunks.
   #sizeAlgorithm: ((chunk: R) => number) | undefined;
   #sourceHooks: SourceHooks | undefined;
   #started: boolean = false;
@@ -1645,18 +2205,25 @@ class QueuedControllerCore<T, R> {
   // errored on its own.
   #departedReasons: unknown[] = [];
   #pendingCancel: PromiseWithResolversType<void> | undefined;
+  // See controllerIsCppInternal.
+  #cppInternal: boolean = false;
+  // See markIdentitySource.
+  #identitySource: boolean = false;
+  // See markTeed.
+  #teed: boolean = false;
   // The owning controller's own end-of-life steps (the byte controller's
   // byobRequest and released head), called where they belong among the
-  // core's. Never called when the source ends with every consumer
-  // drained: the spec keeps a byobRequest valid then, for respond(0).
-  #onEnd: (() => void) | undefined;
+  // core's, with whether the source errored. Never called when the source
+  // ends with every consumer drained: the spec keeps a byobRequest valid
+  // then, for respond(0).
+  #onEnd: ((errored: boolean) => void) | undefined;
 
   constructor(
     stream: ReadableStream<R>,
     highWaterMark: number,
     sourceHooks: SourceHooks | undefined,
     sizeAlgorithm: ((chunk: R) => number) | undefined,
-    onEnd?: () => void
+    onEnd?: (errored: boolean) => void
   ) {
     this.#stream = stream;
     this.#sourceHooks = sourceHooks;
@@ -1670,7 +2237,7 @@ class QueuedControllerCore<T, R> {
       // must not run the user's cancel callback. The size algorithm stays,
       // so enqueue() sizes chunks as before; the queue drops them.
       this.#sourceHooks = undefined;
-      this.#onEnd?.();
+      this.#onEnd?.(false);
     }) as StreamQueueType<T, R>;
   }
 
@@ -1686,6 +2253,37 @@ class QueuedControllerCore<T, R> {
     return this.#sizeAlgorithm;
   }
 
+  get cppInternal(): boolean {
+    return this.#cppInternal;
+  }
+
+  markCppInternal(): void {
+    this.#cppInternal = true;
+  }
+
+  get identitySource(): boolean {
+    return this.#identitySource;
+  }
+
+  // cpp-compat (ID-15): an identity or FixedLengthStream readable. Its tee
+  // branches share the core, so they carry the mark too. C++ refuses to
+  // pipe one into an identity writable (see pipeToInternal).
+  markIdentitySource(): void {
+    this.#identitySource = true;
+  }
+
+  // tee() forked the queue's consumer, so its consumers are tee branches
+  // from now on. C++'s internal streams treat them differently (see
+  // consumerLeaving): a detached copy's cancel still cancels the source.
+  // So does a standard stream's length (getReadableStreamExpectedLength).
+  markTeed(): void {
+    this.#teed = true;
+  }
+
+  get teed(): boolean {
+    return this.#teed;
+  }
+
   get desiredSize(): number | null {
     // null when ERRORED, 0 when CLOSED, computed while readable - including
     // while close-requested-but-still-draining (spec GetDesiredSize).
@@ -1695,15 +2293,29 @@ class QueuedControllerCore<T, R> {
       case 'closed':
         return 0;
       default:
+        // cpp-compat (RS-18, RB-23): C++'s close() closes the controller
+        // at once, chunks still queued or not.
+        if (cppCompat && this.#closeRequested) return 0;
         return this.#queue.desiredSize;
     }
   }
 
-  // The source's start() returned `startResult`: pulling starts once it
-  // settles, and a rejection errors the stream.
-  start(startResult: unknown): void {
+  // Runs the source's start(): pulling starts once its result settles, and
+  // a rejection errors the stream.
+  start(
+    startFn: Function | undefined,
+    underlyingSource: unknown,
+    controller: unknown
+  ): void {
+    const starting = runStartAlgorithm(startFn, underlyingSource, controller);
+    if (starting === undefined) {
+      // cpp-compat (RB-U1): there is no start(), so the stream starts now.
+      this.#started = true;
+      this.callPullIfNeeded();
+      return;
+    }
     PromisePrototypeThen(
-      promiseResolvedWith(startResult),
+      starting,
       () => {
         this.#started = true;
         this.callPullIfNeeded();
@@ -1727,6 +2339,10 @@ class QueuedControllerCore<T, R> {
   // close(), once the controller's checks have passed.
   requestClose(): void {
     this.#closeRequested = true;
+    // cpp-compat (RS-18): C++'s close() of a JavaScript source clears the
+    // algorithms at once, so a cancel() while chunks are still queued does
+    // not reach the source's cancel().
+    if (cppCompat && !this.#cppInternal) this.#clearAlgorithms();
     this.#queue.close(); // pushes the sentinel; notifies all cursors
     // If the stream's own cursor has already drained to the sentinel, the
     // stream closes immediately; otherwise the read paths complete the
@@ -1736,10 +2352,21 @@ class QueuedControllerCore<T, R> {
 
   // Internal callers error through here: the prototype's error() is
   // user-patchable.
+  //
+  // cpp-compat (RS-18, RB-23): C++'s close() closes the controller at once
+  // and for good, so an error after it, from error() or a failed pull, is
+  // ignored, and the chunks still queued drain to a clean close.
   error(reason: unknown): void {
+    if (cppCompat && this.#closeRequested) return;
+    this.errorEvenIfClosing(reason);
+  }
+
+  // error(), also after close(): for a fractional fill found at the close
+  // sentinel, which errors the stream in both modes.
+  errorEvenIfClosing(reason: unknown): void {
     if (this.#done) return;
     this.#done = true;
-    this.#onEnd?.();
+    this.#onEnd?.(true);
     this.#clearAlgorithms();
     // Every consumer stream (the tee branches, through the cursors' weak
     // owner refs, with no strong retention of branches) and the source's
@@ -1853,7 +2480,17 @@ class QueuedControllerCore<T, R> {
       if (readableStreamMarkClosed(stream)) ArrayPrototypePush(moved, stream);
     }
     for (let i = 0; i < moved.length; i++) {
-      readableStreamSettleEnded(moved[i] as ReadableStream<R>);
+      const stream = moved[i] as ReadableStream<R>;
+      const cursor = getReadableStreamConsumer(stream) as
+        QueueCursorType<T, R> | undefined;
+      if (cursor?.settlesCloseLate === true) {
+        // cpp-compat (RB-27): after the reads the close answered.
+        queueReaction(() => {
+          readableStreamSettleEnded(stream);
+        });
+        continue;
+      }
+      readableStreamSettleEnded(stream);
     }
     // Every remaining consumer has closed: the source will never be
     // cancelled, and consumers that had left are owed undefined (spec
@@ -1868,6 +2505,7 @@ class QueuedControllerCore<T, R> {
   // and fire the all-cursors-gone hook, which clears the cancel algorithm
   // before cancelSteps could run it.
   consumerLeaving(reason: unknown, isLastConsumer: boolean): Promise<void> {
+    if (cppCompat) return this.#consumerLeavingAsCpp(reason, isLastConsumer);
     const reasons = this.#departedReasons;
     ArrayPrototypePush(reasons, reason);
     if (isLastConsumer) {
@@ -1887,6 +2525,22 @@ class QueuedControllerCore<T, R> {
     return this.#pendingCancel.promise;
   }
 
+  // cpp-compat (RS-11, RB-14, ID-13, ID-14, CP-U7): in C++, a tee branch
+  // that leaves while another remains settles its cancel() at once, and the
+  // last to leave cancels the source with its own reason, not an
+  // AggregateError of every branch's. An internal stream's last branch
+  // does not cancel it at all: C++'s tee branches ignore a cancel, so the
+  // source is only released, and a later write parks for good.
+  #consumerLeavingAsCpp(
+    reason: unknown,
+    isLastConsumer: boolean
+  ): Promise<void> {
+    if (!isLastConsumer || (this.#teed && this.#cppInternal)) {
+      return PromiseResolve();
+    }
+    return this.cancelSteps(reason);
+  }
+
   // A consumer errors alone; see controllerConsumerErrored. Decided before
   // the cursor's removal, as consumerLeaving is.
   consumerErrored(reason: unknown, isLastConsumer: boolean): Promise<void> {
@@ -1897,7 +2551,7 @@ class QueuedControllerCore<T, R> {
       // As in maybeCloseStream once every consumer has drained; with no
       // consumer left, the controller's own steps run too (see #onEnd).
       this.#done = true;
-      this.#onEnd?.();
+      this.#onEnd?.(false);
       this.#clearAlgorithms();
       this.#pendingCancel?.resolve();
     }
@@ -1906,6 +2560,19 @@ class QueuedControllerCore<T, R> {
 
   callPullIfNeeded(): void {
     if (!this.#shouldCallPull()) return;
+    this.#pull();
+  }
+
+  // cpp-compat (HR-1): C++'s forcePullIfNeeded, which its draining reads
+  // use: a pull whatever the queue's desired size. One asked for while a
+  // pull is in flight runs once that pull settles, and then only if a pull
+  // is needed.
+  callForcePull(): void {
+    if (!this.#started || !this.canCloseOrEnqueue()) return;
+    this.#pull();
+  }
+
+  #pull(): void {
     if (this.#pulling) {
       this.#pullAgain = true;
       return;
@@ -1952,7 +2619,7 @@ class QueuedControllerCore<T, R> {
     if (getReadableStreamConsumer(this.#stream) === undefined) {
       readableStreamClose(this.#stream);
     }
-    this.#onEnd?.();
+    this.#onEnd?.(false);
     const sourceHooks = this.#sourceHooks;
     this.#clearAlgorithms();
     this.#cancelPromise = cancelSource(sourceHooks, reason);
@@ -2032,6 +2699,15 @@ class ReadableStreamDefaultController<
       queuedCoreOf(controller)?.callPullIfNeeded();
     };
 
+    controllerForcePull = (controller) => {
+      const core = queuedCoreOf(controller);
+      if (core === undefined) {
+        controllerPullIfNeeded(controller);
+      } else {
+        core.callForcePull();
+      }
+    };
+
     // The byte and native arms of this chain report their own cached
     // values.
     getControllerExpectedLength = (controller) =>
@@ -2045,6 +2721,10 @@ class ReadableStreamDefaultController<
 
     controllerMaybeCloseStream = (controller, readBy) => {
       queuedCoreOf(controller)?.maybeCloseStream(readBy);
+    };
+
+    controllerMarkTeed = (controller) => {
+      queuedCoreOf(controller)?.markTeed();
     };
 
     controllerConsumerLeaving = (controller, reason, isLastConsumer) =>
@@ -2106,12 +2786,8 @@ class ReadableStreamDefaultController<
 
     // --- Start ---
     // Per spec, start is invoked synchronously and a sync throw propagates
-    // out of the ReadableStream constructor.
-    core.start(
-      startFn === undefined
-        ? undefined
-        : FunctionPrototypeCall(startFn, underlyingSource, this)
-    );
+    // out of the ReadableStream constructor (see runStartAlgorithm for C++).
+    core.start(startFn, underlyingSource, this);
   }
 
   get desiredSize(): number | null {
@@ -2123,9 +2799,11 @@ class ReadableStreamDefaultController<
     assertIsReadableStreamDefaultController(this);
     const core = this.#core;
     if (!core.canCloseOrEnqueue()) {
-      throw new TypeError(
-        'Cannot enqueue a chunk into a stream that is closed or closing'
-      );
+      throw new TypeError(defaultControllerEnqueueClosed);
+    }
+    if (cppCompat) {
+      this.#enqueueAsCpp(core, chunk);
+      return;
     }
     // Spec step 3: if the stream has a default reader with pending read
     // requests, fulfill the first one directly - no size() call, no queue.
@@ -2174,12 +2852,43 @@ class ReadableStreamDefaultController<
     core.callPullIfNeeded();
   }
 
+  // cpp-compat (RS-8, RS-9, RS-10, RS-14, RS-30): C++'s enqueue() calls
+  // size() first, even with a read waiting, and converts its result as a
+  // uint64, so a fractional size truncates. A throw or a failed conversion
+  // errors the stream, and enqueue() returns. The chunk is queued only if
+  // the stream can still take it, since size() may have closed or errored
+  // it, and a read made inside size() takes it.
+  #enqueueAsCpp(core: QueuedControllerCore<R, R>, chunk: R): void {
+    let size: number;
+    try {
+      // assert: sizeAlgorithm is set (canCloseOrEnqueue was true)
+      const sizeAlgorithm = core.sizeAlgorithm as (chunk: R) => unknown;
+      size = Number(convertJsgUint64(sizeAlgorithm(chunk)));
+    } catch (e) {
+      core.error(e);
+      return;
+    }
+    if (!core.canCloseOrEnqueue()) return;
+    // A waiting read takes the chunk directly, as it would from the queue.
+    const stream = this.#stream;
+    const cursor = getReadableStreamConsumer(stream) as
+      QueueCursorType<R, R> | undefined;
+    if (
+      cursor !== undefined &&
+      cursor.hasPendingRead &&
+      isReadableStreamLocked(stream)
+    ) {
+      cursor.fulfillFirstPendingRead(chunk);
+    } else {
+      core.queue.enqueue({ value: chunk, size }, true);
+    }
+    core.callPullIfNeeded();
+  }
+
   close(): void {
     assertIsReadableStreamDefaultController(this);
     if (!this.#core.canCloseOrEnqueue()) {
-      throw new TypeError(
-        'Cannot close a stream that is already closed or closing'
-      );
+      throw new TypeError(defaultControllerCloseClosed);
     }
     this.#core.requestClose();
   }
@@ -2200,7 +2909,10 @@ let initializeByobRequest: (
   view: Uint8Array,
   atLeast: number
 ) => void;
-let invalidateByobRequestObject: (request: ReadableStreamBYOBRequest) => void;
+let invalidateByobRequestObject: (
+  request: ReadableStreamBYOBRequest,
+  keepView: boolean
+) => void;
 let byteControllerRespond: (
   controller: ReadableByteStreamController,
   bytesWritten: number
@@ -2248,9 +2960,9 @@ class ReadableStreamBYOBRequest implements ReadableStreamBYOBRequestType {
       request.#atLeast = atLeast;
     };
 
-    invalidateByobRequestObject = (request) => {
+    invalidateByobRequestObject = (request, keepView) => {
       request.#controller = null;
-      request.#view = null;
+      if (!keepView) request.#view = null;
       request.#atLeast = null;
     };
   }
@@ -2283,7 +2995,7 @@ class ReadableStreamBYOBRequest implements ReadableStreamBYOBRequestType {
   respond(bytesWritten: number): void {
     assertIsReadableStreamBYOBRequest(this);
     if (this.#controller === null) {
-      throw new TypeError('This BYOB request has been invalidated');
+      throw new TypeError(byobRequestInvalidated);
     }
     byteControllerRespond(this.#controller, bytesWritten);
   }
@@ -2291,9 +3003,12 @@ class ReadableStreamBYOBRequest implements ReadableStreamBYOBRequestType {
   respondWithNewView(view: ArrayBufferView): void {
     assertIsReadableStreamBYOBRequest(this);
     // WebIDL converts the view before the method steps run.
-    const info = getUnsharedViewInfo(view, 'view');
+    // cpp-compat (RB-41): C++ takes a BufferSource, and an ArrayBuffer as
+    // a view over the whole buffer.
+    if (cppCompat && isArrayBuffer(view)) view = new Uint8Array(view);
+    const info = getUnsharedViewInfo(view, newViewNotView, newViewShared);
     if (this.#controller === null) {
-      throw new TypeError('This BYOB request has been invalidated');
+      throw new TypeError(byobRequestInvalidated);
     }
     // Spec step 2: detached buffers are TypeError, not RangeError.
     if (ArrayBufferPrototypeDetachedGet(info.buffer)) {
@@ -2306,6 +3021,12 @@ class ReadableStreamBYOBRequest implements ReadableStreamBYOBRequestType {
 let assertIsReadableByteStreamController: (
   self: ReadableByteStreamController
 ) => void;
+
+// The buffer sizes of C++'s default reads of a byte source that sets no
+// autoAllocateChunkSize: its default autoAllocateChunkSize, and its read
+// size with streams_no_default_auto_allocate_chunk_size.
+const kCppDefaultAutoAllocateChunkSize = 4096;
+const kCppDefaultReadSize = 16384;
 
 class ReadableByteStreamController implements ReadableByteStreamControllerType {
   #stream: ReadableStream<Uint8Array>;
@@ -2333,8 +3054,6 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
   // Taken from a tee branch's cursor, it is that branch's read: the forked
   // cursors' copies of it error their branches alone.
   #releasedHeadErrorsStream: boolean = false;
-  // See controllerReadsInPlaceIfLegacy.
-  #readsInPlaceIfLegacy: boolean = false;
 
   static {
     isByteStreamController = (value: unknown) => {
@@ -2372,13 +3091,41 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     byteControllerSetConsumptionHook = (controller, hook) => {
       controller.#core.queue.setConsumptionHook(hook);
     };
-    controllerReadsInPlaceIfLegacy = (controller) =>
-      #core in controller && controller.#readsInPlaceIfLegacy;
-    byteControllerSetReadsInPlaceIfLegacy = (controller) => {
-      controller.#readsInPlaceIfLegacy = true;
+    controllerIsCppInternal = (controller) =>
+      #core in controller && controller.#core.cppInternal;
+    byteControllerMarkCppInternal = (controller) => {
+      controller.#core.markCppInternal();
+      // C++'s internal streams keep the spec's reads.
+      controller.#core.queue.forEachLiveCursor((cursor) => {
+        (cursor as unknown as ByteStreamCursorType).reproduceCppReads(0);
+      });
     };
     byteControllerPullSettled = (controller) => {
       controller.#core.pullSettled();
+    };
+    // The read that a pull is serving: the first live cursor with a read
+    // waiting and nothing queued to answer it.
+    byteControllerPullingByobRead = (controller) => {
+      let read: PullIntoDescriptor | undefined;
+      let found = false;
+      controller.#core.queue.forEachLiveCursor((cursor) => {
+        if (found || !cursor.hasPendingRead || cursor.remainingSize !== 0) {
+          return;
+        }
+        found = true;
+        read = (cursor as unknown as ByteStreamCursorType).nextByobRead;
+      });
+      return read;
+    };
+    controllerLengthLeft = (controller, consumer) => {
+      if (!(#core in controller)) return undefined;
+      const expected = controller.#expectedLength;
+      if (expected === undefined) return undefined;
+      const unread =
+        consumer === undefined
+          ? 0
+          : (consumer as unknown as ByteStreamCursorType).remainingSize;
+      return expected - controller.#bytesDelivered + BigInt(unread);
     };
 
     assertIsReadableByteStreamController = function (
@@ -2461,15 +3208,21 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       start: startFn,
     } = sourceDict;
     // The conversion accepts zero; the spec's setup step rejects it, after
-    // the highWaterMark.
-    if (autoAllocateChunkSize === 0) {
-      throw new TypeError('autoAllocateChunkSize cannot be zero');
+    // the highWaterMark. cpp-compat (RB-2): C++'s int conversion lets a
+    // negative value through to this check, which refuses it too.
+    if (
+      autoAllocateChunkSize === 0 ||
+      (cppCompat &&
+        autoAllocateChunkSize !== undefined &&
+        autoAllocateChunkSize < 0)
+    ) {
+      throw new TypeError(autoAllocateChunkSizeZero);
     }
     this.#autoAllocateChunkSize = autoAllocateChunkSize;
     // Non-standard extension: the TOTAL bytes this source promises to
     // produce, from which the C++ bridge derives a body's Content-Length.
     // This controller enforces the contract at enqueue/respond (overflow)
-    // and close() (underflow).
+    // and close() (underflow); see #enforcedExpectedLength.
     this.#expectedLength = expectedLength;
 
     // Strategy already extracted by caller (WebIDL conversion order).
@@ -2478,10 +3231,12 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       highWaterMark,
       makeSourceHooks(underlyingSource, this, pullFn, cancelFn),
       undefined,
-      () => {
+      (errored) => {
         // The source has ended other than drained: the request is retired,
-        // and none is minted over the released head again.
-        this.#invalidateByobRequest();
+        // and none is minted over the released head again. cpp-compat
+        // (RB-25): C++'s error() keeps the request, over its view; it then
+        // takes only respond(0) (see #respondKeptAfterError).
+        if (!(cppCompat && errored)) this.#invalidateByobRequest();
         this.#releasedHead = undefined;
       }
     );
@@ -2493,16 +3248,28 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     // cursor can error the stream when a BYOB read lands at the close
     // sentinel with a non-element-aligned partial fill.
     cursor.errorStreamCallback = (e: unknown) => {
-      this.#core.error(e);
+      this.#core.errorEvenIfClosing(e);
     };
+    // cpp-compat (RB-17, RB-20, RB-22, RB-31, RB-32, RB-43, RB-U8): the
+    // stream reads as C++'s standard byte streams do (C++'s internal
+    // streams, marked later, keep the spec's reads). A default read fills
+    // a buffer of C++'s allocation: autoAllocateChunkSize, else 4096 bytes,
+    // or 16 KiB with streams_no_default_auto_allocate_chunk_size. Without
+    // autoAllocateChunkSize, the source gets no byobRequest for the read,
+    // where C++ gives it one over the 4096 bytes.
+    if (cppCompat) {
+      cursor.reproduceCppReads(
+        autoAllocateChunkSize ??
+          (noAutoAllocateChunkSize
+            ? kCppDefaultReadSize
+            : kCppDefaultAutoAllocateChunkSize)
+      );
+    }
     setReadableStreamConsumer(stream, cursor);
 
-    // --- Start (sync throw propagates out of the ReadableStream ctor) ---
-    core.start(
-      startFn === undefined
-        ? undefined
-        : FunctionPrototypeCall(startFn, underlyingSource, this)
-    );
+    // --- Start (a sync throw propagates out of the ReadableStream ctor,
+    // except as runStartAlgorithm says) ---
+    core.start(startFn, underlyingSource, this);
   }
 
   get desiredSize(): number | null {
@@ -2513,6 +3280,12 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
   get byobRequest(): ReadableStreamBYOBRequestType | null {
     assertIsReadableByteStreamController(this);
     if (this.#byobRequest === null) {
+      // cpp-compat (RB-U5): after close(), C++ keeps only a request
+      // already made. Under pedantic_wpt, C++'s close() makes the request
+      // for a pending read(view), so it stays available, as in the spec.
+      if (cppCompat && !pedanticWpt && !this.#core.canCloseOrEnqueue()) {
+        return null;
+      }
       const released = this.#releasedHead;
       if (released !== undefined) {
         const request = new ReadableStreamBYOBRequest(kPrivateSymbol);
@@ -2536,6 +3309,7 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       const view = cursor.pendingPullIntoView;
       const head = cursor.headPullInto;
       if (view === undefined || head === undefined) return null;
+      if (head.byobRequestSpent) return null; // cpp-compat (RB-21)
       const request = new ReadableStreamBYOBRequest(kPrivateSymbol);
       // atLeast = the head descriptor's remaining minimum, in bytes. The
       // head is unfulfilled by construction (a fulfilled descriptor is
@@ -2553,6 +3327,9 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
 
   enqueue(chunk: ArrayBufferView): void {
     assertIsReadableByteStreamController(this);
+    // cpp-compat (RB-41): C++ takes a BufferSource, and an ArrayBuffer as
+    // a view over the whole buffer.
+    if (cppCompat && isArrayBuffer(chunk)) chunk = new Uint8Array(chunk);
     this.#enqueueChunk(chunk, true);
   }
 
@@ -2562,19 +3339,29 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
   #enqueueChunk(chunk: ArrayBufferView, notify: boolean): void {
     // Trust boundary: snapshot metadata via captured getters and validate:
     // WebIDL's conversion and spec steps 1-2 come before the state checks.
-    const info = getNonEmptyUnsharedViewInfo(chunk, 'chunk');
+    const info = getNonEmptyUnsharedViewInfo(
+      chunk,
+      enqueueChunkNotView,
+      enqueueChunkShared,
+      enqueueChunkEmpty
+    );
     if (!this.#core.canCloseOrEnqueue()) {
-      throw new TypeError(
-        'Cannot enqueue a chunk into a stream that is closed or closing'
-      );
+      throw new TypeError(byteControllerEnqueueClosed);
     }
+    // cpp-compat (RB-18): C++ refuses the chunk before it detaches it, so a
+    // refused chunk stays attached. The spec transfers it first.
+    if (cppCompat) this.#requirePullIntoBuffersAttached();
     // Transfer the backing buffer and normalize to a {buffer, byteOffset,
     // byteLength} triple; queue internals never touch the user's view,
     // which is now detached. The transfer is to fixed length (spec
     // TransferArrayBuffer), so a source cannot shrink a buffer we hold.
     this.#enqueueEntry(
       {
-        buffer: ArrayBufferPrototypeTransferToFixedLength(info.buffer),
+        buffer: transferBuffer(
+          info.buffer,
+          enqueueChunkNotDetachable,
+          ArrayBufferPrototypeTransferToFixedLength
+        ),
         byteOffset: info.byteOffset,
         byteLength: info.byteLength,
       },
@@ -2603,19 +3390,19 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       // the chunk below.
       this.#releasedHead = undefined;
       if (!released.settledAtEndOfData) {
-        released.buffer = ArrayBufferPrototypeTransferToFixedLength(
-          released.buffer
-        );
+        released.buffer = transferPullIntoBuffer(released.buffer);
       }
     }
     const queue = this.#core.queue;
     const drainCursor = queue.singleCursor as ByteStreamCursorType | undefined;
+    let byobHead: PullIntoDescriptor | undefined;
     if (drainCursor !== undefined) {
       const head = drainCursor.headPullInto;
       if (head !== undefined) {
         // Spec step 8.4: transfer the head descriptor's buffer so that
         // old captured views are detached.
-        head.buffer = ArrayBufferPrototypeTransferToFixedLength(head.buffer);
+        head.buffer = transferPullIntoBuffer(head.buffer);
+        if (head.readerType === 'byob') byobHead = head;
       }
       // Spec step 8.5: a released head's bytes go ahead of the chunk.
       drainCursor.flushReleasedHead();
@@ -2641,6 +3428,17 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       });
     }
     queue.enqueue({ value: entry, size: entry.byteLength }, notify);
+    // cpp-compat (RB-21): a read the chunk filled only in part, still at
+    // the head, has spent its byobRequest.
+    if (
+      cppCompat &&
+      notify &&
+      !this.#core.cppInternal &&
+      byobHead !== undefined &&
+      byobHead === drainCursor?.headPullInto
+    ) {
+      byobHead.byobRequestSpent = true;
+    }
     // The cursors' notify() (run by queue.enqueue) services pending
     // pull-intos and default reads alike.
     if (notify) this.#core.callPullIfNeeded();
@@ -2648,42 +3446,38 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
 
   // Throws the TypeError of spec ReadableByteStreamControllerEnqueue step
   // 8.2 when a pull-into buffer that #enqueueEntry transfers is detached.
+  // cpp-compat (RB-30): C++ throws it too for a resizable buffer that the
+  // source shrank below the read, which pullIntoBufferCovers also checks.
   #requirePullIntoBuffersAttached(): void {
     const released = this.#releasedHead;
     const releasedDetached =
       released !== undefined &&
       !released.settledAtEndOfData &&
-      ArrayBufferPrototypeDetachedGet(released.buffer);
+      !pullIntoBufferCovers(released);
     const cursor = this.#core.queue.singleCursor as
       ByteStreamCursorType | undefined;
     const head: PullIntoDescriptor | undefined = cursor?.headPullInto;
     if (
       releasedDetached ||
-      (head !== undefined && ArrayBufferPrototypeDetachedGet(head.buffer))
+      (head !== undefined && !pullIntoBufferCovers(head))
     ) {
-      throw new TypeError("The pending read's buffer has been detached");
+      throw new TypeError(pullIntoBufferDetached);
     }
   }
 
-  close(): void {
-    assertIsReadableByteStreamController(this);
-    if (!this.#core.canCloseOrEnqueue()) {
-      throw new TypeError(
-        'Cannot close a stream that is already closed or closing'
-      );
-    }
-    // Spec: closing with a fractional-element partial fill in a head
-    // descriptor is a TypeError that also errors the stream - the bytes to
-    // complete the element can never arrive. Only a fill that errors the
-    // whole stream counts: a head on the source's own cursor, or on its
-    // successor after a detach, which inherits its callback, and a released
-    // head taken over from one of those (the source's own pull-into). A tee
-    // branch's errors that branch alone (the spec closes each branch
-    // through its own controller), which its cursor does itself when the
-    // close reaches it, so this close() succeeds and the sibling keeps
-    // every byte.
+  #closeMeetsFractionalFill(): boolean {
+    // Whether close() meets a fill that ends partway through an element.
+    // Spec: closing with one in a head descriptor is a TypeError that also
+    // errors the stream - the bytes to complete the element can never
+    // arrive. Only a fill that errors the whole stream counts: a head on
+    // the source's own cursor, or on its successor after a detach, which
+    // inherits its callback, and a released head taken over from one of
+    // those (the source's own pull-into). A tee branch's errors that branch
+    // alone (the spec closes each branch through its own controller),
+    // which its cursor does itself when the close reaches it, so this
+    // close() succeeds and the sibling keeps every byte.
     const released = this.#releasedHead;
-    const fractional =
+    return (
       (released !== undefined &&
         this.#releasedHeadErrorsStream &&
         hasFractionalFill(released)) ||
@@ -2694,7 +3488,19 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
         }
         const head: PullIntoDescriptor | undefined = byteCursor.headPullInto;
         return head !== undefined && hasFractionalFill(head);
-      });
+      })
+    );
+  }
+
+  close(): void {
+    assertIsReadableByteStreamController(this);
+    if (!this.#core.canCloseOrEnqueue()) {
+      throw new TypeError(byteControllerCloseClosed);
+    }
+    // cpp-compat (RB-7): a standard byte stream's close() checks no fill
+    // (see reproduceCppReads).
+    const checksFill = !cppCompat || this.#core.cppInternal;
+    const fractional = checksFill && this.#closeMeetsFractionalFill();
     if (fractional) {
       const e = fractionalFillError();
       this.#core.error(e);
@@ -2704,10 +3510,8 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     // total is underflow - error the stream and throw (mirrors the
     // fractional-fill violation above). Data still buffered in the queue
     // counts as delivered: the source produced it.
-    if (
-      this.#expectedLength !== undefined &&
-      this.#bytesDelivered < this.#expectedLength
-    ) {
+    const expected = this.#enforcedExpectedLength();
+    if (expected !== undefined && this.#bytesDelivered < expected) {
       const e = new RangeError(
         'byte source closed before producing its declared expectedLength'
       );
@@ -2724,13 +3528,13 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
 
   // byobRequest.respond(bytesWritten) - the zero-copy path.
   #respond(bytesWritten: number): void {
-    bytesWritten = +bytesWritten;
-    if (
-      NumberIsNaN(bytesWritten) ||
-      bytesWritten < 0 ||
-      bytesWritten % 1 !== 0
-    ) {
+    // WebIDL's [EnforceRange], and C++'s conversion, drop the fraction.
+    bytesWritten = MathTrunc(+bytesWritten);
+    if (!NumberIsFinite(bytesWritten) || bytesWritten < 0) {
       throw new TypeError('bytesWritten must be a non-negative integer');
+    }
+    if (this.#respondKeptAfterError(bytesWritten, respondNonZeroAfterClose)) {
+      return;
     }
     const released = this.#releasedHead;
     const cursor =
@@ -2741,18 +3545,35 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     if (head === undefined) {
       throw new TypeError('No pending BYOB request');
     }
+    if (cppCompat && !head.settledAtEndOfData && !pullIntoBufferCovers(head)) {
+      // cpp-compat (RB-18, RB-30): C++ refuses a response before it checks
+      // bytesWritten when the byobRequest's view is detached, or out of
+      // bounds of a buffer the source shrank. The read stays pending.
+      throw new TypeError('Cannot respond with a zero-length or detached view');
+    }
     const state = getReadableStreamGetState(this.#stream);
     if (state === 'closed') {
       if (bytesWritten !== 0) {
-        throw new TypeError(
-          'bytesWritten must be zero after the stream is closed'
-        );
+        throw new TypeError(respondNonZeroAfterClose);
       }
     } else {
       if (bytesWritten === 0) {
         throw new TypeError(
           'bytesWritten must be non-zero while the stream is readable'
         );
+      }
+      if (cppCompat && head.readerType === 'none' && head.bytesFilled === 0) {
+        // cpp-compat (RB-10): C++ drops a released read that holds no
+        // byte, so the response goes to the next read, and must fit it.
+        const next = cursor?.nextWaitingPullInto;
+        if (
+          next !== undefined &&
+          bytesWritten > next.byteLength - next.bytesFilled
+        ) {
+          throw new RangeError(
+            `Too many bytes [${bytesWritten}] in response to a BYOB read request.`
+          );
+        }
       }
       if (head.bytesFilled + bytesWritten > head.byteLength) {
         throw new RangeError(
@@ -2766,9 +3587,23 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     // the reader's result (see PullIntoDescriptor.settledAtEndOfData), so
     // it is left alone: the commit below has nothing left to resolve.
     if (!head.settledAtEndOfData) {
-      head.buffer = ArrayBufferPrototypeTransferToFixedLength(head.buffer);
+      head.buffer = transferPullIntoBuffer(head.buffer);
     }
-    this.#respondInternal(cursor, bytesWritten, state);
+    // cpp-compat (RB-25): C++ answers a released read by detaching the
+    // request's view, which then reads as a zero-length view, not null.
+    const keepView =
+      cppCompat &&
+      state !== 'closed' &&
+      (cursor === undefined || cursor.headPullInto?.readerType === 'none');
+    this.#respondInternal(cursor, bytesWritten, state, keepView);
+  }
+
+  // The #expectedLength that deliveries and close() are held to, if any.
+  // cpp-compat (RB-42): C++ holds no user byte source to one; its internal
+  // streams keep theirs.
+  #enforcedExpectedLength(): bigint | undefined {
+    if (cppCompat && !this.#core.cppInternal) return undefined;
+    return this.#expectedLength;
   }
 
   // Exact-total accounting (see #expectedLength). On overflow (more bytes
@@ -2778,12 +3613,10 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
   // (e.g. IdentityTransformStream.sinkWrite), the throw only errors the
   // writable side; without erroring here the readable would hang forever.
   #accountDelivery(byteLength: number): void {
-    if (this.#expectedLength === undefined) {
-      // When there is no expectedLength, we don't need to perform any accounting.
-      return;
-    }
+    const expected = this.#enforcedExpectedLength();
+    if (expected === undefined) return;
     const delivered = this.#bytesDelivered + BigInt(byteLength);
-    if (delivered > this.#expectedLength) {
+    if (delivered > expected) {
       const e = new RangeError(
         'byte source delivered more bytes than its declared expectedLength'
       );
@@ -2796,6 +3629,14 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
   // byobRequest.respondWithNewView(view), given the metadata the request
   // read from the view at its trust boundary (getUnsharedViewInfo).
   #respondWithNewView(info: ViewInfo): void {
+    if (
+      this.#respondKeptAfterError(
+        info.byteLength,
+        'The view must be zero-length after the stream is closed'
+      )
+    ) {
+      return;
+    }
     const released = this.#releasedHead;
     const cursor =
       released === undefined
@@ -2829,20 +3670,34 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     if (
       head.bufferByteLength !== ArrayBufferPrototypeByteLengthGet(info.buffer)
     ) {
-      throw new RangeError(
-        "The view's buffer must have the same byteLength as the request"
-      );
+      throw new RangeError(newViewBufferWrongLength);
     }
     if (head.bytesFilled + info.byteLength > head.byteLength) {
       throw new RangeError('The view exceeds the remaining space');
+    }
+    if (cppCompat) {
+      // cpp-compat (RB-15): C++ adopts the view's type and element size
+      // for the rest of the read, once they fit the read's view.
+      if (head.byteLength % info.elementSize !== 0) {
+        throw new RangeError(
+          "The view's element size must divide the destination size."
+        );
+      }
+      if (head.byteOffset % info.elementSize !== 0) {
+        throw new RangeError('The view has an invalid byte offset.');
+      }
     }
     // Same settled-descriptor exemption as respond(): the reader already
     // owns the delivered buffer, so the replacement view's buffer is not
     // adopted in its place.
     if (!head.settledAtEndOfData) {
-      head.buffer = ArrayBufferPrototypeTransferToFixedLength(info.buffer);
+      head.buffer = transferPullIntoBuffer(info.buffer);
     }
-    this.#respondInternal(cursor, info.byteLength, state);
+    if (cppCompat) {
+      head.elementSize = info.elementSize;
+      head.viewCtor = info.viewCtor;
+    }
+    this.#respondInternal(cursor, info.byteLength, state, false);
   }
 
   // Spec ReadableByteStreamControllerRespondInternal: respond() and
@@ -2852,9 +3707,10 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
   #respondInternal(
     cursor: ByteStreamCursorType | undefined,
     bytesWritten: number,
-    state: ReadableStreamState
+    state: ReadableStreamState,
+    keepRequestView: boolean
   ): void {
-    this.#invalidateByobRequest();
+    this.#invalidateByobRequest(keepRequestView);
     if (cursor === undefined) {
       this.#respondToReleasedHead(bytesWritten, state);
     } else if (state === 'closed') {
@@ -2902,9 +3758,22 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     this.#core.callPullIfNeeded();
   }
 
-  #invalidateByobRequest(): void {
+  // cpp-compat (RB-25): the request an error() kept takes only a
+  // zero-length response, which retires it, as after close(). Answers
+  // whether it took the response.
+  #respondKeptAfterError(byteLength: number, nonZeroMessage: string): boolean {
+    if (!cppCompat || getReadableStreamGetState(this.#stream) !== 'errored') {
+      return false;
+    }
+    if (byteLength !== 0) throw new TypeError(nonZeroMessage);
+    this.#invalidateByobRequest();
+    return true;
+  }
+
+  // `keepView` leaves the request's view in place (RB-25).
+  #invalidateByobRequest(keepView: boolean = false): void {
     if (this.#byobRequest !== null) {
-      invalidateByobRequestObject(this.#byobRequest);
+      invalidateByobRequestObject(this.#byobRequest, keepView);
       this.#byobRequest = null;
     }
   }
@@ -2957,14 +3826,81 @@ function createDrainResult<R>(
   return result;
 }
 
+// The read that waits for one chunk when nothing is buffered: with
+// autoAllocateChunkSize set, it goes through the BYOB machinery, so the
+// source's pull observes a byobRequest over the auto-allocated buffer, as
+// with C++'s BYOB pump.
+function drainingWaitRead(
+  reader: object,
+  consumer: StreamConsumerType<unknown>,
+  controller: AnyReadableController | undefined
+): Promise<ReadableStreamReadResult<unknown>> {
+  const autoAllocateChunkSize =
+    controller !== undefined
+      ? getByteControllerAutoAllocateChunkSize(controller)
+      : undefined;
+  return autoAllocateChunkSize !== undefined
+    ? readViaAutoAllocateDescriptor(
+        consumer as unknown as ByteStreamConsumerType,
+        autoAllocateChunkSize,
+        reader
+      )
+    : consumer.read(reader);
+}
+
+// cpp-compat (HR-1): the draining read of the C++ streams' pump of a
+// JavaScript stream (ValueQueue::Consumer::drainingRead). Having taken
+// what is buffered, it pulls once, whatever the queue's desired size, and
+// takes what that pull enqueues at once. With nothing to return, it waits
+// for one chunk, asking for another pull, which runs once the first has
+// settled, and returns that chunk alone, without pulling again. A stream
+// C++ implements as an internal one returns what is buffered without the
+// pull.
+async function cppDrainingRead<R>(
+  reader: object,
+  stream: ReadableStream<R>,
+  consumer: StreamConsumerType<unknown>,
+  controller: AnyReadableController,
+  maxSize: number | undefined
+): Promise<DrainingReadResult<R>> {
+  const result = consumer.drain(maxSize) as DrainingReadResult<R>;
+  if (result.done) return result;
+  // C++ reads such a stream through kj, and a kj tee branch returns what
+  // it has buffered without pulling the source.
+  if (result.chunks.length > 0 && readableStreamIsCppInternal(stream)) {
+    return result;
+  }
+  controllerForcePull(controller);
+  const more = consumer.drain(maxSize) as DrainingReadResult<R>;
+  for (let i = 0; i < more.chunks.length; i++) {
+    ArrayPrototypePush(result.chunks, more.chunks[i] as R);
+  }
+  result.done = more.done;
+  if (result.chunks.length > 0 || result.done) return result;
+  // The pull can error the stream before returning, as a FixedLengthStream
+  // closed short of its length does at the read that finds the end. A read
+  // submitted to an errored stream never settles.
+  if (getReadableStreamGetState(stream) === 'errored') {
+    throw getReadableStreamStoredError(stream);
+  }
+  const promise = drainingWaitRead(reader, consumer, controller);
+  controllerForcePull(controller);
+  const single = await promise;
+  return single.done
+    ? createDrainResult<R>([], true)
+    : createDrainResult<R>([single.value as R], false);
+}
+
 // The draining-read core: collect everything buffered at the cursor in one
 // shot; when nothing is buffered, fall back to a single pending read and
 // then sweep whatever arrived alongside it. After draining, the controller
-// is pumped so a synchronous source can immediately refill.
+// is pumped so a synchronous source can immediately refill. With cppPump
+// set, it reads as the C++ streams' pump does instead (cppDrainingRead).
 async function drainingReaderReadInternal<R>(
   reader: object,
   stream: ReadableStream<R>,
-  maxSize?: number
+  maxSize?: number,
+  cppPump = false
 ): Promise<DrainingReadResult<R>> {
   if (isReadableStreamPendingClosure(stream)) {
     throw pendingClosureError();
@@ -2980,28 +3916,26 @@ async function drainingReaderReadInternal<R>(
   if (consumer === undefined) return createDrainResult<R>([], true);
   const controller = getReadableStreamController(stream);
 
+  if (cppPump && controller !== undefined) {
+    const read = await cppDrainingRead<R>(
+      reader,
+      stream,
+      consumer,
+      controller,
+      maxSize
+    );
+    readCompletionSteps(stream, controller, read.done);
+    return read;
+  }
+
   let result = consumer.drain(maxSize) as DrainingReadResult<R>;
   if (result.chunks.length === 0 && !result.done) {
     // Nothing buffered - wait for one chunk through the normal pending-read
     // machinery (FIFO with everything else), then sweep the rest.
     //
     // QUEUED-BYTE-SPECIFIC (sanctioned, mirrors defaultReaderReadSteps):
-    // with autoAllocateChunkSize set, the wait-read goes through the BYOB
-    // machinery so the source's pull observes a byobRequest over the
-    // auto-allocated buffer - the body and pipe pumps drive
-    // respond()-oriented sources exactly like C++'s BYOB pump.
-    const autoAllocateChunkSize =
-      controller !== undefined
-        ? getByteControllerAutoAllocateChunkSize(controller)
-        : undefined;
-    const promise: Promise<ReadableStreamReadResult<unknown>> =
-      autoAllocateChunkSize !== undefined
-        ? readViaAutoAllocateDescriptor(
-            consumer as unknown as ByteStreamConsumerType,
-            autoAllocateChunkSize,
-            reader
-          )
-        : consumer.read(reader);
+    // see drainingWaitRead.
+    const promise = drainingWaitRead(reader, consumer, controller);
     if (controller !== undefined) controllerPullIfNeeded(controller);
     const single = await promise;
     if (single.done) {
@@ -3054,7 +3988,7 @@ class ReadableStreamDrainingReader<R> {
     markUncloneable(this);
     this.#base = new ReadableStreamReaderBase();
     if (isReadableStreamLocked(stream)) {
-      throw new TypeError('Cannot get a reader for a stream that is locked');
+      throw new TypeError(readerLocked);
     }
     setReadableStreamReader(
       stream,
@@ -3109,7 +4043,7 @@ class ReadableStreamDrainingReader<R> {
         throw new TypeError('options.maxSize must be a positive number');
       }
     }
-    return drainingReaderReadInternal<R>(this, stream, maxSize);
+    return drainingReaderReadInternal<R>(this, stream, maxSize, cppCompat);
   }
 
   releaseLock(): void {
@@ -3140,12 +4074,13 @@ class ConvertedPipeOptions {
 nullPrototypeRecord(ConvertedPipeOptions);
 
 // WebIDL conversion of StreamPipeOptions. Members are read once each in spec
-// order (WPT piping/throwing-options.any.js).
-function convertPipeOptions(options: unknown): ConvertedPipeOptions {
-  const dict = toDictionary(
-    options,
-    'Pipe options must be an object'
-  ) as StreamPipeOptions;
+// order (WPT piping/throwing-options.any.js). notObjectMessage is the
+// caller's text for a primitive.
+function convertPipeOptions(
+  options: unknown,
+  notObjectMessage: string
+): ConvertedPipeOptions {
+  const dict = toDictionary(options, notObjectMessage) as StreamPipeOptions;
   const preventAbort = !!dict.preventAbort;
   const preventCancel = !!dict.preventCancel;
   const preventClose = !!dict.preventClose;
@@ -3179,20 +4114,47 @@ function convertPipeOptions(options: unknown): ConvertedPipeOptions {
 // before the locked checks, so a getter cannot change a lock after it is
 // checked, and no user code runs between the checks and the pipe taking
 // both endpoints. pipeThrough() throws what this throws; pipeTo() rejects
-// with it.
+// with it. optionsNotObjectMessage and destinationLockedMessage are the
+// caller's texts for a primitive options argument and a locked
+// destination.
 function convertAndCheckPipe<R>(
   source: ReadableStream<R>,
   destination: WritableStreamType<R>,
-  options: unknown
+  options: unknown,
+  optionsNotObjectMessage: string,
+  destinationLockedMessage: string
 ): ConvertedPipeOptions {
-  const converted = convertPipeOptions(options);
+  const converted = convertPipeOptions(options, optionsNotObjectMessage);
   if (isReadableStreamLocked(source)) {
-    throw new TypeError('Cannot pipe a stream that is locked');
+    throw new TypeError(pipeSourceLocked);
   }
   if (writableInternals.isWritableStreamLocked(destination)) {
-    throw new TypeError('Cannot pipe to a locked writable stream');
+    throw new TypeError(destinationLockedMessage);
   }
   return converted;
+}
+
+// cpp-compat (SK-3): C++ checks the signal of a pipe into an
+// internal stream before it takes either endpoint, once it has marked the
+// source disturbed: an aborted signal rejects the pipe with its reason and
+// leaves both endpoints as they were. Returns that rejection, or undefined
+// to go on with the pipe.
+function cppAbortedPipeRejection<R>(
+  source: ReadableStream<R>,
+  destination: WritableStreamType<R>,
+  options: ConvertedPipeOptions
+): Promise<void> | undefined {
+  const signal = options.signal;
+  if (
+    !cppCompat ||
+    signal === undefined ||
+    !writableInternals.isInternal(destination) ||
+    !AbortSignalAbortedGet(signal)
+  ) {
+    return undefined;
+  }
+  setReadableStreamDisturbed(source);
+  return PromiseReject(AbortSignalReasonGet(signal)) as Promise<void>;
 }
 
 // Finishes a native+native pipe once the sink's pipeFrom hook, which ran it
@@ -3205,8 +4167,13 @@ function convertAndCheckPipe<R>(
 // already ended or aborted. The source has been closed since its
 // extraction (see HANDED-OFF STREAMS in webstreams/AGENTS.md) and stays
 // closed, whatever the outcome.
+//
+// cpp-compat (SK-3): the source has stayed readable instead. As C++ does,
+// it closes once the pipe has succeeded, or errors with the pipe's error
+// once it has failed, before the destination is closed or aborted.
 function finishNativePipe<R>(
   piped: Promise<void>,
+  source: ReadableStream<R>,
   reader: object,
   destination: WritableStreamType<R>,
   writer: WritableStreamDefaultWriterType<R>
@@ -3217,17 +4184,20 @@ function finishNativePipe<R>(
   };
   return PromisePrototypeThen(
     piped,
-    () =>
-      PromisePrototypeThen(
+    () => {
+      if (cppCompat) readableStreamClose(source);
+      return PromisePrototypeThen(
         writableInternals.writerCloseWithErrorPropagation(writer),
         finalize,
         (error: unknown) => {
           finalize();
           throw error;
         }
-      ),
-    (error: unknown) =>
-      PromisePrototypeThen(
+      );
+    },
+    (error: unknown) => {
+      if (cppCompat) readableStreamError(source, error);
+      return PromisePrototypeThen(
         writableInternals.writableStreamAbort(destination, error),
         () => {
           finalize();
@@ -3237,8 +4207,50 @@ function finishNativePipe<R>(
           finalize();
           throw abortError;
         }
-      )
+      );
+    }
   ) as Promise<void>;
+}
+
+// cpp-compat (PP-23): errors the source of a failed pipe that C++ pumps
+// through kj (see pipeToInternal) with the pipe's error. C++ keeps such a
+// source readable while the pump runs and errors it if the pump fails,
+// leaving a transform's writable half and the other tee branch as they
+// are. Here the pipe's reader may already have read the source's end,
+// which closed it. As only that reader could see the closure (a Node.js
+// interop closed promise excepted, which stays fulfilled), the source
+// moves to errored all the same, as does one whose close is requested
+// but whose chunks are still queued (C++'s source has not reached its
+// end). A native source that is still readable also has its C++ source
+// dropped, not cancelled, as a failed pump drops it.
+function errorPumpedSource<R>(source: ReadableStream<R>, error: unknown): void {
+  const state = getReadableStreamGetState(source);
+  if (state === 'errored') return;
+  if (state === 'closed') {
+    setReadableStreamState(source, 'errored');
+    setReadableStreamStoredError(source, error);
+    return;
+  }
+  const controller = getReadableStreamController(source);
+  if (controller === undefined) {
+    readableStreamError(source, error);
+  } else if (isNativeController(controller)) {
+    nativeControllerErrorAndRelease(controller, error);
+  } else if (controllerStream(controller) === source) {
+    queuedCoreOf(controller)?.errorEvenIfClosing(error);
+  } else {
+    readableStreamErrorBranch(source, error);
+  }
+}
+
+// cpp-compat (PP-1): what C++'s pipe writes into an internal stream.
+function isPipeableBytes(chunk: unknown): boolean {
+  return (
+    typeof chunk === 'string' ||
+    isArrayBuffer(chunk) ||
+    isSharedArrayBuffer(chunk) ||
+    isArrayBufferView(chunk)
+  );
 }
 
 // Cycles longer than this share one warning: logWarningOnce() keeps each
@@ -3294,6 +4306,21 @@ function pipeCycleLength<R>(
   return 0;
 }
 
+// cpp-compat (ID-15): whether a pipe goes from an identity readable, or a
+// tee branch of one, into an identity writable, which C++ refuses (see
+// pipeToInternal).
+function pipeHitsIdentityWall<R>(
+  source: ReadableStream<R>,
+  destination: WritableStreamType<R>
+): boolean {
+  if (!writableInternals.isIdentitySink(destination)) return false;
+  const controller = getReadableStreamController(source);
+  return (
+    controller !== undefined &&
+    queuedCoreOf(controller)?.identitySource === true
+  );
+}
+
 // The pipe (spec ReadableStreamPipeTo). Internal operations only on both
 // ends - locks are held for the duration. Chunks are read only while the
 // destination desires them: the pump moves buffered chunks until
@@ -3305,6 +4332,12 @@ function pipeCycleLength<R>(
 // promise). A shutdown waits for the writes made before running its
 // action, including the write of a chunk that a pending read delivers
 // during the wait.
+//
+// cpp-compat (PP-6, PP-11, PP-13, PP-14): without spec_compliant_streams
+// the pipe moves one chunk at a time, as both C++ pipe loops do. It reads
+// at once and after each write has settled, through a read promise even
+// when a chunk is buffered, whatever the destination's desiredSize, and
+// drops a chunk whose read completes after a shutdown has begun.
 function pipeToInternal<R>(
   source: ReadableStream<R>,
   destination: WritableStreamType<R>,
@@ -3332,12 +4365,69 @@ function pipeToInternal<R>(
   let shuttingDown = false;
   let abortRegistration: AbortAlgorithmHandle | undefined;
 
-  const finalize = (error?: { reason: unknown }): void => {
+  // cpp-compat (PP-4, PP-9): C++ pipes into a JavaScript-backed writable
+  // with its own loop, which counts the destination as closed only once
+  // its close has completed, and closes it with a plain close().
+  // cpp-compat (PP-1, PP-2, PP-17): its loop for an internal stream checks
+  // that each chunk is bytes, and, reading a JavaScript-backed source,
+  // keeps the destination locked once it has closed it. (C++ pumps a
+  // native or internal source through kj, which releases both.)
+  const destinationIsInternal = writableInternals.isInternal(destination);
+  const jsDestination = cppCompat && !destinationIsInternal;
+  const internalDestination = cppCompat && destinationIsInternal;
+  // Set once the pipe closes an internal destination (PP-2).
+  let keepWriterLock = false;
+  // cpp-compat: without pipe_to_backward_propagation, C++'s loop for a
+  // JavaScript-backed destination settles the pipe differently when the
+  // destination errors or closes (see shutDownWithoutBackwardPropagation).
+  const legacyBackward = jsDestination && !pipeToBackwardPropagation;
+  // Set once the start checks have passed.
+  let started = false;
+  // With legacyBackward, the error of the pipe's write that failed.
+  let failedWrite: { reason: unknown } | undefined;
+  // refusedWrite is set from a closing destination's refusal of the pipe's
+  // write until the pipe handles it, and holdingClosingDestination while
+  // the pipe that refusal failed still holds the destination (see
+  // refuseWrite).
+  let refusedWrite = false;
+  let holdingClosingDestination = false;
+  // cpp-compat (ID-U4, PP-23): C++ pumps a native or internal source into
+  // an internal stream through kj, once the writes ahead of the pipe have
+  // settled (PP-21). An abort by the signal cancels the pump's write in
+  // the sink. Once the pump has failed (the abort, or a write the
+  // destination fails), the source is errored with the pipe's error,
+  // whatever preventCancel says, instead of being cancelled
+  // (errorPumpedSource). A JavaScript-backed source is read by a loop that
+  // C++ checks the signal in only between its steps, which lets the write
+  // in flight complete first, as the spec does.
+  const cppPump = internalDestination && readableStreamIsCppInternal(source);
+  // Set once a failure has ended such a pump.
+  let pumpFailed = false;
+  // Records a failure of the pipe, and returns whether it ends a kj pump
+  // that has begun.
+  const failPump = (): boolean => {
+    if (cppPump && started && !heldBehindEarlierWrites) pumpFailed = true;
+    return pumpFailed;
+  };
+
+  const releaseBoth = (): void => {
     setReadableStreamPipeDestination(source, undefined);
     writableInternals.setReadyHook(destination, undefined);
+    if (jsDestination) writableInternals.setCloseHook(destination, undefined);
     writableInternals.writerRelease(writer, kInternalReleaseError);
     readableStreamReaderGenericRelease(reader, kInternalReleaseError);
     abortRegistration?.remove();
+  };
+
+  const finalize = (error?: { reason: unknown }): void => {
+    if (error === undefined && keepWriterLock) {
+      setReadableStreamPipeDestination(source, undefined);
+      readableStreamReaderGenericRelease(reader, kInternalReleaseError);
+      abortRegistration?.remove();
+      resolve();
+      return;
+    }
+    releaseBoth();
     if (error !== undefined) {
       reject(error.reason);
     } else {
@@ -3348,6 +4438,15 @@ function pipeToInternal<R>(
   // The pipe's writes not yet settled, so that shutdownWithAction can wait
   // for every write to be acknowledged.
   let unsettledWrites = 0;
+
+  // cpp-compat (PP-21): C++ queues a pipe into an internal stream behind
+  // the writes already pending there, such as one a released writer left
+  // in flight. The pipe reads nothing, and a shutdown, as by an abort,
+  // takes effect only once they have settled.
+  const earlierWrites = internalDestination
+    ? writableInternals.lastWritePromise(destination)
+    : undefined;
+  let heldBehindEarlierWrites = earlierWrites !== undefined;
 
   // Whether a shutdown is waiting for the pipe's writes before its action.
   let waitingForWrites = false;
@@ -3360,6 +4459,7 @@ function pipeToInternal<R>(
     PromisePrototypeThen(PromiseResolve(), () => {
       const then = afterWrites;
       if (then === undefined || unsettledWrites > 0) return;
+      if (heldBehindEarlierWrites) return;
       afterWrites = undefined;
       then();
     });
@@ -3396,6 +4496,7 @@ function pipeToInternal<R>(
       const upgrade =
         error === undefined ? pendingNonFatalWriteFailure : undefined;
       const finalError = upgrade ?? error;
+      if (upgrade !== undefined) failPump();
       const finalAction =
         upgrade === undefined ? action : failureAction(upgrade.reason);
       if (finalAction === undefined) {
@@ -3434,7 +4535,64 @@ function pipeToInternal<R>(
     );
   };
 
+  // Whether the cancel just asked of the source failed to convert its reason,
+  // which leaves the source readable (ID-31). C++ rejects a pipe under way
+  // with the reason itself then, and one still starting with what the
+  // conversion threw.
+  const cancelRefused = (): boolean =>
+    getReadableStreamGetState(source) === 'readable';
+
+  // cpp-compat: without pipe_to_backward_propagation, C++ cancels the
+  // source (unless preventCancel) and releases both streams at once,
+  // ignoring the cancel's outcome. An error found at the pipe's start, or
+  // after the pipe's write failed, rejects the pipe at once, with the
+  // write's error in the latter case. Otherwise C++ leaves the pipe to its
+  // loop, which settles it once its pending read or write settles: with the
+  // write's error if that fails, and otherwise by resolving it. Here the
+  // release rejects a pending read at once, so with no write in flight the
+  // pipe resolves now; C++ leaves the read to the source, so with
+  // preventCancel a source that never settles it leaves the pipe pending
+  // forever.
+  const shutDownWithoutBackwardPropagation = (reason: unknown): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (!preventCancel) {
+      const cancelled = readableStreamCancel(source, reason);
+      if (cancelRefused()) {
+        releaseBoth();
+        PromisePrototypeThen(cancelled, undefined, (e: unknown) =>
+          reject(started ? reason : e)
+        );
+        return;
+      }
+      markPromiseHandled(cancelled);
+    }
+    releaseBoth();
+    if (!started) {
+      reject(reason);
+      return;
+    }
+    const settle = (): void => {
+      if (failedWrite === undefined) resolve();
+      else reject(failedWrite.reason);
+    };
+    if (unsettledWrites > 0 && failedWrite === undefined) waitForWrites(settle);
+    else settle();
+  };
+
   const onDestErrored = (e: unknown): void => {
+    if (legacyBackward) {
+      shutDownWithoutBackwardPropagation(e);
+      return;
+    }
+    if (jsDestination) {
+      endWithJsDestination(e);
+      return;
+    }
+    if (failPump()) {
+      shutdownWithAction(failureAction(e), { reason: e });
+      return;
+    }
     shutdownWithAction(
       preventCancel ? undefined : () => readableStreamCancel(source, e),
       { reason: e }
@@ -3442,17 +4600,109 @@ function pipeToInternal<R>(
   };
 
   const onDestClosedEarly = (): void => {
-    onDestErrored(
-      new TypeError('Destination closed before the pipe completed')
+    onDestErrored(new TypeError(pipeDestinationClosed));
+  };
+
+  // cpp-compat (PP-4): once a JavaScript-backed destination has closed or
+  // errored, C++ cancels the source (unless preventCancel) and releases both
+  // streams at once, before pipeTo() returns if it was closed or errored
+  // already, and rejects the pipe once the cancel settles.
+  // cpp-compat (PP-20): a failed cancel rejects the pipe with its error.
+  const endWithJsDestination = (reason: unknown): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const cancelled = preventCancel
+      ? PromiseResolve()
+      : readableStreamCancel(source, reason);
+    const refused = started && !preventCancel && cancelRefused();
+    releaseBoth();
+    PromisePrototypeThen(
+      cancelled,
+      () => reject(reason),
+      (e: unknown) => reject(refused ? reason : e)
     );
   };
 
-  const onSourceDone = (): void => {
-    shutdownWithAction(
-      preventClose
-        ? undefined
-        : () => writableInternals.writerCloseWithErrorPropagation(writer)
+  // cpp-compat (PP-4): C++ notices a JavaScript-backed destination's close
+  // as it completes.
+  const onJsDestinationClosed = (): void => {
+    if (holdingClosingDestination) {
+      releaseClosingDestination();
+      return;
+    }
+    const reason = new TypeError(pipeDestinationClosed);
+    if (legacyBackward) {
+      shutDownWithoutBackwardPropagation(reason);
+      return;
+    }
+    endWithJsDestination(reason);
+  };
+
+  // cpp-compat (PP-22): when a JavaScript-backed destination's close,
+  // queued or in flight since before the pipe, refuses the pipe's write,
+  // C++ fails the pipe with the write's error as the write's promise
+  // settles, a microtask later, doing nothing else meanwhile. A close that
+  // completes first ends the pipe as onJsDestinationClosed does, which
+  // without pipe_to_backward_propagation rejects it with the write's error.
+  // Otherwise C++ releases the source, canceling it with that error unless
+  // preventCancel, but not the destination, which stays locked until it
+  // closes or errors. Without pipe_to_backward_propagation the pipe rejects
+  // at once, and otherwise once the cancel settles, or with the cancel's
+  // error if it fails.
+  const refuseWrite = (e: unknown): void => {
+    refusedWrite = true;
+    if (legacyBackward) failedWrite = { reason: e };
+    PromisePrototypeThen(PromiseResolve(), () => {
+      refusedWrite = false;
+      unsettledWrites--;
+      if (!shuttingDown) failOnClosingJsDestination(e);
+    });
+  };
+
+  const failOnClosingJsDestination = (e: unknown): void => {
+    shuttingDown = true;
+    const cancelled = preventCancel
+      ? undefined
+      : readableStreamCancel(source, e);
+    if (cancelled !== undefined) markPromiseHandled(cancelled);
+    setReadableStreamPipeDestination(source, undefined);
+    readableStreamReaderGenericRelease(reader, kInternalReleaseError);
+    abortRegistration?.remove();
+    holdingClosingDestination = true;
+    if (legacyBackward || cancelled === undefined) {
+      reject(e);
+      return;
+    }
+    PromisePrototypeThen(
+      cancelled,
+      () => reject(e),
+      (cancelError: unknown) => reject(cancelError)
     );
+  };
+
+  const releaseClosingDestination = (): void => {
+    holdingClosingDestination = false;
+    writableInternals.setReadyHook(destination, undefined);
+    writableInternals.setCloseHook(destination, undefined);
+    writableInternals.writerRelease(writer, kInternalReleaseError);
+  };
+
+  // cpp-compat (PP-9): a plain close() rejects on a closed destination.
+  const closeDestination = jsDestination
+    ? () => writableInternals.writerClose(writer)
+    : () => writableInternals.writerCloseWithErrorPropagation(writer);
+
+  const onSourceDone = (): void => {
+    if (preventClose) {
+      shutdownWithAction(undefined);
+      return;
+    }
+    keepWriterLock =
+      internalDestination &&
+      !readableStreamIsCppInternal(source) &&
+      writableInternals.getState(destination) === 'writable' &&
+      !writableInternals.closeQueuedOrInFlight(destination);
+    shutdownWithAction(closeDestination);
   };
 
   // Runs `actions` in parallel and settles when all have settled,
@@ -3466,8 +4716,14 @@ function pipeToInternal<R>(
     const all = PromiseWithResolvers() as PromiseWithResolversType<void>;
     for (let i = 0; i < actions.length; i++) {
       const action = actions[i] as () => Promise<unknown>;
+      let settled: Promise<unknown>;
+      try {
+        settled = action();
+      } catch (e) {
+        settled = PromiseReject(e);
+      }
       PromisePrototypeThen(
-        action(),
+        settled,
         () => {
           if (--remaining === 0) {
             if (failed !== undefined) {
@@ -3490,11 +4746,18 @@ function pipeToInternal<R>(
   // 14.1), which a non-fatal write rejection shares, as the C++ pipe
   // treats a rejected write: abort the destination (unless preventAbort)
   // and cancel the source (unless preventCancel) with `reason`, in
-  // parallel. Undefined when both are prevented.
+  // parallel. Undefined when both are prevented. A failed kj pump errors
+  // the source first instead (PP-23).
   const failureAction = (
     reason: unknown
   ): (() => Promise<unknown>) | undefined => {
     const actions: (() => Promise<unknown>)[] = [];
+    if (pumpFailed) {
+      ArrayPrototypePush(actions, () => {
+        errorPumpedSource(source, reason);
+        return PromiseResolve(undefined);
+      });
+    }
     if (!preventAbort) {
       ArrayPrototypePush(actions, () =>
         // Spec step 14.1.3: only abort if dest is still writable.
@@ -3503,7 +4766,7 @@ function pipeToInternal<R>(
           : PromiseResolve(undefined)
       );
     }
-    if (!preventCancel) {
+    if (!preventCancel && !pumpFailed) {
       ArrayPrototypePush(actions, () =>
         // Spec step 14.1.4: only cancel if source is still readable.
         getReadableStreamGetState(source) === 'readable'
@@ -3524,7 +4787,44 @@ function pipeToInternal<R>(
   // silently dropped and the pipe would complete. Match the C++ pipe
   // outcome instead: treat the rejection as a pipe failure.
   const onWriteRejectedNonFatally = (e: unknown): void => {
+    failPump();
     shutdownWithAction(failureAction(e), { reason: e });
+  };
+
+  // Every write's request. The writable settles it from inside its own
+  // steps, where a fatal rejection has yet to error the destination, so
+  // the rejection is handled a microtask later, as a reaction to a write
+  // promise would be; and ahead of the shutdown's check for settled
+  // writes.
+  const writeRequest = {
+    resolve(): void {
+      if (--unsettledWrites === 0 && afterWrites !== undefined) {
+        checkWritesSettled();
+      }
+      // cpp-compat: C++ reads the next chunk once the write's promise has
+      // settled.
+      if (cppCompat) PromisePrototypeThen(PromiseResolve(), pump);
+    },
+    reject(e: unknown): void {
+      // While the pipe runs, only the pipe can close its destination, and
+      // it does so once shutting down. A close queued or in flight here
+      // was requested before the pipe, and refused this write.
+      if (
+        jsDestination &&
+        !shuttingDown &&
+        writableInternals.closeQueuedOrInFlight(destination)
+      ) {
+        refuseWrite(e);
+        return;
+      }
+      if (legacyBackward) failedWrite = { reason: e };
+      PromisePrototypeThen(PromiseResolve(), () => {
+        onWriteRejected(e);
+      });
+      if (--unsettledWrites === 0 && afterWrites !== undefined) {
+        checkWritesSettled();
+      }
+    },
   };
 
   // Spec: an abort algorithm, not an 'abort' listener, so a synthetic event
@@ -3532,6 +4832,11 @@ function pipeToInternal<R>(
   if (signal !== undefined) {
     const abortAlgorithm = (): void => {
       const abortReason = AbortSignalReasonGet(signal);
+      // cpp-compat (ID-U4): C++ cancels the kj pump's write in an internal
+      // sink, which the shutdown would otherwise wait for.
+      if (!shuttingDown && failPump()) {
+        writableInternals.callPipeAbortHook(destination, writeRequest);
+      }
       shutdownWithAction(failureAction(abortReason), { reason: abortReason });
     };
     if (AbortSignalAbortedGet(signal)) {
@@ -3549,6 +4854,8 @@ function pipeToInternal<R>(
   // Checked at pipe start (terminal states shut down synchronously in this
   // priority) and before the pump reads. Returns whether the pipe is
   // shutting down.
+  // cpp-compat: C++'s loop for a JavaScript-backed destination also counts
+  // an erroring destination as errored at the pipe's start.
   const checkConditions = (): boolean => {
     if (shuttingDown) return true;
     const srcState = getReadableStreamGetState(source);
@@ -3557,7 +4864,10 @@ function pipeToInternal<R>(
       return true;
     }
     const destState = writableInternals.getState(destination);
-    if (destState === 'errored') {
+    if (
+      destState === 'errored' ||
+      (!started && jsDestination && destState === 'erroring')
+    ) {
       onDestErrored(writableInternals.getStoredError(destination));
       return true;
     }
@@ -3566,8 +4876,8 @@ function pipeToInternal<R>(
       return true;
     }
     if (
-      writableInternals.closeQueuedOrInFlight(destination) ||
-      destState === 'closed'
+      destState === 'closed' ||
+      (!jsDestination && writableInternals.closeQueuedOrInFlight(destination))
     ) {
       onDestClosedEarly();
       return true;
@@ -3575,6 +4885,19 @@ function pipeToInternal<R>(
     return false;
   };
   checkConditions();
+  started = true;
+
+  // cpp-compat (ID-15): C++ does not pump an identity readable, or a tee
+  // branch of one, into an identity writable. The pipe fails once it has
+  // taken both locks and passed its start checks, and the locks stay held.
+  // Callers turn the throw into the promise's rejection, except
+  // pipeThrough(), which throws it as C++ does.
+  if (cppCompat && !shuttingDown && pipeHitsIdentityWall(source, destination)) {
+    abortRegistration?.remove();
+    throw new TypeError(
+      'Inter-TransformStream ReadableStream.pipeTo() is not implemented.'
+    );
+  }
 
   // A pipe that runs past its start, not aborted and with neither end
   // closed or errored, warns if it closes a cycle, and records its
@@ -3600,37 +4923,30 @@ function pipeToInternal<R>(
     onWriteRejectedNonFatally(e);
   };
 
-  // Every write's request. The writable settles it from inside its own
-  // steps, where a fatal rejection has yet to error the destination, so
-  // the rejection is handled a microtask later, as a reaction to a write
-  // promise would be; and ahead of the shutdown's check for settled
-  // writes.
-  const writeRequest = {
-    resolve(): void {
-      if (--unsettledWrites === 0 && afterWrites !== undefined) {
-        checkWritesSettled();
-      }
-    },
-    reject(e: unknown): void {
-      PromisePrototypeThen(PromiseResolve(), () => {
-        onWriteRejected(e);
-      });
-      if (--unsettledWrites === 0 && afterWrites !== undefined) {
-        checkWritesSettled();
-      }
-    },
-  };
-
   const writeChunk = (chunk: R): void => {
+    if (internalDestination && !isPipeableBytes(chunk)) {
+      PromisePrototypeThen(
+        writableInternals.writableStreamAbort(
+          destination,
+          new TypeError(pipeChunkNotBytes)
+        ),
+        undefined,
+        () => {}
+      );
+      return;
+    }
     unsettledWrites++;
     writableInternals.writerWriteWithRequest(writer, chunk, writeRequest);
   };
 
   // Spec: no reads while the writer's desiredSize is <= 0 or null.
+  // cpp-compat: C++ reads whenever no write is in flight.
   const destinationDesiresChunks = (): boolean =>
     writableInternals.getState(destination) === 'writable' &&
-    !writableInternals.closeQueuedOrInFlight(destination) &&
-    !writableInternals.hasBackpressure(destination);
+    (jsDestination || !writableInternals.closeQueuedOrInFlight(destination)) &&
+    (cppCompat
+      ? unsettledWrites === 0
+      : !writableInternals.hasBackpressure(destination));
 
   let pumping = false;
   let readPending = false;
@@ -3642,11 +4958,23 @@ function pipeToInternal<R>(
   // when it arrives. Write completions reach the pump through the ready
   // hook, never while it runs.
   const pump = (): void => {
-    if (pumping || readPending) return;
+    if (pumping || readPending || heldBehindEarlierWrites || refusedWrite) {
+      return;
+    }
+    // cpp-compat (PP-24): C++ pipes into an internal stream one step at a
+    // time, and finds that the source has closed only once the write in
+    // flight has settled, after checking the signal (a kj pump reads the
+    // source's end only then). Until then an abort or a failed write fails
+    // the pipe.
+    if (internalDestination && unsettledWrites > 0) return;
     pumping = true;
     try {
       while (!checkConditions() && destinationDesiresChunks()) {
-        const result = pipeReadBuffered<R>(reader, source);
+        // cpp-compat: C++ waits for a read promise even for a buffered
+        // chunk.
+        const result = cppCompat
+          ? undefined
+          : pipeReadBuffered<R>(reader, source);
         if (result === undefined) {
           readNextChunk();
           return;
@@ -3673,8 +5001,10 @@ function pipeToInternal<R>(
           // and the wait extends to its write. Once the wait is over the
           // chunk is dropped. The result arrives asynchronously, so when
           // the shutdown has no write to wait for, even a chunk enqueued
-          // in the shutdown's turn arrives too late.
+          // in the shutdown's turn arrives too late. cpp-compat: C++
+          // drops it whenever the read completes after the shutdown began.
           if (
+            !cppCompat &&
             waitingForWrites &&
             !result.done &&
             writableInternals.willAcceptWrite(destination)
@@ -3713,19 +5043,43 @@ function pipeToInternal<R>(
     writableInternals.getWriterClosedPromise(writer),
     undefined,
     (e: unknown) => {
-      if (!shuttingDown) onDestErrored(e);
+      if (holdingClosingDestination) {
+        releaseClosingDestination();
+      } else if (!shuttingDown) {
+        onDestErrored(e);
+      }
     }
   );
 
+  if (earlierWrites !== undefined) {
+    const release = (): void => {
+      heldBehindEarlierWrites = false;
+      if (afterWrites !== undefined) {
+        checkWritesSettled();
+      } else {
+        pump();
+      }
+    };
+    PromisePrototypeThen(earlierWrites, release, release);
+  }
+
   // The first pump runs once the writer is ready; later ones from the
-  // ready hook and from reads.
+  // ready hook and from reads. cpp-compat: C++ reads at once, and then
+  // after each write.
   if (!shuttingDown) {
-    writableInternals.setReadyHook(destination, pump);
-    PromisePrototypeThen(
-      writableInternals.getWriterReadyPromise(writer),
-      pump,
-      () => {}
-    );
+    if (jsDestination) {
+      writableInternals.setCloseHook(destination, onJsDestinationClosed);
+    }
+    if (cppCompat) {
+      pump();
+    } else {
+      writableInternals.setReadyHook(destination, pump);
+      PromisePrototypeThen(
+        writableInternals.getWriterReadyPromise(writer),
+        pump,
+        () => {}
+      );
+    }
   }
 
   return promise;
@@ -3811,7 +5165,7 @@ function closeSyncIteratorAfterError(iterator: object): void {
     const returnMethod = getIteratorMethod(
       iterator,
       'return',
-      'Iterator return() is not a function'
+      iteratorReturnNotFunction
     );
     if (returnMethod !== undefined)
       FunctionPrototypeCall(returnMethod, iterator);
@@ -3824,6 +5178,8 @@ function closeSyncIteratorAfterError(iterator: object): void {
 // `value`, and the value is awaited through PromiseResolve. With
 // closeOnRejection (next(), not return()), a value that cannot be resolved
 // or that rejects while `done` is false closes the sync iterator.
+// cpp-compat (RS-28): jsg::AsyncGenerator leaves the sync iterator open,
+// so the flag-off caller passes closeOnRejection false.
 function asyncFromSyncContinuation(
   iterator: object,
   result: object,
@@ -3870,7 +5226,7 @@ function closeIterator(
     const returnMethod = getIteratorMethod(
       iterator,
       'return',
-      'Iterator return() is not a function'
+      iteratorReturnNotFunction
     );
     if (returnMethod === undefined) {
       return PromiseResolve(undefined);
@@ -3892,7 +5248,7 @@ function closeAsyncIterator(iterator: object, reason: unknown): Promise<void> {
         promiseResolvedWith(returnResult),
         (iterResult: unknown) => {
           if (!isObject(iterResult)) {
-            throw new TypeError('The return method must return an object');
+            throw new TypeError(asyncIteratorReturnNotObject);
           }
         }
       ) as Promise<void>
@@ -3905,11 +5261,35 @@ function closeAsyncIterator(iterator: object, reason: unknown): Promise<void> {
 // `done`); the wrapper's own result is always an object. As for next(), the
 // continuation is reacted to directly (ledger #29).
 function closeSyncIterator(iterator: object, reason: unknown): Promise<void> {
-  return closeIterator(iterator, reason, (result) =>
-    isObject(result)
-      ? asyncFromSyncContinuation(iterator, result, false, () => {})
-      : PromiseReject(new TypeError('The return method must return an object'))
-  );
+  return closeIterator(iterator, reason, (result) => {
+    if (!isObject(result)) {
+      return PromiseReject(new TypeError(syncIteratorReturnNotObject));
+    }
+    if (cppCompat) return closeSyncIteratorAsCpp(result);
+    return asyncFromSyncContinuation(iterator, result, false, () => {});
+  });
+}
+
+// Reads `key` of `object`, running any getter, for jsg's lookups whose
+// value is not used.
+function readProperty(object: object, key: string): unknown {
+  return (object as Record<string, unknown>)[key];
+}
+
+// cpp-compat (RS-28, RS-29): jsg::AsyncGenerator reads `done` and `value`
+// of the sync return()'s result, but does not resolve the value, and
+// settles the cancel a tick after it returns.
+function closeSyncIteratorAsCpp(result: object): Promise<void> {
+  try {
+    readProperty(result, 'done');
+    readProperty(result, 'value');
+  } catch (e) {
+    return PromiseReject(e);
+  }
+  return PromisePrototypeThen(
+    PromisePrototypeThen(PromiseResolve(), () => {}),
+    () => {}
+  ) as Promise<void>;
 }
 
 function readableStreamFromIterable<R>(
@@ -3932,6 +5312,12 @@ function readableStreamFromIterable<R>(
     const pull = (
       controller: ReadableStreamDefaultControllerType
     ): Promise<void> => {
+      // cpp-compat (RS-28): jsg::AsyncGenerator ends the stream when
+      // `next` is not callable.
+      if (cppCompat && next === undefined) {
+        defaultControllerClose(controller);
+        return PromiseResolve();
+      }
       let nextResult: object;
       try {
         nextResult = iteratorNext(iterator, next);
@@ -3944,13 +5330,17 @@ function readableStreamFromIterable<R>(
           if (!isObject(iterResult)) {
             throw new TypeError('The result of next() must be an object');
           }
-          if ((iterResult as { done?: unknown }).done) {
+          const done = (iterResult as { done?: unknown }).done;
+          // cpp-compat (RS-28): jsg::AsyncGenerator reads the final
+          // result's value too.
+          const value =
+            done && !cppCompat
+              ? undefined
+              : (iterResult as { value?: unknown }).value;
+          if (done) {
             defaultControllerClose(controller);
           } else {
-            defaultControllerEnqueue(
-              controller,
-              (iterResult as { value?: unknown }).value
-            );
+            defaultControllerEnqueue(controller, value);
           }
         }
       ) as Promise<void>;
@@ -3982,23 +5372,36 @@ function readableStreamFromIterable<R>(
     const pull = (
       controller: ReadableStreamDefaultControllerType
     ): Promise<void> => {
+      // cpp-compat (RS-28): as for an async iterator.
+      if (cppCompat && next === undefined) {
+        defaultControllerClose(controller);
+        return PromiseResolve();
+      }
       let result: object;
       try {
         result = iteratorNext(iterator, next);
       } catch (e) {
         return PromiseReject(e);
       }
+      const deliver = (value: unknown, done: boolean): void => {
+        if (done) {
+          defaultControllerClose(controller);
+        } else {
+          defaultControllerEnqueue(controller, value);
+        }
+      };
+      // cpp-compat (RS-29): jsg::AsyncGenerator hands a sync iterator's
+      // result over a tick later.
       return asyncFromSyncContinuation(
         iterator,
         result,
-        true,
-        (value: unknown, done: boolean) => {
-          if (done) {
-            defaultControllerClose(controller);
-          } else {
-            defaultControllerEnqueue(controller, value);
-          }
-        }
+        !cppCompat,
+        cppCompat
+          ? (value: unknown, done: boolean) =>
+              PromisePrototypeThen(PromiseResolve(), () => {
+                deliver(value, done);
+              })
+          : deliver
       );
     };
     const cancel = (reason: unknown): Promise<void> => {
@@ -4084,6 +5487,9 @@ function markHandedOff<R>(stream: ReadableStream<R>): void {
 
 let assertIsReadableStream: <W>(self: ReadableStream<W>) => void;
 
+// Under legacyInstanceProperties, the stream's own `locked`.
+let readableStreamOwnProperties: PropertyDescriptorMap | undefined = undefined;
+
 class ReadableStream<R> {
   #controller?: AnyReadableController | undefined;
   #reader?:
@@ -4106,11 +5512,11 @@ class ReadableStream<R> {
   // stream that had been read from, or was itself such a copy, before the
   // fork (see getReadableStreamExpectedLength).
   #forkedAfterRead: boolean = false;
-  // For a husk, whether its dropped controller read in place, and for a
-  // shell made without a controller, whether the stream it copies does
-  // (see readableStreamReadsInPlaceIfLegacy). Unset on every other
-  // stream, which consults its controller.
-  #readsInPlaceIfLegacy?: boolean | undefined;
+  // For a husk, whether its dropped controller was C++-internal, and for a
+  // shell made without a controller, whether the stream it copies is (see
+  // readableStreamIsCppInternal). Unset on every other stream, which
+  // consults its controller.
+  #cppInternal?: boolean | undefined;
   #state: ReadableStreamState = 'readable';
   #storedError?: unknown;
   // The Node.js interop closed-promise (see kIsClosedPromise), created on
@@ -4163,10 +5569,14 @@ class ReadableStream<R> {
       stream.#pipeDestination = destination;
     };
 
-    closeReadableStreamHusk = (stream) => {
-      stream.#readsInPlaceIfLegacy = readableStreamReadsInPlaceIfLegacy(stream);
+    dropReadableStreamController = (stream) => {
+      stream.#cppInternal = readableStreamIsCppInternal(stream);
       stream.#controller = undefined;
       stream.#consumer = undefined;
+    };
+
+    closeReadableStreamHusk = (stream) => {
+      dropReadableStreamController(stream);
       readableStreamClose(stream);
     };
 
@@ -4206,6 +5616,22 @@ class ReadableStream<R> {
     getReadableStreamExpectedLength = <R>(stream: ReadableStream<R>) => {
       const controller = stream.#controller;
       if (controller === undefined) return undefined;
+      if (cppCompat) {
+        // cpp-compat (RB-44, RS-35): C++ gives a tee branch of a
+        // standard stream no length; its internal streams' branches keep
+        // theirs.
+        const core = queuedCoreOf(controller);
+        if (core?.teed === true && !core.cppInternal) return undefined;
+        // cpp-compat (ID-26): C++'s FixedLengthStream counts down what is
+        // read from it, and a tee branch adds what it holds unread, so a
+        // stream, or a branch teed after a read, carries what it has left.
+        if (core?.cppInternal === true) {
+          return controllerLengthLeft(
+            controller,
+            stream.#consumer as StreamConsumerType<unknown> | undefined
+          );
+        }
+      }
       if (
         !isNativeController(controller) &&
         (stream.#disturbed || stream.#forkedAfterRead)
@@ -4245,6 +5671,32 @@ class ReadableStream<R> {
       if (state === 'errored') {
         return PromiseReject(stream.#storedError);
       }
+      // cpp-compat (ID-20, CP-12): C++'s internal streams reject the reads
+      // pending at the cancel with the reason, which reaches them through a
+      // KJ exception ("Stream was cancelled." for none). The conversion can
+      // run user code, a getter on the reason: if that throws, the cancel
+      // rejects with what it threw and the stream stays as it was (ID-31).
+      let pendingReadRejection: (() => unknown) | undefined;
+      let sourceReason = reason;
+      if (cppCompat && readableStreamIsCppInternal(stream)) {
+        const internal = stream.#controller;
+        const native = internal !== undefined && isNativeController(internal);
+        let rejection: unknown;
+        try {
+          if (native) sourceReason = convertStreamReason(reason);
+          rejection = tunnelStreamReason(sourceReason, true);
+        } catch (e) {
+          return PromiseReject(e);
+        }
+        // The getter may have ended the stream itself.
+        if (stream.#state !== 'readable') {
+          return readableStreamCancel(stream, reason);
+        }
+        pendingReadRejection = () => rejection;
+        // The identity and compression streams' source takes the converted
+        // reason too, so that the getters run once.
+        if (!native) sourceReason = rejection;
+      }
       // Close FIRST (spec ReadableStreamCancel): transitions state and
       // resolves the attached reader's closedPromise.
       readableStreamClose(stream);
@@ -4262,10 +5714,18 @@ class ReadableStream<R> {
         if (controller === undefined) {
           return PromiseResolve();
         }
-        return controllerConsumerLeaving(controller, reason, isLastConsumer);
+        return controllerConsumerLeaving(
+          controller,
+          sourceReason,
+          isLastConsumer
+        );
       };
       if (consumer !== undefined) {
-        cancelPromise = consumer.cancelStream(reason, decideSourceCancel);
+        cancelPromise = consumer.cancelStream(
+          reason,
+          decideSourceCancel,
+          pendingReadRejection
+        );
         stream.#consumer = undefined;
         // With close requested, the consumers that remain may all have
         // drained: the source has then ended, and this cancel, parked for
@@ -4309,6 +5769,8 @@ class ReadableStream<R> {
       if (source.#pendingClosure) {
         return PromiseReject(pendingClosureError());
       }
+      const aborted = cppAbortedPipeRejection(source, destination, options);
+      if (aborted !== undefined) return aborted;
       return pipeToInternal(source, destination, options);
     };
 
@@ -4333,11 +5795,19 @@ class ReadableStream<R> {
             "Failed to execute 'pipeTo': destination is not a WritableStream"
           );
         }
-        const converted = convertAndCheckPipe(source, destination, options);
+        const converted = convertAndCheckPipe(
+          source,
+          destination,
+          options,
+          pipeToOptionsNotObject,
+          pipeToDestinationLocked
+        );
         const { preventAbort, preventCancel, preventClose } = converted;
         if (source.#pendingClosure) {
           throw pendingClosureError();
         }
+        const aborted = cppAbortedPipeRejection(source, destination, converted);
+        if (aborted !== undefined) return aborted;
 
         // PIPE DISPATCH: if both source and dest are native-backed, take
         // the fast path -- extract both and let the sink's pipeFrom hook
@@ -4391,7 +5861,12 @@ class ReadableStream<R> {
           // Captured-call discipline: Function.prototype.call is patchable,
           // so call both extractors and the hook through the captured
           // FunctionPrototypeCall instead of .call().
-          const nativeSource = FunctionPrototypeCall(sourceExtractor, source);
+          // cpp-compat (SK-3): C++ leaves the source readable while the pipe
+          // runs, then closes it, or errors it with the pipe's error
+          // (finishNativePipe).
+          const nativeSource = cppCompat
+            ? extractReadableStreamNativeSource(source, true)
+            : FunctionPrototypeCall(sourceExtractor, source);
           const nativeSink = FunctionPrototypeCall(
             sinkExtractor,
             destination
@@ -4399,27 +5874,29 @@ class ReadableStream<R> {
           const pipeFrom = nativeSink.pipeFrom as
             | ((source: object, opts: ConvertedPipeOptions) => Promise<void>)
             | undefined;
-          if (pipeFrom === undefined) {
-            throw new TypeError(
-              'Native sink is missing the required pipeFrom hook'
-            );
-          }
           // Extraction locked both endpoints with internal handles.
           const reader = source.#reader as object;
           const writer = writableInternals.getWriter(
             destination
           ) as WritableStreamDefaultWriterType<R>;
-          return finishNativePipe(
-            FunctionPrototypeCall(
+          // A failure to start the pipe ends both, as one of the pipe does.
+          let piped: Promise<void>;
+          try {
+            if (pipeFrom === undefined) {
+              throw new TypeError(
+                'Native sink is missing the required pipeFrom hook'
+              );
+            }
+            piped = FunctionPrototypeCall(
               pipeFrom,
               nativeSink,
               nativeSource,
               converted
-            ),
-            reader,
-            destination,
-            writer
-          );
+            );
+          } catch (e) {
+            piped = PromiseReject(e);
+          }
+          return finishNativePipe(piped, source, reader, destination, writer);
         }
         return readableStreamPipeThroughTo(source, destination, converted);
       } catch (e) {
@@ -4479,7 +5956,7 @@ class ReadableStream<R> {
       shell.#forkedAfterRead = from.#disturbed || from.#forkedAfterRead;
       shell.#controller = controller;
       if (controller === undefined) {
-        shell.#readsInPlaceIfLegacy = readableStreamReadsInPlaceIfLegacy(from);
+        shell.#cppInternal = readableStreamIsCppInternal(from);
       }
       return shell;
     };
@@ -4498,13 +5975,14 @@ class ReadableStream<R> {
       // entry point shares it -- the method after its brand assert, and the C++
       // JsReadableStream::tee arm via cppExports, which calls this directly.
       if (isReadableStreamLocked(stream)) {
-        throw new TypeError('Cannot tee a stream that is locked');
+        throw new TypeError(teeLockedReadable);
       }
       if (stream.#pendingClosure) {
         throw pendingClosureError();
       }
       const controller = stream.#controller;
       if (isNativeController(controller)) {
+        nativeControllerCloseIfEnded(controller); // cpp-compat (RB-38)
         if (stream.#state !== 'readable') {
           // Closed/errored native parents produce two branches in the
           // same state and are locked, mirroring the queued behavior
@@ -4550,10 +6028,13 @@ class ReadableStream<R> {
         branch2.#consumer = cursors[1];
         cursor.queue.removeCursor(cursor);
         stream.#consumer = undefined;
-        // With close already requested, the source's own stream - now
-        // consuming nothing - closes here rather than when a branch next
-        // reads (see QueuedControllerCore.maybeCloseStream).
-        if (controller !== undefined) controllerMaybeCloseStream(controller);
+        if (controller !== undefined) {
+          controllerMarkTeed(controller);
+          // With close already requested, the source's own stream - now
+          // consuming nothing - closes here rather than when a branch next
+          // reads (see QueuedControllerCore.maybeCloseStream).
+          controllerMaybeCloseStream(controller);
+        }
       }
 
       // Cancellation needs no wiring of its own: the branches are now two
@@ -4609,6 +6090,10 @@ class ReadableStream<R> {
         markHandedOff(stream);
       };
 
+      const controller = stream.#controller;
+      if (controller !== undefined && isNativeController(controller)) {
+        nativeControllerCloseIfEnded(controller); // cpp-compat (RB-38)
+      }
       // Closed/errored: the detached stream is a state-copy shell (tee's
       // non-readable precedent); the underlying source is not touched.
       if (stream.#state !== 'readable') {
@@ -4617,7 +6102,6 @@ class ReadableStream<R> {
         return shell;
       }
 
-      const controller = stream.#controller;
       if (controller !== undefined && isNativeController(controller)) {
         // Native-backed: extract the source and construct a fresh stream
         // over it through ordinary native construction (fresh conduit,
@@ -4682,11 +6166,11 @@ class ReadableStream<R> {
       stream.#state = state;
     };
 
-    readableStreamReadsInPlaceIfLegacy = <R>(stream: ReadableStream<R>) => {
+    readableStreamIsCppInternal = <R>(stream: ReadableStream<R>) => {
       const controller = stream.#controller;
       return controller !== undefined
-        ? controllerReadsInPlaceIfLegacy(controller)
-        : stream.#readsInPlaceIfLegacy === true;
+        ? controllerIsCppInternal(controller)
+        : stream.#cppInternal === true;
     };
 
     settleReadableStreamClosedPromise = <R>(stream: ReadableStream<R>) => {
@@ -4809,9 +6293,9 @@ class ReadableStream<R> {
       return prevGetExpectedLength(controller);
     };
 
-    const prevReadsInPlaceIfLegacy = controllerReadsInPlaceIfLegacy;
-    controllerReadsInPlaceIfLegacy = (controller) =>
-      isNativeController(controller) || prevReadsInPlaceIfLegacy(controller);
+    const prevIsCppInternal = controllerIsCppInternal;
+    controllerIsCppInternal = (controller) =>
+      isNativeController(controller) || prevIsCppInternal(controller);
 
     // BACKEND-DISPATCH point #4: JS-to-C++ extraction
     // (prepareReadableStreamForCpp in the design doc). A single shared
@@ -4821,7 +6305,8 @@ class ReadableStream<R> {
     // to extract the native underlying source; absent means "queued,
     // use DrainingReader". One-shot: subsequent calls throw.
     extractReadableStreamNativeSource = <R>(
-      stream: ReadableStream<R>
+      stream: ReadableStream<R>,
+      keepHuskOpen = false
     ): object => {
       assertIsReadableStream(stream);
       if (isReadableStreamLocked(stream)) {
@@ -4839,9 +6324,14 @@ class ReadableStream<R> {
         throw new TypeError('This stream is not backed by a native source');
       }
       // Atomic: validate -> extract -> lock+disturb+close. No TOCTOU gap.
+      // With keepHuskOpen, the caller closes or errors the stream later.
       const source = nativeControllerExtractSource(controller);
       markHandedOff(stream);
-      closeReadableStreamHusk(stream);
+      if (keepHuskOpen) {
+        dropReadableStreamController(stream);
+      } else {
+        closeReadableStreamHusk(stream);
+      }
       return source;
     };
     extractNativeSource = function <R>(this: ReadableStream<R>): object {
@@ -4857,7 +6347,10 @@ class ReadableStream<R> {
     // the early returns below so every instance carries it: internal
     // shells and native-backed streams included.
     (this as unknown as Record<symbol, unknown>)[kReadableStreamBrand] = true;
-    markUncloneable(this);
+    markUncloneable(this, readableStreamUncloneable);
+    if (readableStreamOwnProperties !== undefined) {
+      ObjectDefineProperties(this, readableStreamOwnProperties);
+    }
 
     // Internal shell creation (makeShell: tee branches, detached copies):
     // skip controller setup entirely - the shell takes over another
@@ -4867,9 +6360,19 @@ class ReadableStream<R> {
       return;
     }
 
-    // WebIDL argument conversion: the source is typed `object`, so null and
-    // every other primitive throw before the strategy is read.
-    requireObject(underlyingSource, 'underlyingSource must be an object');
+    if (cppCompat) {
+      // cpp-compat (RS-1, RS-U11): jsg converts the source as an optional
+      // struct, so null is an empty source, and every other primitive
+      // throws before the strategy is read.
+      underlyingSource = toDictionary(
+        underlyingSource,
+        readableSourceNotStruct
+      ) as UnderlyingSource<R>;
+    } else {
+      // WebIDL argument conversion: the source is typed `object`, so null
+      // and every other primitive throw before the strategy is read.
+      requireObject(underlyingSource, 'underlyingSource must be an object');
+    }
 
     // BACKEND-DISPATCH: stream construction (one of the five sanctioned
     // dispatch points): native vs queued byte vs queued default.
@@ -4918,23 +6421,41 @@ class ReadableStream<R> {
       return;
     }
 
-    // WebIDL converts the strategy dictionary at the IDL layer, before the
-    // constructor body converts the source to an UnderlyingSource
-    // dictionary and reads its members.
-    const strategyDict = convertQueuingStrategy(strategy);
-    // The body converts the source before it checks anything, so a bad
-    // callback beats a byte stream's size function and an invalid
-    // highWaterMark. The conversion rejects any type but 'bytes'.
-    const sourceDict = convertUnderlyingSource<R>(underlyingSource);
-    // As in C++, the flag gates the constructor after its arguments are
-    // converted. The implementation's own streams are made from records.
-    if (!isInternalRecord(underlyingSource)) {
+    const internal = isInternalRecord(underlyingSource);
+    let strategyDict: ReturnType<typeof convertQueuingStrategy>;
+    let sourceDict: UnderlyingSourceDict<R>;
+    if (cppCompat && !internal) {
+      // cpp-compat (RS-2, RS-32, RB-39, RB-40): jsg converts the source,
+      // in C++'s member order, then the strategy, as uint64 and int
+      // conversions with C++'s texts. C++ checks the type after both.
+      const converted = convertUnderlyingSourceCpp<R>(underlyingSource);
+      strategyDict = convertQueuingStrategyCpp(
+        strategy,
+        readableStrategyNotStruct
+      );
       requireStreamConstructors('ReadableStream');
+      sourceDict = converted.dict;
+      sourceDict.type = convertReadableStreamTypeCpp(converted.rawType);
+    } else {
+      // WebIDL converts the strategy dictionary at the IDL layer, before
+      // the constructor body converts the source to an UnderlyingSource
+      // dictionary and reads its members.
+      strategyDict = convertQueuingStrategy(strategy);
+      // The body converts the source before it checks anything, so a bad
+      // callback beats a byte stream's size function and an invalid
+      // highWaterMark. The conversion rejects any type but 'bytes'.
+      sourceDict = convertUnderlyingSource<R>(underlyingSource);
+      // As in C++, the flag gates the constructor after its arguments are
+      // converted. The implementation's own streams are made from records.
+      if (!internal) {
+        requireStreamConstructors('ReadableStream');
+      }
     }
 
     if (sourceDict.type === 'bytes') {
       // Byte streams: size() is forbidden, highWaterMark defaults to 0.
-      if (strategyDict.size !== undefined) {
+      // cpp-compat (RB-1): C++ ignores a size function.
+      if (strategyDict.size !== undefined && !cppCompat) {
         throw new RangeError(
           'The strategy for a byte stream cannot have a size function'
         );
@@ -4967,7 +6488,7 @@ class ReadableStream<R> {
     try {
       assertIsReadableStream(this);
       if (isReadableStreamLocked(this)) {
-        throw new TypeError('Cannot cancel a stream that is locked');
+        throw new TypeError(cancelLockedReadable);
       }
       return readableStreamCancel(this, reason) as Promise<void>;
     } catch (e) {
@@ -4979,7 +6500,7 @@ class ReadableStream<R> {
     options: { mode?: 'byob' } | null = kNullProtoObject
   ): ReadableStreamReaderType<R> {
     assertIsReadableStream(this);
-    const dict = toDictionary(options, 'Reader options must be an object') as {
+    const dict = toDictionary(options, readerOptionsNotObject) as {
       mode?: 'byob';
     };
 
@@ -5017,7 +6538,13 @@ class ReadableStream<R> {
         "Failed to execute 'pipeThrough': writable is not a WritableStream"
       );
     }
-    const converted = convertAndCheckPipe(this, writable, options);
+    const converted = convertAndCheckPipe(
+      this,
+      writable,
+      options,
+      pipeThroughOptionsNotObject,
+      pipeThroughDestinationLocked
+    );
     const promise = readableStreamPipeThroughTo(this, writable, converted);
     markPromiseHandled(promise);
     return readable;
@@ -5029,10 +6556,16 @@ class ReadableStream<R> {
     // The default keeps Function.length at 1 (IDL harness check).
     options: StreamPipeOptions = kNullProtoObject as StreamPipeOptions
   ): Promise<void> {
-    try {
+    // cpp-compat (PP-5): C++ checks the receiver before the wrapper that
+    // turns throws into rejections.
+    if (cppCompat) {
       assertIsReadableStream(this);
-    } catch (e) {
-      return PromiseReject(e);
+    } else {
+      try {
+        assertIsReadableStream(this);
+      } catch (e) {
+        return PromiseReject(e);
+      }
     }
     // The shared implementation (also the C++ bridge entry point) carries
     // the locked/options preconditions and the pipe dispatch.
@@ -5055,6 +6588,16 @@ class ReadableStream<R> {
     // DataView; C++ iterates both strings and typed arrays (readable
     // ledger #12 and #27). This fails the WPT case "ReadableStream.from
     // throws on invalid iterables; specifically a string".
+    // cpp-compat (RS-12, RS-27): jsg::AsyncGenerator converts a string to
+    // an object and iterates its code points, iterates a typed array's
+    // elements, and rejects a DataView, which has no @@iterator.
+    if (cppCompat) {
+      return readableStreamFromIterable<R>(
+        typeof asyncIterable === 'string'
+          ? ObjectCtor(asyncIterable)
+          : asyncIterable
+      );
+    }
     if (typeof asyncIterable === 'string' || isArrayBufferView(asyncIterable)) {
       const chunk = asyncIterable as unknown as R;
       // As in readableStreamFromIterable().
@@ -5081,18 +6624,29 @@ class ReadableStream<R> {
     options: { preventCancel?: boolean } = kNullProtoObject
   ): AsyncIterableIterator<R> {
     assertIsReadableStream(this);
-    const { preventCancel } = toDictionary(
-      options,
-      'Options must be an object'
-    ) as { preventCancel?: boolean };
+    const { preventCancel } = toDictionary(options, valuesOptionsNotObject) as {
+      preventCancel?: boolean;
+    };
 
     if (isReadableStreamLocked(this)) {
-      throw new TypeError('Cannot get an iterator for a stream that is locked');
+      throw new TypeError(iterateLockedReadable);
     }
     const reader = acquireReadableStreamDefaultReader(this);
 
     const iter = ObjectCreate(ReadableStreamAsyncIteratorPrototype);
     markUncloneable(iter);
+    // cpp-compat (RS-22): the iterator follows JSG's AsyncIteratorBase.
+    if (cppCompat) {
+      cppIteratorStateMap.set(iter, {
+        reader,
+        preventCancel: !!preventCancel,
+        finished: false,
+        returning: false,
+        pendingCount: 0,
+        latest: undefined,
+      });
+      return iter;
+    }
     iteratorStateMap.set(iter, {
       reader,
       preventCancel: !!preventCancel,
@@ -5138,7 +6692,9 @@ class ReadableStream<R> {
     if (this.#state !== 'readable') return;
     const controller = this.#controller;
     if (controller === undefined) {
-      readableStreamError(this, reason);
+      // cpp-compat (SK-3): the source of a native-to-native pipe, which the
+      // pipe closes or errors once it settles (finishNativePipe).
+      if (!cppCompat) readableStreamError(this, reason);
       return;
     }
     if (isNativeController(controller)) {
@@ -5311,11 +6867,34 @@ async function collectChunks<R>(
   if (isReadableStreamUnusable(stream)) {
     throw new TypeError('Cannot consume a stream that is locked or disturbed');
   }
+  const controller = getReadableStreamController(stream);
+  // Whether C++ would hold this stream in a native or internal controller
+  // rather than a JavaScript one.
+  const cppNative =
+    controller !== undefined &&
+    (isNativeController(controller) ||
+      queuedCoreOf(controller)?.cppInternal === true);
+  // cpp-compat (RS-15): C++ consumes a JavaScript stream that is already
+  // closed or errored without locking it, and only marks it disturbed.
+  if (cppCompat && !cppNative) {
+    const state = getReadableStreamGetState(stream);
+    if (state === 'closed' || state === 'errored') {
+      setReadableStreamDisturbed(stream);
+      if (state === 'errored') throw getReadableStreamStoredError(stream);
+      return new CollectedBytes(0);
+    }
+  }
   const reader = acquireReadableStreamDrainingReader(stream);
   if (limit > kMaximumAllowedLimit) limit = kMaximumAllowedLimit;
   // The declaration is the exact total the stream will deliver, so one
   // beyond the limit settles the outcome before a byte is read.
-  const declared = getReadableStreamExpectedLength(stream);
+  // cpp-compat (RS-21, BR-7): C++ holds a body to its declared length only
+  // when the stream is a native or internal one, whose source enforces it;
+  // a JavaScript source's declaration only sets the body's length.
+  const bodyDeclares = !cppCompat || cppNative;
+  const declared = bodyDeclares
+    ? getReadableStreamExpectedLength(stream)
+    : undefined;
   if (declared !== undefined && declared > limit) {
     return failCollect(
       reader,
@@ -5330,7 +6909,6 @@ async function collectChunks<R>(
   // A queued byte stream's chunks belong to the consumer that drains them:
   // enqueue() transfers each chunk's buffer, the identity streams enqueue
   // copies of their own, and a tee hands every other branch a copy.
-  const controller = getReadableStreamController(stream);
   const ownsChunks =
     controller !== undefined && isByteStreamController(controller);
   while (true) {
@@ -5507,6 +7085,21 @@ ObjectDefineProperties(ReadableStream.prototype, {
   },
   [SymbolToStringTag]: toStringTagProperty('ReadableStream'),
 });
+// cpp-compat: without workers_api_getters_setters_on_prototype, these are
+// own properties of each instance (see legacyInstanceProperties).
+if (legacyInstanceProperties) {
+  readableStreamOwnProperties = instanceAccessors(ReadableStream.prototype, [
+    'locked',
+  ]);
+  defaultReaderOwnProperties = instanceAccessors(
+    ReadableStreamDefaultReader.prototype,
+    ['closed']
+  );
+  byobReaderOwnProperties = instanceAccessors(
+    ReadableStreamBYOBReader.prototype,
+    ['closed']
+  );
+}
 ObjectDefineProperties(ReadableStreamDefaultController, {
   __proto__: kNullProtoObject,
   length: { __proto__: kNullProtoObject, value: 0 },
@@ -5606,10 +7199,18 @@ const cppExports = ObjectFreeze({
   getReadableStreamIsDisturbed,
   getReadableStreamOnEof,
   isReadableStream,
+  // Whether C++ implements the stream as an internal one; the bridge's pump
+  // reports a destination that went away to such a stream as C++ does.
+  isReadableStreamCppInternal: <R>(stream: ReadableStream<R>): boolean =>
+    readableStreamIsCppInternal(stream),
   isReadableStreamLocked,
   readableStreamCancel,
   readableStreamPipeTo,
   readableStreamTee,
+  // Without spec_compliant_streams, the bridge's pump disturbs the stream as
+  // it starts, ahead of its first read.
+  setReadableStreamDisturbed: <R>(stream: ReadableStream<R>): void =>
+    setReadableStreamDisturbed(stream),
   setReadableStreamPendingClosure,
 });
 
@@ -5652,11 +7253,16 @@ module.exports = {
         hook
       ),
     // The identity and compression streams' readables, which C++
-    // implements as internal streams: see controllerReadsInPlaceIfLegacy.
-    setReadsInPlaceIfLegacy: (controller: object) => {
-      byteControllerSetReadsInPlaceIfLegacy(
-        controller as ReadableByteStreamController
-      );
+    // implements as internal streams: see controllerIsCppInternal.
+    // The stream's controller, for an internal source built without a
+    // start() to receive it from.
+    controllerOf: <R>(stream: ReadableStream<R>): object | undefined =>
+      getReadableStreamController(stream),
+    markCppInternal: (controller: object) => {
+      byteControllerMarkCppInternal(controller as ReadableByteStreamController);
+    },
+    markIdentitySource: (controller: object) => {
+      queuedCoreOf(controller as AnyReadableController)?.markIdentitySource();
     },
     // An internal source's pull returns kPullDone when it has completed
     // synchronously, or kPullParked, and later calls pullSettled once it
@@ -5665,6 +7271,12 @@ module.exports = {
     kPullParked,
     pullSettled: (controller: object) =>
       byteControllerPullSettled(controller as ReadableByteStreamController),
+    // The BYOB read a pull is serving, on a stream whose controller offers
+    // no byobRequest for it (a tee branch's): undefined for a default
+    // read. For the identity streams, which size what they hand over by
+    // it without spec_compliant_streams.
+    pullingByobRead: (controller: object) =>
+      byteControllerPullingByobRead(controller as ReadableByteStreamController),
     // A transform pair's notification, called synchronously with the
     // reason after the Node.js interop hook has errored this stream (the
     // only external error path that bypasses the source's cancel steps).

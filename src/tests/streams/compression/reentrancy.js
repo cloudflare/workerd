@@ -13,7 +13,7 @@
 // (TypeError), TypeScript parks and serves in order.
 
 import { ok, strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 import { pump } from 'round-trip';
 
 const enc = new TextEncoder();
@@ -59,15 +59,16 @@ export const thenInterceptionDuringReadResolution = {
 export const cancelFromReadResultThenGetterDuringWrite = {
   async test() {
     // A 1 MiB member: under TypeScript the write moves its output into the
-    // readable as sixteen 64 KiB pieces, and the getter fires on the first
-    // of them, with fifteen still to go. The cancel from there tears the
+    // readable as sixteen 64 KiB pieces, and the getter fires on the first of them,
+    // with the rest still to go. The cancel from there tears the
     // pair down mid-write: the rest of the output is dropped, the write
     // resolves (never rejecting with an error from enqueuing into the
     // cancelled readable), the read whose result fired the getter still
-    // gets its piece, the readable closes and the writable errors with the
-    // reason (#13). Under C++ the read resolves from the C++ side once the
-    // write has settled: the write resolves, and the cancel leaves the
-    // writable untouched (#13).
+    // gets its piece, the readable closes and, with spec_compliant_streams,
+    // the writable errors with the reason (#13). Without the flag the
+    // cancel leaves the writable untouched, as under C++, where the read
+    // resolves from the C++ side once the write has settled: the write
+    // resolves, and the writable is left untouched too (#13).
     const compressed = await pump(new CompressionStream('gzip'), [
       new Uint8Array(1024 * 1024),
     ]);
@@ -98,7 +99,7 @@ export const cancelFromReadResultThenGetterDuringWrite = {
     await reader.closed;
     strictEqual((await reader.read()).done, true);
     strictEqual(writeOutcome, 'resolved');
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(writer.closed, (e) => e === reason);
       await rejects(writer.write(enc.encode('x')), (e) => e === reason);
     } else {
@@ -151,13 +152,15 @@ export const cancelFromReadResultThenGetterDuringClose = {
   },
 };
 
-// TypeScript only (the C++ streams have no Node.js interop hook): a read
-// result's `then` getter that errors the pair through the hook during
-// close()'s flush rejects the close with that error, as the spec's flush
-// does when the readable has errored.
+// TypeScript under spec_compliant_streams only (the C++ streams have no
+// Node.js interop hook): a read result's `then` getter that errors the pair
+// through the hook during close()'s flush rejects the close with that
+// error, as the spec's flush does when the readable has errored. Without
+// the flag, the getter runs a microtask after the read settles, as in C++,
+// which is after the flush.
 export const interopErrorFromReadResultThenGetterDuringClose = {
   async test() {
-    if (!usingTsImpl) return;
+    if (!tsSpec) return;
     const kErrorFn = Symbol.for('nodejs.webstream.controllerErrorFunction');
     const cs = new CompressionStream('gzip');
     const writer = cs.writable.getWriter();
@@ -232,7 +235,7 @@ export const secondConcurrentRead = {
     const writer = cs.writable.getWriter();
     const reader = cs.readable.getReader();
     const first = reader.read();
-    if (usingTsImpl) {
+    if (tsSpec) {
       const second = reader.read();
       await writer.write(enc.encode('hello'));
       await writer.close();

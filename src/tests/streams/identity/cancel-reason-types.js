@@ -17,7 +17,7 @@
 // Both the pending write and the pending close observe the same value.
 
 import { ok, strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { captureRejection } from 'propagation-helpers';
 
 class ExampleError extends Error {
@@ -70,7 +70,7 @@ export const cancelReasonTypeSurfacing = {
       await reader.cancel(reason);
       for (const promise of [writePromise, closePromise]) {
         const err = await captureRejection(promise);
-        if (usingTsImpl) {
+        if (tsSpec) {
           strictEqual(err, reason);
         } else {
           strictEqual(String(err), cppString);

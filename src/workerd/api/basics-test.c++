@@ -85,6 +85,14 @@ struct BasicsContext: public jsg::Object, public jsg::ContextGlobal {
     signal->triggerAbort(js, kj::none);
   }
 
+  jsg::Ref<api::AbortSignal> newNeverAbortingSignal(jsg::Lock& js) {
+    return js.alloc<api::AbortSignal>(kj::none, kj::none, api::AbortSignal::Flag::NEVER_ABORTS);
+  }
+
+  void signalAbort(jsg::Lock& js, jsg::JsValue signal, jsg::JsValue reason) {
+    signalAbortForBootstrap(js, signal, reason);
+  }
+
   jsg::JsValue addAbortAlgorithm(jsg::Lock& js, jsg::JsValue signal, jsg::JsValue algorithm) {
     return addAbortAlgorithmForBootstrap(js, signal, algorithm);
   }
@@ -96,6 +104,8 @@ struct BasicsContext: public jsg::Object, public jsg::ContextGlobal {
     JSG_METHOD(newSignal);
     JSG_METHOD(abortSignal);
     JSG_METHOD(addAbortAlgorithm);
+    JSG_METHOD(newNeverAbortingSignal);
+    JSG_METHOD(signalAbort);
   }
 };
 JSG_DECLARE_ISOLATE_TYPE(BasicsIsolate,
@@ -136,6 +146,25 @@ KJ_TEST("Bootstrap abort algorithms reject bad arguments") {
       "TypeError: addAbortAlgorithm() expects an AbortSignal");
   e.expectEval("addAbortAlgorithm(newSignal(), {})", "throws",
       "TypeError: addAbortAlgorithm() expects a function");
+}
+
+KJ_TEST("Bootstrap signalAbort keeps the reason it is given") {
+  jsg::test::Evaluator<BasicsContext, BasicsIsolate, CompatibilityFlags::Reader> e(v8System);
+  e.expectEval("const s = newSignal(); let calls = 0;"
+               "addAbortAlgorithm(s, () => calls++);"
+               "signalAbort(s, undefined);"
+               "signalAbort(s, 'second');"
+               "[s.aborted, s.reason === undefined, calls].join(' ')",
+      "string", "true true 1");
+  e.expectEval("const s = newSignal(); signalAbort(s, 'why'); s.reason", "string", "why");
+}
+
+KJ_TEST("Bootstrap signalAbort rejects bad arguments") {
+  jsg::test::Evaluator<BasicsContext, BasicsIsolate, CompatibilityFlags::Reader> e(v8System);
+  e.expectEval(
+      "signalAbort({}, undefined)", "throws", "TypeError: signalAbort() expects an AbortSignal");
+  e.expectEval("signalAbort(newNeverAbortingSignal(), undefined)", "throws",
+      "TypeError: signalAbort() expects a signal that can abort");
 }
 
 }  // namespace

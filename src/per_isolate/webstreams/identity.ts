@@ -53,11 +53,18 @@
 // than stalling the writer. A write read before the writable reaches it
 // settles when its sink step runs.
 //
-// This deliberately differs from the C++ IdentityTransformStream, which
-// also settles writes on consumption but answers a BYOB read with the
-// bytes of one write at most, stops a read with a minimum once it is met,
-// and settles a write once one tee branch has read it (the identity
-// suite's ledger #22 and #23).
+// With spec_compliant_streams, this deliberately differs from the C++
+// IdentityTransformStream, which also settles writes on consumption but
+// answers a BYOB read with the bytes of one write at most, stops a read
+// with a minimum once it is met, and settles a write once one tee branch
+// has read it (the identity suite's ledger #22 and #23). Without the flag,
+// the stream does as C++ does: a pull hands over one write's bytes, up to
+// the room of the read it serves (its byobRequest's view, or a tee
+// branch's BYOB read), and the next write's only while the read's minimum
+// is unmet; and a write settles once its last byte has been handed over,
+// whichever branch pulled it, but only after the read that took it has
+// settled, so user code that the read's resolution runs can still abort
+// it.
 //
 // writer.write() therefore does not resolve until reads consume it -
 // callers must not `await writer.write()` before starting a read, or the
@@ -93,18 +100,25 @@ import type {
   RingBufferConstructor,
 } from './ring-buffer';
 import type { CommonHelpers } from './common';
+import type { CompatFlags } from './compat';
+import type { CppConversionHelpers } from './cpp-conversion';
+import type { Messages } from './messages';
 import type { SerializationHelpers } from '../serialization';
 import type { ViewExtentHelpers } from './view-extent';
 
 const {
   ArrayPrototypePush,
   BigInt,
+  Error,
   Number,
   ObjectDefineProperties,
+  ObjectDefineProperty,
   PromisePrototypeThen,
   PromiseResolve,
   PromiseWithResolvers,
   RangeError,
+  StringPrototypeIndexOf,
+  StringPrototypeSlice,
   Symbol,
   SymbolToStringTag,
   TypeError,
@@ -142,10 +156,17 @@ const {
   toStringTagProperty,
   toStrategyDictionary,
   convertHighWaterMark,
+  legacyInstanceProperties,
+  defineTransformSides,
 } = require('webstreams/common') as CommonHelpers;
+const { abortClearsQueue, cppCompat } =
+  require('webstreams/compat') as CompatFlags;
+const { convertJsgUint64 } =
+  require('webstreams/cpp-conversion') as CppConversionHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
-const { bufferSourceExtent, copyExtent } =
+const { identityChunkNotBytes } = require('webstreams/messages') as Messages;
+const { bufferSourceExtent, checkByteChunk, copyExtent } =
   require('webstreams/view-extent') as ViewExtentHelpers;
 const { RingBuffer } = require('webstreams/ring-buffer') as {
   RingBuffer: RingBufferConstructor;
@@ -169,6 +190,9 @@ const byteControllerByobRequestGet = getProtoGetter<
 const byobRequestViewGet = getProtoGetter<
   (request: object) => Uint8Array | null
 >(ReadableStreamBYOBRequest.prototype, 'view');
+const byobRequestAtLeastGet = getProtoGetter<
+  (request: object) => number | null
+>(ReadableStreamBYOBRequest.prototype, 'atLeast');
 const byteControllerDesiredSizeGet = getProtoGetter<
   (controller: object) => number | null
 >(ReadableByteStreamController.prototype, 'desiredSize');
@@ -186,24 +210,37 @@ const byobRequestRespond = uncurryThis(
 // anything else. Never detaches the input buffer.
 
 function validateAndCopyChunk(chunk: unknown): Uint8Array | undefined {
+  return copyByteChunk(chunk, identityChunkNotBytes);
+}
+
+// The bytes a write of `chunk` sends through C++'s internal writables
+// (WritableStreamInternalController::write's processChunk), copied:
+// undefined for none. Without spec_compliant_streams, the compression
+// streams' writables take chunks this way too (compression.ts).
+function copyByteChunk(
+  chunk: unknown,
+  invalidMessage: string
+): Uint8Array | undefined {
   if (chunk === undefined) return undefined;
   if (typeof chunk === 'string') {
-    if (chunk.length === 0) return undefined;
-    return encodeUtf8(chunk);
+    // cpp-compat (ID-25): C++ writes a string's bytes up to its first NUL.
+    // UTF-8 encodes U+0000 alone as a 0 byte, so cut the string there.
+    const nul = cppCompat ? StringPrototypeIndexOf(chunk, '\0') : -1;
+    const text = nul < 0 ? chunk : StringPrototypeSlice(chunk, 0, nul);
+    if (text.length === 0) return undefined;
+    return encodeUtf8(text);
   }
   // A detached or out-of-bounds input is empty (see view-extent.ts).
   const extent = bufferSourceExtent(chunk);
-  if (extent === undefined) {
-    throw new TypeError(
-      'IdentityTransformStream: chunk must be a BufferSource or string'
-    );
-  }
+  if (extent === undefined) throw new TypeError(invalidMessage);
   const { buffer, byteOffset, byteLength } = extent;
   if (byteLength === 0) return undefined;
   return copyExtent(buffer, byteOffset, byteLength);
 }
 
 let assertIsIdentityTransformStream: (self: IdentityTransformStream) => void;
+// Whether `value` is an IdentityTransformStream (a FixedLengthStream too).
+let isIdentityTransformStream: (value: unknown) => boolean;
 // An IdentityTransformStream's two sides, read without the prototype's
 // getters, which user code can patch: the TransformStream constructor of
 // a worker without transformstream_enable_standard_constructor takes them
@@ -256,6 +293,14 @@ class RejectedWrite {
 }
 nullPrototypeRecord(RejectedWrite);
 type SnapshotEntry = AcceptedWrite | RejectedWrite;
+// The fields of the BYOB read a pull serves on a tee branch
+// (readableInternals.pullingByobRead).
+interface PullingRead {
+  byteLength: number;
+  bytesFilled: number;
+  minimumFill: number;
+}
+
 // The write whose sink step is in flight, with its promise.
 class InFlightWrite {
   declare entry: AcceptedWrite;
@@ -266,6 +311,20 @@ class InFlightWrite {
   }
 }
 nullPrototypeRecord(InFlightWrite);
+
+// cpp-compat (ID-21): what a cancelled sink write leaves in C++: a
+// DISCONNECTED exception, which reaches JavaScript as this retryable Error.
+function disconnectionError(): Error {
+  const error = new Error('Network connection lost.');
+  ObjectDefineProperty(error, 'retryable', {
+    __proto__: null,
+    value: true,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  } as PropertyDescriptor);
+  return error;
+}
 
 class IdentityTransformStream {
   #readable: ReadableStreamType<Uint8Array>;
@@ -292,15 +351,37 @@ class IdentityTransformStream {
   #delivering: boolean = false;
   // Byte budget for FixedLengthStream enforcement. undefined for plain
   // IdentityTransformStream; set to expectedLength for FixedLengthStream.
-  // Decremented as each write is delivered (or reaches the sink);
+  // Decremented as each write is delivered (or reaches the sink), or,
+  // without spec_compliant_streams, as each read takes bytes (ID-11);
   // overwrite/underwrite errors match C++
   // (identity-transform-stream.c++ tryReadInternal). A bigint, as the
   // length converts to one (normalizeExpectedLength).
   #remaining: bigint | undefined;
+  // cpp-compat (ID-10, ID-21): the error state of C++'s
+  // IdentityTransformStreamImpl, used without spec_compliant_streams. The
+  // first error is kept: a later abort or cancel does not replace it, the
+  // next sink write or close throws it, and the next read rejects with it
+  // (#failPullAsCpp).
+  #cppErrored: boolean = false;
+  #cppError: unknown;
+  // cpp-compat (ID-30): whether a pull that found #cppError is to error the
+  // readable with it (#failPullAsCpp).
+  #pullFailureScheduled: boolean = false;
+  // cpp-compat (ID-11): a FixedLengthStream closed short of its length, for
+  // the next pull to error the readable with.
+  #shortCloseError: unknown;
+  // cpp-compat: an abort without internal_writable_stream_abort_clears_queue,
+  // which leaves the write in flight to complete once read, as C++'s does.
+  #abortAwaitsWrite: boolean = false;
+  // cpp-compat (ID-8): the reason of the writable's abort, through a KJ
+  // exception.
+  #abortReasonAsCpp: unknown;
 
   static {
+    isIdentityTransformStream = (value) =>
+      isActualObject(value) && #readable in value;
     assertIsIdentityTransformStream = function (self) {
-      if (!isActualObject(self) || !(#readable in self))
+      if (!isIdentityTransformStream(self))
         throw new TypeError('Illegal invocation');
     };
     identityReadableOf = (stream) => stream.#readable;
@@ -337,10 +418,23 @@ class IdentityTransformStream {
     const current = this.#current;
     if (current === undefined) return;
     const end = current.entry.end;
-    if (end < 0 || end > this.#consumedBySlowest()) return;
+    if (end < 0) return;
+    // cpp-compat (ID-23): in C++ a write completes once its last byte has
+    // been read from the source, by whichever tee branch pulled it.
+    if (!cppCompat && end > this.#consumedBySlowest()) return;
     if (this.#writableErroring()) return;
     this.#current = undefined;
     current.pending.resolve();
+  }
+
+  // Checks settlement a microtask later.
+  #scheduleSettlementCheck(): void {
+    if (this.#current === undefined || this.#settlementCheckScheduled) return;
+    this.#settlementCheckScheduled = true;
+    PromisePrototypeThen(PromiseResolve(), () => {
+      this.#settlementCheckScheduled = false;
+      this.#checkSettlement();
+    });
   }
 
   // Once the writable is erroring (aborted, or the readable cancelled or
@@ -348,8 +442,10 @@ class IdentityTransformStream {
   // it. A consumer's progress can still be observed in between - a
   // settlement check deferred from before, or a read answered while user
   // code aborts from inside its resolution - and by then the readable's
-  // backlog no longer measures what the consumers have read.
+  // backlog no longer measures what the consumers have read. After an abort
+  // that awaits the write, the write completes as ever.
   #writableErroring(): boolean {
+    if (this.#abortAwaitsWrite) return false;
     const state = writableInternals.getState(this.#writable);
     return state === 'erroring' || state === 'errored';
   }
@@ -358,17 +454,7 @@ class IdentityTransformStream {
   // queue's walk, so the check itself waits a microtask - unless #deliver
   // is answering a read, as it checks right after.
   #onConsumption(): void {
-    if (
-      this.#current === undefined ||
-      this.#delivering ||
-      this.#settlementCheckScheduled
-    )
-      return;
-    this.#settlementCheckScheduled = true;
-    PromisePrototypeThen(PromiseResolve(), () => {
-      this.#settlementCheckScheduled = false;
-      this.#checkSettlement();
-    });
+    if (!this.#delivering) this.#scheduleSettlementCheck();
   }
 
   // Rejects the in-flight write with the writable's stored error. Checked a
@@ -386,6 +472,23 @@ class IdentityTransformStream {
     });
   }
 
+  // cpp-compat (ID-21): whether C++'s sink holds a write: the one parked
+  // here, or the first write not yet wholly read. Once a read has taken the
+  // write before it, C++ moves that one into the sink before JavaScript
+  // runs again, where this writable may still have it queued.
+  #writeInSinkAsCpp(): boolean {
+    const current = this.#current;
+    // One a read has taken all of has left the sink, though its promise may
+    // still have to settle.
+    if (current !== undefined && current.entry.end < 0) return true;
+    const snapshots = this.#snapshots;
+    for (let i = 0; i < snapshots.length; i++) {
+      const entry = snapshots.get(i) as SnapshotEntry;
+      if (entry.ok && entry.copied !== undefined && entry.end < 0) return true;
+    }
+    return false;
+  }
+
   // Settles a parked pull: data has arrived, or the stream has ended.
   #releaseParkedPull(): void {
     if (this.#parkedPull) {
@@ -396,10 +499,12 @@ class IdentityTransformStream {
 
   // Counts a write against a FixedLengthStream's budget. False if it does
   // not fit: it is then not delivered, and its sink step errors the stream.
+  // cpp-compat (ID-11): without spec_compliant_streams, #deliver counts
+  // each read against it instead, as C++ does.
   #budget(entry: AcceptedWrite): boolean {
     if (entry.budgeted) return true;
     const remaining = this.#remaining;
-    if (remaining !== undefined) {
+    if (remaining !== undefined && !cppCompat) {
       const len = BigInt(
         TypedArrayPrototypeGetByteLength(entry.copied as Uint8Array) as number
       );
@@ -413,7 +518,11 @@ class IdentityTransformStream {
   // The undelivered writes, in order - the rest of the in-flight write,
   // then the writes queued behind it - up to `limit` bytes, counted against
   // a FixedLengthStream's budget as they are taken.
-  #collectUndelivered(limit: number): AcceptedWrite[] {
+  //
+  // cpp-compat (ID-22, ID-23): up to `need` bytes instead, the read's
+  // minimum: C++ reads one write at a time, until the read has it.
+  #collectUndelivered(limit: number, need: number): AcceptedWrite[] {
+    const stop = cppCompat ? need : limit;
     const segments: AcceptedWrite[] = [];
     let total = 0;
     const current = this.#current;
@@ -421,8 +530,11 @@ class IdentityTransformStream {
       ArrayPrototypePush(segments, current.entry);
       total += this.#undeliveredBytes(current.entry);
     }
+    // cpp-compat (ID-21): C++ drops the writes queued behind the one such an
+    // abort waits for.
+    if (this.#abortAwaitsWrite) return segments;
     const snapshots = this.#snapshots;
-    for (let i = 0; i < snapshots.length && total < limit; i++) {
+    for (let i = 0; i < snapshots.length && total < stop; i++) {
       const entry = snapshots.get(i) as SnapshotEntry;
       if (!entry.ok || entry.copied === undefined || entry.end >= 0) continue;
       if (!this.#budget(entry)) break;
@@ -437,6 +549,63 @@ class IdentityTransformStream {
       (TypedArrayPrototypeGetByteLength(entry.copied as Uint8Array) as number) -
       entry.delivered
     );
+  }
+
+  // cpp-compat (ID-11): C++ reads the writes one at a time, each up to the
+  // room left in the read, and counts what it takes from each against a
+  // FixedLengthStream's length. The first write that takes more than is
+  // left errors the stream with TypeError instead, and the read gets
+  // nothing. The writes before it fulfill, as C++ completes a write once a
+  // read has its bytes, and so does that write if the read took all of it;
+  // one it took part of rejects, as do the writes after it, which the read
+  // never reached, and close. Otherwise, counts the read. False when the
+  // pull may hand over `segments`, up to `room` bytes.
+  #overflowsAsCpp(segments: AcceptedWrite[], room: number): boolean {
+    const remaining = this.#remaining;
+    if (!cppCompat || remaining === undefined) return false;
+    let left = remaining;
+    let space = room;
+    let overflowAt = -1;
+    for (let i = 0; i < segments.length && space > 0; i++) {
+      const bytes = this.#undeliveredBytes(segments[i] as AcceptedWrite);
+      const n = bytes < space ? bytes : space;
+      if (BigInt(n) > left) {
+        overflowAt = i;
+        break;
+      }
+      left -= BigInt(n);
+      space -= n;
+    }
+    if (overflowAt < 0) {
+      this.#remaining = left;
+      return false;
+    }
+    const error = new TypeError(
+      'Attempt to write too many bytes through a FixedLengthStream.'
+    );
+    if (!this.#cppErrored) {
+      this.#cppErrored = true;
+      this.#cppError = error;
+    }
+    byteControllerError(this.#readableController as object, error);
+    for (let i = 0; i <= overflowAt; i++) {
+      const entry = segments[i] as AcceptedWrite;
+      const bytes = this.#undeliveredBytes(entry);
+      if (i === overflowAt && bytes > space) break;
+      entry.delivered += bytes;
+      this.#deliveredTotal += bytes;
+      entry.end = this.#deliveredTotal;
+    }
+    const current = this.#current;
+    if (current !== undefined && segments[0] === current.entry) {
+      this.#current = undefined;
+      if (current.entry.end >= 0) {
+        current.pending.resolve();
+      } else {
+        current.pending.reject(error);
+      }
+    }
+    return true;
   }
 
   // Hands the read that pulled everything already written, in write order
@@ -456,13 +625,21 @@ class IdentityTransformStream {
   // minimum (readAtLeast, { min }): the write they came from may settle,
   // so a writer that awaits each write can supply the rest.
   #deliver(): boolean {
+    // cpp-compat (ID-21): once C++'s stream has taken an error, no read
+    // gets the bytes of a write: neither the one an abort cancelled nor one
+    // made since, which the sink then refuses.
+    if (cppCompat && this.#cppErrored) return false;
     const rc = this.#readableController as object;
     const request = byteControllerByobRequestGet(rc);
     const view = request === null ? null : byobRequestViewGet(request);
     if (request !== null && view !== null) {
       const viewLength = TypedArrayPrototypeGetByteLength(view) as number;
-      const segments = this.#collectUndelivered(viewLength);
+      const segments = this.#collectUndelivered(
+        viewLength,
+        byobRequestAtLeastGet(request) ?? 1
+      );
       if (segments.length === 0) return false;
+      if (this.#overflowsAsCpp(segments, viewLength)) return true;
       const viewBuffer = TypedArrayPrototypeGetBuffer(view) as ArrayBuffer;
       const viewOffset = TypedArrayPrototypeGetByteOffset(view) as number;
       let filled = 0;
@@ -493,27 +670,45 @@ class IdentityTransformStream {
         this.#delivering = false;
       }
     } else {
-      const segments = this.#collectUndelivered(Infinity);
+      // cpp-compat (ID-23): kj's tee reads the source with the size of the
+      // branch read that pulls, and a default read takes one write.
+      const read = cppCompat
+        ? (readableInternals.pullingByobRead(rc) as PullingRead | undefined)
+        : undefined;
+      let room = Infinity;
+      let need = 1;
+      if (read !== undefined) {
+        room = read.byteLength - read.bytesFilled;
+        const unmet = read.minimumFill - read.bytesFilled;
+        if (unmet > need) need = unmet;
+      }
+      const segments = this.#collectUndelivered(Infinity, need);
       if (segments.length === 0) return false;
+      if (this.#overflowsAsCpp(segments, room)) return true;
       const chunks: Uint8Array[] = [];
-      for (let i = 0; i < segments.length; i++) {
+      for (let i = 0; i < segments.length && room > 0; i++) {
         const entry = segments[i] as AcceptedWrite;
         const bytes = entry.copied as Uint8Array;
         const left = this.#undeliveredBytes(entry);
+        const n = left < room ? left : room;
+        // A part of a write is a copy: the queue can hand a chunk to a
+        // reader without copying it, and the rest of the write is still to
+        // be delivered from its buffer.
         ArrayPrototypePush(
           chunks,
-          entry.delivered === 0
+          entry.delivered === 0 && n === left
             ? bytes
-            : new Uint8Array(
+            : copyExtent(
                 TypedArrayPrototypeGetBuffer(bytes) as ArrayBuffer,
                 (TypedArrayPrototypeGetByteOffset(bytes) as number) +
                   entry.delivered,
-                left
+                n
               )
         );
-        this.#deliveredTotal += left;
-        entry.delivered += left;
-        entry.end = this.#deliveredTotal;
+        this.#deliveredTotal += n;
+        entry.delivered += n;
+        room -= n;
+        if (n === left) entry.end = this.#deliveredTotal;
       }
       this.#delivering = true;
       try {
@@ -522,7 +717,12 @@ class IdentityTransformStream {
         this.#delivering = false;
       }
     }
-    this.#checkSettlement();
+    // cpp-compat (ID-U8): C++ settles the write's promise once the read's
+    // result has reached JavaScript, which takes the read promise a
+    // microtask (readable-byte ledger #34), so user code that its
+    // resolution runs, such as a `then` getter, can still abort the write.
+    if (cppCompat) this.#scheduleSettlementCheck();
+    else this.#checkSettlement();
     return true;
   }
 
@@ -547,6 +747,67 @@ class IdentityTransformStream {
   // pull.
   #discardPending(): void {
     this.#snapshots.clear();
+    this.#releaseParkedPull();
+  }
+
+  // cpp-compat (ID-10): C++ rejects a write parked in the sink with the
+  // cancel reason, which errors the writable. With none parked, the
+  // writable stays writable, and the next write or close throws the reason.
+  #cancelAsCpp(reason: unknown): void {
+    if (this.#cppErrored) return;
+    this.#cppErrored = true;
+    this.#cppError = reason;
+    const current = this.#current;
+    if (current === undefined) {
+      this.#releaseParkedPull();
+      return;
+    }
+    this.#current = undefined;
+    this.#discardPending();
+    // A read has taken all of it, though its promise had yet to settle.
+    if (current.entry.end >= 0) current.pending.resolve();
+    else current.pending.reject(reason);
+  }
+
+  // cpp-compat (ID-U4): a pipe from a native or internal source, aborted by
+  // its signal, cancels its write parked in the sink, and C++'s stream
+  // takes the disconnection error, which the next read rejects with. The
+  // pipe leaves the writable writable: the write rejects non-fatally, and
+  // the next write or close throws the error.
+  #cancelPipeWriteAsCpp(): void {
+    const current = this.#current;
+    if (current === undefined || this.#cppErrored) return;
+    const error = disconnectionError();
+    this.#cppErrored = true;
+    this.#cppError = error;
+    this.#current = undefined;
+    current.pending.reject(writableInternals.nonFatalWriteRejection(error));
+  }
+
+  // cpp-compat (ID-30): C++'s readable takes the stream's error only when
+  // a read reaches it, which then rejects a turn later: until then its
+  // closed promise stays pending, a second read rejects as concurrent
+  // (ID-16), and a cancel fulfills. Parks the pull that reached the error,
+  // and errors the readable with it a microtask later.
+  #failPullAsCpp(): void {
+    this.#parkedPull = true;
+    if (this.#pullFailureScheduled) return;
+    this.#pullFailureScheduled = true;
+    PromisePrototypeThen(PromiseResolve(), () => {
+      this.#pullFailureScheduled = false;
+      if (!this.#parkedPull) return;
+      byteControllerError(this.#readableController as object, this.#cppError);
+      this.#releaseParkedPull();
+    });
+  }
+
+  // cpp-compat (ID-11): errors the readable of a FixedLengthStream closed
+  // short of its length, at the read that finds the end.
+  #failShortClose(): void {
+    byteControllerError(
+      this.#readableController as object,
+      this.#shortCloseError
+    );
     this.#releaseParkedPull();
   }
 
@@ -615,7 +876,9 @@ class IdentityTransformStream {
     // byte length so that desiredSize tracks bytes rather than chunk
     // count, matching the C++ WritableStreamInternalController which uses
     // adjustWriteBufferSize with actual byte lengths. Without an explicit
-    // highWaterMark the returned size stays 1 per chunk.
+    // highWaterMark the returned size stays 1 per chunk; without
+    // spec_compliant_streams it is 0, as C++ then installs no accounting
+    // at all (ID-17): desiredSize stays 1, and ready is never replaced.
     //
     // A user-supplied highWaterMark of -0 is normalized to +0 so it cannot
     // surface as a negative-zero desiredSize; the C++ implementation's
@@ -624,15 +887,24 @@ class IdentityTransformStream {
     // the writable machinery's own conversion. This also covers
     // FixedLengthStream, whose capped strategy flows through super() into
     // this read.
-    let explicitHighWaterMark = writableStrategy.highWaterMark;
-    if (typeof explicitHighWaterMark === 'number') {
+    //
+    // Without spec_compliant_streams, the highWaterMark converts as C++'s
+    // uint64_t does, and a FixedLengthStream's capped number converts to
+    // itself.
+    let explicitHighWaterMark: unknown = writableStrategy.highWaterMark;
+    if (cppCompat && explicitHighWaterMark !== undefined) {
+      // cpp-compat (ID-24)
+      explicitHighWaterMark = Number(convertJsgUint64(explicitHighWaterMark));
+    } else if (typeof explicitHighWaterMark === 'number') {
       explicitHighWaterMark += 0;
     }
+    // cpp-compat (ID-17)
+    const kUnitSize = cppCompat && explicitHighWaterMark === undefined ? 0 : 1;
     const sizeAndSnapshot = (chunk: unknown): number => {
       // Doomed writes are skipped without copying (see willAcceptWrite in
       // writable.ts for the size()-before-state-checks coupling).
       if (!writableInternals.willAcceptWrite(this.#writable)) {
-        return 1;
+        return kUnitSize;
       }
       try {
         const copied = validateAndCopyChunk(chunk);
@@ -645,7 +917,7 @@ class IdentityTransformStream {
         // controller counts every byte until it is consumed.
         const size =
           explicitHighWaterMark === undefined
-            ? 1
+            ? kUnitSize
             : copied === undefined
               ? 0
               : (TypedArrayPrototypeGetByteLength(copied) as number);
@@ -654,7 +926,7 @@ class IdentityTransformStream {
         return size;
       } catch (error) {
         this.#snapshots.push(new RejectedWrite(error));
-        return 1;
+        return kUnitSize;
       }
     };
     const sinkStrategy = new QueuingStrategyRecord(
@@ -683,6 +955,14 @@ class IdentityTransformStream {
         throw writableInternals.nonFatalWriteRejection(entry.error);
       }
       if (entry.copied === undefined) return; // zero-length no-op
+      // cpp-compat (ID-11): a write a read has taken all of has completed
+      // in C++, even if the read then errored the stream.
+      if (cppCompat && entry.end >= 0) return;
+      if (this.#cppErrored) {
+        // cpp-compat (ID-10, ID-21)
+        this.#discardPending();
+        throw this.#cppError;
+      }
 
       // FixedLengthStream overwrite enforcement (matches C++
       // identity-transform-stream.c++ tryReadInternal overwrite check). A
@@ -702,10 +982,13 @@ class IdentityTransformStream {
       // rejects when the writable is aborted or the readable cancelled
       // (#unblockWrite). See file-level comment. A read may already have
       // taken it: then it settles now if the slowest consumer has read it,
-      // or if a consumer is starved (a pull is parked).
+      // or if a consumer is starved (a pull is parked), or, without
+      // spec_compliant_streams, once it has all been handed over.
       if (
         entry.end >= 0 &&
-        (this.#parkedPull || entry.end <= this.#consumedBySlowest())
+        (cppCompat ||
+          this.#parkedPull ||
+          entry.end <= this.#consumedBySlowest())
       ) {
         return;
       }
@@ -721,6 +1004,17 @@ class IdentityTransformStream {
     // Not called on abort - sinkAbort fires instead, naturally
     // skipping the underwrite check (matching C++ behavior).
     const sinkClose = (): void => {
+      if (this.#cppErrored) throw this.#cppError; // cpp-compat (ID-10, ID-21)
+      if (this.#remaining !== undefined && this.#remaining > 0n && cppCompat) {
+        // cpp-compat (ID-11): C++ checks on the read path, so close()
+        // fulfills, and the read that finds the end early errors the
+        // stream with TypeError.
+        this.#shortCloseError = new TypeError(
+          'FixedLengthStream did not see all expected bytes before close().'
+        );
+        if (this.#parkedPull) this.#failShortClose();
+        return;
+      }
       if (this.#remaining !== undefined && this.#remaining > 0n) {
         const err = new RangeError(
           'FixedLengthStream did not see all expected bytes before close().'
@@ -735,6 +1029,19 @@ class IdentityTransformStream {
       this.#releaseParkedPull();
     };
     const sinkAbort = (reason: unknown): void => {
+      // cpp-compat (ID-8, ID-10, ID-21): in C++ the reason reaches the readable
+      // through a KJ exception, unless the stream has errored already. The
+      // writable keeps the original.
+      // cpp-compat (ID-30): C++'s readable takes the error at its next read.
+      if (cppCompat) {
+        if (!this.#cppErrored) {
+          this.#cppErrored = true;
+          this.#cppError = this.#abortReasonAsCpp;
+        }
+        this.#snapshots.clear();
+        if (this.#parkedPull) this.#failPullAsCpp();
+        return;
+      }
       const rc = this.#readableController;
       if (rc !== undefined) byteControllerError(rc, reason);
       this.#discardPending();
@@ -744,20 +1051,46 @@ class IdentityTransformStream {
       new UnderlyingSinkRecord<unknown>(
         sinkAbort, // abort
         sinkClose, // close
-        (c: object) => {
-          this.#writableController = c;
-        }, // start
+        // cpp-compat: C++'s internal writable has no start step, so its
+        // first write reaches the sink inside write().
+        cppCompat
+          ? undefined
+          : (c: object) => {
+              this.#writableController = c;
+            }, // start
         undefined, // type
         sinkWrite // write
       ),
       sinkStrategy
     );
+    if (cppCompat) {
+      this.#writableController = writableInternals.controllerOf(this.#writable);
+    }
     // abort() runs the abort steps only after the in-flight write settles,
     // but a write waiting in the rendezvous waits for reads that may never
     // come. The hook runs at the start of abort() and wakes the write; by
     // the time it resumes, the stream is erroring, so the write rejects
     // with the abort reason and the abort steps run.
-    writableInternals.setAbortHook(this.#writable, () => {
+    if (cppCompat) {
+      writableInternals.setPipeAbortHook(this.#writable, () => {
+        this.#cancelPipeWriteAsCpp();
+      });
+    }
+    writableInternals.setAbortHook(this.#writable, (converted: unknown) => {
+      if (cppCompat) this.#abortReasonAsCpp = converted;
+      // cpp-compat: without internal_writable_stream_abort_clears_queue,
+      // C++'s abort waits for the write in flight, which completes once
+      // read, and only then errors the stream.
+      if (cppCompat && !abortClearsQueue) {
+        this.#abortAwaitsWrite = true;
+        return;
+      }
+      // cpp-compat (ID-21): in C++ the abort cancels the write in the sink,
+      // whose disconnection error becomes the stream's.
+      if (cppCompat && !this.#cppErrored && this.#writeInSinkAsCpp()) {
+        this.#cppErrored = true;
+        this.#cppError = disconnectionError();
+      }
       this.#unblockWrite();
     });
 
@@ -766,12 +1099,23 @@ class IdentityTransformStream {
     // over everything already written, or parks until a write arrives.
     const sourcePull = (): symbol => {
       if (this.#deliver()) return readableInternals.kPullDone;
+      if (cppCompat && this.#cppErrored) {
+        this.#failPullAsCpp();
+        return readableInternals.kPullParked;
+      }
+      if (this.#shortCloseError !== undefined) {
+        this.#failShortClose();
+        return readableInternals.kPullDone;
+      }
       this.#releaseForStarvedConsumer();
       this.#parkedPull = true;
       return readableInternals.kPullParked;
     };
     const sourceCancel = (reason: unknown): void => {
-      this.#errorWritableAndUnblockWrite(reason);
+      // cpp-compat (ID-8, ID-19): in C++ the reason reaches the writable
+      // through a KJ exception, as this one has (see readableStreamCancel).
+      if (cppCompat) this.#cancelAsCpp(reason);
+      else this.#errorWritableAndUnblockWrite(reason);
     };
 
     const byteSource = new UnderlyingSourceRecord<Uint8Array>(
@@ -780,9 +1124,14 @@ class IdentityTransformStream {
       expectedLength, // expectedLength
       // An internal pull result (see internalsForTransform in readable.ts).
       sourcePull as unknown as () => undefined, // pull
-      (c: object) => {
-        this.#readableController = c;
-      }, // start
+      // cpp-compat: C++'s internal readable has no start step, so a read()
+      // reaches the source inside the call, and a write already made or made
+      // next is the read's, whatever aborts the stream after it.
+      cppCompat
+        ? undefined
+        : (c: object) => {
+            this.#readableController = c;
+          }, // start
       'bytes' // type
     );
 
@@ -792,6 +1141,9 @@ class IdentityTransformStream {
       byteSource,
       new QueuingStrategyRecord(0, undefined)
     );
+    if (cppCompat) {
+      this.#readableController = readableInternals.controllerOf(this.#readable);
+    }
     // A tee branch's (or the sole reader's) progress may settle the
     // in-flight write: its bytes count as read once the slowest consumer
     // has read them.
@@ -801,11 +1153,11 @@ class IdentityTransformStream {
         this.#onConsumption();
       }
     );
-    // C++ implements this readable as an internal stream, whose BYOB reads
-    // a worker without streams_byob_reader_detaches_buffer makes in place.
-    readableInternals.setReadsInPlaceIfLegacy(
-      this.#readableController as object
-    );
+    // C++ implements this readable as an internal stream, whose BYOB reads,
+    // for one, a worker without streams_byob_reader_detaches_buffer makes
+    // in place.
+    readableInternals.markCppInternal(this.#readableController as object);
+    readableInternals.markIdentitySource(this.#readableController as object);
 
     // The Node.js interop hook errors one half without running sinkAbort
     // or sourceCancel; error the other half too, and wake a parked write.
@@ -819,6 +1171,19 @@ class IdentityTransformStream {
     // What is written comes out of the readable, which a pipe's cycle check
     // follows.
     writableInternals.setPairedReadable(this.#writable, this.#readable);
+    writableInternals.setQueueDropHook(this.#writable, () => {
+      this.#snapshots.clear();
+    });
+    writableInternals.markInternal(this.#writable);
+    writableInternals.markIdentitySink(this.#writable);
+    if (cppCompat) {
+      writableInternals.setChunkCheck(this.#writable, (chunk: unknown) =>
+        checkByteChunk(chunk, identityChunkNotBytes)
+      );
+    }
+    if (legacyInstanceProperties) {
+      defineTransformSides(this, this.#readable, this.#writable);
+    }
   }
 
   get readable(): ReadableStreamType<Uint8Array> {
@@ -855,20 +1220,29 @@ class FixedLengthStream extends IdentityTransformStream {
     // once, as IdentityTransformStream's is, and the cap applies to the
     // converted number.
     const hwm: unknown = writableStrategy.highWaterMark;
-    const converted = hwm === undefined ? undefined : convertHighWaterMark(hwm);
+    let capped: number | undefined;
+    if (hwm !== undefined && cppCompat) {
+      // cpp-compat (ID-24): C++ converts the highWaterMark as a uint64_t
+      // and caps it in that type.
+      const converted = BigInt(convertJsgUint64(hwm));
+      capped = Number(converted < length ? converted : length);
+    } else if (hwm !== undefined) {
+      // Derive the cap from the converted length, not the raw input: a -0
+      // input converts to 0n, so Number(length) is always +0-or-positive
+      // and a negative zero cannot leak through the min() below into the
+      // highWaterMark (and from there into the writer's desiredSize).
+      const converted = convertHighWaterMark(hwm);
+      const numExpected = Number(length);
+      capped = converted < numExpected ? converted : numExpected;
+    }
     if (length > kMaxFixedLength) {
       throw new TypeError(
         'FixedLengthStream requires an integer expected length less than 2^53.'
       );
     }
-    if (converted !== undefined) {
-      // Derive the cap from the converted length, not the raw input: a -0
-      // input converts to 0n, so Number(length) is always +0-or-positive
-      // and a negative zero cannot leak through the min() below into the
-      // highWaterMark (and from there into the writer's desiredSize).
-      const numExpected = Number(length);
+    if (capped !== undefined) {
       writableStrategy = new QueuingStrategyRecord(
-        converted < numExpected ? converted : numExpected,
+        capped,
         undefined
       ) as QueuingStrategy<unknown>;
     }
@@ -891,6 +1265,8 @@ ObjectDefineProperties(FixedLengthStream.prototype, {
 module.exports = {
   IdentityTransformStream,
   FixedLengthStream,
+  copyByteChunk,
   identityReadableOf,
   identityWritableOf,
+  isIdentityTransformStream,
 };

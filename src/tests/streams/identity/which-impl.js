@@ -14,3 +14,11 @@ import { env } from 'cloudflare:workers';
 // cannot read autogates, so each cell declares the one it runs through its
 // USING_TS_IMPL binding.
 export const usingTsImpl = env.USING_TS_IMPL === true;
+
+// True when the TypeScript implementation follows the spec, under
+// spec_compliant_streams. Without the flag, the TypeScript implementation
+// reproduces the C++ behaviors, so a test of a divergence the flag removes
+// branches on this rather than on usingTsImpl.
+export const tsSpec =
+  usingTsImpl &&
+  globalThis.Cloudflare.compatibilityFlags['spec_compliant_streams'] === true;

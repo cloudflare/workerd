@@ -1,0 +1,39 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# piping-cpp-legacy-backward.wd-test's modules and flags against the
+# TypeScript implementation (the TS_WEB_STREAMS autogate), without
+# spec_compliant_streams, where the TypeScript implementation reproduces
+# C++'s pipes into a JavaScript-backed destination without
+# pipe_to_backward_propagation. The BUILD rule disables the
+# @all-compat-flags variant, which would turn that flag on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-piping-ts-legacy-backward",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-backward-main.js"),
+          (name = "close-propagation", esModule = embed "close-propagation.js"),
+          (name = "error-propagation", esModule = embed "error-propagation.js"),
+          (name = "pipe-matrix", esModule = embed "pipe-matrix.js"),
+          (name = "which-impl", esModule = embed "which-impl.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "capture_async_api_throws",
+          "workers_api_getters_setters_on_prototype",
+          "set_tostring_tag",
+          "fixup-transform-stream-backpressure",
+          "writable_stream_spec_compliant_writer",
+        ],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "true"),
+          (name = "BACKWARD_PROPAGATION", json = "false"),
+        ],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

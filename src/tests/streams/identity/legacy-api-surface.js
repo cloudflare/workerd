@@ -4,12 +4,12 @@
 
 // Pre-flag object shape, as seen by workers predating
 // workers_api_getters_setters_on_prototype (2022-01-31) and
-// set_tostring_tag (2024-09-26). identity-cpp-legacy.wd-test runs both
-// tests; identity-ts-legacy.wd-test runs legacyToStringTag only, since the
-// TypeScript implementation consults set_tostring_tag but not the other.
+// set_tostring_tag (2024-09-26). identity-cpp-legacy.wd-test and
+// identity-ts-legacy.wd-test run both tests: the TypeScript implementation
+// consults both flags as C++ does without spec_compliant_streams.
 
 import { ok, strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // The runtime's stream classes that are global whatever the flags say.
 const kStreamClasses = [
@@ -72,7 +72,7 @@ export const legacyToStringTag = {
     // TypeScript implementation removes its tags to match (parity).
     strictEqual(stringTagOf(new IdentityTransformStream()), '[object Object]');
     strictEqual(stringTagOf(new FixedLengthStream(0)), '[object Object]');
-    const names = usingTsImpl
+    const names = tsSpec
       ? [...kStreamClasses, ...kControllerClasses]
       : kStreamClasses;
     for (const name of names) {

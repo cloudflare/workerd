@@ -8,7 +8,7 @@
 
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { nextEvent, parse, streamOf } from 'helpers';
-import { usingTsStreams } from 'flags';
+import { usingTsSpecStreams } from 'flags';
 
 export const fromRejectsNonStreams = {
   test() {
@@ -135,7 +135,7 @@ export const fromRejectsOtherChunks = {
       strictEqual(event.error.name, 'TypeError');
       strictEqual(
         event.error.message,
-        usingTsStreams
+        usingTsSpecStreams
           ? 'This ReadableStream did not return bytes.'
           : 'Draining read encountered a value that cannot be converted to bytes'
       );

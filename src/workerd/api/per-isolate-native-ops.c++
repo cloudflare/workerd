@@ -170,6 +170,16 @@ static void GetAborted(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// Aborts an AbortSignal with the reason as given (see abort-bootstrap.h). Plain method: it runs
+// JavaScript and can throw.
+static void SignalAbort(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args.GetIsolate(), [&] {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    js.withinHandleScope(
+        [&] { api::signalAbortForBootstrap(js, jsg::JsValue(args[0]), jsg::JsValue(args[1])); });
+  });
+}
+
 // scheduler.wait() once the TypeScript layer has converted its arguments (see
 // scheduler-bootstrap.h). Plain method: it allocates and can throw.
 static void SchedulerWait(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -482,6 +492,27 @@ static void ReadableStreamState(const v8::FunctionCallbackInfo<v8::Value>& args)
     auto& js = jsg::Lock::from(args.GetIsolate());
     return v8::Local<v8::Value>(
         api::BootstrapUtils::readableStreamState(js, jsg::JsValue(args[0])));
+  });
+}
+
+// Returns the first argument as the C++ streams implementation delivers a reason that it passes
+// through a KJ exception, such as an abort or cancel reason that crosses to the other half of an
+// internal stream: re-created by jsg's conversions, which make any value an Error and honor
+// enhanced_error_serialization. With the second argument true, it is a cancel reason, which
+// defaults as reasonToException() in streams/internal.c++ does: undefined becomes an Error "Stream
+// was cancelled.". The TypeScript streams implementation calls it without spec_compliant_streams.
+static void TunnelStreamReason(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto reason = jsg::JsValue(args[0]);
+    if (args[1]->IsTrue() && reason.isUndefined()) {
+      // Not KJ_EXCEPTION, which would add the description's source location to the message.
+      return js
+          .exceptionToJs(kj::Exception(kj::Exception::Type::FAILED, __FILE__, __LINE__,
+              kj::str(JSG_EXCEPTION(Error) ": Stream was cancelled.")))
+          .getHandle(js);
+    }
+    return js.exceptionToJs(js.exceptionToKj(reason)).getHandle(js);
   });
 }
 
@@ -968,6 +999,7 @@ void setOp(jsg::Lock& js, jsg::JsObject ops, kj::StringPtr name, v8::Local<v8::V
 void initializeAbort(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "addAbortAlgorithm"_kj, AddAbortAlgorithm);
   setNativeOp(js, ops, "getAborted"_kj, GetAborted);
+  setNativeOp(js, ops, "signalAbort"_kj, SignalAbort);
   api::initializeTypeScriptAbortOps(js, ops);
 }
 
@@ -1064,6 +1096,7 @@ void initializeSerialization(jsg::Lock& js, jsg::JsObject ops) {
 // nativeOps('streams'): what the bootstrap needs to know of either streams implementation.
 void initializeStreams(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "readableStreamState"_kj, ReadableStreamState);
+  setNativeOp(js, ops, "tunnelStreamReason"_kj, TunnelStreamReason);
 }
 
 // nativeOps('timers'): the timer globals, which schedule through ServiceWorkerGlobalScope.

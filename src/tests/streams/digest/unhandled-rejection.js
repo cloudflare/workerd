@@ -3,13 +3,14 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Rejection reporting for an abandoned digest promise. DELIBERATE
-// divergence: the TypeScript implementation marks the digest promise
-// handled, so disposing a stream whose digest nobody observed produces no
-// unhandled-rejection report; the C++ implementation reports it. Marking
-// handled must not leak to derived promises in either implementation.
+// divergence: TypeScript with spec_compliant_streams marks the digest
+// promise handled, so disposing a stream whose digest nobody observed
+// produces no unhandled-rejection report; the C++ implementation reports
+// it, as TypeScript without the flag does. Marking handled must not leak
+// to derived promises in either implementation.
 
 import { strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 async function settleReports() {
   for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -32,7 +33,7 @@ export const abandonedDigestReporting = {
       await settleReports();
       strictEqual(
         reports.length,
-        usingTsImpl ? 0 : 1,
+        tsSpec ? 0 : 1,
         `abandoned digest reports: ${reports.map(String)}`
       );
 

@@ -13,8 +13,12 @@ private-brand dispatch, no `instanceof`) apply here — see
 | File          | Role                                                                                         |
 | ------------- | -------------------------------------------------------------------------------------------- |
 | `ring-buffer.ts` | O(1) FIFO with indexed access backing every internal queue below; `drain()` settles a whole queue, emptying it before the first settlement can run user code; leaf module |
-| `view-extent.ts` | A caller-supplied view's byte extent through captured getters, and any BufferSource's (`bufferSourceExtent`); detached/out-of-bounds inputs (DataViews included) read as empty; `copyExtent` copies an extent; requires only `common` |
-| `common.ts`   | Helpers shared by the webstreams modules, including WebIDL argument conversion (`requireObject` for a source, sink, transformer or strategy `init`; `toDictionary` for an options dictionary; `convertQueuingStrategy`, then `extractHighWaterMark` and `extractSizeAlgorithm`, for a strategy; `convertUnderlyingSource`, `convertUnderlyingSink` and `convertTransformer` for the constructors' first argument, each reading every member once, in lexicographic order, into a null-prototype record before the constructor checks `type` or the strategy), `normalizeExpectedLength` (every `expectedLength` and `FixedLengthStream` length converts through it, as C++ converts a uint64_t), `promiseResolvedWith` (WebIDL's "a promise resolved with", for the controllers' start() results and the transformer's cancel and flush) and the promise-slot helpers (`newHandledPending`, `newHandledRejected`, `slotPromise`, `slotRejectedPromise`, `resolveSlot` and `rejectSlot`: a writer's ready and closed promises and a reader's closed promise are made, read and settled through them, the field taking its settled promise before the old value settles, and every promise they make is marked handled) and `nullPrototypeRecord`, which makes a class's instances null-prototype records (the `convert*` results are its record classes); leaf module |
+| `records.ts` | `kNullProtoObject` and `nullPrototypeRecord`, which makes a class's instances null-prototype records; reads no flags, so a module loaded in the main phase (`jsg-sequence.ts`) can require it; leaf module |
+| `view-extent.ts` | A caller-supplied view's byte extent through captured getters, and any BufferSource's (`bufferSourceExtent`); detached/out-of-bounds inputs (DataViews included) read as empty; `copyExtent` copies an extent; requires only `records` |
+| `common.ts`   | Helpers shared by the webstreams modules, including WebIDL argument conversion (`requireObject` for a source, sink, transformer or strategy `init`; `toDictionary` for an options dictionary; `convertQueuingStrategy`, then `extractHighWaterMark` and `extractSizeAlgorithm`, for a strategy; `convertUnderlyingSource`, `convertUnderlyingSink` and `convertTransformer` for the constructors' first argument, each reading every member once, in lexicographic order, into a null-prototype record before the constructor checks `type` or the strategy), `normalizeExpectedLength` (every `expectedLength` and `FixedLengthStream` length converts through it, as C++ converts a uint64_t), `promiseResolvedWith` (WebIDL's "a promise resolved with", for the controllers' start() results and the transformer's cancel and flush) and the promise-slot helpers (`newHandledPending`, `newHandledRejected`, `slotPromise`, `slotRejectedPromise`, `resolveSlot` and `rejectSlot`: a writer's ready and closed promises and a reader's closed promise are made, read and settled through them, the field taking its settled promise before the old value settles, and every promise they make is marked handled), and passes on `records.ts`'s helpers (the `convert*` results are record classes); requires only `records.ts`, `compat.ts` and `messages.ts` |
+| `compat.ts`   | `cppCompat`: true for a worker without `spec_compliant_streams`, read once per context (see KEY RULES), and the flags that `cppCompat` code consults as C++ does (listed in KEY RULES); leaf module |
+| `cpp-conversion.ts` | The C++ implementation's argument conversions, as jsg performs them, for `cppCompat`: `convertJsgInt`, `convertJsgUint64` and `convertJsgCallback`, and the ReadableStream, WritableStream and TransformStream constructors' conversions (the source, sink or transformer first, in C++'s member order, then each strategy, with the types checked after all of them); requires only `common.ts` and `messages.ts` |
+| `messages.ts` | The error texts whose wording depends on `spec_compliant_streams`, each chosen once as the module loads; requires only `compat.ts` |
 | `queue.ts`    | QUEUED backend: single-queue/multi-cursor, JS sources; fence interfaces; invariant list      |
 | `native.ts`   | NATIVE backend: C++-backed pull conduit; **the C++/JS contract** + invariants                |
 | `readable.ts` | Reader layer + queued controllers (their shared state machine in `QueuedControllerCore`) + the BACKEND-DISPATCH points (constructor, tee, chains, byte-capable gate, JS-to-C++ extraction) |
@@ -126,6 +130,10 @@ a native-to-native `pipeTo()`: once the pipe settles, its source is
 unlocked (still closed), and its destination, whose native sink the pipe
 also extracted, is closed or errored with the pipe's error and unlocked
 (`finishNativePipe` in readable.ts), as a pipe releases its endpoints.
+Without spec_compliant_streams, that pipe's source instead stays readable,
+with no controller, until the pipe settles, and then closes, or errors
+with the pipe's error, before the destination does, as the legacy C++
+streams' source does; the interop error hook leaves it alone meanwhile.
 The Node.js interop closed-promise settles then, and the interop error
 hook, which acts only
 on a readable stream, cannot reach the moved source. A queued source's
@@ -196,11 +204,31 @@ connection.
   while the bytes are still being read, and a source failure no longer
   errors it. Keep the two paths' outcomes identical when changing
   either.
+- `spec_compliant_streams` selects how closely the implementation follows
+  the spec. Without it (`cppCompat`, which `compat.ts` reads once per
+  context), the implementation reproduces the C++ implementation's
+  behaviors, including where those depart from the spec. Each branch the
+  flag selects is tagged `cpp-compat (<ID>)`, naming the divergence it
+  reproduces, and leaves every result with the flag on unchanged. Error
+  texts that depend on the flag live in `messages.ts`.
+  - An ID is a suite's prefix and a row of the suite's divergence ledger:
+    `RS-3` is ledger #3 of `src/tests/streams/readable/AGENTS.md`. The
+    prefixes name suites under `src/tests/streams/`: RS `readable`, RB
+    `readable-byte`, WS `writable`, TF `transform`, QS `strategies`, PP
+    `piping`, ID `identity`, CP `compression` (its ledger is in its
+    `README.md`), EN `encoding` and DG `digest`; NS names
+    `src/tests/node/stream/`.
+  - A `U` before the number (`RB-U6`) marks a difference the suite's tests
+    pin that its ledger does not list. SK (`sockets`) and HR
+    (`htmlrewriter`) number those of suites without a ledger, AT those of
+    the JS RPC stream tests in `src/workerd/api/tests/`, BR those of the
+    bridge (`js-readable-stream.c++`), and OP those of other modules'
+    tests. No ledger defines these, so the comment at such a tag states
+    the behavior it reproduces.
 - The implementation hard-codes the modern side of every streams
-  compatibility flag but those below, which it consults as C++ does. It
-  reads each at its point of use, since these modules load before the
-  flags are known. `src/tests/streams/AGENTS.md` lists the cells that run
-  their unflagged sides.
+  compatibility flag but those below, which it consults as C++ does.
+  `compat.ts` reads those the implementation itself uses. `src/tests/streams/AGENTS.md` lists the
+  cells that run their unflagged sides.
   - `streams_byob_reader_detaches_buffer`: without it, a BYOB `read()` of
     a stream that C++ implements as an internal stream (a native one, or
     the readable of an identity or compression stream, which mark their
@@ -220,8 +248,8 @@ connection.
     is gated. Internal `fromPull()` and `fromWrite()` use private
     `cppExports` factories with record-class sources and sinks, matching
     C++'s internal factories. The five controller and BYOB-request
-    globals are installed whatever the flag says, unlike C++'s (readable
-    ledger #39).
+    classes are globals only with the flag, as C++'s are, or under
+    `spec_compliant_streams` (readable ledger #39).
   - `transformstream_enable_standard_constructor`: without it, user
     code's `new TransformStream()` takes over a new
     IdentityTransformStream's pair, ignoring its arguments and warning
@@ -238,12 +266,30 @@ connection.
   - `set_tostring_tag`: without it, no stream class has a
     `Symbol.toStringTag`, nor does the async iterator.
     `removeToStringTagsUnlessFlagged()` in `streams.ts` removes them, called
-    from `main-post.ts` since these modules load before the flags are
-    known; `DigestStream` and `FileSystemWritableFileStream` remove theirs
-    as their modules load, which is after `main-post.ts`.
+    from `main-post.ts` once it has installed the streams; `DigestStream`
+    and `FileSystemWritableFileStream` remove theirs as their modules load,
+    which is after `main-post.ts`.
+- Without `spec_compliant_streams`, the implementation also consults these
+  flags where C++ does, as `compat.ts` reads them; its comments say what
+  each selects. With the flag on, none of them has any effect.
+  `pedantic_wpt`, `streams_no_default_auto_allocate_chunk_size`,
+  `internal_writable_stream_abort_clears_queue`,
+  `fixup-transform-stream-backpressure`,
+  `encoder_stream_spec_compliant_backpressure`,
+  `writable_stream_spec_compliant_writer`, `pipe_to_backward_propagation`,
+  `capture_async_api_throws`, `workers_api_getters_setters_on_prototype`,
+  `enable_fast_jsg_struct`, `internal_stream_byob_return_view` and
+  `spec_compliant_property_attributes`. The last also decides, as for C++'s
+  classes, whether the stream classes are own properties of the global as
+  well as of its prototype (`defineGlobalClasses()` in `installer.ts`,
+  readable ledger #46).
+- One difference from a JSG class is left without `spec_compliant_streams`:
+  `prototype` is a non-writable property of a JavaScript class, and writable
+  on a JSG one.
 - Do not port logic across the fence without checking BOTH invariant
   lists (`queue.ts` and `native.ts` headers).
 - The native source contract (V8-private marker, standard pull/cancel hooks,
+  a release hook that drops the source without cancelling it,
   byobRequest discrimination, once-per-pull delivery of a non-empty
   answer, memory handed over that the conduit neither checks nor
   transfers, per-pull abort signal for cancellation, under-delivery =

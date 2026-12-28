@@ -5,8 +5,8 @@
 // ReadableStreamDefaultController: enqueue/close/error and desiredSize
 // accounting.
 
-import { strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { tsSpec } from 'which-impl';
 import { rejectionOf } from 'helpers';
 
 // desiredSize tracks hwm minus queued sizes during start() and recovers
@@ -140,7 +140,7 @@ export const errorIdempotence = {
 };
 
 // close() twice and enqueue() after close throw TypeError on both sides,
-// with different messages.
+// with C++'s messages except under TypeScript with spec_compliant_streams.
 export const closeTerminality = {
   test() {
     let controller;
@@ -152,13 +152,13 @@ export const closeTerminality = {
     controller.close();
     throws(() => controller.close(), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'Cannot close a stream that is already closed or closing'
         : 'This ReadableStream is closed.',
     });
     throws(() => controller.enqueue('x'), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'Cannot enqueue a chunk into a stream that is closed or closing'
         : 'Unable to enqueue',
     });
@@ -188,9 +188,10 @@ export const closeDrainsQueue = {
 // desiredSize as hwm minus the queued chunks (-1) before the error, then
 // errors the stream: the queued chunks are discarded, reads and closed
 // reject with the error and desiredSize turns null. The C++ implementation
-// treats the requested close as final: desiredSize is already 0, the late
-// error is ignored and the chunks drain to a clean close. error() throws
-// on neither side. Two chunks are queued so the pre-error desiredSize
+// treats the requested close as final, as TypeScript does without
+// spec_compliant_streams: desiredSize is already 0, the late error is
+// ignored and the chunks drain to a clean close. error() throws on
+// neither side. Two chunks are queued so the pre-error desiredSize
 // discriminates: at hwm 1 a single chunk reads 0 on both sides.
 export const errorAfterCloseWithQueuedChunk = {
   async test() {
@@ -204,10 +205,10 @@ export const errorAfterCloseWithQueuedChunk = {
     controller.enqueue('a');
     controller.enqueue('b');
     controller.close();
-    strictEqual(controller.desiredSize, usingTsImpl ? -1 : 0);
+    strictEqual(controller.desiredSize, tsSpec ? -1 : 0);
     controller.error(err);
     const reader = rs.getReader();
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(controller.desiredSize, null);
       strictEqual(await rejectionOf(reader.read()), err);
       strictEqual(await rejectionOf(reader.closed), err);
@@ -218,6 +219,31 @@ export const errorAfterCloseWithQueuedChunk = {
       strictEqual((await reader.read()).done, true);
       await reader.closed;
     }
+  },
+};
+
+// DIVERGENCE (ledger #18): cancel() while a close() is still pending
+// (chunks queued). Per spec the stream is still "readable", so the
+// TypeScript implementation calls the source's cancel(). The C++
+// implementation's close() clears the source's algorithms at once, as
+// TypeScript does without spec_compliant_streams: the cancel resolves
+// without calling it. The byte source's mirror is readable-byte #23.
+export const cancelAfterCloseWithQueuedChunk = {
+  async test() {
+    const reasons = [];
+    let controller;
+    const rs = new ReadableStream({
+      start(c) {
+        controller = c;
+      },
+      cancel(reason) {
+        reasons.push(reason);
+      },
+    });
+    controller.enqueue('a');
+    controller.close();
+    strictEqual(await rs.cancel('stop'), undefined);
+    deepStrictEqual(reasons, tsSpec ? ['stop'] : []);
   },
 };
 

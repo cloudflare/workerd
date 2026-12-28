@@ -1011,13 +1011,17 @@ KJ_TEST("Server: UDP listener survives connect() handler exceptions") {
 }
 
 // How a test worker gets its streams implementation: the default, which the TS_WEB_STREAMS
-// autogate decides, or the TypeScript streams, through the typescript_implemented_streams flag.
-enum class StreamsSelection { DEFAULT, TYPESCRIPT_FLAG };
+// autogate decides, or the TypeScript streams, through the typescript_implemented_streams flag,
+// without or with spec_compliant_streams.
+enum class StreamsSelection { DEFAULT, TYPESCRIPT_FLAG, TYPESCRIPT_SPEC_COMPLIANT };
 
 void testClientDisconnectCancelsResponseBody(StreamsSelection streams) {
-  auto compatibilityFlags = streams == StreamsSelection::TYPESCRIPT_FLAG
-      ? R"(["typescript_implemented_streams"])"_kj
-      : "[]"_kj;
+  kj::StringPtr compatibilityFlags = "[]"_kj;
+  if (streams == StreamsSelection::TYPESCRIPT_FLAG) {
+    compatibilityFlags = R"(["typescript_implemented_streams"])"_kj;
+  } else if (streams == StreamsSelection::TYPESCRIPT_SPEC_COMPLIANT) {
+    compatibilityFlags = R"(["typescript_implemented_streams", "spec_compliant_streams"])"_kj;
+  }
   TestServer test(singleWorker(kj::str(R"((
     compatibilityDate = "2024-10-01",
     compatibilityFlags = )"_kj,
@@ -1060,16 +1064,15 @@ void testClientDisconnectCancelsResponseBody(StreamsSelection streams) {
     // Dropping the connection here disconnects the client while the body is still open.
   }
 
-  // The C++ streams cancel the source of a dropped pump with undefined; the TypeScript streams,
-  // with the AbortError they give a destination that went away. workerd's streams suite records
-  // the divergence (src/tests/streams/readable/AGENTS.md, divergence 38). The autogate is read
-  // here, once the server's config has initialized it.
-  bool typescriptStreams = streams == StreamsSelection::TYPESCRIPT_FLAG ||
-      util::Autogate::isEnabled(util::AutogateKey::TS_WEB_STREAMS);
+  // The C++ streams, and the TypeScript streams without spec_compliant_streams, cancel the source
+  // of a dropped pump with undefined; the TypeScript streams with the flag, with the AbortError
+  // they give a destination that went away. workerd's streams suite records the divergence
+  // (src/tests/streams/readable/AGENTS.md, divergence 38).
   auto conn = test.connect("test-addr");
   conn.httpGet200("/state",
-      typescriptStreams ? "canceled:AbortError: The stream's destination was disconnected."_kj
-                        : "canceled:undefined"_kj);
+      streams == StreamsSelection::TYPESCRIPT_SPEC_COMPLIANT
+          ? "canceled:AbortError: The stream's destination was disconnected."_kj
+          : "canceled:undefined"_kj);
 }
 
 KJ_TEST("Server: client disconnect cancels a JavaScript ReadableStream response body") {
@@ -1078,6 +1081,10 @@ KJ_TEST("Server: client disconnect cancels a JavaScript ReadableStream response 
 
 KJ_TEST("Server: client disconnect cancels a TypeScript-implemented ReadableStream response body") {
   testClientDisconnectCancelsResponseBody(StreamsSelection::TYPESCRIPT_FLAG);
+}
+
+KJ_TEST("Server: client disconnect cancels a spec-compliant TypeScript ReadableStream body") {
+  testClientDisconnectCancelsResponseBody(StreamsSelection::TYPESCRIPT_SPEC_COMPLIANT);
 }
 
 KJ_TEST("Server: serve Service Worker using the new module registry") {

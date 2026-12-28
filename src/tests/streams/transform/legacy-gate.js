@@ -10,10 +10,11 @@
 //
 // DIVERGENCE (encoding ledger #10): C++'s TextEncoderStream and
 // TextDecoderStream build their pairs through the same constructor and
-// throw too; TypeScript's construct.
+// throw too, as TypeScript's do without spec_compliant_streams; with the
+// flag, TypeScript's construct.
 
 import { ok, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const legacyStandardConstructorGated = {
   test() {
@@ -29,7 +30,7 @@ export const legacyStandardConstructorGated = {
     throws(() => new TransformStream({ transform() {} }), expected);
     ok(new IdentityTransformStream().readable instanceof ReadableStream);
     ok(new CompressionStream('gzip').readable instanceof ReadableStream);
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(new TextEncoderStream().readable instanceof ReadableStream);
       ok(new TextDecoderStream().readable instanceof ReadableStream);
     } else {

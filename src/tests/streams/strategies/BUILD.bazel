@@ -23,6 +23,15 @@ wd_test(
     data = strategies_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "strategies-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = strategies_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag, enforcing
 # that pedantic mode changes nothing on this suite's surface.
 wd_test(

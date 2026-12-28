@@ -14,8 +14,8 @@
 
 /* global ReadableStreamDrainingReader */
 
-import { ok, strictEqual, deepStrictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { ok, strictEqual, deepStrictEqual, throws, rejects } from 'node:assert';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 // Drains the reader to EOF, returning the concatenated bytes.
 async function drainToBytes(reader) {
@@ -103,10 +103,12 @@ export const drainingReaderDrainsIdentityStream = {
     }
     // Queued writes and a close settle through draining-reader consumption
     // exactly as through a default reader: the rendezvous holds across the
-    // conduit. The first read's pull hands over everything already written,
-    // one chunk per write, so a read sweeps every write made before it; the
-    // close follows once the last write is consumed, with the last chunks
-    // or in its own read.
+    // conduit. With spec_compliant_streams the first read's pull hands over
+    // everything already written, one chunk per write, so a read sweeps
+    // every write made before it; the close follows once the last write is
+    // consumed, with the last chunks or in its own read. Without the flag a
+    // pull hands over one write, as C++ reads take one write each, so each
+    // read takes one.
     const its = new IdentityTransformStream();
     const writer = its.writable.getWriter();
     const enc = new TextEncoder();
@@ -120,14 +122,30 @@ export const drainingReaderDrainsIdentityStream = {
     const reader = new ReadableStreamDrainingReader(its.readable);
     strictEqual(its.readable.locked, true);
     const first = await reader.read();
-    deepStrictEqual(
-      first.chunks.map((chunk) => dec.decode(chunk)),
-      ['hello ', 'draining ', 'world']
-    );
-    if (!first.done) {
-      const tail = await reader.read();
-      strictEqual(tail.done, true);
-      strictEqual(tail.chunks.length, 0);
+    if (tsSpec) {
+      deepStrictEqual(
+        first.chunks.map((chunk) => dec.decode(chunk)),
+        ['hello ', 'draining ', 'world']
+      );
+      if (!first.done) {
+        const tail = await reader.read();
+        strictEqual(tail.done, true);
+        strictEqual(tail.chunks.length, 0);
+      }
+    } else {
+      const reads = [first.chunks.map((chunk) => dec.decode(chunk))];
+      let done = first.done;
+      while (!done) {
+        const next = await reader.read();
+        reads.push(next.chunks.map((chunk) => dec.decode(chunk)));
+        done = next.done;
+      }
+      deepStrictEqual(reads.slice(0, 3), [
+        ['hello '],
+        ['draining '],
+        ['world'],
+      ]);
+      for (const tail of reads.slice(3)) deepStrictEqual(tail, []);
     }
     await Promise.all(pending);
   },
@@ -172,6 +190,42 @@ export const drainingReaderBatchesBufferedChunks = {
   },
 };
 
+export const drainingReaderTakesTeeBranchBacklogAlone = {
+  async test() {
+    if (!usingTsImpl) {
+      strictEqual(typeof ReadableStreamDrainingReader, 'undefined');
+      return;
+    }
+    // With spec_compliant_streams, the first write settles only once both
+    // branches have read it, so the backlog below never forms.
+    if (tsSpec) return;
+    // Without the flag, a read of a branch that has chunks buffered returns
+    // them without pulling the source, as a kj tee branch does in C++: a
+    // write made since is left for the next read.
+    const its = new IdentityTransformStream();
+    const writer = its.writable.getWriter();
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const [a, b] = its.readable.tee();
+    const first = writer.write(enc.encode('a'));
+    await a.getReader().read();
+    await first;
+    const second = writer.write(enc.encode('b'));
+    const reader = new ReadableStreamDrainingReader(b);
+    const read1 = await reader.read();
+    deepStrictEqual(
+      read1.chunks.map((chunk) => dec.decode(chunk)),
+      ['a']
+    );
+    const read2 = await reader.read();
+    deepStrictEqual(
+      read2.chunks.map((chunk) => dec.decode(chunk)),
+      ['b']
+    );
+    await second;
+  },
+};
+
 export const drainingReaderDrainsFixedLengthStream = {
   async test() {
     if (!usingTsImpl) {
@@ -191,6 +245,35 @@ export const drainingReaderDrainsFixedLengthStream = {
     strictEqual(new TextDecoder().decode(bytes), 'foo bar baz');
     strictEqual(bytes.byteLength, 11);
     await Promise.all(pending);
+  },
+};
+
+export const drainingReaderFindsShortFixedLengthClose = {
+  async test() {
+    if (!usingTsImpl) {
+      strictEqual(typeof ReadableStreamDrainingReader, 'undefined');
+      return;
+    }
+    // The close comes after the first read and before the second, as when
+    // the bridge's pump writes out the first read's bytes before reading
+    // again. The second read is the one that finds the end: it errors
+    // (ledger #11: TypeError, or RangeError under spec_compliant_streams,
+    // which errors the stream at the close).
+    const fls = new FixedLengthStream(12);
+    const writer = fls.writable.getWriter();
+    const reader = new ReadableStreamDrainingReader(fls.readable);
+    const written = writer.write(new TextEncoder().encode('first '));
+    const { chunks } = await reader.read();
+    strictEqual(
+      chunks.reduce((n, chunk) => n + chunk.byteLength, 0),
+      6
+    );
+    await written;
+    await writer.close().catch(() => {});
+    await rejects(reader.read(), (err) => {
+      ok(err instanceof (tsSpec ? RangeError : TypeError));
+      return /did not see all expected bytes/.test(err.message);
+    });
   },
 };
 

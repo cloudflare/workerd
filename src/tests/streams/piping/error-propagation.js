@@ -8,7 +8,7 @@
 // identity.
 
 import { strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const rejectionOf = (p) =>
   p.then(
@@ -67,10 +67,10 @@ export const sourceStartsErroredPreventAbort = {
 
 // A source erroring after a chunk while the destination never desires
 // (hwm 0): the pipe rejects with the error and the abort hook receives
-// it. DIVERGENCE (the WPT 'dest never desires chunks' seeds): C++
-// writes the chunk anyway — its pipe loop ignores the destination's
-// desiredSize — while TypeScript respects backpressure and never
-// writes.
+// it. DIVERGENCE (the WPT 'dest never desires chunks' seeds): C++, and
+// TypeScript without spec_compliant_streams, write the chunk anyway —
+// the pipe loop ignores the destination's desiredSize — while TypeScript
+// with the flag respects backpressure and never writes.
 export const sourceErroredAfterChunkHwmZero = {
   async test() {
     const err = new Error('src-err');
@@ -99,7 +99,7 @@ export const sourceErroredAfterChunkHwmZero = {
     await scheduler.wait(5);
     controller.error(err);
     strictEqual(await rejectionOf(pipeP), err);
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(wrote.length, 0);
     } else {
       strictEqual(wrote.length, 1);
@@ -142,7 +142,7 @@ export const sourceErroredAfterChunkHwmZeroPreventAbort = {
     controller.error(err);
     strictEqual(await rejectionOf(pipeP), err);
     strictEqual(abortCalled, false);
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(wrote.length, 0);
     } else {
       strictEqual(wrote.length, 1);

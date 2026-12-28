@@ -57,18 +57,20 @@ Parts of the contract that are easy to break:
 - **`write()` acquires and immediately releases a writer.** That looks pointless
   but is what makes a stream already locked to a writer fail, and it is the C++
   behavior. `seek()` and `truncate()` deliberately do not, so they succeed on a
-  locked stream. `writeRejectsWhenLockedButSeekDoesNot` pins the asymmetry,
+  locked stream. `writeFailsWhenLockedButSeekDoesNot` pins the asymmetry,
   including the message, which says "reader" though the stream is writable.
 - **Strings are NOT encoded on the TypeScript side.** The file system writes
   them as WTF-8, which `TextEncoder` cannot produce. Forward them to the
   context, exactly as `crypto/digest-stream.ts` forwards to `update()`.
-- **The two failure modes have different shapes.** JSG unwraps arguments before
-  a method body runs, so a bad option bag is a synchronous throw while a file
-  that cannot be opened is a rejection. `createWritable` is therefore
-  deliberately **not** an `async function` — that would turn the former into a
-  rejection too. It classifies by exception type: a DOMException becomes a
-  rejection, anything else is rethrown. `badOptionsThrowSynchronously` and
-  `createWritableRejectsForeignReceiver` hold the two apart.
+- **The failure modes have different shapes.** A file that cannot be opened is
+  always a rejection, and a foreign receiver always a synchronous throw. A bad
+  argument or a locked stream is a rejection under `capture_async_api_throws`
+  and a synchronous throw without it, whatever `spec_compliant_streams` is.
+  `createWritable` is therefore deliberately **not** an `async function`, which
+  would reject for all of them. For what the native op throws, it classifies by
+  exception type: a DOMException becomes a rejection, anything else is rethrown.
+  `webfs-test.js`'s `writableFailuresFollowCaptureAsyncApiThrows` and
+  `writableForeignReceiversThrow` hold them apart in both implementations.
 - **The option bag is coerced, not type-checked.** JSG unwraps
   `jsg::Optional<bool>` with ToBoolean, so `{keepExistingData: 'false'}` opts
   _in_. The TypeScript side reproduces this with `!!`, held by
@@ -98,9 +100,8 @@ directory in it.
 ## INTENTIONAL DIVERGENCES
 
 - **The option bag is read before the receiver is checked**, the opposite of
-  JSG's order. A call that is wrong in both ways reports the bag where C++
-  reports the receiver. Both are synchronous TypeErrors, so only the message
-  differs.
+  JSG's order. A call that is wrong in both ways fails for the bag, a rejection
+  under `capture_async_api_throws`, where C++ throws for the receiver.
 
 ## ANTI-PATTERNS
 
@@ -108,7 +109,7 @@ directory in it.
 - **NEVER** reference `this` in the sink closures passed to `super()` — they are
   evaluated before `super()` returns, while `this` is still in its temporal dead
   zone. Capture the context in a local first.
-- **NEVER** make `createWritable` an `async function`; it would collapse the two
+- **NEVER** make `createWritable` an `async function`; it would collapse the
   failure shapes into one.
 - **NEVER** declare `type: 'bytes'` on the sink. `webstreams/writable.ts`
   rejects any non-undefined `type`, byte-oriented writable streams not being a

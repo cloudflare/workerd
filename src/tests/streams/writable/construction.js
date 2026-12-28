@@ -7,19 +7,19 @@
 //
 // DIVERGENCE: invalid highWaterMark values throw TypeError from the C++
 // jsg integer-conversion boundary ("cannot be converted because it is
-// negative"/"not an integer") but RangeError("Invalid highWaterMark")
-// from the TypeScript implementation, which follows the spec's
-// ExtractHighWaterMark. This is the writable-streams/bad-strategies
+// negative"/"not an integer"), as from the TypeScript implementation
+// without spec_compliant_streams, but RangeError("Invalid highWaterMark")
+// with the flag, which follows the spec's ExtractHighWaterMark. This is the writable-streams/bad-strategies
 // WPT failure pair ("We have TypeError, they want RangeError").
 
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
-import { usingTsImpl, pedanticWpt } from 'which-impl';
+import { pedanticWpt, tsSpec } from 'which-impl';
 
 // Invalid highWaterMark values are rejected at construction; the error
 // type diverges per implementation.
 export const highWaterMarkValidated = {
   test() {
-    const expected = usingTsImpl ? RangeError : TypeError;
+    const expected = tsSpec ? RangeError : TypeError;
     [-1, -Infinity, NaN, {}, 'foo'].forEach((highWaterMark) => {
       throws(() => new WritableStream(undefined, { highWaterMark }), expected);
     });
@@ -40,13 +40,14 @@ export const highWaterMarkValidated = {
 };
 
 // DIVERGENCE: the spec requires underlyingSink.type to be undefined
-// (RangeError otherwise). The TypeScript implementation enforces this;
-// C++ ignores the property entirely unless pedantic_wpt is set
+// (RangeError otherwise). The TypeScript implementation with
+// spec_compliant_streams enforces this; C++, and TypeScript without the
+// flag, ignore the property entirely unless pedantic_wpt is set
 // (standard.c++ WritableStreamJsController::setup).
 export const sinkTypeValidation = {
   test() {
     for (const type of ['bytes', null, '']) {
-      if (usingTsImpl || pedanticWpt) {
+      if (tsSpec || pedanticWpt) {
         throws(() => new WritableStream({ type }), RangeError);
       } else {
         new WritableStream({ type });
@@ -60,10 +61,11 @@ export const sinkTypeValidation = {
 // DIVERGENCE: the spec converts the queuingStrategy argument before
 // inspecting the underlying sink (the WPT constructor.any "converted
 // after queuingStrategy" case), its members in lexicographic order:
-// highWaterMark and its ToNumber, then size. TypeScript follows it. C++
-// converts the sink dictionary first, then the strategy in the same
-// order. Every sink member is logged: C++ reads them in its own order,
-// TypeScript in the spec's lexicographic order.
+// highWaterMark and its ToNumber, then size. TypeScript with
+// spec_compliant_streams follows it. C++ converts the sink dictionary
+// first, then the strategy in the same order. Every sink member is
+// logged: C++ reads them in its own order, the spec in its lexicographic
+// order.
 export const argumentConversionOrder = {
   test() {
     const order = [];
@@ -95,7 +97,7 @@ export const argumentConversionOrder = {
       },
     });
     new WritableStream(sink, strategy);
-    if (usingTsImpl) {
+    if (tsSpec) {
       deepStrictEqual(order, [
         'strategy.highWaterMark',
         'hwm.valueOf',
@@ -122,26 +124,28 @@ export const argumentConversionOrder = {
 };
 
 // DIVERGENCE: a null underlyingSink is accepted by C++, which converts it
-// as a WebIDL dictionary (no sink), but rejected by TypeScript (spec: the
-// argument is typed `object`, which null is not). Every other primitive
-// throws TypeError, and a function is accepted and its members read, in
-// both (spec).
+// as a WebIDL dictionary (no sink), and by TypeScript without
+// spec_compliant_streams, but rejected with the flag (spec: the argument is
+// typed `object`, which null is not). Every other primitive throws
+// TypeError, with jsg's text except with the flag, and a function is
+// accepted and its members read, in both (spec).
+const sinkError = tsSpec
+  ? { name: 'TypeError', message: 'underlyingSink must be an object' }
+  : {
+      name: 'TypeError',
+      message:
+        "Failed to construct 'WritableStream': constructor parameter 1 is " +
+        "not of type 'UnderlyingSink'.",
+    };
 export const garbageSinkValidation = {
   test() {
-    const sinkError = {
-      name: 'TypeError',
-      message: 'underlyingSink must be an object',
-    };
-    if (usingTsImpl) {
+    if (tsSpec) {
       throws(() => new WritableStream(null), sinkError);
     } else {
       new WritableStream(null);
     }
     for (const sink of [42, 'x', true, 1n, Symbol('s')]) {
-      throws(
-        () => new WritableStream(sink),
-        usingTsImpl ? sinkError : TypeError
-      );
+      throws(() => new WritableStream(sink), sinkError);
     }
     let started = false;
     new WritableStream(
@@ -157,22 +161,21 @@ export const garbageSinkValidation = {
 
 // The strategy argument converts as a WebIDL dictionary in both (spec):
 // null means no strategy, a function's members are read, and every other
-// primitive throws TypeError (messages differ).
+// primitive throws TypeError, with jsg's text except under TypeScript with
+// spec_compliant_streams.
 export const strategyArgumentShapes = {
   test() {
     const desiredSize = (strategy) =>
       new WritableStream({}, strategy).getWriter().desiredSize;
     strictEqual(desiredSize(null), 1);
     for (const strategy of [5, 'x', true, 1n, Symbol('s')]) {
-      throws(
-        () => desiredSize(strategy),
-        usingTsImpl
-          ? {
-              name: 'TypeError',
-              message: 'The queuing strategy must be an object.',
-            }
-          : TypeError
-      );
+      throws(() => desiredSize(strategy), {
+        name: 'TypeError',
+        message: tsSpec
+          ? 'The queuing strategy must be an object.'
+          : "Failed to construct 'WritableStream': constructor parameter 2 " +
+            "is not of type 'StreamQueuingStrategy'.",
+      });
     }
     const strategy = Object.assign(function strategy() {}, {
       highWaterMark: 3,
@@ -183,11 +186,12 @@ export const strategyArgumentShapes = {
 
 // DIVERGENCE: which error wins when two are possible. Both reject a
 // primitive sink before reading the strategy, so its TypeError beats a
-// throwing strategy getter (spec). TypeScript checks the sink's type
-// before the highWaterMark's range (spec), so an invalid sink type's
-// RangeError beats an invalid highWaterMark's; C++ converts highWaterMark
-// to an integer before the sink's type is checked (pedantic_wpt
-// included), so its TypeError wins. Both convert every sink member
+// throwing strategy getter (spec). The spec (TypeScript with
+// spec_compliant_streams) checks the sink's type before the
+// highWaterMark's range, so an invalid sink type's RangeError beats an
+// invalid highWaterMark's; C++ converts highWaterMark to an integer before
+// the sink's type is checked (pedantic_wpt included), so its TypeError
+// wins. Both convert every sink member
 // before they check the type or the highWaterMark (spec), so a
 // non-callable write (TypeError, messages differ) or a throwing write
 // getter beats an invalid type, and a non-callable write beats an
@@ -197,7 +201,7 @@ export const conversionErrorPrecedence = {
     const boom = new Error('boom');
     const writeError = {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'underlyingSink.write must be a function'
         : "Incorrect type for the 'write' field on 'UnderlyingSink': the provided value is not of type 'function'.",
     };
@@ -208,13 +212,11 @@ export const conversionErrorPrecedence = {
             throw boom;
           },
         }),
-      usingTsImpl
-        ? { name: 'TypeError', message: 'underlyingSink must be an object' }
-        : TypeError
+      sinkError
     );
     throws(
       () => new WritableStream({ type: 'bytes' }, { highWaterMark: -1 }),
-      usingTsImpl
+      tsSpec
         ? { name: 'RangeError', message: 'Invalid underlying sink type' }
         : {
             name: 'TypeError',
@@ -242,9 +244,10 @@ export const conversionErrorPrecedence = {
 
 // DIVERGENCE: with no backpressure the spec starts the stream with an
 // already-resolved ready promise (the WPT constructor.any "ready should
-// fulfill immediately" case). TypeScript's ready is fulfilled within a
-// microtask of construction; C++ resolves it only on a later turn. Both
-// report desiredSize 1 immediately.
+// fulfill immediately" case). TypeScript's ready with
+// spec_compliant_streams is fulfilled within a microtask of construction;
+// C++ returns a promise derived from it, which settles a microtask later.
+// Both report desiredSize 1 immediately.
 export const readyFulfillTiming = {
   async test() {
     const ws = new WritableStream();
@@ -256,7 +259,7 @@ export const readyFulfillTiming = {
       () => (state = 'rejected')
     );
     await Promise.resolve();
-    strictEqual(state, usingTsImpl ? 'fulfilled' : 'pending');
+    strictEqual(state, tsSpec ? 'fulfilled' : 'pending');
     // Both eventually fulfill.
     await writer.ready;
     ok(true);
@@ -264,14 +267,14 @@ export const readyFulfillTiming = {
 };
 
 // A non-callable strategy.size throws TypeError at construction in both
-// implementations, with per-implementation messages (jsg dictionary
-// boundary vs the TypeScript validator).
+// implementations, with the jsg dictionary boundary's message except under
+// TypeScript with spec_compliant_streams.
 export const nonCallableSizeThrows = {
   test() {
     for (const size of [42, 'x']) {
       throws(() => new WritableStream(undefined, { size, highWaterMark: 1 }), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'strategy.size must be a function'
           : "Incorrect type for the 'size' field on 'StreamQueuingStrategy': the provided value is not of type 'function'.",
       });

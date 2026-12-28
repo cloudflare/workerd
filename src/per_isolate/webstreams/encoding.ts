@@ -17,6 +17,8 @@ import type {
   WritableStream as WritableStreamType,
 } from './types';
 import type { CommonHelpers } from './common';
+import type { CompatFlags } from './compat';
+import type { Messages } from './messages';
 import type { RuntimePrimordials } from '../runtime-primordials';
 import type { SerializationHelpers } from '../serialization';
 import type { TextDecoderHelpers } from '../text-decoder';
@@ -69,9 +71,15 @@ const {
   kNullProtoObject,
   TransformerRecord,
   toStringTagProperty,
+  legacyInstanceProperties,
+  defineTransformSides,
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
+const { cppCompat, encoderSpecBackpressure, pedanticWpt } =
+  require('webstreams/compat') as CompatFlags;
+const { textDecoderChunkNotBufferSource } =
+  require('webstreams/messages') as Messages;
 
 // TextDecoderStream's options for every chunk's decode, made once.
 const kDecodeStreamOptions = ObjectFreeze({
@@ -95,6 +103,42 @@ const transformStreamWritableGet = getProtoGetter<
 let assertIsTextEncoderStream: (self: TextEncoderStream) => void;
 let assertIsTextDecoderStream: (self: TextDecoderStream) => void;
 
+// The transformer of an encoder's TransformStream. The implementation's own
+// transforms are made from records, which the flags that govern a user's
+// TransformStream leave standard. cpp-compat (EN-9, EN-10): C++ builds both
+// encoders through its TransformStream constructor, so those flags apply:
+// without transformstream_enable_standard_constructor, the encoder is an
+// identity stream and the constructor warns; without
+// streams_enable_constructors, it throws the ReadableStream constructor's
+// Error. A null-prototype transformer, which is no record, meets them too.
+function encoderTransformer(
+  flush: (controller: object) => void,
+  transform: (chunk: unknown, controller: object) => void
+): object {
+  if (cppCompat) return { __proto__: null, flush, transform };
+  return new TransformerRecord(
+    undefined, // cancel
+    undefined, // expectedLength
+    flush, // flush
+    undefined, // readableType
+    undefined, // start
+    transform, // transform
+    undefined // writableType
+  );
+}
+// The readable strategy of an encoder's TransformStream. cpp-compat:
+// without encoder_stream_spec_compliant_backpressure, C++ passes its
+// TransformStream constructor an empty readable strategy, which gives the
+// readable a high-water mark of 1 (TF-26), so the first write settles
+// without a read.
+function encoderReadableStrategy(): object | undefined {
+  if (cppCompat && !encoderSpecBackpressure) return { __proto__: null };
+  return undefined;
+}
+
+let isTextEncoderStream: (value: unknown) => boolean;
+let isTextDecoderStream: (value: unknown) => boolean;
+
 // ---------------------------------------------------------------------------
 // TextEncoderStream
 //
@@ -110,9 +154,10 @@ class TextEncoderStream {
   #pendingHighSurrogate: string = '';
 
   static {
+    isTextEncoderStream = (value) =>
+      isActualObject(value) && #transform in value;
     assertIsTextEncoderStream = function (self: TextEncoderStream) {
-      if (!isActualObject(self) || !(#transform in self))
-        throw new TypeError('Illegal invocation');
+      if (!isTextEncoderStream(self)) throw new TypeError('Illegal invocation');
     };
   }
 
@@ -154,16 +199,17 @@ class TextEncoderStream {
       }
     };
     this.#transform = new TransformStream(
-      new TransformerRecord(
-        undefined, // cancel
-        undefined, // expectedLength
-        flush, // flush
-        undefined, // readableType
-        undefined, // start
-        transform, // transform
-        undefined // writableType
-      )
+      encoderTransformer(flush, transform),
+      undefined,
+      encoderReadableStrategy()
     );
+    if (legacyInstanceProperties) {
+      defineTransformSides(
+        this,
+        transformStreamReadableGet(this.#transform),
+        transformStreamWritableGet(this.#transform)
+      );
+    }
   }
 
   get encoding(): string {
@@ -200,33 +246,65 @@ interface TextDecoderStreamOptions {
   ignoreBOM?: boolean;
 }
 
+// cpp-compat (EN-1): C++ takes a present options bag, null included, as a
+// dictionary whose `fatal` defaults to true, or to false under pedantic_wpt;
+// without a bag both options default to false, as in the spec. It reads
+// `fatal`, then `ignoreBOM`, once each. A bag that is not an object goes to
+// the decoder, which rejects it. A function is an object here, as to JSG.
+function cppDecoderOptions(options: unknown): unknown {
+  if (options === undefined) return undefined;
+  if (
+    options !== null &&
+    typeof options !== 'function' &&
+    !isActualObject(options)
+  ) {
+    return options;
+  }
+  const bag = options as TextDecoderStreamOptions | null;
+  const fatal = bag === null ? undefined : bag.fatal;
+  const ignoreBOM = bag === null ? undefined : bag.ignoreBOM;
+  return {
+    __proto__: kNullProtoObject,
+    fatal: fatal === undefined ? !pedanticWpt : fatal,
+    ignoreBOM,
+  };
+}
+
 class TextDecoderStream {
   #transform: InstanceType<typeof TransformStream>;
   #decoder: TextDecoder;
 
   static {
+    isTextDecoderStream = (value) => isActualObject(value) && #decoder in value;
     assertIsTextDecoderStream = function (self: TextDecoderStream) {
-      if (!isActualObject(self) || !(#decoder in self))
-        throw new TypeError('Illegal invocation');
+      if (!isTextDecoderStream(self)) throw new TypeError('Illegal invocation');
     };
   }
 
   constructor(label: string = 'utf-8', options?: TextDecoderStreamOptions) {
     markUncloneable(this);
     const { TextDecoder, TextDecoderDecode } = getTextDecoderHelpers();
-    const decoder = new TextDecoder(label, options);
+    // Converted before the options are read, as C++ converts its arguments.
+    if (cppCompat) label = `${label}`;
+    const decoder = new TextDecoder(
+      label,
+      (cppCompat ? cppDecoderOptions(options) : options) as
+        TextDecoderStreamOptions | undefined
+    );
     this.#decoder = decoder;
 
     const transform = (chunk: unknown, controller: object): void => {
       // The writable accepts an AllowSharedBufferSource (Encoding
       // Standard), so a bare SharedArrayBuffer decodes like an
-      // ArrayBuffer.
+      // ArrayBuffer. cpp-compat (EN-8): C++ refuses a bare
+      // SharedArrayBuffer, though it decodes a view of one.
       if (
         !isArrayBufferView(chunk) &&
         !isArrayBuffer(chunk) &&
-        !isSharedArrayBuffer(chunk)
+        (cppCompat || !isSharedArrayBuffer(chunk))
       ) {
-        throw new TypeError('TextDecoderStream: chunk must be a BufferSource');
+        // cpp-compat (EN-4): C++'s text.
+        throw new TypeError(textDecoderChunkNotBufferSource);
       }
       const decoded = TextDecoderDecode(
         decoder,
@@ -246,16 +324,17 @@ class TextDecoderStream {
       }
     };
     this.#transform = new TransformStream(
-      new TransformerRecord(
-        undefined, // cancel
-        undefined, // expectedLength
-        flush, // flush
-        undefined, // readableType
-        undefined, // start
-        transform, // transform
-        undefined // writableType
-      )
+      encoderTransformer(flush, transform),
+      undefined,
+      encoderReadableStrategy()
     );
+    if (legacyInstanceProperties) {
+      defineTransformSides(
+        this,
+        transformStreamReadableGet(this.#transform),
+        transformStreamWritableGet(this.#transform)
+      );
+    }
   }
 
   get encoding(): string {
@@ -309,4 +388,6 @@ ObjectDefineProperties(TextDecoderStream.prototype, {
 module.exports = {
   TextEncoderStream,
   TextDecoderStream,
+  isTextEncoderStream,
+  isTextDecoderStream,
 };

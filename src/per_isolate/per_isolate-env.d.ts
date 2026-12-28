@@ -118,6 +118,10 @@ interface NativeOpsByName {
     // `aborted` property; undefined if `signal` is not an AbortSignal.
     getAborted(signal: unknown): boolean | undefined;
 
+    // The DOM's "signal abort" with `reason` as given, undefined included,
+    // where AbortController.abort() replaces undefined with an AbortError.
+    signalAbort(signal: AbortSignal, reason: unknown): void;
+
     // The rest are the TypeScript AbortSignal's (abort/abort-signal.ts), under
     // TS_ABORT_SIGNAL.
 
@@ -380,6 +384,10 @@ interface NativeOpsByName {
     readableStreamState(
       value: unknown
     ): 'locked' | 'disturbed' | 'readable' | undefined;
+    // `reason` re-created as the C++ implementation delivers a reason it
+    // passes through a KJ exception; for a cancel, undefined becomes an Error
+    // "Stream was cancelled.".
+    tunnelStreamReason(reason: unknown, isCancel: boolean): unknown;
   };
 
   // The timer globals of timers.ts, which checks and converts the arguments

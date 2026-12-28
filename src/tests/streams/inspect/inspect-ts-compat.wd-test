@@ -1,0 +1,35 @@
+using Workerd = import "/workerd/workerd.capnp";
+using InspectModules = import "inspect-modules.capnp";
+
+# Runs the same modules as inspect-ts.wd-test against the TypeScript streams
+# implementation with spec_compliant_streams off, where the TypeScript
+# implementation reproduces the C++ implementation's behaviors. The cell names
+# the flag's disable name, legacy_streams, so the flag stays off at every
+# compatibility date, including in the @all-compat-flags variant.
+#
+# Its flags are those of inspect-ts.wd-test plus the ones inspect-cpp.wd-test
+# pins beyond them, so that where a test branches on tsSpec, the C++
+# expectation this cell asserts holds under the C++ cell's flags.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-inspect-ts-compat",
+      worker = (
+        modules = InspectModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "experimental",
+          # Pinned by inspect-cpp.wd-test.
+          "internal_writable_stream_abort_clears_queue",
+          "writable_stream_spec_compliant_writer",
+          "workers_api_getters_setters_on_prototype",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

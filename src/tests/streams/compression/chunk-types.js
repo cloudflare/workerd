@@ -2,19 +2,21 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// Chunk validation. Divergences:
+// Chunk validation. Divergences, where TypeScript without
+// spec_compliant_streams does as C++ does:
 // - Strings: the C++ internal writable accepts and UTF-8 encodes them (the
 //   reason WPT's compression-bad-chunks is an expected failure there);
-//   TypeScript rejects them per spec.
+//   TypeScript with the flag rejects them per spec.
 // - SharedArrayBuffer and SAB-backed views: C++ accepts (copies out);
-//   TypeScript rejects per Web IDL (no [AllowShared] here).
+//   TypeScript with the flag rejects per Web IDL (no [AllowShared] here).
 // - Invalid-chunk aftermath: the C++ stream SURVIVES a rejected chunk
-//   (later writes flow, close is clean); TypeScript errors BOTH sides.
+//   (later writes flow, close is clean); TypeScript with the flag errors
+//   BOTH sides.
 // Parity: ArrayBuffer, DataView, other views (offsets honored), empty and
 // already-detached inputs are accepted by both.
 
 import { strictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { pump } from 'round-trip';
 
 const enc = new TextEncoder();
@@ -50,7 +52,7 @@ export const stringChunkDiverges = {
   async test() {
     const cs = new CompressionStream('gzip');
     const writer = cs.writable.getWriter();
-    if (usingTsImpl) {
+    if (tsSpec) {
       // Rejected per spec; like any invalid chunk, it errors both sides.
       await rejects(writer.write('hi'), (err) => {
         strictEqual(err.constructor, TypeError);
@@ -75,10 +77,11 @@ export const stringChunkDiverges = {
 };
 
 // SharedArrayBuffer and SAB-backed views: the C++ pair copies the shared
-// bytes out (its write path is shared with the identity streams);
-// TypeScript rejects per Web IDL — BufferSource without [AllowShared] —
-// as WPT compression-bad-chunks requires. The shared buffer is untouched
-// either way.
+// bytes out (its write path is shared with the identity streams), as
+// TypeScript without spec_compliant_streams does; TypeScript with the flag
+// rejects per Web IDL — BufferSource without [AllowShared] — as WPT
+// compression-bad-chunks requires. The shared buffer is untouched either
+// way.
 export const sharedArrayBufferChunkDiverges = {
   async test() {
     const sab = new SharedArrayBuffer(1);
@@ -86,7 +89,7 @@ export const sharedArrayBufferChunkDiverges = {
     for (const chunk of [sab, new Uint8Array(sab)]) {
       const cs = new CompressionStream('gzip');
       const writer = cs.writable.getWriter();
-      if (usingTsImpl) {
+      if (tsSpec) {
         await rejects(writer.write(chunk), (err) => {
           strictEqual(err.constructor, TypeError);
           strictEqual(err.message, tsBadChunkMsg);
@@ -109,21 +112,23 @@ export const sharedArrayBufferChunkDiverges = {
   },
 };
 
-// An invalid chunk rejects its write with a TypeError (message per impl).
-// Aftermath diverges: the C++ stream survives (later writes flow, close is
-// clean) while TypeScript errors BOTH sides, the spec's transform-time
-// error propagation (WPT compression-bad-chunks: the read rejects too).
+// An invalid chunk rejects its write with a TypeError, with C++'s message
+// except under TypeScript with spec_compliant_streams. Aftermath diverges:
+// the C++ stream survives (later writes flow, close is clean), as without
+// the flag, while TypeScript with the flag errors BOTH sides, the spec's
+// transform-time error propagation (WPT compression-bad-chunks: the read
+// rejects too).
 export const invalidChunkAftermathDiverges = {
   async test() {
     const cs = new CompressionStream('gzip');
     const writer = cs.writable.getWriter();
-    const expectedMsg = usingTsImpl ? tsBadChunkMsg : cppBadChunkMsg;
+    const expectedMsg = tsSpec ? tsBadChunkMsg : cppBadChunkMsg;
     await rejects(writer.write(42), (err) => {
       strictEqual(err.constructor, TypeError);
       strictEqual(err.message, expectedMsg);
       return true;
     });
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(writer.write(enc.encode('x')), TypeError);
       await rejects(writer.closed, TypeError);
       await rejects(cs.readable.getReader().read(), TypeError);

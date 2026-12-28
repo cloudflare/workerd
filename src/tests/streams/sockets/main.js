@@ -8,7 +8,10 @@
 export {
   echoRoundTrip,
   degenerateViewsWithHighWaterMark,
+  nativeWritableHasNoBackpressure,
   stringSizesWithHighWaterMark,
+  invalidChunkFailsOnlyItsWrite,
+  nativeEndsConvertReasonOnce,
   greetReadsToEof,
   echoByobReads,
   echoReadAtLeast,
