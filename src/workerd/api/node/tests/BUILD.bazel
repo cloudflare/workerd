@@ -388,6 +388,7 @@ wd_test(
 )
 
 wd_test(
+    size = "large",
     src = "node-globals-reentrant-test.wd-test",
     data = [
         "node-globals-async-override.js",
