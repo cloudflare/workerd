@@ -864,6 +864,76 @@ KJ_TEST("DELETE with LIMIT") {
   KJ_EXPECT(q.getInt(0) == 3);
 }
 
+KJ_TEST("setBroken() fails every query") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  auto count = db.prepare("SELECT COUNT(*) FROM things");
+
+  // An open transaction already holds every lock that its queries need.
+  db.run("BEGIN TRANSACTION");
+  db.run("INSERT INTO things VALUES (1), (2)");
+  auto query = db.run("SELECT id FROM things");
+  KJ_EXPECT(query.getInt(0) == 1);
+
+  db.setBroken(KJ_EXCEPTION(FAILED, "the files are gone"));
+  KJ_EXPECT_THROW_MESSAGE("the files are gone", count.run());
+
+  db.setBroken(KJ_EXCEPTION(DISCONNECTED, "somebody else has the files"));
+  KJ_EXPECT_THROW(DISCONNECTED, query.nextRow());
+  KJ_EXPECT_THROW(DISCONNECTED, count.run());
+  KJ_EXPECT_THROW(DISCONNECTED, db.run("SELECT COUNT(*) FROM things"));
+  KJ_EXPECT_THROW(DISCONNECTED, db.prepare("SELECT COUNT(*) FROM things"));
+  KJ_EXPECT_THROW(DISCONNECTED, db.run("ROLLBACK"));
+}
+
+KJ_TEST("setBroken() while a query starts") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  auto insert = db.prepare("INSERT INTO things VALUES (1)");
+  db.onWrite([&](bool) { db.setBroken(KJ_EXCEPTION(DISCONNECTED, "broke")); });
+
+  KJ_EXPECT_THROW(DISCONNECTED, insert.run());
+}
+
+KJ_TEST("setBroken() while a query of several statements starts") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  db.onWrite([&](bool) { db.setBroken(KJ_EXCEPTION(DISCONNECTED, "broke")); });
+
+  KJ_EXPECT_THROW(DISCONNECTED, db.run("INSERT INTO things VALUES (1); SELECT 1"));
+
+  // The first statement didn't run either.
+  SqliteDatabase other(vfs, kj::Path({"foo"}), kj::WriteMode::MODIFY);
+  KJ_EXPECT(other.run("SELECT COUNT(*) FROM things").getInt(0) == 0);
+}
+
+KJ_TEST("setBroken() while the database is being reset") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  auto count = db.prepare("SELECT COUNT(*) FROM things");
+
+  db.afterReset([](SqliteDatabase& db) {
+    db.setBroken(KJ_EXCEPTION(DISCONNECTED, "broke"));
+    KJ_FAIL_REQUIRE("the reset failed");
+  });
+  KJ_EXPECT_THROW_MESSAGE("the reset failed", db.reset());
+
+  KJ_EXPECT_THROW(DISCONNECTED, count.run());
+  KJ_EXPECT_THROW(DISCONNECTED, db.run("SELECT 1"));
+}
+
 KJ_TEST("reset database") {
   auto dir = kj::newInMemoryDirectory(kj::nullClock());
   SqliteDatabase::Vfs vfs(*dir);
@@ -904,6 +974,25 @@ KJ_TEST("reset database") {
     q2.nextRow();
     KJ_EXPECT(q2.isDone());
   }
+}
+
+KJ_TEST("reset() that fails closes the new database") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  auto walPath = kj::Path({"foo-wal"});
+  db.afterReset([&](SqliteDatabase& db) {
+    db.run("PRAGMA journal_mode=WAL;");
+    db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+    KJ_EXPECT(dir->exists(walPath));
+    KJ_FAIL_REQUIRE("can't set up the database");
+  });
+  KJ_EXPECT_THROW_MESSAGE("can't set up the database", db.reset());
+
+  // SQLite deletes the WAL when the last connection is closed.
+  KJ_EXPECT(!dir->exists(walPath));
+  KJ_EXPECT_THROW_MESSAGE("previous reset() failed", db.run("SELECT 1"));
 }
 
 // Counts 2^21 rows 5^5 times over, which takes a row count past 2^32, all in its first step.

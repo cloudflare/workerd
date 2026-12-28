@@ -660,8 +660,6 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
     Multi multi,
     kj::Maybe<kj::Vector<Statement>&> prelude,
     kj::Maybe<SqliteQueryId> queryId) {
-  sqlite3* db = *this;
-
   ParseContext parseContext;
   KJ_ASSERT(currentParseContext == kj::none, "recursive prepareSql()?");
   KJ_DEFER(currentParseContext = kj::none);
@@ -691,6 +689,9 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
   auto memoryScope = enterMemoryScope();
 
   for (;;) {
+    requireNotBroken();
+
+    sqlite3* db = *this;
     sqlite3_stmt* result;
     const char* tail;
 
@@ -755,6 +756,8 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
               currentParseContext = kj::none;
               KJ_DEFER(currentParseContext = parseContext);
               cb(false);  // prepareSql doesn't have access to allowUnconfirmed, use safe default
+              // The callback can call setBroken().
+              requireNotBroken();
             }
           }
 
@@ -893,11 +896,31 @@ void SqliteDatabase::reset() {
     vfs.directory.remove(path);
   }
 
-  KJ_ON_SCOPE_FAILURE(maybeDb = kj::none);
+  KJ_ON_SCOPE_FAILURE(abortReset());
   init(kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
 
   KJ_IF_SOME(resetCb, afterResetCallback) {
     resetCb(*this);
+  }
+}
+
+void SqliteDatabase::abortReset() {
+  sqlite3* db = &KJ_UNWRAP_OR(maybeDb, return);
+
+  for (auto& listener: resetListeners) {
+    listener.beforeSqliteClose(CloseReason::RESET);
+  }
+  sqlite3_close_v2(db);
+  maybeDb = kj::none;
+}
+
+void SqliteDatabase::setBroken(kj::Exception reason) {
+  brokenReason = kj::mv(reason);
+}
+
+void SqliteDatabase::requireNotBroken() {
+  KJ_IF_SOME(reason, brokenReason) {
+    kj::throwException(reason.clone());
   }
 }
 
@@ -1572,6 +1595,8 @@ void SqliteDatabase::Query::bind(uint i, decltype(nullptr)) {
 }
 
 void SqliteDatabase::Query::nextRow(bool first) {
+  db.requireNotBroken();
+
   auto& statementAndEffect = getStatementAndEffect();
   sqlite3_stmt* statement = statementAndEffect.statement;
 

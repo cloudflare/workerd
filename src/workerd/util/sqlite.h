@@ -319,6 +319,14 @@ class SqliteDatabase {
   // may throw if they depend on tables that haven't been recreated yet).
   void reset();
 
+  // Makes every query fail with `reason` from now on, including one that is between two rows and
+  // those of an open transaction. A later call replaces the reason.
+  //
+  // Without this, the queries on a database whose files have become unusable can still succeed as
+  // long as SQLite has every page that they need in its cache. Unlike after close(), the connection
+  // stays open, so this can be called at any time, even while a query is executing.
+  void setBroken(kj::Exception reason);
+
   // Closes the underlying SQLite connection without reopening it. Every subsequent attempt to
   // use the database, including through existing Statements and Queries, throws. Any open
   // transaction is rolled back (never committed). Idempotent.
@@ -442,6 +450,9 @@ class SqliteDatabase {
   // Set by close(). Distinguishes the closed state from a failed reset() in error messages.
   bool closed = false;
 
+  // Set by setBroken().
+  kj::Maybe<kj::Exception> brokenReason;
+
   // Set while a query is compiling.
   kj::Maybe<StaticRegulator> currentRegulator;
 
@@ -480,6 +491,11 @@ class SqliteDatabase {
   bool inTransaction = false;
 
   void init(kj::Maybe<kj::WriteMode> maybeMode);
+
+  // Closes the connection that a failed reset() has opened, if any.
+  void abortReset();
+
+  void requireNotBroken();
 
   // Describes various kinds of interesting state changes which a statement might apply, which we
   // need to track to implement the SqliteDatabse interface. In particular, we must track
