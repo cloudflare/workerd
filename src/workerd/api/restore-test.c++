@@ -51,18 +51,26 @@ class AsyncGuardedSubrequestChannel final: public IoChannelFactory::SubrequestCh
 };
 
 struct ChannelTestIoChannelFactory final: public TestFixture::DummyIoChannelFactory {
-  ChannelTestIoChannelFactory(TimerChannel& timer, bool& channelCreated, bool& channelDestroyed)
+  ChannelTestIoChannelFactory(TimerChannel& timer,
+      bool& channelCreated,
+      bool& channelDestroyed,
+      TerminationTrigger& termination)
       : DummyIoChannelFactory(timer),
         channelCreated(channelCreated),
-        channelDestroyed(channelDestroyed) {}
+        channelDestroyed(channelDestroyed),
+        termination(termination) {}
 
   kj::Rc<SubrequestChannel> getSubrequestChannelResolved(
       uint, kj::Maybe<Frankenvalue>, kj::Maybe<VersionRequest>, Persistent) override {
+    // Queue termination at capability extraction, before any later JS reaction could hand the
+    // channel to KJ.
+    termination.enqueueTerminatingMicrotask(jsg::Lock::from(v8::Isolate::GetCurrent()));
     return kj::rc<AsyncGuardedSubrequestChannel>(channelCreated, channelDestroyed);
   }
 
   bool& channelCreated;
   bool& channelDestroyed;
+  TerminationTrigger& termination;
 };
 
 // A JsRpcTarget::Server that owns a heap KJ async object so finalizing it inside V8 garbage
@@ -77,6 +85,37 @@ class AsyncGuardedRpcTarget final: public rpc::JsRpcTarget::Server {
  private:
   bool& destroyed;
   kj::PromiseFulfillerPair<void> asyncGuard = kj::newPromiseAndFulfiller<void>();
+};
+
+class TerminatingRpcChannel final: public IoChannelFactory::RpcChannel {
+ public:
+  TerminatingRpcChannel(bool& targetCreated, bool& targetDestroyed, TerminationTrigger& termination)
+      : targetCreated(targetCreated),
+        targetDestroyed(targetDestroyed),
+        termination(termination) {}
+
+  Session restore() override {
+    targetCreated = true;
+    // Queue termination at capability extraction, before any later JS reaction could hand the
+    // capability to KJ.
+    termination.enqueueTerminatingMicrotask(jsg::Lock::from(v8::Isolate::GetCurrent()));
+    return Session{
+      .cap = kj::heap<AsyncGuardedRpcTarget>(targetDestroyed),
+      .task = kj::READY_NOW,
+    };
+  }
+
+  void requireAllowsTransfer() override {}
+
+  kj::OneOf<kj::Array<kj::byte>, kj::Promise<kj::Array<kj::byte>>> getTokenMaybeSync(
+      IoChannelFactory::ChannelTokenUsage) override {
+    return kj::Array<kj::byte>();
+  }
+
+ private:
+  bool& targetCreated;
+  bool& targetDestroyed;
+  TerminationTrigger& termination;
 };
 
 KJ_TEST("restoreCurrentEntrypoint releases captured cap-table channels with its IoContext") {
@@ -128,12 +167,6 @@ KJ_TEST("RestoreServiceCustomEvent does not strand SubrequestChannel on V8 heap 
     import { restore } from "cloudflare:workers";
     export default {
       [restore]() {
-        // The first two turns let restore coercion and capability extraction run. Terminate
-        // before the extra awaitJs reaction that the old implementation needed for handoff.
-        queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => {
-          globalThis.triggerTerminate();
-          for (;;) {}
-        })));
         return globalThis.restoredService;
       },
     };
@@ -143,13 +176,13 @@ KJ_TEST("RestoreServiceCustomEvent does not strand SubrequestChannel on V8 heap 
     .mainModuleSource = SCRIPT,
     .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
         [&](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
-    return kj::rc<ChannelTestIoChannelFactory>(timer, channelCreated, channelDestroyed);
+    return kj::rc<ChannelTestIoChannelFactory>(
+        timer, channelCreated, channelDestroyed, termination);
   }),
   });
 
   fixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
     JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
-      termination.install(js);
       auto stub = js.alloc<Fetcher>(0, Fetcher::RequiresHostAndProtocol::YES);
       auto& fetcherHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<Fetcher>>());
       js.global().set(
@@ -185,20 +218,17 @@ KJ_TEST("RestoreServiceCustomEvent does not strand SubrequestChannel on V8 heap 
 
 KJ_TEST("RestoreRpcStubCustomEvent does not strand JsRpcTarget::Client on V8 heap on termination") {
   TerminationTrigger termination;
-  static bool targetDestroyed = false;
-  targetDestroyed = false;
+  struct State {
+    bool targetCreated = false;
+    bool targetDestroyed = false;
+    TerminationTrigger* termination = nullptr;
+  };
+  State state{.termination = &termination};
   static constexpr auto SCRIPT = R"JS(
     import { restore } from "cloudflare:workers";
     export default {
       [restore]() {
-        const stub = globalThis.makeRpcStub();
-        // The first two turns let restore coercion and capability extraction run. Terminate
-        // before the extra awaitJs reaction that the old implementation needed for handoff.
-        queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => {
-          globalThis.triggerTerminate();
-          for (;;) {}
-        })));
-        return stub;
+        return globalThis.makeRpcStub();
       },
     };
   )JS"_kj;
@@ -207,16 +237,19 @@ KJ_TEST("RestoreRpcStubCustomEvent does not strand JsRpcTarget::Client on V8 hea
 
   fixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
     JSG_WITHIN_CONTEXT_SCOPE(lock, lock.getContext(), [&](jsg::Lock& js) {
-      termination.install(js);
+      auto data = v8::External::New(js.v8Isolate, &state, v8::kExternalPointerTypeTagDefault);
       auto makeStub = jsg::check(
           v8::Function::New(js.v8Context(), [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+        auto* s = static_cast<State*>(
+            info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
         auto& js = jsg::Lock::from(info.GetIsolate());
         auto& ioctx = IoContext::current();
-        rpc::JsRpcTarget::Client client = kj::heap<AsyncGuardedRpcTarget>(targetDestroyed);
-        auto stub = js.alloc<JsRpcStub>(ioctx.addObject(kj::heap(kj::mv(client))), kj::none);
+        kj::Rc<IoChannelFactory::RpcChannel> channel =
+            kj::rc<TerminatingRpcChannel>(s->targetCreated, s->targetDestroyed, *s->termination);
+        auto stub = js.alloc<JsRpcStub>(ioctx.addObject(kj::mv(channel)), kj::none);
         auto& rpcStubHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<JsRpcStub>>());
         info.GetReturnValue().Set(rpcStubHandler.wrap(js, kj::mv(stub)));
-      }));
+      }, data));
       js.global().set(js, "makeRpcStub"_kj, jsg::JsValue(makeStub));
     });
   });
@@ -241,7 +274,8 @@ KJ_TEST("RestoreRpcStubCustomEvent does not strand JsRpcTarget::Client on V8 hea
     fixture.pollEventLoop();
   }
 
-  KJ_EXPECT(targetDestroyed);
+  KJ_EXPECT(state.targetCreated);
+  KJ_EXPECT(state.targetDestroyed);
 
   fixture.expectNoKjIoOnV8Heap();
 }

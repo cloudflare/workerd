@@ -1767,8 +1767,15 @@ void Socket::proxyTo(jsg::Lock& js, jsg::Ref<Socket> other, jsg::Optional<ProxyT
 jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOptions) {
   JSG_REQUIRE(
       secureTransport != SecureTransportKind::ON, TypeError, "Cannot startTls on a TLS socket.");
-  JSG_REQUIRE(connectionData != kj::none, TypeError,
-      "The connection was closed before startTls could be started.");
+  auto& connData = JSG_REQUIRE_NONNULL(
+      connectionData, TypeError, "The connection was closed before startTls could be started.");
+  // Dereference connectionData before writable.flush() so calling startTls() from a different
+  // IoContext throws immediately rather than registering a flush continuation that later runs in
+  // the owning request.
+  kj::Maybe<kj::Rc<ConnectSettlement>> connectSettlement;
+  KJ_IF_SOME(settlement, connData->connectSettlement) {
+    connectSettlement = settlement.addRef();
+  }
   // TODO(cleanup): Error message is misleading when startTls() is used in the connect handler as
   // its socket is passed in and no starttls option can be set there - provide more descriptive
   // error message.
@@ -1815,14 +1822,12 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
           // here and forward it into `openedResolver` (for a plaintext-to-TLS upgrade this is
           // `kj::none`). Once the starter returns handshake metadata, populate `SocketInfo.tls`
           // from that result instead.
-          JSG_VISITABLE_LAMBDA((contextId = context.getId(), self = JSG_THIS,
-                                   domain = kj::heapString(KJ_ASSERT_NONNULL(domain)),
+          JSG_VISITABLE_LAMBDA((self = JSG_THIS, domain = kj::heapString(KJ_ASSERT_NONNULL(domain)),
                                    tlsOptions = kj::mv(tlsOptions),
                                    openedResolver = openedPrPair.resolver.addRef(js),
                                    remoteAddress = remoteAddress.clone(),
                                    localAddress = localAddress.clone(), tls = tls.clone()),
               (self, openedResolver), (jsg::Lock & js) mutable {
-                IoContext::requireCurrentOrThrowJs(contextId);
                 auto& context = IoContext::current();
 
                 self->detachStreams(js);
@@ -1909,10 +1914,8 @@ jsg::Ref<Socket> Socket::startTls(jsg::Lock& js, jsg::Optional<TlsOptions> tlsOp
       remoteAddress.clone(), localAddress.clone(), tls.clone(), kj::mv(options),
       kj::mv(newTlsStarter), SecureTransportKind::ON, protocol, kj::mv(domain), isDefaultFetchPort,
       kj::mv(openedPrPair));
-  KJ_IF_SOME(data, connectionData) {
-    KJ_IF_SOME(settlement, data->connectSettlement) {
-      newSocket->setConnectSettlement(settlement.addRef());
-    }
+  KJ_IF_SOME(settlement, connectSettlement) {
+    newSocket->setConnectSettlement(kj::mv(settlement));
   }
   return newSocket;
 }

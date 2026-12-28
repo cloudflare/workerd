@@ -1648,5 +1648,120 @@ KJ_TEST("Socket::startTls does not strand raw KJ streams on the V8 heap across t
   fixture.expectNoKjIoOnV8Heap();
 }
 
+class GatedWriteStream final: public kj::AsyncIoStream {
+ public:
+  GatedWriteStream(bool& destroyed, bool& writeStarted, kj::Promise<void> writeGate)
+      : destroyed(destroyed),
+        writeStarted(writeStarted),
+        writeGate(kj::mv(writeGate)) {}
+  ~GatedWriteStream() noexcept(false) {
+    destroyed = true;
+  }
+
+  kj::Promise<size_t> tryRead(void*, size_t, size_t) override {
+    return kj::NEVER_DONE;
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::byte>) override {
+    writeStarted = true;
+    return kj::mv(KJ_ASSERT_NONNULL(writeGate));
+  }
+  kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>>) override {
+    writeStarted = true;
+    return kj::mv(KJ_ASSERT_NONNULL(writeGate));
+  }
+  kj::Promise<void> whenWriteDisconnected() override {
+    return kj::NEVER_DONE;
+  }
+  void shutdownWrite() override {}
+  void abortRead() override {}
+
+ private:
+  bool& destroyed;
+  bool& writeStarted;
+  kj::Maybe<kj::Promise<void>> writeGate;
+};
+
+KJ_TEST("Socket::startTls from another IoContext does not upgrade the owning request's socket") {
+  TestFixture fixture;
+  auto contextA = fixture.newStatelessIoContext();
+  auto requestA = fixture.newIncomingRequest(*contextA);
+  auto contextB = fixture.newStatelessIoContext();
+  auto requestB = fixture.newIncomingRequest(*contextB);
+  auto writeGate = kj::newPromiseAndFulfiller<void>();
+  bool streamDestroyed = false;
+  bool writeStarted = false;
+  bool writeResolved = false;
+  bool tlsStarterCalled = false;
+  kj::Maybe<jsg::Ref<Socket>> sharedSocket;
+
+  // Request A creates the socket and starts a pending write so writable.flush() would queue
+  // behind it without dereferencing IoOwn<Writable>.
+  fixture.enterContext(*requestA, [&](const TestFixture::Environment& env) {
+    auto tlsStarter = kj::heap<kj::TlsStarterCallback>(
+        kj::Function<kj::Promise<void>(kj::StringPtr)>([&](kj::StringPtr) -> kj::Promise<void> {
+      tlsStarterCalled = true;
+      return kj::READY_NOW;
+    }));
+    auto socket = setupSocket(env.js,
+        kj::heap<GatedWriteStream>(streamDestroyed, writeStarted, kj::mv(writeGate.promise)),
+        kj::str("example.com:5432"), kj::none, kj::none /* tls */, kj::none, kj::mv(tlsStarter),
+        SecureTransportKind::STARTTLS, kj::str("example.com"), false /* isDefaultFetchPort */,
+        kj::none);
+    socket->handleProxyStatus(env.js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
+    socket->trackOpenedState(env.js);
+
+    auto bytes = jsg::JsUint8Array::create(env.js, "x"_kjb);
+    socket->getWritable(env.js)
+        .writeForTest(env.js, bytes)
+        .then(env.js, [&writeResolved](jsg::Lock&) {
+      writeResolved = true;
+    }).markAsHandled(env.js);
+    sharedSocket = kj::mv(socket);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(writeStarted);
+  KJ_EXPECT(!writeResolved);
+
+  // Request B attempts startTls() on request A's socket. It must fail immediately without
+  // registering a flush continuation that would later upgrade request A's socket.
+  bool threwCrossContext = false;
+  fixture.enterContext(*requestB, [&](const TestFixture::Environment& env) {
+    auto& socket = *KJ_ASSERT_NONNULL(sharedSocket);
+    try {
+      (void)socket.startTls(env.js, kj::none);
+    } catch (jsg::JsExceptionThrown&) {
+      threwCrossContext = true;
+    } catch (kj::Exception&) {
+      threwCrossContext = true;
+    }
+  });
+  KJ_EXPECT(threwCrossContext);
+
+  // Request B must have failed before calling writable.flush(), so no flush is queued behind
+  // request A's pending write (a queued flush makes isClosedOrClosing() return true).
+  fixture.enterContext(*requestA, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(sharedSocket)->getWritable(env.js).isClosedOrClosing(env.js));
+  });
+
+  // Completing request A's pending write must resolve the write without running any startTls
+  // continuation on request A's socket.
+  writeGate.fulfiller->fulfill();
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(writeResolved);
+  KJ_EXPECT(!tlsStarterCalled);
+  fixture.enterContext(*requestA, [&](const TestFixture::Environment& env) {
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(sharedSocket)->getUpgraded());
+    sharedSocket = kj::none;
+  });
+
+  requestB = nullptr;
+  contextB = nullptr;
+  requestA = nullptr;
+  contextA = nullptr;
+  fixture.pollEventLoop();
+  KJ_EXPECT(streamDestroyed);
+}
+
 }  // namespace
 }  // namespace workerd::api
