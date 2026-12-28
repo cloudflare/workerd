@@ -388,6 +388,15 @@ wd_test(
 )
 
 wd_test(
+    src = "node-globals-reentrant-test.wd-test",
+    data = [
+        "node-globals-async-override.js",
+        "node-globals-reentrant-test.js",
+        "node-globals-sync-reentrant-test.js",
+    ],
+)
+
+wd_test(
     src = "process-nodejs-test.wd-test",
     data = ["process-nodejs-test.js"],
 )

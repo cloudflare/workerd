@@ -94,6 +94,10 @@ const ObjectKeys = Object.keys;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
 
+// The global object itself, captured before user code can overwrite the
+// `globalThis` property.
+const GlobalThis = globalThis as object;
+
 // The global scope's prototype (ServiceWorkerGlobalScope.prototype), which
 // holds the global methods.
 const GlobalScopePrototype = ObjectGetPrototypeOf(globalThis) as object;
@@ -702,6 +706,7 @@ module.exports = ObjectFreeze({
   ObjectKeys,
   ObjectGetPrototypeOf,
   ObjectSetPrototypeOf,
+  GlobalThis,
   GlobalScopePrototype,
 
   // %IteratorPrototype% / %AsyncIteratorPrototype%

@@ -175,9 +175,7 @@ BootstrapState& getBootstrapState(jsg::Lock& js) {
       tryGetBootstrapState(js.v8Context()), "per-isolate bootstrap state not initialized");
 }
 
-// The getter of a property defined by DefineLazyDataProperty(): requires the bootstrap module
-// named by the callback's data and returns its export of the property's name. V8 then replaces
-// the property with a data property holding the result, so a read that returns runs this once.
+// Both property kinds read the named export in the current context.
 static void LazyDataPropertyGetter(
     v8::Local<v8::Name> name, const v8::PropertyCallbackInfo<v8::Value>& info) {
   jsg::liftKj(info, [&]() -> v8::Local<v8::Value> {
@@ -190,29 +188,35 @@ static void LazyDataPropertyGetter(
   });
 }
 
-// Defines the property `key` (a string or symbol) of `target` as a writable, configurable data
-// property, enumerable if `enumerable` is true, whose value is the `key` export of the bootstrap
-// module `specifier`, which is required when the property is first read; reading its descriptor
-// counts. Until then nothing is loaded, and nothing but the timing of the load distinguishes it
-// from an ordinary data property: it is V8's lazy data property, as JSG_LAZY_INSTANCE_PROPERTY
-// defines. A read that throws leaves the property lazy, so the next read tries again.
-static void DefineLazyDataProperty(const v8::FunctionCallbackInfo<v8::Value>& args) {
+// Lazy properties let V8 replace the getter on first read. For a native property
+// the export controls when to store the value, since it may run user code.
+enum class PropertyKind { LAZY, NATIVE };
+
+template <PropertyKind kind>
+static void DefineBootstrapDataProperty(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    constexpr auto opName = kind == PropertyKind::NATIVE ? "defineNativeDataProperty()"_kj
+                                                         : "defineLazyDataProperty()"_kj;
     auto& js = jsg::Lock::from(args.GetIsolate());
-    auto target = JSG_REQUIRE_NONNULL(jsg::JsValue(args[0]).tryCast<jsg::JsObject>(), TypeError,
-        "defineLazyDataProperty() expects an object");
-    JSG_REQUIRE(args[1]->IsName(), TypeError, "defineLazyDataProperty() expects a property key");
-    JSG_REQUIRE(
-        args[2]->IsString(), TypeError, "defineLazyDataProperty() expects a module specifier");
+    auto target = JSG_REQUIRE_NONNULL(
+        jsg::JsValue(args[0]).tryCast<jsg::JsObject>(), TypeError, opName, " expects an object");
+    JSG_REQUIRE(args[1]->IsName(), TypeError, opName, " expects a property key");
+    JSG_REQUIRE(args[2]->IsString(), TypeError, opName, " expects a module specifier");
     auto attributes = args[3]->IsTrue() ? v8::PropertyAttribute::None : v8::DontEnum;
-    // A property still lazy when a zygote takes its snapshot keeps this getter, and its data, in
-    // the heap. V8 serializes an accessor's data into the isolate snapshot, which is shared by
+    // A property still lazy when a zygote takes its snapshot keeps its callbacks, and their data,
+    // in the heap. V8 serializes an accessor's data into the isolate snapshot, which is shared by
     // every context restored from it and so cannot hold a function of this one: the data is the
     // specifier, and the getter requires the module in the context it is read in.
     jsg::isolateRegisterExternalReference(
         js.v8Isolate, reinterpret_cast<intptr_t>(&LazyDataPropertyGetter));
-    KJ_ASSERT(jsg::check(v8::Local<v8::Object>(target)->SetLazyDataProperty(
-        js.v8Context(), args[1].As<v8::Name>(), &LazyDataPropertyGetter, args[2], attributes)));
+    if constexpr (kind == PropertyKind::NATIVE) {
+      // V8's default setter replaces the native property in place on assignment.
+      KJ_ASSERT(jsg::check(v8::Local<v8::Object>(target)->SetNativeDataProperty(js.v8Context(),
+          args[1].As<v8::Name>(), &LazyDataPropertyGetter, nullptr, args[2], attributes)));
+    } else {
+      KJ_ASSERT(jsg::check(v8::Local<v8::Object>(target)->SetLazyDataProperty(
+          js.v8Context(), args[1].As<v8::Name>(), &LazyDataPropertyGetter, args[2], attributes)));
+    }
     return js.v8Undefined();
   });
 }
@@ -228,7 +232,10 @@ static void GetCompatFlags(const v8::FunctionCallbackInfo<v8::Value>& args) {
 // nativeOps('bootstrap'): the bootstrap's own state and modules.
 void initializeBootstrapOps(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "getCompatFlags"_kj, GetCompatFlags);
-  setNativeOp(js, ops, "defineLazyDataProperty"_kj, DefineLazyDataProperty);
+  setNativeOp(
+      js, ops, "defineLazyDataProperty"_kj, DefineBootstrapDataProperty<PropertyKind::LAZY>);
+  setNativeOp(
+      js, ops, "defineNativeDataProperty"_kj, DefineBootstrapDataProperty<PropertyKind::NATIVE>);
 }
 
 constexpr NativeOps BOOTSTRAP_NATIVE_OPS = {"bootstrap"_kj, &initializeBootstrapOps};

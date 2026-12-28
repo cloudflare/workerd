@@ -1,0 +1,157 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "legacy-buffer",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+        bindings = [(name = "NAME", text = "Buffer")],
+      )
+    ),
+    # A node:buffer override with a pending top-level await makes the first Buffer read throw,
+    # because the getter does not run microtasks.
+    ( name = "legacy-buffer-async-override",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "node-globals-async-override.js"),
+          (name = "node:buffer", esModule = "await Promise.resolve(); export function Buffer() {}"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+      )
+    ),
+    ( name = "legacy-process",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry", "disable_nodejs_process_v2"
+        ],
+        bindings = [(name = "NAME", text = "process")],
+      )
+    ),
+    ( name = "legacy-process-v2",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry", "enable_nodejs_process_v2"
+        ],
+        bindings = [(name = "NAME", text = "process")],
+      )
+    ),
+    ( name = "new-buffer",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "new_module_registry"
+        ],
+        bindings = [(name = "NAME", text = "Buffer")],
+      )
+    ),
+    ( name = "new-process-v2",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "new_module_registry", "enable_nodejs_process_v2"
+        ],
+        bindings = [(name = "NAME", text = "process")],
+      )
+    ),
+    ( name = "legacy-buffer-override-assign",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "node-globals-sync-reentrant-test.js"),
+          (name = "node:buffer", esModule = "export function Buffer() {} Buffer.tag = 'exported'; const Assigned = function() {}; Assigned.tag = 'assigned'; globalThis.Buffer = Assigned;"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+        bindings = [(name = "MODE", text = "buffer-assign")],
+      )
+    ),
+    ( name = "legacy-buffer-override-read",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "node-globals-sync-reentrant-test.js"),
+          (name = "node:buffer", esModule = "export function Buffer() {} Buffer.tag = 'exported'; globalThis.__innerBuffer = globalThis.Buffer;"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+        bindings = [(name = "MODE", text = "buffer-read")],
+      )
+    ),
+    ( name = "legacy-buffer-override-delete",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "node-globals-sync-reentrant-test.js"),
+          (name = "node:buffer", esModule = "export function Buffer() {} Buffer.tag = 'exported'; delete globalThis.Buffer;"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+        bindings = [(name = "MODE", text = "buffer-delete")],
+      )
+    ),
+    ( name = "legacy-buffer-override-define-accessor",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "node-globals-sync-reentrant-test.js"),
+          (name = "node:buffer", esModule = "export function Buffer() {} Object.defineProperty(globalThis, 'Buffer', { get() { return 42; }, configurable: true });"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+        bindings = [(name = "MODE", text = "buffer-define-accessor")],
+      )
+    ),
+    ( name = "legacy-process-set-override-assign",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-sync-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry", "enable_nodejs_process_v2"
+        ],
+        bindings = [(name = "MODE", text = "process-set-assign")],
+      )
+    ),
+    ( name = "legacy-process-set-override-delete",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-sync-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry", "enable_nodejs_process_v2"
+        ],
+        bindings = [(name = "MODE", text = "process-set-delete")],
+      )
+    ),
+    ( name = "legacy-buffer-frozen-global",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-sync-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+        bindings = [(name = "MODE", text = "buffer-frozen")],
+      )
+    ),
+    ( name = "legacy-buffer-sealed-global",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-sync-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+        bindings = [(name = "MODE", text = "buffer-sealed")],
+      )
+    ),
+    ( name = "legacy-derived-assign",
+      worker = (
+        modules = [(name = "worker", esModule = embed "node-globals-sync-reentrant-test.js")],
+        compatibilityFlags = [
+          "nodejs_compat", "nodejs_compat_v2", "legacy_module_registry"
+        ],
+        bindings = [(name = "MODE", text = "derived-assign")],
+      )
+    ),
+  ],
+);

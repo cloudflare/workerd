@@ -24,6 +24,7 @@
 #include <workerd/api/scheduler.h>
 #include <workerd/api/url-bootstrap.h>
 #include <workerd/api/urlpattern-bootstrap.h>
+#include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/jsvalue.h>
@@ -828,6 +829,62 @@ static void GlobalGetPerformance(const v8::FunctionCallbackInfo<v8::Value>& args
   });
 }
 
+// nativeOps('globals').getBuffer(): the value of the `Buffer` global under nodejs_compat_v2, which
+// is node:buffer's Buffer, or undefined without a module registry. Each call resolves the module,
+// which loads it on the first. The global is a native data property (`defineNativeDataProperty()`),
+// and `src/per_isolate/node-globals.ts` stores the resolved value if the original property survived
+// evaluation.
+static void GlobalGetBuffer(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    // A property read must not run the Worker's pending microtasks. Resolve as a nested evaluation
+    // in both registries so microtasks wait for the normal checkpoint.
+    jsg::Lock::ModuleEvaluationScope scope(js);
+    KJ_IF_SOME(module, js.resolveModule("node:buffer"_kj)) {
+      // When requireReturnsDefaultExport is enabled, resolveModule() returns the default export.
+      // Otherwise it returns the module namespace.
+      jsg::JsObject obj = module;
+      if (module.has(js, "default"_kj)) {
+        obj = JSG_REQUIRE_NONNULL(module.get(js, "default"_kj).tryCast<jsg::JsObject>(), TypeError,
+            "Invalid node:buffer implementation");
+      }
+      auto buffer = obj.get(js, "Buffer"_kj);
+      JSG_REQUIRE(buffer.isFunction(), TypeError, "Invalid node:buffer implementation");
+      return buffer;
+    }
+    // No module registry is installed, so there is no node:buffer.
+    return js.v8Undefined();
+  });
+}
+
+// nativeOps('globals').getProcess(): the value of the `process` global under nodejs_compat_v2,
+// which is the process object, or undefined without a module registry. Each call resolves the
+// module, which loads it on the first. The global is a native data property
+// (`defineNativeDataProperty()`), and `src/per_isolate/node-globals.ts` stores the resolved value
+// if the original property survived evaluation.
+static void GlobalGetProcess(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    // The process object's own module rather than node:process, whose named exports include the
+    // stdio streams and so force them to be built. enable_nodejs_process_v2 selects which.
+    kj::StringPtr specifier = FeatureFlags::get(js).getEnableNodeJsProcessV2()
+        ? "node-internal:public_process"_kj
+        : "node-internal:legacy_process"_kj;
+    // As in GlobalGetBuffer(), a property read must not run the Worker's pending microtasks.
+    jsg::Lock::ModuleEvaluationScope scope(js);
+    KJ_IF_SOME(module, js.resolveInternalModule(specifier)) {
+      // When requireReturnsDefaultExport is enabled, resolveInternalModule() returns the default
+      // export. Otherwise it returns the module namespace.
+      auto process =
+          module.has(js, "default"_kj) ? module.get(js, "default"_kj) : jsg::JsValue(module);
+      JSG_REQUIRE(process.isObject(), TypeError, "Invalid node:process implementation");
+      return process;
+    }
+    // No module registry is installed, so there is no process module.
+    return js.v8Undefined();
+  });
+}
+
 static double PerformanceNowFastApi(
     v8::Local<v8::Object> receiver, v8::FastApiCallbackOptions& options) {
   auto isolate = options.isolate;
@@ -1076,6 +1133,8 @@ void initializeGlobals(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "getCloudflare"_kj, GlobalGetInstance<api::Cloudflare>);
   setNativeOp(js, ops, "getNavigator"_kj, GlobalGetInstance<api::Navigator>);
   setNativeOp(js, ops, "getPerformance"_kj, GlobalGetPerformance);
+  setNativeOp(js, ops, "getBuffer"_kj, GlobalGetBuffer);
+  setNativeOp(js, ops, "getProcess"_kj, GlobalGetProcess);
   setNativeOp(js, ops, "getGlobalNestedTypes"_kj, GlobalGetGlobalNestedTypes);
 }
 

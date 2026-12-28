@@ -29,7 +29,8 @@ const {
   TypeError,
 } = primordials;
 
-const { defineLazyDataProperty } = nativeOps('bootstrap');
+const { defineLazyDataProperty, defineNativeDataProperty } =
+  nativeOps('bootstrap');
 
 const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
@@ -548,6 +549,11 @@ if (compatFlags['expose_serialization_test_class']) {
 }
 
 if (compatFlags['nodejs_compat_v2']) {
+  // `Buffer` and `process` are writable, enumerable, configurable native data
+  // properties of the global. node-globals.ts loads on first read and replaces
+  // the property with the resolved value if it was not already modified.
+  defineNativeDataProperty(globalThis, 'Buffer', 'node-globals', true);
+  defineNativeDataProperty(globalThis, 'process', 'node-globals', true);
   ObjectDefineProperties(globalThis, {
     __proto__: null,
     global: {

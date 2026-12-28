@@ -92,11 +92,10 @@ all of these hold:
      `ctx.mapVirtualHost()` registers, which an internal module can also reach) fails the zygote:
      the restored Worker's global scope is a fresh one, and nothing else says that an address the
      heap carries had an override;
-   - the global scope's own state for its JavaScript, the `process` and `Buffer` values the top
-     level resolved or assigned (`ServiceWorkerGlobalScope::getSnapshotState()`), is pinned
-     (`artifact.globalScopeStateIndex`);
    - `stashPerIsolateBootstrapForSnapshot()` bundles the per-isolate bootstrap's JS-held state
      into one object and pins it (`artifact.bootstrapStateIndex`), the last of the record steps.
+     Resolved or assigned `Buffer` and `process` values are ordinary own properties of the global,
+     so the context snapshot carries them without separate global-scope state.
 
    Only a top level that ran to completion is recorded. If it failed (a parse error, an uncaught
    exception, a startup limit: `impl->permanentException` is set), none of the record steps run
@@ -182,8 +181,7 @@ long as the isolate does. In order:
    (`snapshotRelink()`) and deletes the property step 1b gave its wrapper, and
    `releaseSlotsWithChecks()` verifies every serialized slot was linked exactly once.
 4. The `Worker::Script` constructor rebuilds the per-isolate bootstrap's C++ state from the
-   pinned object instead of running the bootstrap scripts (`restoreBootstrapState()`), hands the
-   fresh global scope the recorded `process`/`Buffer` state (`restoreSnapshotState()`),
+   pinned object instead of running the bootstrap scripts (`restoreBootstrapState()`),
    re-registers each recorded listener in C++ (`EventTarget::restoreSnapshotListener()`, which
    runs no JavaScript and does not consult the global's possibly replaced `addEventListener`),
    and seeds the module
@@ -216,15 +214,13 @@ long as the isolate does. In order:
 | Live JSG objects' native side                | tag only (stateless) or `snapshotClone()`; wrapper payload = slot index | `liveWrappables`      |
 | References between those objects             | slot indices, relinked after restore                        | `liveWrappables[].references`     |
 | Per-isolate bootstrap state                  | one pinned object                                           | `bootstrapStateIndex`             |
-| `process`/`Buffer` values of the global scope | one pinned object                                          | `globalScopeStateIndex`           |
 | Materialized module-registry entries         | pinned handles, seeded into the new registry                | `moduleRecords`                   |
 | New module registry's resolutions            | pinned `v8::Module`s, rebuilt into the restored registry    | `newModuleRegistryRecords`        |
 | Global-scope event listeners                 | pinned identity, callback and receiver; re-registered in C++ | `listenerRecords`                |
 
 Not transferred, by design: `ctx.exports` (built for the real Worker after the zygote has run),
 the context global's own `ServiceWorkerGlobalScope` (`newContext()` attaches a fresh one; its
-listener map is what `listenerRecords` restores, and its `process`/`Buffer` values what
-`globalScopeStateIndex` restores), and wrappers unreachable at `CreateBlob()`.
+listener map is what `listenerRecords` restores), and wrappers unreachable at `CreateBlob()`.
 
 FinalizationRegistry cleanups the top level leaves due run in the zygote (step 5 above) and
 their effects are part of the snapshot, as if a collection had happened right after the top

@@ -909,22 +909,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
   void reportError(jsg::Lock& js, jsg::JsValue error);
 
-  // When the nodejs_compat_v2 compatibility flag is enabled, we expose the Node.js
-  // compat Buffer and process at the global scope in all modules as lazy instance
-  // properties.
-  jsg::JsValue getBuffer(jsg::Lock& js);
-  void setBuffer(jsg::Lock& js, jsg::JsValue newBuffer);
-  jsg::JsValue getProcess(jsg::Lock& js);
-  void setProcess(jsg::Lock& js, jsg::JsValue newProcess);
-
-  // The state of this global scope's own that a Worker started from a startup snapshot must see:
-  // the `process` and `Buffer` values the top level resolved or assigned, which live here rather
-  // than on the global object. A null-prototype object, or none when the top level touched
-  // neither. The caller has the context entered.
-  kj::Maybe<jsg::JsObject> getSnapshotState(jsg::Lock& js);
-  // Takes over the state getSnapshotState() returned in the zygote, on the fresh global scope of a
-  // Worker started from the snapshot.
-  void restoreSnapshotState(jsg::Lock& js, jsg::JsObject state);
   jsg::Ref<Immediate> setImmediate(jsg::Lock& js,
       jsg::Function<void(jsg::Arguments<jsg::Value>)> function,
       jsg::Arguments<jsg::Value> args);
@@ -969,11 +953,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_METHOD(fuzzilli);
     }
 #endif
-
-    if (flags.getNodeJsCompatV2()) {
-      JSG_INSTANCE_PROPERTY(Buffer, getBuffer, setBuffer);
-      JSG_INSTANCE_PROPERTY(process, getProcess, setProcess);
-    }
 
     JSG_TS_ROOT();
     // JSG_TS_DEFINE_LITERAL is used here instead of JSG_TS_DEFINE because the TypeScript definition
@@ -1113,7 +1092,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // (src/per_isolate/main-post.ts), which the override declares.
     //
     // The per-isolate bootstrap installs `self` and `origin` (src/per_isolate/main.ts) and, under
-    // nodejs_compat_v2, `global` (src/per_isolate/main-post.ts), so the override declares them.
+    // nodejs_compat_v2, `global`, `Buffer` and `process` (src/per_isolate/main-post.ts), so the
+    // override declares them.
     // It also installs `crypto`, `caches`, `scheduler`, `performance` and `Cloudflare`
     // (src/per_isolate/main.ts) and `navigator` (src/per_isolate/main-post.ts), which the override
     // declares too. RTTI does not follow the override's references, so their classes are emitted
@@ -1122,8 +1102,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     //
     // The override's members that depend on flags are the macro's parameters: `navigator` and
     // `Navigator`, which main-post.ts installs under global_navigator, and setImmediate(),
-    // clearImmediate() and `global`, which only nodejs_compat_v2 installs. Each call makes a
-    // separate override string.
+    // clearImmediate(), `global`, `Buffer` and `process`, which only nodejs_compat_v2 installs.
+    // Each call makes a separate override string.
 #define WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(NAVIGATOR, NODEJS_COMPAT_V2)                              \
   JSG_TS_OVERRIDE({                                                                                \
     fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>; \
@@ -1220,12 +1200,16 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
         WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(navigator: Navigator; Navigator: typeof Navigator;,
             setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
             clearImmediate(immediate: Immediate | null): void;
-            global: ServiceWorkerGlobalScope;);
+            global: ServiceWorkerGlobalScope;
+            Buffer: any;
+            process: any;);
       } else {
         WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(,
             setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
             clearImmediate(immediate: Immediate | null): void;
-            global: ServiceWorkerGlobalScope;);
+            global: ServiceWorkerGlobalScope;
+            Buffer: any;
+            process: any;);
       }
     } else {
       if (hasNavigator) {
@@ -1249,8 +1233,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   jsg::UnhandledRejectionHandler unhandledRejections;
   // Under TS_EVENT_TARGET, the number of 'unhandledrejection' and 'rejectionhandled' listeners.
   size_t rejectionListenerCount = 0;
-  kj::Maybe<jsg::JsRef<jsg::JsValue>> processValue;
-  kj::Maybe<jsg::JsRef<jsg::JsValue>> bufferValue;
 
   // HTML's "in error reporting mode" flag: set while reportError() is dispatching the
   // 'error' event, so that a nested report (e.g. from a throwing 'error' listener) logs
@@ -1261,7 +1243,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   kj::HashMap<kj::String, kj::String> dnsOverrides;
 
   void visitForGc(jsg::GcVisitor& visitor) {
-    visitor.visit(processValue, bufferValue, defaultFetcher);
+    visitor.visit(defaultFetcher);
   }
 
   // Global properties such as scheduler, crypto, caches, self, and origin should

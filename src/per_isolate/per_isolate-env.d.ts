@@ -165,6 +165,14 @@ interface NativeOpsByName {
       specifier: string,
       enumerable: boolean
     ): void;
+    // Like defineLazyDataProperty, but V8 does not automatically replace the
+    // property after a read; use when reading the export can change the property.
+    defineNativeDataProperty(
+      target: object,
+      key: string | symbol,
+      specifier: string,
+      enumerable: boolean
+    ): void;
   };
 
   // compression.h.
@@ -511,6 +519,12 @@ interface NativeOpsByName {
     getPerformance(): object;
     getCloudflare(): object;
     getNavigator(): object;
+    // The values of the `Buffer` and `process` globals under
+    // nodejs_compat_v2 (node-globals.ts): node:buffer's Buffer and the process
+    // object, or undefined without a module registry. Each call resolves the
+    // module.
+    getBuffer(): unknown;
+    getProcess(): unknown;
     // A new instance of the C++ GlobalNestedTypes (api/global-scope.h), whose
     // prototype has each class of the global scope that is still C++, by
     // name, whatever the flags. main-post.ts installs them, and

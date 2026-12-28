@@ -190,6 +190,14 @@ at context creation, before any user code. C++ entry point:
   cache and the conversion of values stay in C++ (`SqlStorage::Handle` in
   `api/sql.h`), which returns rows in batches. `api/tests/sql-engine-test.js` and
   `sql-test.js` run on both.
+- Under `nodejs_compat_v2`, `main-post.ts` defines `Buffer` and `process`
+  with `nativeOps('bootstrap').defineNativeDataProperty()`, writable,
+  enumerable and configurable. Use it instead of `defineLazyDataProperty()`
+  when reading the export can itself modify or delete the property.
+  `node-globals.ts` resolves each one's module (`nativeOps('globals')`) when
+  that global is first read; V8's default native setter replaces the property
+  in place on assignment, and the getter writes the resolved value back if
+  evaluation left the original property intact.
 - EventTarget subclasses reach the EventTarget they extend, C++ or
   TypeScript as the `TS_EVENT_TARGET` autogate says, only through
   `events/event-target-internals`; see `events/AGENTS.md`.

@@ -236,8 +236,6 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
     input: RequestInfo | URL,
     init?: RequestInit<RequestInitCfProperties>,
   ): Promise<Response>;
-  Buffer: any;
-  process: any;
   WorkerGlobalScope: typeof WorkerGlobalScope;
   Event: typeof Event;
   ExtendableEvent: typeof ExtendableEvent;
@@ -321,6 +319,8 @@ interface ServiceWorkerGlobalScope extends WorkerGlobalScope {
   setImmediate(callback: (...args: any[]) => void, ...args: any[]): Immediate;
   clearImmediate(immediate: Immediate | null): void;
   global: ServiceWorkerGlobalScope;
+  Buffer: any;
+  process: any;
 }
 declare function addEventListener<Type extends keyof WorkerGlobalScopeEventMap>(
   type: Type,
@@ -347,8 +347,6 @@ declare function fetch(
   input: RequestInfo | URL,
   init?: RequestInit<RequestInitCfProperties>,
 ): Promise<Response>;
-declare var Buffer: any;
-declare var process: any;
 /**
  * The Web Crypto API provides a set of low-level functions for common cryptographic tasks.
  * The Workers runtime implements the full surface of this API, but with some differences in
@@ -383,6 +381,8 @@ declare function setImmediate(
 ): Immediate;
 declare function clearImmediate(immediate: Immediate | null): void;
 declare var global: ServiceWorkerGlobalScope;
+declare var Buffer: any;
+declare var process: any;
 interface TestController {}
 interface ExecutionContext<Props = unknown> {
   waitUntil(promise: Promise<any>): void;
