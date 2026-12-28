@@ -334,6 +334,10 @@ build:asan --per_file_copt='external/.*capnp-cpp/src/kj/exception\.c\+\+@-DKJ_BA
 build:asan --extra_toolchains=//build/rust:asan_toolchain_linux_x86_64,//build/rust:asan_toolchain_linux_aarch64,//build/rust:asan_toolchain_macos_aarch64
 build:asan --extra_toolchains=//build/rust:asan_toolchain_linux_x86_64_cargo,//build/rust:asan_toolchain_linux_aarch64_cargo,//build/rust:asan_toolchain_macos_aarch64_cargo
 build:asan --@rules_rust//:extra_rustc_flag=-Zsanitizer=address
+# workerd-api*.c++ instantiate the JSG templates of every API type, which makes them the slowest
+# compiles of an ASan build, and optimizing them makes that much worse. ASan builds don't need fast
+# API bindings, so leave them unoptimized.
+build:asan --per_file_copt=src/workerd/server/workerd-api@-O0
 
 # thread sanitizer (https://github.com/google/sanitizers/wiki/ThreadSanitizerCppManual)
 #
