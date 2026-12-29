@@ -62,10 +62,7 @@ jsg::JsValue CommonJsModuleContext::require(jsg::Lock& js, kj::String specifier)
 
   kj::Path targetPath = ([&] {
     KJ_TRY {
-      // If the specifier begins with one of our known prefixes, let's not resolve
-      // it against the referrer.
-      if (specifier.startsWith("node:") || specifier.startsWith("cloudflare:") ||
-          specifier.startsWith("workerd:")) {
+      if (modulesForResolveCallback->isAbsoluteImportSpecifier(specifier)) {
         return kj::Path::parse(specifier);
       }
       return path.parent().eval(specifier);

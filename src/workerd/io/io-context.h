@@ -935,11 +935,13 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   template <typename T>
   kj::_::ReducePromises<T> awaitJs(jsg::Lock& js, jsg::Promise<T> promise);
 
+  using JsRejectionConverter = kj::Maybe<kj::Exception> (*)(jsg::Lock&, v8::Local<v8::Value>);
+
   // Like awaitJs(), but `func(js, T&&)` (or `func(js)` if `T` is void) runs when the JS promise
   // resolves, and the KJ promise resolves to `func`'s result. If `func` throws, the KJ promise
-  // rejects with the tunneled exception, as if the JS promise itself had rejected. If the returned
-  // KJ promise has already been destroyed, such as when the caller was canceled or this IoContext
-  // was aborted, `func` doesn't run, so it may refer to state that the caller owns.
+  // rejects with the tunneled exception. If the returned KJ promise has already been destroyed,
+  // such as when the caller was canceled or this IoContext was aborted, `func` doesn't run, so it
+  // may refer to state that the caller owns.
   //
   // Prefer this over `awaitJs(js, promise.then(js, func))` when `func` produces KJ objects whose
   // lifetime must be tied to the returned KJ promise, such as a promise that owns an HTTP response
@@ -953,8 +955,14 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // handler so V8 GC can trace its captures and collect reference cycles; its captures must
   // therefore be safe to destroy during V8 GC. Otherwise `func` is stored in an `IoOwn` on this
   // `IoContext`, so it may capture `IoContext`-bound state.
+  //
+  // If the JS promise rejects, `convertRejection` can supply an exception in place of ordinary
+  // JS tunneling. The converter is skipped when `func` throws.
   template <typename T, typename Func>
-  auto awaitJs(jsg::Lock& js, jsg::Promise<T> promise, Func&& func);
+  auto awaitJs(jsg::Lock& js,
+      jsg::Promise<T> promise,
+      Func&& func,
+      JsRejectionConverter convertRejection = nullptr);
 
  private:
   // Implements both awaitJs() overloads. `func` maps the value `promise` resolves to into a
@@ -963,7 +971,10 @@ class IoContext final: public kj::Refcounted, private kj::TaskSet::ErrorHandler 
   // The plain overload passes a `func` that forwards ordinary values and handles void; the other
   // overload passes the caller's `func`. See AwaitJsFulfiller for when `func` runs.
   template <typename Result, typename T, typename Func>
-  kj::_::ReducePromises<Result> awaitJsImpl(jsg::Lock& js, jsg::Promise<T> promise, Func&& func);
+  kj::_::ReducePromises<Result> awaitJsImpl(jsg::Lock& js,
+      jsg::Promise<T> promise,
+      Func&& func,
+      JsRejectionConverter convertRejection = nullptr);
 
   template <typename Result, typename Func>
   class AwaitJsFulfiller;
@@ -2202,13 +2213,14 @@ kj::_::ReducePromises<T> IoContext::awaitJs(jsg::Lock& js, jsg::Promise<T> jsPro
 }
 
 template <typename T, typename Func>
-auto IoContext::awaitJs(jsg::Lock& js, jsg::Promise<T> jsPromise, Func&& func) {
+auto IoContext::awaitJs(
+    jsg::Lock& js, jsg::Promise<T> jsPromise, Func&& func, JsRejectionConverter convertRejection) {
   if constexpr (jsg::isVoid<T>()) {
     using Result = decltype(func(js));
-    return awaitJsImpl<Result>(js, kj::mv(jsPromise), kj::fwd<Func>(func));
+    return awaitJsImpl<Result>(js, kj::mv(jsPromise), kj::fwd<Func>(func), convertRejection);
   } else {
     using Result = decltype(func(js, kj::instance<T&&>()));
-    return awaitJsImpl<Result>(js, kj::mv(jsPromise), kj::fwd<Func>(func));
+    return awaitJsImpl<Result>(js, kj::mv(jsPromise), kj::fwd<Func>(func), convertRejection);
   }
 }
 
@@ -2268,7 +2280,9 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
   }
 
   // Called when the JavaScript promise rejects with `jsException`, or `fn` throws it.
-  void rejectWithJsException(jsg::Lock& js, v8::Local<v8::Value> jsException) {
+  void rejectWithJsException(jsg::Lock& js,
+      v8::Local<v8::Value> jsException,
+      JsRejectionConverter convertRejection = nullptr) {
     auto& context = IoContext::current();
 
     auto isolate = context.getCurrentLock().getIsolate();
@@ -2283,7 +2297,9 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
     context.logUncaughtException(
         UncaughtExceptionSource::INTERNAL_ASYNC, jsg::JsValue(jsException));
 
-    fulfiller->reject(jsg::createTunneledException(isolate, jsException));
+    auto exception = convertRejection != nullptr ? convertRejection(js, jsException) : kj::none;
+    fulfiller->reject(kj::mv(exception).orDefault(
+        [&] { return jsg::createTunneledException(isolate, jsException); }));
     settle(AsyncOutcome::ERROR);
   }
 
@@ -2323,7 +2339,7 @@ class IoContext::AwaitJsFulfiller final: public kj::Refcounted {
 
 template <typename Result, typename T, typename Func>
 kj::_::ReducePromises<Result> IoContext::awaitJsImpl(
-    jsg::Lock& js, jsg::Promise<T> jsPromise, Func&& func) {
+    jsg::Lock& js, jsg::Promise<T> jsPromise, Func&& func, JsRejectionConverter convertRejection) {
   static_assert(!isKjOwningHandle<T>(),
       "awaitJs() must not await a JS promise resolving to a KJ/Cap'n Proto owning handle or IoOwn "
       "(if execution terminates between .then() and awaitJs(), the handle is stranded on the V8 "
@@ -2347,9 +2363,9 @@ kj::_::ReducePromises<Result> IoContext::awaitJsImpl(
 
   auto fulfiller = kj::rc<AwaitJsFulfiller<Result, StoredFunc>>(
       isolate.getWeakRef(), kj::mv(paf.fulfiller), makeStoredFunc(), makeAwaitJsResource());
-  auto errorHandler = [fulfiller = addObject(fulfiller.addRef())](
+  auto errorHandler = [fulfiller = addObject(fulfiller.addRef()), convertRejection](
                           jsg::Lock& js, jsg::Value jsException) mutable {
-    fulfiller->rejectWithJsException(js, jsException.getHandle(js));
+    fulfiller->rejectWithJsException(js, jsException.getHandle(js), convertRejection);
   };
 
   if constexpr (kVisitable) {

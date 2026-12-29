@@ -299,6 +299,9 @@ struct ExceptionToJsOptions {
   // logged then, under the internal error id that the description's message refers to, so the
   // error's message refers to the same id and the exception is not logged or reported again.
   kj::Maybe<const JsErrorDescription&> alreadyDescribed;
+
+  // Suppress reporting for explicit conversions requested by JavaScript, such as toError().
+  bool suppressInternalExceptionLog = false;
 };
 
 }  // namespace workerd::jsg

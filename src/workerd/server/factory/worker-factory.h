@@ -22,6 +22,7 @@
 #include <workerd/io/request-tracker.h>
 #include <workerd/io/worker.h>
 #include <workerd/jsg/exception.h>
+#include <workerd/jsg/module-identifier.h>
 #include <workerd/rust/kj/ffi.h>
 #include <workerd/rust/worker/ffi.rs.h>
 #include <workerd/server/channel-token.h>
@@ -150,6 +151,10 @@ class WorkerFactory final: private ChannelTokenHandler::Resolver {
   struct Options {
     bool experimental = false;
     bool multithreaded = false;
+    // Builtin module identifier, for example "host:native-exception".
+    // Setting this opts in every worker created by this factory, including dynamic workers.
+    // Their JavaScript can construct native exceptions, including runtime-owned details.
+    kj::Maybe<jsg::ModuleIdentifier> nativeExceptionModule;
     // When set, every worker uses this compatibility date and none may specify its own.
     kj::Maybe<kj::String> testCompatibilityDateOverride;
     // When set, the compatibility date of workers that don't specify one, which is otherwise an

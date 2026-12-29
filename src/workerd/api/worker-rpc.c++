@@ -5,6 +5,7 @@
 #include <workerd/api/actor-state.h>
 #include <workerd/api/global-scope.h>
 #include <workerd/api/js-abort-signal.h>
+#include <workerd/api/rpc-result-disposer.h>
 #include <workerd/api/sockets.h>
 #include <workerd/api/worker-rpc.h>
 #include <workerd/io/external-pusher.h>
@@ -331,11 +332,6 @@ DeserializeResult deserializeJsValue(jsg::Lock& js,
     .disposalGroup = kj::mv(disposalGroup),
   };
 }
-
-// Marks a `dispose()` method that deserializeRpcReturnValue() added to a result whose callee had
-// no disposer of its own. Such a method only disposes the result's stubs, so returning the result
-// from another RPC method must not count as returning an application disposer.
-constexpr auto STUBS_ONLY_RESULT_DISPOSER_KEY = "cloudflare:rpc:stubs-only-result-disposer"_kjc;
 
 // Does deserializeJsValue() and then adds a `dispose()` method to the returned object (if it is
 // an object) which disposes all stubs therein.
@@ -3028,10 +3024,8 @@ MakeCallPipeline::Result serializeJsValueWithPipeline(jsg::Lock& js,
       if (disposeProperty.isFunction()) {
         auto localDispose = v8::Local<v8::Value>(disposeProperty).As<v8::Function>();
         if (jsg::JsObject(localDispose).hasPrivate(js, STUBS_ONLY_RESULT_DISPOSER_KEY)) {
-          // The object is the result of an RPC call, which this call is passing on. Its disposer
-          // would only dispose the stubs in it, and serialization transfers those anyway, so
-          // pass the object on as if it had no disposer. Otherwise the caller would hold this
-          // call open until it disposed the result.
+          // Forward without a disposer: it either does nothing or only releases stubs that
+          // serialization transfers. Otherwise the caller would hold this call open.
           return kj::none;
         }
         return jsg::V8Ref<v8::Function>(js.v8Isolate, localDispose);

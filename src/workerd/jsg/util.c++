@@ -518,7 +518,8 @@ v8::Local<v8::Value> exceptionToJs(
   // inlining it back into this function.
   auto tunneledException = decodeTunneledException(isolate, exception, options);
 
-  if (tunneledException.isInternal && options.alreadyDescribed == kj::none) {
+  if (tunneledException.isInternal && options.alreadyDescribed == kj::none &&
+      !options.suppressInternalExceptionLog) {
     reportInternalException(exception, tunneledException, IsolateBase::from(isolate).getObserver());
   }
 

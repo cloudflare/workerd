@@ -1914,7 +1914,8 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
           workerSource.variant.tryGet<Worker::Script::ModulesSource>(), featureFlags, pythonConfig,
           bundleBase, extensions, moduleFallback.clone(), ArtifactBundler::makeDisabledBundler(),
           jsg::modules::ModuleRegistry::Builder::Options::NONE,
-          bundledProcess.map([](const BundledProcessConfig& config) { return config.clone(); }));
+          bundledProcess.map([](const BundledProcessConfig& config) { return config.clone(); }),
+          options.nativeExceptionModule);
     })) {
       // A registry that cannot be built from the source is a config error (duplicate module
       // names, Python modules without the flag). Report it and substitute an inert script and a
@@ -1957,7 +1958,8 @@ KJ_NOINLINE kj::Own<WorkerProgram> compileWorkerSync(WorkerFactory::Impl& factor
         limitEnforcer->getCreateParams(), jsg::newIsolateGroup(),
         kj::atomicRefcounted<JsgIsolateObserver>(), factory.getMemoryCacheProvider(), pythonConfig,
         kj::mv(listeners), kj::mv(snapshotConfig), kj::none,
-        bundledProcess.map([](const BundledProcessConfig& config) { return config.clone(); }));
+        bundledProcess.map([](const BundledProcessConfig& config) { return config.clone(); }),
+        options.nativeExceptionModule);
     Worker::LoggingOptions isolateLoggingOptions = options.loggingOptions;
     isolateLoggingOptions.consoleMode =
         workerSource.variant.is<WorkerSource::ScriptSource>() && !usingNewModuleRegistry

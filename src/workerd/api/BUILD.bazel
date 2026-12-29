@@ -114,6 +114,7 @@ filegroup(
         "queue.h",
         "request-io.h",
         "restore.h",
+        "rpc-result-disposer.h",
         "scheduled.h",
         "scheduler.h",
         "scheduler-bootstrap.h",
@@ -170,7 +171,9 @@ wd_cc_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":native-exception",
         "//src/workerd/io",
+        "//src/workerd/util:strong-bool",
     ],
 )
 
@@ -486,6 +489,17 @@ wd_cc_library(
 )
 
 wd_cc_library(
+    name = "native-exception",
+    srcs = ["native-exception.c++"],
+    hdrs = ["native-exception.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/workerd/jsg",
+        "//src/workerd/jsg:module-identifier",
+    ],
+)
+
+wd_cc_library(
     name = "rtti",
     srcs = [
         "modules.c++",
@@ -757,6 +771,15 @@ wd_cc_library(
 
 ####################################################################################################
 ## Tests
+
+kj_test(
+    src = "native-exception-test.c++",
+    deps = [
+        ":native-exception",
+        "//src/workerd/jsg",
+        "//src/workerd/jsg:module-identifier",
+    ],
+)
 
 [
     kj_test(

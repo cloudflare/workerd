@@ -125,6 +125,19 @@ kj_test(
     deps = [":test-fixture"],
 )
 
+kj_test(
+    src = "native-exception-rpc-test.c++",
+    deps = [
+        ":test-fixture",
+        "//src/workerd/api:native-exception",
+        "//src/workerd/io",
+        "//src/workerd/jsg",
+        "//src/workerd/jsg:module-identifier",
+        "//src/workerd/server:workerd-api",
+        "@capnp-cpp//src/capnp:capnpc",
+    ],
+)
+
 # Use `bazel run //src/workerd/tests:bench-json` to benchmark
 wd_cc_benchmark(
     name = "bench-json",

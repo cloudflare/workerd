@@ -285,6 +285,22 @@ wd_cc_library(
     ],
 )
 
+wd_cc_library(
+    name = "module-identifier",
+    srcs = ["module-identifier.c++"],
+    hdrs = ["module-identifier.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":url",
+        "@capnp-cpp//src/kj",
+    ],
+)
+
+kj_test(
+    src = "module-identifier-test.c++",
+    deps = [":module-identifier"],
+)
+
 wd_capnp_library(src = "rtti.capnp")
 
 wd_cc_capnp_library(
@@ -371,6 +387,7 @@ wd_cc_library(
         "fast-api-test.c++",
         "jsg-test.c++",
         "macro-meta-test.c++",
+        "module-identifier-test.c++",
         "resource-test.c++",
         "rtti-test.c++",
         "tracing-test.c++",

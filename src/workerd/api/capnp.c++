@@ -1,5 +1,10 @@
 #include "capnp.h"
 
+#include "native-exception.h"
+#include "rpc-result-disposer.h"
+
+#include <workerd/util/strong-bool.h>
+
 namespace workerd::api {
 
 // =======================================================================================
@@ -26,9 +31,27 @@ namespace workerd::api {
     name = kj::StringPtr(ptr, len);                                                                \
   }
 
+// A resolved result owns the wrappers decoded for that call, independent of later
+// edits to its JS properties. Only explicit disposal closes them: a child wrapper
+// can outlive the result if JS holds another reference to it.
+// See RpcStubDisposalGroup in worker-rpc.c++ for the JavaScript RPC counterpart.
+struct CapnpResultDisposer {
+  kj::Vector<jsg::Ref<CapnpCapability>> caps;
+
+  void operator()(jsg::Lock&, const v8::FunctionCallbackInfo<v8::Value>&) {
+    for (auto& cap: caps) cap->close();
+    caps.clear();
+  }
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    visitor.visitAll(caps);
+  }
+};
+
 // Convert JS values to/from capnp.
 struct JsCapnpConverter {
   kj::Maybe<CapnpTypeWrapperBase&> wrapper;
+  kj::Maybe<CapnpResultDisposer&> resultDisposer = kj::none;
 
   capnp::Orphan<capnp::DynamicValue> orphanFromJs(jsg::Lock& js,
       kj::Maybe<capnp::StructSchema::Field> field,
@@ -300,6 +323,17 @@ struct JsCapnpConverter {
   // response.
   struct PipelinedCap {
     kj::OneOf<jsg::Ref<CapnpCapability>, PipelinedCapMap> content;
+
+    void transferTo(CapnpResultDisposer& disposer) {
+      KJ_SWITCH_ONEOF(content) {
+        KJ_CASE_ONEOF(cap, jsg::Ref<CapnpCapability>) {
+          disposer.caps.add(kj::mv(cap));
+        }
+        KJ_CASE_ONEOF(fields, PipelinedCapMap) {
+          for (auto& field: fields) field.value.transferTo(disposer);
+        }
+      }
+    }
   };
 
   v8::Local<v8::Object> pipelineStructFieldToJs(jsg::Lock& js,
@@ -465,9 +499,15 @@ struct JsCapnpConverter {
             // Note: We know the JS wrapper exists because CapnpCapability objects are always created
             //   by CapnpTypeWrapper::wrap() and immediately have a wrapper added.
             return KJ_ASSERT_NONNULL(p.content.get<jsg::Ref<CapnpCapability>>().tryGetHandle(js));
-          } else {
-            return wrapper.wrapCap(js, js.v8Context(), value.as<capnp::DynamicCapability>());
           }
+          KJ_IF_SOME(disposer, resultDisposer) {
+            jsg::Ref<CapnpCapability> cap = nullptr;
+            auto object =
+                wrapper.wrapCap(js, js.v8Context(), value.as<capnp::DynamicCapability>(), &cap);
+            disposer.caps.add(kj::mv(cap));
+            return object;
+          }
+          return wrapper.wrapCap(js, js.v8Context(), value.as<capnp::DynamicCapability>());
         case capnp::DynamicValue::ANY_POINTER:
           return js.null();
       }
@@ -575,6 +615,26 @@ capnp::Capability::Server::DispatchCallResult CapnpServer::dispatchCall(uint64_t
   return dispatcher.dispatchCall(interfaceId, methodId, kj::mv(context));
 }
 
+static v8::Local<v8::Value> callCapnpCallback(jsg::Lock& js,
+    v8::Local<v8::Function> method,
+    v8::Local<v8::Object> receiver,
+    v8::Local<v8::Value> params) {
+  if (!jsg::IsolateBase::from(js.v8Isolate).retainsNativeExceptions()) {
+    return jsg::check(method->Call(js.v8Context(), receiver, 1, &params));
+  }
+  JSG_TRY(js) {
+    return jsg::check(method->Call(js.v8Context(), receiver, 1, &params));
+  }
+  JSG_CATCH(error) {
+    KJ_IF_SOME(exception, NativeException::tryUnwrapThrown(js, error.getHandle(js))) {
+      IoContext::current().logUncaughtException(
+          UncaughtExceptionSource::INTERNAL, jsg::JsValue(error.getHandle(js)));
+      kj::throwFatalException(kj::mv(exception));
+    }
+    js.throwException(kj::mv(error));
+  }
+}
+
 kj::Promise<void> CapnpServer::call(capnp::InterfaceSchema::Method method,
     capnp::CallContext<capnp::DynamicStruct, capnp::DynamicStruct> rpcContext) {
   kj::Promise<void> result = nullptr;
@@ -599,18 +659,17 @@ kj::Promise<void> CapnpServer::call(capnp::InterfaceSchema::Method method,
       auto jsParams = converter.valueToJs(js, params, params.getSchema(), kj::none);
       rpcContext.releaseParams();
 
-      auto result = jsg::check(
-          methodHandle.As<v8::Function>()->Call(lock.getContext(), handle, 1, &jsParams));
+      auto result = callCapnpCallback(js, methodHandle.As<v8::Function>(), handle, jsParams);
       KJ_IF_SOME(promise, self.wrapper.tryUnwrapPromise(lock, lock.getContext(), result)) {
-        return rc.awaitJs(js,
-            promise.then(js,
-                rc.addFunctor([weakThis = self.addWeakToThis(), rpcContext](
-                                  jsg::Lock& js, jsg::Value result) mutable {
+        return rc.awaitJs(js, kj::mv(promise),
+            [weakThis = self.addWeakToThis(), rpcContext](
+                jsg::Lock& js, jsg::Value result) mutable {
           JsCapnpConverter converter{
             KJ_REQUIRE_NONNULL(weakThis.tryGet(), "CapnpServer destroyed before RPC returned")
                 .wrapper};
           converter.rpcResultsFromJs(js, rpcContext, result.getHandle(js));
-        })));
+        },
+            NativeException::tryUnwrapThrown);
 
       } else {
         converter.rpcResultsFromJs(js, rpcContext, result);
@@ -668,6 +727,45 @@ CapnpCapability::~CapnpCapability() noexcept(false) {
   }
 }
 
+WD_STRONG_BOOL(NormalizeCapnpError);
+
+template <typename T, typename Func>
+static jsg::Promise<jsg::Value> awaitCapnpCall(jsg::Lock& js,
+    IoContext& ioContext,
+    kj::Promise<T> rpc,
+    NormalizeCapnpError normalizeError,
+    Func&& convertResult) {
+  // Save the original exception before awaitIo turns the rejection into a JS error. That
+  // conversion still supplies the JS stack, message, and failed I/O trace outcome.
+  kj::Maybe<kj::Rc<kj::Maybe<kj::Exception>>> original;
+  if (jsg::IsolateBase::from(js.v8Isolate).retainsNativeExceptions()) {
+    original = kj::rc<kj::Maybe<kj::Exception>>();
+  }
+  if (normalizeError || original != kj::none) {
+    rpc = rpc.catch_(
+        [slot = original.map([](kj::Rc<kj::Maybe<kj::Exception>>& ref) { return ref.addRef(); }),
+            normalizeError](kj::Exception&& exception) mutable -> kj::Promise<T> {
+      KJ_IF_SOME(ref, slot) {
+        *ref = exception.clone();
+      }
+      if (normalizeError) jsg::wrapCapnpRpcException(exception);
+      return kj::mv(exception);
+    });
+  }
+  auto promise = ioContext.awaitIo(js, kj::mv(rpc), kj::fwd<Func>(convertResult));
+  KJ_IF_SOME(slot, original) {
+    promise = promise.catch_(js,
+        ioContext.addFunctor(
+            [slot = kj::mv(slot)](jsg::Lock& js, jsg::Value error) mutable -> jsg::Value {
+      KJ_IF_SOME(raw, *slot) {
+        NativeException::attachToError(js, error.getHandle(js), kj::mv(raw));
+      }
+      js.throwException(kj::mv(error));
+    }));
+  }
+  return promise;
+}
+
 v8::Local<v8::Value> CapnpCapability::call(jsg::Lock& js,
     capnp::InterfaceSchema::Method method,
     v8::Local<v8::Value> params,
@@ -686,8 +784,8 @@ v8::Local<v8::Value> CapnpCapability::call(jsg::Lock& js,
     // Note: We know the JS wrapper exists for JSG_THIS because CapnpCapability objects are always
     //   created by CapnpTypeWrapper::wrap() and immediately have a wrapper added.
     return wrapper.wrapPromise(js, js.v8Context(), KJ_ASSERT_NONNULL(JSG_THIS.tryGetHandle(js)),
-        ioContext.awaitIo(
-            js, req.sendStreaming(), [](jsg::Lock& js) { return js.v8Ref(js.v8Undefined()); }));
+        awaitCapnpCall(js, ioContext, req.sendStreaming(), NormalizeCapnpError::NO,
+            [](jsg::Lock& js) { return js.v8Ref(js.v8Undefined()); }));
   } else {
     // The RPC promise is actually both a promise and a pipeline.
     auto parts = req.send().releaseParts();
@@ -698,19 +796,27 @@ v8::Local<v8::Value> CapnpCapability::call(jsg::Lock& js,
     // We'll consume the promise itself to handle converting the response.
     // Note: We know the JS wrapper exists for JSG_THIS because CapnpCapability objects are always
     //   created by CapnpTypeWrapper::wrap() and immediately have a wrapper added.
-    auto responsePromise = parts.promise.catch_(
-        [](kj::Exception&& ex) -> kj::Promise<capnp::Response<capnp::DynamicStruct>> {
-      jsg::wrapCapnpRpcException(ex);
-      return kj::mv(ex);
+    // The IoContext owns a reference to the worker, whose isolate owns the type wrapper.
+    auto promise = awaitCapnpCall(js, ioContext, kj::mv(parts.promise), NormalizeCapnpError::YES,
+        [wrapper = ioContext.addObject(wrapper), pipelinedCapHolder = kj::mv(pipelinedCapHolder)](
+            jsg::Lock& js, capnp::Response<capnp::DynamicStruct> resp) mutable {
+      CapnpResultDisposer disposer;
+      JsCapnpConverter converter{*wrapper, disposer};
+      auto result = converter.valueToJs(js, resp, resp.getSchema(), *pipelinedCapHolder);
+      // Include the original pipelined wrappers, even for fields absent in the final response.
+      pipelinedCapHolder->transferTo(disposer);
+      bool hasCapabilities = !disposer.caps.empty();
+      auto dispose = js.wrapSimpleFunction(js.v8Context(), kj::mv(disposer));
+      if (!hasCapabilities) {
+        // Keep `using` available locally without keeping a forwarding JS RPC call open.
+        jsg::JsObject(dispose).setPrivate(js, STUBS_ONLY_RESULT_DISPOSER_KEY, js.boolean(true));
+      }
+      jsg::JsObject(result.As<v8::Object>())
+          .setNonEnumerable(js, js.symbolDispose(), jsg::JsValue(dispose));
+      return js.v8Ref(result);
     });
-    auto result =
-        wrapper.wrapPromise(js, js.v8Context(), KJ_ASSERT_NONNULL(JSG_THIS.tryGetHandle(js)),
-            ioContext.awaitIo(js, kj::mv(responsePromise),
-                [&wrapper, pipelinedCapHolder = kj::mv(pipelinedCapHolder)](
-                    jsg::Lock& js, capnp::Response<capnp::DynamicStruct> resp) mutable {
-      JsCapnpConverter converter{wrapper};
-      return js.v8Ref(converter.valueToJs(js, resp, resp.getSchema(), *pipelinedCapHolder));
-    }));
+    auto result = wrapper.wrapPromise(
+        js, js.v8Context(), KJ_ASSERT_NONNULL(JSG_THIS.tryGetHandle(js)), kj::mv(promise));
 
     // Now we merge the pipeline into the V8 promise object, by adding fields representing the
     // pipelined struct.

@@ -215,7 +215,8 @@ WorkerdApi::WorkerdApi(jsg::V8System& v8System,
     kj::Array<Worker::Api::InboundListener> inboundListeners,
     kj::Maybe<jsg::SnapshotConfig> snapshotConfig,
     kj::Maybe<const EmbedderBootstrap&> embedderBootstrap,
-    kj::Maybe<BundledProcessConfig> bundledProcess)
+    kj::Maybe<BundledProcessConfig> bundledProcess,
+    kj::Maybe<const jsg::ModuleIdentifier&> nativeExceptionModule)
     : impl(kj::heap<Impl>(v8System,
           features,
           extensions,
@@ -226,8 +227,12 @@ WorkerdApi::WorkerdApi(jsg::V8System& v8System,
           pythonConfig,
           kj::mv(snapshotConfig),
           kj::mv(bundledProcess))),
+      nativeExceptionModule(nativeExceptionModule.map(
+          [](const jsg::ModuleIdentifier& identifier) { return identifier.clone(); })),
       inboundListeners(kj::mv(inboundListeners)),
-      embedderBootstrap(embedderBootstrap) {}
+      embedderBootstrap(embedderBootstrap) {
+  if (nativeExceptionModule != kj::none) impl->jsgIsolate.enableNativeExceptions();
+}
 WorkerdApi::~WorkerdApi() noexcept(false) {}
 
 kj::Own<jsg::Lock> WorkerdApi::lock(jsg::V8StackScope& stackScope) const {
@@ -490,6 +495,9 @@ void WorkerdApi::compileModules(jsg::Lock& lockParam,
     }
 
     api::registerModules(*modules, featureFlags);
+    KJ_IF_SOME(name, nativeExceptionModule) {
+      api::registerNativeExceptionModule(*modules, name);
+    }
 
     if (source.isPython) {
       modules::python::registerPythonWorkerdModules<JsgWorkerdIsolate>(
@@ -820,7 +828,8 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
     kj::Maybe<kj::String> maybeFallbackService,
     kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts,
     jsg::modules::ModuleRegistry::Builder::Options options,
-    kj::Maybe<BundledProcessConfig> bundledProcess) {
+    kj::Maybe<BundledProcessConfig> bundledProcess,
+    kj::Maybe<const jsg::ModuleIdentifier&> nativeExceptionModule) {
 
   return newWorkerModuleRegistry<JsgWorkerdIsolate_TypeWrapper>(maybeSource, featureFlags,
       bundleBase,
@@ -829,6 +838,9 @@ kj::Arc<jsg::modules::ModuleRegistry> WorkerdApi::newWorkerdModuleRegistry(
     // as well, but for now we forbid it. There are a number of nuances to python workers
     // and modules that need to be worked out.
     KJ_REQUIRE(!isPythonWorker, "Python workers are not supported with the new module registry");
+    KJ_IF_SOME(name, nativeExceptionModule) {
+      api::registerNativeExceptionModule<JsgWorkerdIsolate_TypeWrapper>(builder, name);
+    }
     // if (isPythonWorker) {
     //   using namespace api::pyodide;
 

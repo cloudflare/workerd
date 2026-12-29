@@ -469,6 +469,15 @@ class IsolateBase {
     return usingNewModuleRegistry;
   }
 
+  // Allow opted-in APIs to expose and forward native exception details.
+  void enableNativeExceptions() {
+    retainNativeExceptions = true;
+  }
+
+  bool retainsNativeExceptions() const {
+    return retainNativeExceptions;
+  }
+
   void setThrowOnUnrecognizedImportAssertion() {
     throwOnUnrecognizedImportAssertion = true;
   }
@@ -809,6 +818,7 @@ class IsolateBase {
   bool fastApiEnabled = false;
   bool allowTopLevelAwait = true;
   bool usingNewModuleRegistry = false;
+  bool retainNativeExceptions = false;
   bool usingEnhancedErrorSerialization = false;
   bool usingFastJsgStruct = false;
   bool wasmEsmIntegrationBuiltinsEnabled = false;

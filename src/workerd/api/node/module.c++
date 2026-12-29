@@ -75,11 +75,8 @@ struct LegacyRegistryRequire {
     static const kj::Path kRoot = kj::Path::parse("");
 
     kj::Path targetPath = ([&] {
-      // If the specifier begins with one of our known prefixes, let's not resolve
-      // it against the referrer.
       try {
-        if (spec.startsWith("node:") || spec.startsWith("cloudflare:") ||
-            spec.startsWith("workerd:")) {
+        if (registry->isAbsoluteImportSpecifier(spec)) {
           return kj::Path::parse(spec);
         }
 

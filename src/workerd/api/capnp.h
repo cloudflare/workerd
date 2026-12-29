@@ -84,6 +84,7 @@ class CapnpCapability: public jsg::Object {
 
   JSG_RESOURCE_TYPE(CapnpCapability) {
     JSG_METHOD(close);
+    JSG_DISPOSE(close);
     JSG_METHOD(unwrap);
   }
 
@@ -267,8 +268,9 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
         case capnp::schema::Node::INTERFACE: {
           constructor->Inherit(
               wrapper.getTemplate(js.v8Isolate, static_cast<CapnpCapability*>(nullptr)));
-          kj::HashSet<uint64_t> seen;
-          addAllMethods(js, prototype, signature, schema.asInterface(), seen);
+          kj::HashSet<uint64_t> seenTypes;
+          kj::HashSet<kj::StringPtr> seenNames;
+          addAllMethods(js, prototype, signature, schema.asInterface(), seenTypes, seenNames);
           break;
         }
       }
@@ -300,39 +302,17 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
 
   // Add all methods to the capability prototype. Since JavaScript doesn't support multiple
   // inheritance, we need to flatten all inherited methods into each interface.
-  //
-  // `seen` is a set of type IDs that we've visited already, so that diamond inheritance doesn't
-  // lead to us double-registering methods.
   void addAllMethods(jsg::Lock& js,
       v8::Local<v8::ObjectTemplate> prototype,
       v8::Local<v8::Signature> signature,
       capnp::InterfaceSchema schema,
-      kj::HashSet<uint64_t>& seen) {
-
-    JSG_REQUIRE(seen.size() < 64, TypeError,
+      kj::HashSet<uint64_t>& seenTypes,
+      kj::HashSet<kj::StringPtr>& seenNames) {
+    auto id = schema.getProto().getId();
+    if (seenTypes.contains(id)) return;
+    JSG_REQUIRE(seenTypes.size() < 64, TypeError,
         "Interface inherits too many types: ", schema.getProto().getDisplayName());
-
-    // Reverse-iterate so that in case of duplicate method names, the method from the first class
-    // in the list takes precedence.
-    auto supers = schema.getSuperclasses();
-    for (auto i = supers.size(); i > 0; i--) {
-      auto super = supers[i - 1];
-
-      // Check if this superclass is in the `seen` set. As a slight optimization we only check this
-      // before visiting a superclass, so that for a regular interface that doesn't inherit
-      // anything, we never allocate the `seen` set. This assumes that inheritance is not cyclic.
-      // Technically it's possible to declare cyclic inheritance (maliciously, perhaps), but in
-      // that case we'll just redundantly create the methods for one type, which is not a big deal.
-      uint64_t id = super.getProto().getId();
-      bool isNew = false;
-      seen.findOrCreate(id, [&]() {
-        isNew = true;
-        return id;
-      });
-      if (isNew) {
-        addAllMethods(js, prototype, signature, super, seen);
-      }
-    }
+    seenTypes.insert(id);
 
     kj::ArrayPtr<capnp::InterfaceSchema::Method> methods =
         methodSchemas.findOrCreate(schema, [&]() -> decltype(methodSchemas)::Entry {
@@ -340,11 +320,18 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
     });
 
     for (auto& method: methods) {
-      auto name = jsg::v8StrIntern(js.v8Isolate, method.getProto().getName());
-      prototype->Set(name,
+      kj::StringPtr name = method.getProto().getName();
+      if (seenNames.contains(name)) continue;
+      seenNames.insert(name);
+      prototype->Set(jsg::v8StrIntern(js.v8Isolate, name),
           v8::FunctionTemplate::New(js.v8Isolate, &methodCallback,
               v8::External::New(js.v8Isolate, &method, v8::kExternalPointerTypeTagDefault),
               signature, 0, v8::ConstructorBehavior::kThrow));
+    }
+
+    // Match InterfaceSchema::findMethodByName(): own methods first, then each parent in order.
+    for (auto super: schema.getSuperclasses()) {
+      addAllMethods(js, prototype, signature, super, seenTypes, seenNames);
     }
   }
 

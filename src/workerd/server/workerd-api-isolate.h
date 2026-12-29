@@ -26,6 +26,7 @@
 #include <workerd/api/kv.h>
 #include <workerd/api/messagechannel.h>
 #include <workerd/api/modules.h>
+#include <workerd/api/native-exception.h>
 #include <workerd/api/node/node.h>
 #include <workerd/api/performance.h>
 #include <workerd/api/pyodide/pyodide.h>
@@ -121,6 +122,7 @@ namespace workerd::server {
   EW_BUNDLED_PROCESS_ISOLATE_TYPES,                     \
   EW_WORKERD_DEBUG_PORT_CLIENT_ISOLATE_TYPES,           \
   EW_WRAPPED_BINDING_ISOLATE_TYPES,                     \
+  EW_NATIVE_EXCEPTION_ISOLATE_TYPES,                                    \
   workerd::api::EnvModule,                              \
   jsg::TypeWrapperExtension<rust::jsg_cpp::RustResourceWrapper>, \
   jsg::TypeWrapperExtension<PromiseWrapper>,            \

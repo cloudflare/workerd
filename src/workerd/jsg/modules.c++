@@ -84,10 +84,7 @@ v8::MaybeLocal<std::conditional_t<IsSourcePhase, v8::Object, v8::Module>> resolv
 
       kj::Path targetPath = ([&] {
         KJ_TRY {
-          // If the specifier begins with one of our known prefixes, let's not resolve
-          // it against the referrer.
-          if (internalOnly || spec.startsWith("node:") || spec.startsWith("cloudflare:") ||
-              spec.startsWith("workerd:")) {
+          if (internalOnly || registry->isAbsoluteImportSpecifier(spec)) {
             return kj::Path::parse(spec);
           }
           return ref.specifier.parent().eval(spec);

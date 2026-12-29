@@ -6,8 +6,10 @@
 
 #include <workerd/api/pyodide/pyodide.h>
 #include <workerd/io/worker.h>
+#include <workerd/jsg/module-identifier.h>
 #include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/snapshot.h>
+#include <workerd/jsg/url.h>
 #include <workerd/server/bundled-process.h>
 #include <workerd/server/compiled-bindings.capnp.h>
 #include <workerd/server/workerd.capnp.h>
@@ -50,7 +52,8 @@ class WorkerdApi final: public Worker::Api {
       kj::Array<Worker::Api::InboundListener> inboundListeners = nullptr,
       kj::Maybe<jsg::SnapshotConfig> snapshotConfig = kj::none,
       kj::Maybe<const EmbedderBootstrap&> embedderBootstrap = kj::none,
-      kj::Maybe<BundledProcessConfig> bundledProcess = kj::none);
+      kj::Maybe<BundledProcessConfig> bundledProcess = kj::none,
+      kj::Maybe<const jsg::ModuleIdentifier&> nativeExceptionModule = kj::none);
   ~WorkerdApi() noexcept(false);
 
   static const WorkerdApi& from(const Worker::Api&);
@@ -134,11 +137,13 @@ class WorkerdApi final: public Worker::Api {
       kj::Maybe<kj::Own<api::pyodide::ArtifactBundler_State>> artifacts = kj::none,
       jsg::modules::ModuleRegistry::Builder::Options options =
           jsg::modules::ModuleRegistry::Builder::Options::NONE,
-      kj::Maybe<BundledProcessConfig> bundledProcess = kj::none);
+      kj::Maybe<BundledProcessConfig> bundledProcess = kj::none,
+      kj::Maybe<const jsg::ModuleIdentifier&> nativeExceptionModule = kj::none);
 
  private:
   struct Impl;
   kj::Own<Impl> impl;
+  kj::Maybe<jsg::ModuleIdentifier> nativeExceptionModule;
   kj::Array<Worker::Api::InboundListener> inboundListeners;
   kj::Maybe<const EmbedderBootstrap&> embedderBootstrap;
 };

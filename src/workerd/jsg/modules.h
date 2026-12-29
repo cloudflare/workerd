@@ -357,6 +357,12 @@ class ModuleRegistry {
   using ModuleCallback =
       kj::Function<kj::Maybe<ModuleInfo>(Lock&, ResolveMethod, kj::Maybe<const kj::Path&>&)>;
 
+  // Absolute specifiers are resolved at the registry root, independent of the referrer.
+  bool isAbsoluteImportSpecifier(kj::StringPtr specifier) const {
+    return specifier.startsWith("node:") || specifier.startsWith("cloudflare:") ||
+        specifier.startsWith("workerd:") || absoluteBuiltinSpecifiers.contains(specifier);
+  }
+
   virtual kj::Maybe<ModuleInfo&> resolve(jsg::Lock& js,
       const kj::Path& specifier,
       kj::Maybe<const kj::Path&> referrer = kj::none,
@@ -449,6 +455,9 @@ class ModuleRegistry {
 
   static JsValue requireImpl(
       Lock& js, ModuleInfo& info, RequireImplOptions options = RequireImplOptions::DEFAULT);
+
+ protected:
+  kj::HashSet<kj::String> absoluteBuiltinSpecifiers;
 };
 
 template <typename TypeWrapper>
@@ -702,6 +711,16 @@ class ModuleRegistryImpl final: public ModuleRegistry {
     KJ_ASSERT(type != Type::BUNDLE);
     auto path = kj::Path::parse(specifier);
     entries.insert(kj::heap<Entry>(path, type, kj::mv(factory)));
+  }
+
+  // Register an embedder-chosen builtin name that imports resolve without a referrer directory.
+  void addAbsoluteBuiltinModule(kj::StringPtr specifier, ModuleCallback factory) {
+    auto path = kj::Path::parse(specifier);
+    KJ_REQUIRE(entries.find(typename Entry::Key(path, Type::BUILTIN)) == kj::none,
+        "Builtin module specifier conflicts with an existing legacy module path", specifier,
+        path.toString());
+    entries.insert(kj::heap<Entry>(path, Type::BUILTIN, kj::mv(factory)));
+    absoluteBuiltinSpecifiers.insert(kj::str(specifier));
   }
 
   template <typename T>
@@ -1337,9 +1356,7 @@ v8::MaybeLocal<v8::Promise> dynamicImportCallback(v8::Local<v8::Context> context
   }
 
   auto maybeSpecifierPath = ([&]() -> kj::Maybe<kj::Path> {
-    // If the specifier begins with one of our known prefixes, let's not resolve
-    // it against the referrer.
-    if (spec.startsWith("node:") || spec.startsWith("cloudflare:") || spec.startsWith("workerd:")) {
+    if (registry->isAbsoluteImportSpecifier(spec)) {
       return kj::Path::parse(spec);
     }
     KJ_IF_SOME(referrerPath, maybeReferrerPath) {
