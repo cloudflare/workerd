@@ -38,15 +38,23 @@ selects.config_setting_group(
     ],
 )
 
-alias(
-    name = "pnpm",
-    actual = select({
-        ":linux_x86_64": "@workers_sdk_pnpm_linux_x64//:pnpm",
-        ":linux_arm64": "@workers_sdk_pnpm_linux_arm64//:pnpm",
-        ":macos_arm64": "@workers_sdk_pnpm_darwin_arm64//:pnpm",
-    }),
-    tags = ["manual"],
-)
+# pnpm, and the npm packages in workers-sdk's lockfile, which `:install` installs without a network.
+[
+    alias(
+        name = name,
+        actual = select({
+            ":linux_x86_64": "@workers_sdk_{}_linux_x64//:{}".format(repo, target),
+            ":linux_arm64": "@workers_sdk_{}_linux_arm64//:{}".format(repo, target),
+            ":macos_arm64": "@workers_sdk_{}_darwin_arm64//:{}".format(repo, target),
+        }),
+        tags = ["manual"],
+    )
+    for name, repo, target in [
+        ("npm_packages_list", "npm", "packages.txt"),
+        ("npm_tarballs", "npm", "tarballs"),
+        ("pnpm", "pnpm", "pnpm"),
+    ]
+]
 
 # The git that tests run, laid out as an installation so that it finds its helpers and templates
 # relative to its own path.
@@ -118,6 +126,8 @@ js_binary(
 js_run_binary(
     name = "install",
     srcs = [
+        ":npm_packages_list",
+        ":npm_tarballs",
         ":pnpm",
         "@workers_sdk//:install_srcs",
         "@workers_sdk//:package.json",
@@ -133,6 +143,8 @@ js_run_binary(
         "install",
         "--pnpm",
         "$(execpath :pnpm)",
+        "--npm-packages",
+        "$(execpath :npm_packages_list)",
         "--pkg-json",
         "$(execpath @workers_sdk//:package.json)",
         "--out",
@@ -147,16 +159,8 @@ js_run_binary(
         "wrangler=$(execpath wrangler-deps.tar.zst)",
     ],
     copy_srcs_to_bin = False,
-    # pnpm downloads from npm.
-    exec_properties = select({
-        "//build/bazelflare:on_bazelflare": {"network": "on"},
-        "//conditions:default": {},
-    }),
     patch_node_fs = False,
-    tags = [
-        "manual",
-        "requires-network",
-    ],
+    tags = ["manual"],
     tool = ":runner",
 )
 

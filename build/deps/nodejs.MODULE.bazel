@@ -38,6 +38,23 @@ npm.npm_translate_lock(
 )
 use_repo(npm, "npm")
 
+# The npm packages that the workers-sdk tests install (see build/workers_sdk).
+npm_tarballs = use_repo_rule("//build/workers_sdk:npm_tarballs.bzl", "npm_tarballs")
+
+[
+    npm_tarballs(
+        name = "workers_sdk_npm_{}_{}".format(os, cpu),
+        cpu = cpu,
+        os = os,
+        pnpm_lock = "@workers_sdk//:pnpm-lock.yaml",
+    )
+    for os, cpu in [
+        ("darwin", "arm64"),
+        ("linux", "arm64"),
+        ("linux", "x64"),
+    ]
+]
+
 rules_ts_ext = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext")
 rules_ts_ext.deps(
     # This keeps the TypeScript version in-sync with the editor, which is typically best.

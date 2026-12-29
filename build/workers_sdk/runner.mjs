@@ -2,6 +2,7 @@
 // Runs under @rules_nodejs via js_run_binary / wd_js_test with automatic scratch cleanup.
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
@@ -513,6 +514,31 @@ function runChild(cmd, args, opts) {
   });
 }
 
+// Serves the package tarballs that npm_tarballs.bzl downloaded to pnpm, in place of npm's registry.
+// With a frozen lockfile, pnpm requests nothing else.
+async function serveNpmRegistry(packagesList) {
+  const root = path.join(path.dirname(packagesList), "registry");
+  const tarballs = new Set(fs.readFileSync(packagesList, "utf8").split("\n").filter(Boolean));
+  const server = http.createServer((req, res) => {
+    const tarball = decodeURIComponent(req.url.slice(1));
+    if (!tarballs.has(tarball)) {
+      console.error(`npm registry: not found: ${req.method} ${req.url}`);
+      res.writeHead(404).end();
+      return;
+    }
+    const file = path.join(root, tarball);
+    res.writeHead(200, { "content-length": fs.statSync(file).size });
+    pipeline(fs.createReadStream(file), res).catch((err) => {
+      console.error(`npm registry: ${req.url}: ${err}`);
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return server;
+}
+
 const mode = process.argv[2];
 const flags = parseFlags(process.argv.slice(3));
 const realNode = resolveRealNode();
@@ -562,7 +588,15 @@ try {
   if (mode === "install") {
     const srcDir = path.dirname(resolveInput(flags["pkg-json"]));
     copyWritable(srcDir, w);
-    execFileSync(
+    // Skip the install script of kerberos, which downloads from GitHub: it's an optional peer that no
+    // test uses.
+    const workspaceYaml = path.join(w, "pnpm-workspace.yaml");
+    const settings = fs.readFileSync(workspaceYaml, "utf8");
+    const patched = settings.replace(/^  kerberos: true$/m, "  kerberos: false");
+    if (patched === settings) throw new Error("pnpm-workspace.yaml no longer allows kerberos's build");
+    fs.writeFileSync(workspaceYaml, patched);
+    const registry = await serveNpmRegistry(resolveInput(flags["npm-packages"]));
+    const installStatus = await runChild(
       "pnpm",
       [
         "install",
@@ -582,8 +616,19 @@ try {
         "--filter",
         "@cloudflare/remote-bindings",
       ],
-      { cwd: w, env: baseEnv, stdio: "inherit" }
+      {
+        cwd: w,
+        env: {
+          ...baseEnv,
+          pnpm_config_registry: `http://127.0.0.1:${registry.address().port}/`,
+          // The registry has only packages, no publish dates.
+          pnpm_config_minimum_release_age: "0",
+        },
+        stdio: "inherit",
+      }
     );
+    registry.close();
+    if (installStatus !== 0) throw new Error(`pnpm install failed (status ${installStatus})`);
     const outByName = new Map(
       flags.outs.map((spec) => {
         const eq = spec.indexOf("=");
