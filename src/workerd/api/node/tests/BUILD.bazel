@@ -83,6 +83,8 @@ wd_test(
     data = ["crypto_hmac-test.js"],
 )
 
+# The 47 cases exercise 46 PEM fixtures and 5 separate 2048-bit RSA keypair generations, taking
+# ~14-15s in arm64 debug builds. Three shards keep each run well within the 15s medium timeout.
 wd_test(
     src = "crypto_keys-test.wd-test",
     args = ["--experimental"],
@@ -134,6 +136,8 @@ wd_test(
         "fixtures/x448_private.pem",
         "fixtures/x448_public.pem",
     ],
+    shard_count = 3,
+    supports_sharding = True,
 )
 
 wd_test(
