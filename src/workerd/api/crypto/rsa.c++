@@ -941,17 +941,8 @@ kj::Own<EVP_PKEY> rsaJwkReader(SubtleCrypto::JsonWebKey&& keyDataJwk) {
           "present (\"p\", \"q\", \"dp\", \"dq\", \"qi\").");
     }
 
-    // Keys that fail RSA_check_key() are accepted, because a key with a wrong "d" can still sign
-    // and decrypt: BoringSSL usually uses the CRT parameters instead. This logs those keys, to tell
-    // whether rejecting them at import would break anyone, and never the key's values. Keys
-    // rejected for other reasons can't sign or decrypt, apart from encodings that standard tools
-    // don't produce, so they aren't logged.
-    KJ_IF_SOME(reason, Rsa(rsaKey.get()).findPrivateExponentProblem()) {
-      LOG_WARNING_PERIODICALLY(
-          "RSA private JWK has a wrong \"d\"; rejecting it at import may break signing or "
-          "decryption",
-          reason);
-    }
+    JSG_REQUIRE(1 == RSA_check_key(rsaKey.get()), DOMDataError, "Invalid RSA key in JSON Web Key",
+        tryDescribeOpensslErrors());
   }
 
   auto evpPkey = OSSL_NEW(EVP_PKEY);

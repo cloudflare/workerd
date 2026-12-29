@@ -175,73 +175,78 @@ export const rsaJwkSignValidTest = rsaJwkSignTest((jwk) => jwk);
 
 export const rsaJwkSignWithoutCrtTest = rsaJwkSignTest(withoutCrt);
 
-export const rsaJwkSignWrongPrivateExponentTest = rsaJwkSignTest((jwk) => ({
-  ...jwk,
-  d: jwk.dp,
-}));
+function rsaJwkImportRejectedTest(makeJwk) {
+  return {
+    async test() {
+      const keyData = await makeJwk(await generateRsaJwk());
+      await assert.rejects(
+        crypto.subtle.importKey('jwk', keyData, rsaJwkAlgorithm, false, [
+          'sign',
+        ]),
+        { name: 'DataError' }
+      );
+    },
+  };
+}
 
-export const rsaJwkSignPrivateExponentEqualsModulusTest = rsaJwkSignTest(
-  (jwk) => ({ ...jwk, d: jwk.n })
+export const rsaJwkSignWrongPrivateExponentTest = rsaJwkImportRejectedTest(
+  (jwk) => ({ ...jwk, d: jwk.dp })
 );
 
-export const rsaJwkSignInconsistentCrtTest = rsaJwkSignTest(
-  (jwk) => ({ ...jwk, dp: jwk.d, dq: jwk.d }),
-  'the CRT exponents or coefficient ("dp", "dq", "qi") are incorrect.'
+export const rsaJwkSignPrivateExponentEqualsModulusTest =
+  rsaJwkImportRejectedTest((jwk) => ({ ...jwk, d: jwk.n }));
+
+export const rsaJwkSignInconsistentCrtTest = rsaJwkImportRejectedTest(
+  (jwk) => ({ ...jwk, dp: jwk.d, dq: jwk.d })
 );
 
-export const rsaJwkSignWrongCrtCoefficientTest = rsaJwkSignTest(
-  (jwk) => ({ ...jwk, qi: jwk.dp }),
-  'the CRT exponents or coefficient ("dp", "dq", "qi") are incorrect.'
+export const rsaJwkSignWrongCrtCoefficientTest = rsaJwkImportRejectedTest(
+  (jwk) => ({ ...jwk, qi: jwk.dp })
 );
 
-export const rsaJwkSignMismatchedPrimesTest = rsaJwkSignTest(async (jwk) => {
-  const other = await generateRsaJwk();
-  return { ...jwk, p: other.p, q: other.q };
-}, 'the modulus ("n") is not the product of the prime factors ("p", "q").');
+export const rsaJwkSignMismatchedPrimesTest = rsaJwkImportRejectedTest(
+  async (jwk) => {
+    const other = await generateRsaJwk();
+    return { ...jwk, p: other.p, q: other.q };
+  }
+);
 
 export const rsaJwkSignWithoutCrtWrongPrivateExponentTest = rsaJwkSignTest(
   (jwk) => ({ ...withoutCrt(jwk), d: jwk.dp }),
   'the private exponent ("d") is not the inverse of the public exponent ("e").'
 );
 
-export const rsaJwkSignWithoutCrtPrivateExponentOutOfRangeTest = rsaJwkSignTest(
-  (jwk) => ({ ...withoutCrt(jwk), d: jwk.n }),
-  'the private exponent ("d") must be less than the modulus ("n").'
-);
+export const rsaJwkSignWithoutCrtPrivateExponentOutOfRangeTest =
+  rsaJwkImportRejectedTest((jwk) => ({ ...withoutCrt(jwk), d: jwk.n }));
 
-export const rsaJwkSignEvenModulusTest = rsaJwkSignTest((jwk) => {
+export const rsaJwkSignEvenModulusTest = rsaJwkImportRejectedTest((jwk) => {
   const n = Buffer.from(jwk.n, 'base64url');
   n[n.length - 1] ^= 1;
   return { ...jwk, n: n.toString('base64url') };
-}, 'the modulus ("n") must be odd.');
+});
 
 export const rsaJwkSignModulusTooSmallTest = {
   async test() {
     const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-1' };
-    const key = await crypto.subtle.importKey(
-      'jwk',
-      {
-        kty: 'RSA',
-        n: 'xMQxk-U6Xm_dHpH-Ao3F5rznyTjNfCid5LJEP50ATR-h_t1RQgost-NkjVuH0rsqB21DA2Vhr9c',
-        e: 'AQAB',
-        d: 'DRqVxKgs6XIgszL8zBW9-r5U31k5kg2wajUXB1mGdM-FDgJ2JGjwl_02DuQ2ZscdpWoM6uk9SZ0',
-        p: '8fCwcykT3hxT8YS8of3AG5qIvRcH6KdKiPnnPQ',
-        q: '0DN1umkq14wKVXsz1vgdF7sjuBLoiwL1D6iEow',
-        dp: 'FUk93QPyMYqAgDFTf1UZ_9O60Bgko_2D-0UxaQ',
-        dq: 'Ij8UsmDyJxpl6MGnOUj-oBSsP278yUDnRngVuQ',
-        qi: '4_T1inoFe2YD1SBrb10E1mFbNA8W83coJLcKWA',
-      },
-      algorithm,
-      false,
-      ['sign']
-    );
     await assert.rejects(
-      crypto.subtle.sign(algorithm, key, new Uint8Array([1, 2, 3])),
-      {
-        name: 'OperationError',
-        message:
-          'Invalid RSA private key: the modulus ("n") must be at least 512 bits.',
-      }
+      crypto.subtle.importKey(
+        'jwk',
+        {
+          kty: 'RSA',
+          n: 'xMQxk-U6Xm_dHpH-Ao3F5rznyTjNfCid5LJEP50ATR-h_t1RQgost-NkjVuH0rsqB21DA2Vhr9c',
+          e: 'AQAB',
+          d: 'DRqVxKgs6XIgszL8zBW9-r5U31k5kg2wajUXB1mGdM-FDgJ2JGjwl_02DuQ2ZscdpWoM6uk9SZ0',
+          p: '8fCwcykT3hxT8YS8of3AG5qIvRcH6KdKiPnnPQ',
+          q: '0DN1umkq14wKVXsz1vgdF7sjuBLoiwL1D6iEow',
+          dp: 'FUk93QPyMYqAgDFTf1UZ_9O60Bgko_2D-0UxaQ',
+          dq: 'Ij8UsmDyJxpl6MGnOUj-oBSsP278yUDnRngVuQ',
+          qi: '4_T1inoFe2YD1SBrb10E1mFbNA8W83coJLcKWA',
+        },
+        algorithm,
+        false,
+        ['sign']
+      ),
+      { name: 'DataError' }
     );
   },
 };
@@ -249,14 +254,15 @@ export const rsaJwkSignModulusTooSmallTest = {
 export const rsaJwkInvalidKeyExportTest = {
   async test() {
     const jwk = await generateRsaJwk();
-    const key = await crypto.subtle.importKey(
-      'jwk',
-      { ...jwk, dp: jwk.d, dq: jwk.d },
-      rsaJwkAlgorithm,
-      true,
-      ['sign']
+    await assert.rejects(
+      crypto.subtle.importKey(
+        'jwk',
+        { ...jwk, dp: jwk.d, dq: jwk.d },
+        rsaJwkAlgorithm,
+        true,
+        ['sign']
+      ),
+      { name: 'DataError' }
     );
-    const exported = await crypto.subtle.exportKey('jwk', key);
-    assert.strictEqual(exported.dp, jwk.d);
   },
 };

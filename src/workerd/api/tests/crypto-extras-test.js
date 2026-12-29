@@ -422,6 +422,36 @@ export const ecJwkKeyConsistencyCheck = {
   },
 };
 
+// Test that RSA JWK import with mismatched private key components is rejected.
+// RSA_check_key validates that the primes and CRT values correspond to n, e and d.
+export const rsaJwkKeyConsistencyCheck = {
+  async test() {
+    const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+    const generateJwk = async () => {
+      const keyPair = await crypto.subtle.generateKey(
+        {
+          ...algorithm,
+          modulusLength: 2048,
+          publicExponent: new Uint8Array([1, 0, 1]),
+        },
+        true,
+        ['sign', 'verify']
+      );
+      return crypto.subtle.exportKey('jwk', keyPair.privateKey);
+    };
+    const first = await generateJwk();
+    const second = await generateJwk();
+
+    // Take n, e and d from one key and the primes and CRT values from the other.
+    const mismatchedJwk = { ...second, n: first.n, e: first.e, d: first.d };
+
+    await rejects(
+      crypto.subtle.importKey('jwk', mismatchedJwk, algorithm, true, ['sign']),
+      { name: 'DataError' }
+    );
+  },
+};
+
 export const webCryptoModernAlgorithmsRequireCompatFlag = {
   async test() {
     strictEqual('supports' in crypto.subtle.constructor, false);
