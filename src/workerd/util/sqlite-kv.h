@@ -98,6 +98,9 @@ class SqliteKv: private SqliteDatabase::ResetListener {
   // by `StoredExternalHandler`, which should be the only caller of these methods.
   kj::Array<kj::Array<byte>> getExternals(kj::StringPtr key);
   void putExternals(kj::StringPtr key, kj::Array<kj::Array<byte>> tokens);
+  bool hasExternalsTable() const {
+    return externalsTableCreated;
+  }
 
  private:
   struct Uninitialized {};
@@ -272,6 +275,21 @@ class SqliteKv::ListCursor {
   };
   kj::Maybe<KeyValuePair> next();
 
+  // Peeks row 1 if the cursor is open and has a row, without advancing or closing the cursor
+  // (leaving empty cursors open for invalidation and `deleteAll()` checks until `next()`).
+  kj::Maybe<KeyValuePair> peekFirst() {
+    auto& st = KJ_UNWRAP_OR(this->state, return kj::none);
+    if (st.query.isDone()) return kj::none;
+    return KeyValuePair{st.query.getText(0), st.query.getBlob(1)};
+  }
+
+  // Registers a callback invoked if this cursor is invalidated by a subsequent `list()` call.
+  void setOnCancel(kj::Function<void()> callback) {
+    KJ_IF_SOME(st, this->state) {
+      st.onCancel = kj::mv(callback);
+    }
+  }
+
   // If true, the cursor was canceled due to a new list() operation starting. Only one list() is
   // allowed at a time.
   bool wasCanceled() {
@@ -282,6 +300,7 @@ class SqliteKv::ListCursor {
   struct State {
     SqliteKv& parent;
     SqliteDatabase::Query query;
+    kj::Maybe<kj::Function<void()>> onCancel;
 
     template <typename... Params>
     State(SqliteKv& parent, SqliteDatabase::Statement& stmt, Params&&... params)

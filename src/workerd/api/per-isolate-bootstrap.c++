@@ -175,7 +175,8 @@ BootstrapState& getBootstrapState(jsg::Lock& js) {
       tryGetBootstrapState(js.v8Context()), "per-isolate bootstrap state not initialized");
 }
 
-// Both property kinds read the named export in the current context.
+// Both property kinds read the bootstrap module's own export of the property's name in the
+// current context, never walking the prototype chain (an own accessor still runs).
 static void LazyDataPropertyGetter(
     v8::Local<v8::Name> name, const v8::PropertyCallbackInfo<v8::Value>& info) {
   jsg::liftKj(info, [&]() -> v8::Local<v8::Value> {
@@ -184,7 +185,12 @@ static void LazyDataPropertyGetter(
         jsg::JsString(jsg::callbackData(info).As<v8::Value>().As<v8::String>()).toString(js);
     auto exports =
         KJ_ASSERT_NONNULL(requireBootstrapExport(js, specifier).tryCast<jsg::JsObject>());
-    return exports.get(js, jsg::JsValue(name));
+    v8::Local<v8::Object> exportsObj = exports;
+    auto context = js.v8Context();
+    if (!jsg::check(exportsObj->HasRealNamedProperty(context, name))) {
+      return js.v8Undefined();
+    }
+    return jsg::check(exportsObj->GetRealNamedProperty(context, name));
   });
 }
 

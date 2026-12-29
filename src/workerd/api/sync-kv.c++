@@ -40,22 +40,52 @@ jsg::Ref<SyncKvStorage::ListIterator> SyncKvStorage::list(
 
   auto [start, end, reverse, limit] =
       KJ_UNWRAP_OR(DurableObjectStorageOperations::compileListOptions(asyncOptions), {
-        // Key range is empty. Return empty map.
-        return js.alloc<SyncKvStorage::ListIterator>(
-            IoContext::current().createObject<SqliteKv::ListCursor>(nullptr));
+        // Key range is empty. Return empty iterator.
+        return js.alloc<SyncKvStorage::ListIterator>(IoContext::current().addObject(
+            kj::heap(ListState{.cursor = kj::heap<SqliteKv::ListCursor>(nullptr)})));
       });
 
   auto cursor = sqliteKv.list(start, end, limit, reverse ? SqliteKv::REVERSE : SqliteKv::FORWARD)
                     .attach(kj::mv(start), kj::mv(end));
 
-  return js.alloc<SyncKvStorage::ListIterator>(IoContext::current().addObject(kj::mv(cursor)));
+  kj::Maybe<StoredExternalHandler::ExternalsSnapshot> firstExternals;
+  KJ_IF_SOME(firstRow, cursor->peekFirst()) {
+    KJ_IF_SOME(actor, IoContext::current().getActor()) {
+      KJ_IF_SOME(handler, actor.getStoredExternalHandler()) {
+        firstExternals = handler.readExternals(firstRow.key);
+      } else if (sqliteKv.hasExternalsTable()) {
+        firstExternals =
+            StoredExternalHandler::ExternalsSnapshot(sqliteKv.getExternals(firstRow.key));
+      }
+    }
+  }
+
+  auto listState =
+      kj::heap(ListState{.cursor = kj::mv(cursor), .firstRowExternals = kj::mv(firstExternals)});
+  if (listState->firstRowExternals != kj::none) {
+    // Release the pinned externals snapshot immediately if a later `list()` invalidates this
+    // iterator so retained invalidated iterators cannot hold unbounded native snapshots.
+    auto* statePtr = listState.get();
+    listState->cursor->setOnCancel([statePtr]() { statePtr->firstRowExternals = kj::none; });
+  }
+
+  return js.alloc<SyncKvStorage::ListIterator>(IoContext::current().addObject(kj::mv(listState)));
 }
 
-kj::Maybe<jsg::JsArray> SyncKvStorage::listNext(jsg::Lock& js, IoOwn<SqliteKv::ListCursor>& state) {
-  auto& stateRef = *state;
-  KJ_IF_SOME(pair, stateRef.next()) {
-    return js.arr(js.str(pair.key), deserializeV8Value(js, pair.key, pair.value));
-  } else if (stateRef.wasCanceled()) {
+kj::Maybe<jsg::JsArray> SyncKvStorage::listNext(jsg::Lock& js, IoOwn<ListState>& state) {
+  auto& listState = *state;
+  auto& cursor = *listState.cursor;
+  KJ_IF_SOME(pair, cursor.next()) {
+    auto pinnedExt = kj::mv(listState.firstRowExternals);
+    listState.firstRowExternals = kj::none;
+    auto val = [&]() {
+      KJ_IF_SOME(ext, pinnedExt) {
+        return deserializePinnedV8Value(js, pair.key, pair.value, kj::mv(ext));
+      }
+      return deserializeV8Value(js, pair.key, pair.value);
+    }();
+    return js.arr(js.str(pair.key), kj::mv(val));
+  } else if (cursor.wasCanceled()) {
     JSG_FAIL_REQUIRE(Error,
         "kv.list() iterator was invalidated because a new call to kv.list() was started. Only one "
         "kv.list() iterator can exist at a time.");
@@ -65,7 +95,11 @@ kj::Maybe<jsg::JsArray> SyncKvStorage::listNext(jsg::Lock& js, IoOwn<SqliteKv::L
 }
 
 void SyncKvStorage::put(jsg::Lock& js, kj::String key, jsg::JsValue value) {
-  getSqliteKv(js).put(key, serializeV8Value(js, key, value));
+  auto& sqliteKv = getSqliteKv(js);
+  auto stagedExternals = StoredExternalHandler::Serializer::createStaged();
+  auto data = serializeV8Value(js, value, stagedExternals);
+  sqliteKv.put(key, data);
+  stagedExternals.commit(key);
 }
 
 kj::OneOf<bool, int> SyncKvStorage::delete_(jsg::Lock& js, kj::String key) {

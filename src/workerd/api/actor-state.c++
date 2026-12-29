@@ -509,15 +509,17 @@ jsg::Promise<void> DurableObjectStorageOperations::setAlarm(
 
 jsg::Promise<void> DurableObjectStorageOperations::putOne(
     jsg::Lock& js, kj::String key, jsg::JsValue value, const PutOptions& options) {
-
-  kj::Array<byte> buffer = serializeV8Value(js, key, value);
+  auto stagedExternals = StoredExternalHandler::Serializer::createStaged();
+  kj::Array<byte> buffer = serializeV8Value(js, value, stagedExternals);
 
   auto units = billingUnits(key.size() + buffer.size());
 
   auto& context = IoContext::current();
 
+  auto keyForExternals = kj::str(key);
   jsg::Promise<void> maybeBackpressure = transformMaybeBackpressure(js, options,
       getCache(OP_PUT).put(kj::mv(key), kj::mv(buffer), options, context.getCurrentTraceSpan()));
+  stagedExternals.commit(keyForExternals);
 
   context.addTask(updateStorageWriteUnit(context, currentActorMetrics(), units));
   return maybeBackpressure;
@@ -608,7 +610,12 @@ jsg::Promise<jsg::JsRef<jsg::JsValue>> DurableObjectStorageOperations::getMultip
 
 jsg::Promise<void> DurableObjectStorageOperations::putMultiple(
     jsg::Lock& js, jsg::Dict<jsg::JsValue> entries, const PutOptions& options) {
+  struct StagedExternals {
+    kj::String key;
+    StoredExternalHandler::Serializer serializer;
+  };
   kj::Vector<ActorCacheOps::KeyValuePair> kvs(entries.fields.size());
+  kj::Vector<StagedExternals> staged(entries.fields.size());
 
   uint32_t units = 0;
   for (auto& field: entries.fields) {
@@ -617,10 +624,12 @@ jsg::Promise<void> DurableObjectStorageOperations::putMultiple(
     // deleting an undefined field is confusing, throwing could break otherwise working code, and
     // a stray undefined here or there is probably closer to what the user desires.
 
-    kj::Array<byte> buffer = serializeV8Value(js, field.name, field.value);
+    auto serializer = StoredExternalHandler::Serializer::createStaged();
+    kj::Array<byte> buffer = serializeV8Value(js, field.value, serializer);
 
     units += billingUnits(field.name.size() + buffer.size());
 
+    staged.add(StagedExternals{.key = kj::str(field.name), .serializer = kj::mv(serializer)});
     kvs.add(ActorCacheOps::KeyValuePair{kj::mv(field.name), kj::mv(buffer)});
   }
 
@@ -628,6 +637,9 @@ jsg::Promise<void> DurableObjectStorageOperations::putMultiple(
 
   jsg::Promise<void> maybeBackpressure = transformMaybeBackpressure(js, options,
       getCache(OP_PUT).put(kvs.releaseAsArray(), options, context.getCurrentTraceSpan()));
+  for (auto& entry: staged) {
+    entry.serializer.commit(entry.key);
+  }
 
   context.addTask(updateStorageWriteUnit(context, currentActorMetrics(), units));
 
@@ -942,7 +954,16 @@ kj::Promise<kj::String> DurableObjectStorage::onNextSessionRestore(
           "kvData can contain at most ", MAX_RESTORE_KV_ENTRIES, " keys.");
       size_t totalBytes = 0;
       for (auto& field: data.fields) {
-        auto value = serializeV8Value(js, field.name, field.value.getHandle(js));
+        // RestoreKvEntry carries only raw bytes (no externals table), so serialize without a
+        // StoredExternalHandler: never mutate live pending externals for `field.name`, and reject
+        // values containing stubs with DataCloneError.
+        jsg::Serializer serializer(js,
+            jsg::Serializer::Options{
+              .version = 15,
+              .omitHeader = false,
+            });
+        serializer.write(js, field.value.getHandle(js));
+        auto value = serializer.release().data;
         totalBytes += field.name.size() + value.size();
         JSG_REQUIRE(totalBytes <= MAX_RESTORE_KV_BYTES, RangeError, "kvData can contain at most ",
             MAX_RESTORE_KV_BYTES, " bytes of keys and serialized values.");

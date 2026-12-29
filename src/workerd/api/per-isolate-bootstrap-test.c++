@@ -136,5 +136,44 @@ KJ_TEST("main-post installs every class of GlobalNestedTypes") {
   });
 }
 
+KJ_TEST("LazyDataPropertyGetter reads own exports and ignores prototype getters") {
+  TestFixture fixture;
+  withOwnContext(fixture, [](jsg::Lock& js, CompatibilityFlags::Reader flags) {
+    runPerIsolateBootstrap(js);
+    runPostSnapshotBootstrap(js, flags);
+
+    // `globalThis.crypto` is a lazy data property backed by an own getter on `native-globals`.
+    auto cryptoVal = js.global().get(js, "crypto"_kj);
+    KJ_EXPECT(cryptoVal.isObject());
+
+    // Delete `performance` from `native-globals` so it is missing as an own export, and install an
+    // inherited getter on `Object.prototype.performance`. Reading `globalThis.performance` (still
+    // lazy) must return undefined without invoking the inherited getter.
+    auto nativeGlobals =
+        KJ_ASSERT_NONNULL(requireBootstrapExport(js, "native-globals"_kj).tryCast<jsg::JsObject>());
+    nativeGlobals.delete_(js, "performance"_kj);
+
+    auto script = jsg::check(v8::Script::Compile(js.v8Context(), js.str(R"js(
+      (() => {
+        let inheritedRan = false;
+        Object.defineProperty(Object.prototype, 'performance', {
+          configurable: true,
+          get() {
+            inheritedRan = true;
+            return this;
+          },
+        });
+        try {
+          const val = globalThis.performance;
+          return val === undefined && !inheritedRan;
+        } finally {
+          delete Object.prototype.performance;
+        }
+      })()
+    )js"_kj)));
+    KJ_EXPECT(jsg::JsValue(jsg::check(script->Run(js.v8Context()))).isTruthy(js));
+  });
+}
+
 }  // namespace
 }  // namespace workerd

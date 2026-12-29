@@ -727,6 +727,11 @@ SqliteDatabase::StatementAndEffect SqliteDatabase::prepareSql(StaticRegulator re
 
     SQLITE_REQUIRE(result != nullptr, kj::none, "SQL code did not contain a statement.", sqlCode);
     auto ownResult = ownSqlite(result);
+    if (sqlite3_stmt_isexplain(result) != 0) {
+      // EXPLAIN / EXPLAIN QUERY PLAN only lists opcodes and never executes the statement, so it
+      // must not apply transaction or savepoint state changes.
+      parseContext.stateChange = NoChange{};
+    }
 
     while (*tail == ' ' || *tail == '\t' || *tail == '\n' || *tail == '\r' || *tail == '\v' ||
         *tail == '\f')

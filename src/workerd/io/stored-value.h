@@ -15,6 +15,12 @@ class SqliteKv;
 
 kj::Array<kj::byte> serializeV8Value(jsg::Lock& js, kj::StringPtr key, const jsg::JsValue& value);
 
+// Serializes `value` using an explicit `ExternalHandler` (e.g. a staged
+// `StoredExternalHandler::Serializer` whose pending externals are committed only after the KV
+// write succeeds).
+kj::Array<kj::byte> serializeV8Value(
+    jsg::Lock& js, const jsg::JsValue& value, jsg::Serializer::ExternalHandler& externalHandler);
+
 jsg::JsValue deserializeV8Value(jsg::Lock& js, kj::StringPtr key, kj::ArrayPtr<const kj::byte> buf);
 
 // Object that manages storing "externals" into DO KV storage such that writes appear synchronous
@@ -44,9 +50,16 @@ class StoredExternalHandler: public kj::PtrTarget {
     return addWeakToThis();
   }
 
+  using ExternalsSnapshot = kj::OneOf<kj::Array<kj::Rc<IoChannelFactory::TokenizableChannel>>,
+      kj::Array<kj::Array<byte>>>;
+
   // Cancel any outstanding task that might call `putExternals()` on the given key in the future.
   // This must be called whenever the key has been invalidated by a new put or delete.
   void cancelPutExternals(kj::StringPtr key);
+
+  // Returns the live channels from a pending write for `key`, or the stored tokens from
+  // `_cf_EXTERNALS`.
+  ExternalsSnapshot readExternals(kj::StringPtr key);
 
   class SyncNestedTransaction;
 
@@ -77,10 +90,15 @@ class StoredExternalHandler: public kj::PtrTarget {
   // When `pendingWrites` becomes empty, this should be fulfilled.
   kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> onEmptyFulfiller;
 
+  // Monotonic counter tagging each `blockTransaction()` registration so a dropped blocker's defer
+  // clears `onEmptyFulfiller` and `pendingWrites` only for its own generation.
+  uint64_t blockerGeneration = 0;
+
   // If we're in a nested sync transaction (an instance of `SyncNestedTransaction` exists on the
   // stack) then this points to it.
   kj::Maybe<SyncNestedTransaction&> currentSyncTxn;
 
+  void ensureTransactionBlocked();
   void fulfillIfEmpty();
   kj::Maybe<kj::Array<kj::Rc<IoChannelFactory::TokenizableChannel>>> findPendingWriteForRead(
       kj::StringPtr key);
@@ -119,8 +137,23 @@ class StoredExternalHandler::SyncNestedTransaction final {
 // ExternalHandler used during serialization of stored values.
 class StoredExternalHandler::Serializer final: public jsg::Serializer::ExternalHandler {
  public:
-  explicit Serializer(kj::StringPtr key): key(key) {}
-  ~Serializer() noexcept(false);  // inserts the pending externals into `handler`
+  explicit Serializer(kj::StringPtr key): key(key), uncaughtOnEntry(std::uncaught_exceptions()) {}
+  explicit Serializer(StoredExternalHandler& handler, kj::StringPtr key)
+      : key(key),
+        explicitHandler(handler),
+        uncaughtOnEntry(std::uncaught_exceptions()) {}
+  Serializer(Serializer&&) = default;
+  Serializer& operator=(Serializer&&) = default;
+  ~Serializer() noexcept(false);  // inserts the pending externals into `handler` unless staged
+
+  // Staged mode: collects externals during serialization without mutating `StoredExternalHandler`
+  // on destruction. Caller calls `commit(key)` only after the KV write succeeds.
+  static Serializer createStaged() {
+    return Serializer(StagedTag{});
+  }
+
+  // Publishes staged externals (or cancels any prior pending write for `key` if none were written).
+  void commit(kj::StringPtr key);
 
   // Add an external to the list.
   //
@@ -136,7 +169,13 @@ class StoredExternalHandler::Serializer final: public jsg::Serializer::ExternalH
       kj::Promise<kj::Array<byte>> tokenPromise);
 
  private:
+  struct StagedTag {};
+  explicit Serializer(StagedTag): staged(true), uncaughtOnEntry(0) {}
+
   kj::StringPtr key;
+  kj::Maybe<StoredExternalHandler&> explicitHandler;
+  bool staged = false;
+  int uncaughtOnEntry;
 
   struct State {
     StoredExternalHandler& handler;
@@ -151,12 +190,16 @@ class StoredExternalHandler::Serializer final: public jsg::Serializer::ExternalH
   kj::Maybe<State> state;
 
   State& getState();
+  void publish(kj::StringPtr targetKey);
 };
 
 // ExternalHandler used during deserialization of stored values.
 class StoredExternalHandler::Deserializer final: public jsg::Deserializer::ExternalHandler {
  public:
   explicit Deserializer(kj::StringPtr key): key(key) {}
+  explicit Deserializer(kj::StringPtr key, ExternalsSnapshot pinnedExternals)
+      : key(key),
+        pinnedExternals(kj::mv(pinnedExternals)) {}
 
   // Read an external. Externals are expected to be read in the same order they were written.
   kj::Rc<IoChannelFactory::SubrequestChannel> readSubrequestChannel(IoChannelFactory& factory);
@@ -168,26 +211,17 @@ class StoredExternalHandler::Deserializer final: public jsg::Deserializer::Exter
 
  private:
   kj::StringPtr key;
+  kj::Maybe<ExternalsSnapshot> pinnedExternals;
 
   struct State {
-    StoredExternalHandler& handler;
-
-    // If there is an active PendingWrite, we hold a reference to it here. We hold Rc<PendingWrite>
-    // so that if *during deserialization* someone performs a new put() on this key, it won't
-    // disrupt deserialization, which can continue with the previous value.
-    //
-    // If there is no active PendingWrite, we hold an array of tokens instead, read directly from
-    // storage.
-    kj::OneOf<kj::Array<kj::Rc<IoChannelFactory::TokenizableChannel>>, kj::Array<kj::Array<byte>>>
-        externals;
+    ExternalsSnapshot externals;
 
     // Index of next external to be read.
     uint index = 0;
-
-    explicit State(StoredExternalHandler& handler): handler(handler) {}
   };
 
-  // Initialized when the first external is read.
+  // Initialized lazily on the first external read so `assertDone()` is a no-op for values with no
+  // externals (matching the non-pinned path even if orphaned externals exist for `key`).
   kj::Maybe<State> state;
 
   State& getState();
@@ -195,5 +229,13 @@ class StoredExternalHandler::Deserializer final: public jsg::Deserializer::Exter
   kj::OneOf<kj::Rc<IoChannelFactory::TokenizableChannel>, kj::ArrayPtr<const byte>>
   readChannelImpl();
 };
+
+// Like `deserializeV8Value()`, but uses an already-pinned snapshot of the row's externals captured
+// at the exact SQLite step that yielded `buf`, so writes between cursor open and `next()` cannot
+// pair an older row's bytes with a newer write's externals.
+jsg::JsValue deserializePinnedV8Value(jsg::Lock& js,
+    kj::StringPtr key,
+    kj::ArrayPtr<const kj::byte> buf,
+    StoredExternalHandler::ExternalsSnapshot pinnedExternals);
 
 }  // namespace workerd

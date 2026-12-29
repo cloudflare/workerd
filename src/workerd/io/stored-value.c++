@@ -32,8 +32,8 @@ kj::Maybe<kj::String> getCurrentActorId() {
 
 }  // namespace
 
-kj::Array<kj::byte> serializeV8Value(jsg::Lock& js, kj::StringPtr key, const jsg::JsValue& value) {
-  StoredExternalHandler::Serializer externalHandler(key);
+kj::Array<kj::byte> serializeV8Value(
+    jsg::Lock& js, const jsg::JsValue& value, jsg::Serializer::ExternalHandler& externalHandler) {
   jsg::Serializer serializer(js,
       jsg::Serializer::Options{
         .version = 15,
@@ -45,9 +45,17 @@ kj::Array<kj::byte> serializeV8Value(jsg::Lock& js, kj::StringPtr key, const jsg
   return kj::mv(released.data);
 }
 
-jsg::JsValue deserializeV8Value(
-    jsg::Lock& js, kj::StringPtr key, kj::ArrayPtr<const kj::byte> buf) {
+kj::Array<kj::byte> serializeV8Value(jsg::Lock& js, kj::StringPtr key, const jsg::JsValue& value) {
+  StoredExternalHandler::Serializer externalHandler(key);
+  return serializeV8Value(js, value, externalHandler);
+}
 
+namespace {
+
+jsg::JsValue deserializeV8ValueImpl(jsg::Lock& js,
+    kj::StringPtr key,
+    kj::ArrayPtr<const kj::byte> buf,
+    StoredExternalHandler::Deserializer& externalHandler) {
   KJ_ASSERT(buf.size() > 0, "unexpectedly empty value buffer", key);
   try {
     // The js.tryCatch will handle the normal exception path. We wrap this in an
@@ -55,7 +63,6 @@ jsg::JsValue deserializeV8Value(
     // terminal for the isolate, causing exception to be rethrown, in which case
     // we throw a kj::Exception wrapping a jsg.Error.
     return js.tryCatch([&]() -> jsg::JsValue {
-      StoredExternalHandler::Deserializer externalHandler(key);
       jsg::Deserializer::Options options{
         .externalHandler = externalHandler,
       };
@@ -95,10 +102,51 @@ jsg::JsValue deserializeV8Value(
   }
 }
 
+}  // namespace
+
+jsg::JsValue deserializeV8Value(
+    jsg::Lock& js, kj::StringPtr key, kj::ArrayPtr<const kj::byte> buf) {
+  StoredExternalHandler::Deserializer externalHandler(key);
+  return deserializeV8ValueImpl(js, key, buf, externalHandler);
+}
+
+jsg::JsValue deserializePinnedV8Value(jsg::Lock& js,
+    kj::StringPtr key,
+    kj::ArrayPtr<const kj::byte> buf,
+    StoredExternalHandler::ExternalsSnapshot pinnedExternals) {
+  StoredExternalHandler::Deserializer externalHandler(key, kj::mv(pinnedExternals));
+  return deserializeV8ValueImpl(js, key, buf, externalHandler);
+}
+
+void StoredExternalHandler::ensureTransactionBlocked() {
+  if (onEmptyFulfiller == kj::none) {
+    auto paf = kj::newPromiseAndFulfiller<void>();
+    uint64_t gen = ++blockerGeneration;
+    onEmptyFulfiller = kj::mv(paf.fulfiller);
+    actorCache.blockTransaction(paf.promise.attach(kj::defer([weakHandler = addWeak(), gen]() {
+      KJ_IF_SOME(handler, weakHandler.tryGet()) {
+        if (handler.blockerGeneration == gen) {
+          // If this blocker is dropped by a rollback or a rejected token write (before a newer
+          // blocker replaced it), clear `onEmptyFulfiller` so the next async write blocks the next
+          // transaction, and cancel any remaining pending writes.
+          handler.onEmptyFulfiller = kj::none;
+          handler.cancelAllPendingWrites();
+        }
+      }
+    })));
+  }
+}
+
 void StoredExternalHandler::cancelAllPendingWrites() {
-  // cancelAllPendingWrites() is called on rollback, so we actually want to cancel tombstones too.
-  // We can just clean the map.
+  // Called on outer transaction rollback: clear both the active map and any saved maps held by
+  // open SyncNestedTransactions so unwinding a child cannot resurrect rolled-back channels.
   pendingWrites.clear();
+  kj::Maybe<SyncNestedTransaction&> txn = currentSyncTxn;
+  for (;;) {
+    auto& current = KJ_UNWRAP_OR(txn, break);
+    current.savedWrites.clear();
+    txn = current.parent;
+  }
 }
 
 bool StoredExternalHandler::needsTombstone(kj::StringPtr key) {
@@ -132,9 +180,9 @@ StoredExternalHandler::SyncNestedTransaction::SyncNestedTransaction(StoredExtern
 }
 
 StoredExternalHandler::SyncNestedTransaction::~SyncNestedTransaction() noexcept(false) {
-  // Cancel pending writes if they weren't already committed. (If commit() was called, we already
-  // merged pendingWrites into our own savedWrites.)
-  handler.cancelAllPendingWrites();
+  // Cancel this child's own pending writes if they weren't already committed. (If commit() was
+  // called, we already merged pendingWrites into our own savedWrites.)
+  handler.pendingWrites.clear();
 
   // Restore handler state.
   handler.pendingWrites = kj::mv(savedWrites);
@@ -209,6 +257,13 @@ kj::Maybe<kj::Array<kj::Rc<IoChannelFactory::TokenizableChannel>>> StoredExterna
   return kj::none;
 }
 
+StoredExternalHandler::ExternalsSnapshot StoredExternalHandler::readExternals(kj::StringPtr key) {
+  KJ_IF_SOME(pending, findPendingWriteForRead(key)) {
+    return kj::mv(pending);
+  }
+  return sqliteKv.getExternals(key);
+}
+
 StoredExternalHandler& StoredExternalHandler::current() {
   // TODO(cleanup): It's a bit ugly that we're plucking the StoredExternalHandler out of the
   //   thread-local IoContext when needed. It really ought to be passed in by the caller of
@@ -222,6 +277,17 @@ StoredExternalHandler& StoredExternalHandler::current() {
 }
 
 StoredExternalHandler::Serializer::~Serializer() noexcept(false) {
+  if (staged) return;
+  if (std::uncaught_exceptions() > uncaughtOnEntry) return;
+  publish(key);
+}
+
+void StoredExternalHandler::Serializer::commit(kj::StringPtr targetKey) {
+  KJ_ASSERT(staged);
+  publish(targetKey);
+}
+
+void StoredExternalHandler::Serializer::publish(kj::StringPtr targetKey) {
   KJ_IF_SOME(state, this->state) {
     PendingWrite pendingWrite;
 
@@ -230,7 +296,7 @@ StoredExternalHandler::Serializer::~Serializer() noexcept(false) {
     // NOLINTBEGIN(custom-dtor-throw-during-unwind): continuations, not run by the destructor.
     pendingWrite.writePromise =
         kj::joinPromisesFailFast(state.tokenPromises.releaseAsArray())
-            .then([key = key.clone(), weakHandler = state.handler.addWeak()](
+            .then([key = targetKey.clone(), weakHandler = state.handler.addWeak()](
                       kj::Array<kj::Array<byte>> tokens) {
       auto& handler = KJ_REQUIRE_NONNULL(
           weakHandler.tryGet(), "StoredExternalHandler destroyed before externals were written");
@@ -260,34 +326,26 @@ StoredExternalHandler::Serializer::~Serializer() noexcept(false) {
           weakHandler.tryGet(), "StoredExternalHandler destroyed before externals were written");
       KJ_IF_SOME(f, handler.onEmptyFulfiller) {
         f->reject(e.clone());
-        handler.onEmptyFulfiller = kj::none;
       }
     });
     // NOLINTEND(custom-dtor-throw-during-unwind)
 
-    state.handler.pendingWrites.upsert(key.clone(), kj::mv(pendingWrite),
+    state.handler.pendingWrites.upsert(targetKey.clone(), kj::mv(pendingWrite),
         [](auto& existing, auto&& replacement) { existing = kj::mv(replacement); });
 
     // If this was the first pending write, arrange to block the transaction until there are no
     // more writes.
-    if (state.handler.onEmptyFulfiller == kj::none) {
-      auto paf = kj::newPromiseAndFulfiller<void>();
-      state.handler.onEmptyFulfiller = kj::mv(paf.fulfiller);
-      state.handler.actorCache.blockTransaction(
-          paf.promise.attach(kj::defer([&handler = state.handler]() {
-        // If handler.pendingWrites is non-empty here, then either one of the writes failed or
-        // the promise was canceled due to a rollback. Either way, we should cancel all pending
-        // writes.
-        handler.cancelAllPendingWrites();
-      })));
-    }
+    state.handler.ensureTransactionBlocked();
+    this->state = kj::none;
   } else {
     // We didn't store any externals with this put, but we need to cancel any pending write
     // from a previous put.
-    KJ_IF_SOME(ioctx, IoContext::tryCurrent()) {
+    KJ_IF_SOME(handler, explicitHandler) {
+      handler.cancelPutExternals(targetKey);
+    } else KJ_IF_SOME(ioctx, IoContext::tryCurrent()) {
       KJ_IF_SOME(actor, ioctx.getActor()) {
         KJ_IF_SOME(handler, actor.getStoredExternalHandler()) {
-          handler.cancelPutExternals(key);
+          handler.cancelPutExternals(targetKey);
         }
       }
     }
@@ -306,6 +364,9 @@ StoredExternalHandler::Serializer::State& StoredExternalHandler::Serializer::get
   KJ_IF_SOME(s, this->state) {
     return s;
   } else {
+    KJ_IF_SOME(handler, explicitHandler) {
+      return this->state.emplace(handler);
+    }
     return this->state.emplace(StoredExternalHandler::current());
   }
 }
@@ -359,15 +420,21 @@ StoredExternalHandler::Deserializer::State& StoredExternalHandler::Deserializer:
   KJ_IF_SOME(s, this->state) {
     return s;
   } else {
-    auto& state = this->state.emplace(StoredExternalHandler::current());
+    auto& state = this->state.emplace();
+    KJ_IF_SOME(pinned, this->pinnedExternals) {
+      state.externals = kj::mv(pinned);
+      this->pinnedExternals = kj::none;
+      return state;
+    }
 
+    auto& handler = StoredExternalHandler::current();
     // When first initializing the state, acquire the externals table.
-    KJ_IF_SOME(pending, state.handler.findPendingWriteForRead(key)) {
+    KJ_IF_SOME(pending, handler.findPendingWriteForRead(key)) {
       // A recent write to this key is still pending. Use the associated in-memory channels.
       state.externals = kj::mv(pending);
     } else {
       // Read the tokens from the externals table in the database.
-      state.externals = state.handler.sqliteKv.getExternals(key);
+      state.externals = handler.sqliteKv.getExternals(key);
     }
 
     return state;

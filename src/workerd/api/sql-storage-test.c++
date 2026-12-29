@@ -8,7 +8,9 @@
 #include <workerd/io/actor-cache.h>
 #include <workerd/io/actor-sqlite.h>
 #include <workerd/io/io-gate.h>
+#include <workerd/io/stored-value.h>
 #include <workerd/tests/test-fixture.h>
+#include <workerd/util/sqlite-kv.h>
 #include <workerd/util/sqlite.h>
 
 #include <kj/filesystem.h>
@@ -214,6 +216,161 @@ KJ_TEST("SqlStorage enforces native bounds on bindings, fetch size, and frozen n
         [&]() { call(js, query, "fetch"_kj, js.num(4294967295.0)); }, "fetch(0xFFFFFFFF)");
     return kj::READY_NOW;
   });
+}
+
+KJ_TEST("EXPLAIN ROLLBACK TO does not trigger native rollback callbacks") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"explain"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+  uint rollbackCalls = 0;
+  db.run("SAVEPOINT sp");
+  db.onRollback([&]() { rollbackCalls++; });
+  db.run("EXPLAIN ROLLBACK TO sp");
+  KJ_EXPECT(rollbackCalls == 0);
+  db.run("ROLLBACK TO sp");
+  KJ_EXPECT(rollbackCalls == 1);
+  db.run("RELEASE sp");
+}
+
+class DummyTokenizableChannel final: public IoChannelFactory::TokenizableChannel {
+ public:
+  void requireAllowsTransfer() override {}
+  kj::OneOf<kj::Array<kj::byte>, kj::Promise<kj::Array<kj::byte>>> getTokenMaybeSync(
+      IoChannelFactory::ChannelTokenUsage) override {
+    return kj::arr<kj::byte>(0x01);
+  }
+};
+
+KJ_TEST("StoredExternalHandler resets blocker on rollback and clears nested savedWrites") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  OutputGate gate;
+  ActorSqlite actorSqlite(kj::heap<SqliteDatabase>(
+                              vfs, kj::Path({"db"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY),
+      gate, [](SpanParent) -> kj::Promise<void> { return kj::READY_NOW; });
+
+  auto& kv = KJ_ASSERT_NONNULL(actorSqlite.getSqliteKv());
+  StoredExternalHandler handler(actorSqlite, kv);
+  auto chan = kj::rc<DummyTokenizableChannel>();
+
+  auto startExplicitTxn = [&]() {
+    auto res = actorSqlite.startTransaction();
+    while (res.is<kj::Promise<void>>()) {
+      res.get<kj::Promise<void>>().wait(ws);
+      res = actorSqlite.startTransaction();
+    }
+    return kj::mv(KJ_ASSERT_NONNULL(res.tryGet<kj::Own<ActorCacheInterface::Transaction>>()));
+  };
+
+  // Hold A's token pending through rollback; the next transaction must still block on B's token
+  // and persist B's token to SQLite before commit completes.
+  {
+    auto txn = startExplicitTxn();
+    auto pafA = kj::newPromiseAndFulfiller<kj::Array<kj::byte>>();
+    {
+      StoredExternalHandler::Serializer ser(handler, "k"_kj);
+      ser.writeChannel(chan.addRef(), kj::mv(pafA.promise));
+    }
+    txn->rollback().wait(ws);
+  }
+
+  kv.put("k"_kj, kj::arr<kj::byte>(0x01));
+  auto pafB = kj::newPromiseAndFulfiller<kj::Array<kj::byte>>();
+  {
+    StoredExternalHandler::Serializer ser(handler, "k"_kj);
+    ser.writeChannel(chan.addRef(), kj::mv(pafB.promise));
+  }
+
+  // Commit must wait until B's token resolves.
+  auto waitPromise = gate.wait(nullptr);
+  KJ_EXPECT(!waitPromise.poll(ws));
+
+  pafB.fulfiller->fulfill(kj::arr<kj::byte>(0xcc, 0xdd));
+  waitPromise.wait(ws);
+
+  // Read directly from SQLite (bypassing pendingWrites, as a fresh actor does).
+  auto persisted = kv.getExternals("k"_kj);
+  KJ_ASSERT(persisted.size() == 1);
+  KJ_EXPECT(persisted[0].asPtr() == kj::arr<kj::byte>(0xcc, 0xdd).asPtr());
+
+  // Rolling back an explicit parent transaction while a SyncNestedTransaction is open must also
+  // clear the child's savedWrites so unwinding the child does not resurrect the rolled-back channel.
+  {
+    auto txn = startExplicitTxn();
+    auto pafParent = kj::newPromiseAndFulfiller<kj::Array<kj::byte>>();
+    {
+      StoredExternalHandler::Serializer ser(handler, "nested-rb"_kj);
+      ser.writeChannel(chan.addRef(), kj::mv(pafParent.promise));
+    }
+    {
+      StoredExternalHandler::SyncNestedTransaction child(handler);
+      txn->rollback().wait(ws);
+    }
+    auto afterUnwind = handler.readExternals("nested-rb"_kj);
+    KJ_ASSERT(afterUnwind.is<kj::Array<kj::Array<kj::byte>>>());
+    KJ_EXPECT(afterUnwind.get<kj::Array<kj::Array<kj::byte>>>().size() == 0);
+  }
+}
+
+KJ_TEST("a canceled stub write unblocks the commit and never stores its token") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  OutputGate gate;
+  ActorSqlite actorSqlite(kj::heap<SqliteDatabase>(
+                              vfs, kj::Path({"db"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY),
+      gate, [](SpanParent) -> kj::Promise<void> { return kj::READY_NOW; });
+  auto& kv = KJ_ASSERT_NONNULL(actorSqlite.getSqliteKv());
+  StoredExternalHandler handler(actorSqlite, kv);
+
+  kv.put("k"_kj, kj::arr<kj::byte>(0x01));
+  auto paf = kj::newPromiseAndFulfiller<kj::Array<kj::byte>>();
+  {
+    StoredExternalHandler::Serializer ser(handler, "k"_kj);
+    ser.writeChannel(kj::rc<DummyTokenizableChannel>(), kj::mv(paf.promise));
+  }
+  auto committed = gate.wait(nullptr);
+  KJ_EXPECT(!committed.poll(ws));
+
+  handler.cancelPutExternals("k"_kj);
+  committed.wait(ws);
+
+  paf.fulfiller->fulfill(kj::arr<kj::byte>(0xcc));
+  ws.poll();
+  KJ_EXPECT(kv.getExternals("k"_kj).size() == 0);
+}
+
+KJ_TEST("a rejected token breaks the output gate and stores nothing") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  OutputGate gate;
+  uint commits = 0;
+  ActorSqlite actorSqlite(kj::heap<SqliteDatabase>(
+                              vfs, kj::Path({"db"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY),
+      gate, [&](SpanParent) -> kj::Promise<void> {
+    ++commits;
+    return kj::READY_NOW;
+  });
+  auto& kv = KJ_ASSERT_NONNULL(actorSqlite.getSqliteKv());
+  StoredExternalHandler handler(actorSqlite, kv);
+
+  kv.put("k"_kj, kj::arr<kj::byte>(0x01));
+  auto paf = kj::newPromiseAndFulfiller<kj::Array<kj::byte>>();
+  {
+    StoredExternalHandler::Serializer ser(handler, "k"_kj);
+    ser.writeChannel(kj::rc<DummyTokenizableChannel>(), kj::mv(paf.promise));
+  }
+  auto committed = gate.wait(nullptr);
+  KJ_EXPECT(!committed.poll(ws));
+
+  paf.fulfiller->reject(KJ_EXCEPTION(FAILED, "no token"));
+  KJ_EXPECT_THROW_MESSAGE("no token", committed.wait(ws));
+  KJ_EXPECT(commits == 0);
 }
 
 }  // namespace

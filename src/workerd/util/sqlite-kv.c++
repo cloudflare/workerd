@@ -56,6 +56,11 @@ SqliteKv::~SqliteKv() noexcept(false) {
 
 void SqliteKv::cancelCurrentCursor() {
   KJ_IF_SOME(c, currentCursor) {
+    KJ_IF_SOME(s, c.state) {
+      KJ_IF_SOME(cb, s.onCancel) {
+        cb();
+      }
+    }
     c.state = kj::none;
     c.canceled = true;
   }

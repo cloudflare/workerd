@@ -7,6 +7,7 @@
 #include "actor-state.h"
 
 #include <workerd/io/io-own.h>
+#include <workerd/io/stored-value.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/iterator.h>
 #include <workerd/util/sqlite-kv.h>
@@ -17,6 +18,13 @@ namespace workerd::api {
 class SyncKvStorage: public jsg::Object {
  public:
   SyncKvStorage(jsg::Ref<DurableObjectStorage> storage): storage(kj::mv(storage)) {}
+
+  struct ListState {
+    kj::Own<SqliteKv::ListCursor> cursor;
+    // Row 1's externals pinned at `list()` open time (when SQLite already stepped to row 1), so a
+    // write between `list()` and the first `next()` cannot pair row 1's bytes with a newer stub.
+    kj::Maybe<StoredExternalHandler::ExternalsSnapshot> firstRowExternals;
+  };
 
   struct ListOptions {
     jsg::Optional<kj::String> start;
@@ -32,7 +40,7 @@ class SyncKvStorage: public jsg::Object {
 
   jsg::JsValue get(jsg::Lock& js, kj::String key);
 
-  JSG_ITERATOR_TYPE(ListIterator, jsg::JsArray, IoOwn<SqliteKv::ListCursor>, listNext);
+  JSG_ITERATOR_TYPE(ListIterator, jsg::JsArray, IoOwn<ListState>, listNext);
 
   jsg::Ref<ListIterator> list(jsg::Lock& js, jsg::Optional<ListOptions> options);
 
@@ -68,7 +76,7 @@ class SyncKvStorage: public jsg::Object {
     return storage->getSqliteKv(js);
   }
 
-  static kj::Maybe<jsg::JsArray> listNext(jsg::Lock& js, IoOwn<SqliteKv::ListCursor>& state);
+  static kj::Maybe<jsg::JsArray> listNext(jsg::Lock& js, IoOwn<ListState>& state);
 };
 
 #define EW_SYNC_KV_ISOLATE_TYPES api::SyncKvStorage, api::SyncKvStorage::ListOptions,              \
@@ -78,8 +86,8 @@ class SyncKvStorage: public jsg::Object {
 
 namespace workerd::jsg {
 
-// The cursor is a KJ object; it holds no JS handles.
+// The cursor state is a KJ object; it holds no JS handles.
 template <>
-inline constexpr bool holdsNoGcHandles<IoOwn<SqliteKv::ListCursor>> = true;
+inline constexpr bool holdsNoGcHandles<IoOwn<workerd::api::SyncKvStorage::ListState>> = true;
 
 }  // namespace workerd::jsg

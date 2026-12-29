@@ -555,6 +555,107 @@ export class Store extends DurableObject {
 
     return 123;
   }
+
+  async listOverwriteBeforeNext() {
+    let stubA = await this.ctx.restore({ kind: 'rpc', id: 'list-a' });
+    let stubB = await this.ctx.restore({ kind: 'rpc', id: 'list-b' });
+    this.ctx.storage.kv.put('list-k', ['old', stubA]);
+    const it = this.ctx.storage.kv.list({ prefix: 'list-k' });
+    this.ctx.storage.kv.put('list-k', ['new', stubB]);
+    const [, [label, stub]] = it.next().value;
+    const iterResult = [label, await stub.add(1)];
+    const [afterLabel, afterStub] = this.ctx.storage.kv.get('list-k');
+    const afterResult = [afterLabel, await afterStub.add(1)];
+    return { iterResult, afterResult };
+  }
+
+  async listAcrossSync() {
+    const stub = await this.ctx.restore({ kind: 'rpc', id: 'list-sync' });
+    const { kv } = this.ctx.storage;
+    kv.put('list-sync', stub);
+    const it = kv.list({ prefix: 'list-sync' });
+    await this.ctx.storage.sync();
+    kv.delete('list-sync');
+    const [, listed] = it.next().value;
+    return await listed.add(4);
+  }
+
+  async listCanceledByNewList() {
+    const stub = await this.ctx.restore({ kind: 'rpc', id: 'list-cancel' });
+    const { kv } = this.ctx.storage;
+    kv.put('list-cancel', stub);
+    const canceled = kv.list({ prefix: 'list-cancel' });
+    const it = kv.list({ prefix: 'list-cancel' });
+    assert.throws(() => canceled.next(), /iterator was invalidated/);
+    const [, listed] = it.next().value;
+    return await listed.add(5);
+  }
+
+  async rollbackThenPutStub() {
+    let stubA = await this.ctx.restore({ kind: 'rpc', id: 'rb-a' });
+    let stubB = await this.ctx.restore({ kind: 'rpc', id: 'rb-b' });
+    await this.ctx.storage.transaction(async (txn) => {
+      await txn.put('rb-k', stubA);
+      txn.rollback();
+    });
+    assert.strictEqual(await this.ctx.storage.get('rb-k'), undefined);
+    await this.ctx.storage.put('rb-k', stubB);
+    await this.ctx.storage.sync();
+    const loaded = await this.ctx.storage.get('rb-k');
+    return await loaded.add(5);
+  }
+
+  async putMultiplePartialFailureKeepsOldStub() {
+    let stubA = await this.ctx.restore({ kind: 'rpc', id: 'pm-a' });
+    let stubB = await this.ctx.restore({ kind: 'rpc', id: 'pm-b' });
+    await this.ctx.storage.put('pm-k', stubA);
+    await this.ctx.storage.sync();
+    let badGetterRan = false;
+    let caughtError = null;
+    try {
+      await this.ctx.storage.put({
+        'pm-k': stubB,
+        bad: {
+          get fn() {
+            badGetterRan = true;
+            return () => {};
+          },
+        },
+      });
+    } catch (err) {
+      caughtError = err;
+    }
+    assert.strictEqual(badGetterRan, true);
+    assert.strictEqual(caughtError?.name, 'DataCloneError');
+    await this.ctx.storage.sync();
+    const loaded = await this.ctx.storage.get('pm-k');
+    return await loaded.add(2);
+  }
+
+  async rejectedRestoreKeepsPendingStub() {
+    let stubA = await this.ctx.restore({ kind: 'rpc', id: 'restore-a' });
+    this.ctx.storage.kv.put('restore-k', stubA);
+    await assert.rejects(
+      async () =>
+        this.ctx.storage.onNextSessionRestore('bookmark', {
+          kvData: { 'restore-k': 'plain-value' },
+        }),
+      {
+        name: 'TypeError',
+        message: 'kvData is only supported when restoring from a snapshot.',
+      }
+    );
+    await assert.rejects(
+      async () =>
+        this.ctx.storage.onNextSessionRestore('bookmark', {
+          kvData: { 'restore-k': stubA },
+        }),
+      { name: 'DataCloneError' }
+    );
+    await this.ctx.storage.sync();
+    const loaded = await this.ctx.storage.get('restore-k');
+    return await loaded.add(3);
+  }
 }
 
 export class RestorableFacet extends DurableObject {
@@ -875,6 +976,33 @@ export let topLevelDoRestoreTargetStartsNewChain = {
     assert.strictEqual(
       await ctx.exports.Source.restoreCount('top-do:top-do-inner:actor'),
       2
+    );
+  },
+};
+
+// Overwriting a key between kv.list() open and next() must not pair row 1's old
+// bytes with the replacement write's stub; rolling back an async stub write must
+// still block the next transaction's stub write.
+export let listPinningAndRollbackStubs = {
+  async test(ctrl, env, ctx) {
+    let id = ctx.exports.Store.idFromName('list-pinning-and-rollback');
+    let store = ctx.exports.Store.get(id);
+    let listRes = await store.listOverwriteBeforeNext();
+    assert.deepStrictEqual(listRes.iterResult, ['old', 'counter:list-a:1']);
+    assert.deepStrictEqual(listRes.afterResult, ['new', 'counter:list-b:1']);
+    assert.strictEqual(await store.listAcrossSync(), 'counter:list-sync:4');
+    assert.strictEqual(
+      await store.listCanceledByNewList(),
+      'counter:list-cancel:5'
+    );
+    assert.strictEqual(await store.rollbackThenPutStub(), 'counter:rb-b:5');
+    assert.strictEqual(
+      await store.putMultiplePartialFailureKeepsOldStub(),
+      'counter:pm-a:2'
+    );
+    assert.strictEqual(
+      await store.rejectedRestoreKeepsPendingStub(),
+      'counter:restore-a:3'
     );
   },
 };
