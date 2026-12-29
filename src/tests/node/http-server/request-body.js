@@ -238,41 +238,62 @@ export const fixedLengthBodyCarriesContentLength = {
 export const pausedBodyResumesWithoutLoss = {
   async test(ctrl, env) {
     const { stream, controller } = manualStream();
+    let serverReq;
+    let paused = false;
+    let canResume = false;
+    let finished = false;
+    const waitFor = async (predicate) => {
+      while (!predicate() && !finished) {
+        await scheduler.wait(1);
+      }
+    };
     await withServer(
-      (req, res) => {
+      async (req, res) => {
+        serverReq = req;
         const events = [];
         req.on('data', (chunk) => {
           events.push(`data:${chunk}`);
           if (events.length === 1) {
             req.pause();
             events.push('pause');
-            setTimeout(() => {
-              events.push('resume');
-              req.resume();
-            }, 60);
+            paused = true;
           }
         });
         req.on('end', () => res.end(JSON.stringify(events)));
+        await waitFor(() => canResume);
+        if (finished) {
+          res.end();
+          return;
+        }
+        events.push('resume');
+        req.resume();
       },
       async () => {
-        const pending = env.SERVICE.fetch('http://x/', {
-          method: 'POST',
-          body: stream,
-        });
-        for (let i = 0; i < 4; i++) {
-          controller.enqueue(enc.encode(`c${i}`));
-          await scheduler.wait(10);
+        try {
+          const pending = env.SERVICE.fetch('http://x/', {
+            method: 'POST',
+            body: stream,
+          });
+          controller.enqueue(enc.encode('c0'));
+          await waitFor(() => paused);
+          for (let i = 1; i < 4; i++) {
+            controller.enqueue(enc.encode(`c${i}`));
+          }
+          controller.close();
+          await waitFor(() => serverReq.complete);
+          canResume = true;
+          const events = await (await pending).json();
+          deepStrictEqual(events.slice(0, 3), ['data:c0', 'pause', 'resume']);
+          const afterResume = events.slice(3);
+          ok(afterResume.length > 0);
+          ok(afterResume.every((e) => e.startsWith('data:')));
+          strictEqual(
+            afterResume.map((e) => e.slice('data:'.length)).join(''),
+            'c1c2c3'
+          );
+        } finally {
+          finished = true;
         }
-        controller.close();
-        const events = await (await pending).json();
-        deepStrictEqual(events, [
-          'data:c0',
-          'pause',
-          'resume',
-          'data:c1',
-          'data:c2',
-          'data:c3',
-        ]);
       }
     );
   },
