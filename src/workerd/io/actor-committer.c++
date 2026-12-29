@@ -21,15 +21,10 @@ bool willFireEarlier(kj::Maybe<kj::Date> alarm1, kj::Maybe<kj::Date> alarm2) {
 
 }  // namespace
 
-kj::Date logDate(kj::Maybe<kj::Date> maybeDate) {
-  return maybeDate.orDefault(kj::maxValue);
-}
-
 ActorCommitter::ActorCommitter(kj::Function<kj::Promise<void>(SpanParent)> commitCallback,
     Hooks& hooks,
     kj::TaskSet& tasks,
-    kj::Maybe<kj::Date> alarm,
-    DebugAlarmSync debugAlarmSync)
+    kj::Maybe<kj::Date> alarm)
     : commitCallback(kj::mv(commitCallback)),
       hooks(hooks),
       commitTasks(tasks),
@@ -39,8 +34,7 @@ ActorCommitter::ActorCommitter(kj::Function<kj::Promise<void>(SpanParent)> commi
       // persisted db alarm state, it should be OK to populate our idea of the latest scheduled alarm
       // using the current db alarm state.  At worst, it may perform one unnecessary scheduling
       // request in cases where a previous alarm-state-altering transaction failed.
-      alarmScheduledNoLaterThan(alarm),
-      debugAlarmSync(debugAlarmSync) {}
+      alarmScheduledNoLaterThan(alarm) {}
 
 kj::Promise<void> ActorCommitter::requestScheduledAlarm(
     kj::Maybe<kj::Date> requestedTime, kj::Promise<void> priorTask) {
@@ -188,10 +182,6 @@ void ActorCommitter::recordCommittedAlarm(kj::Maybe<kj::Date> newAlarm) {
   if (newAlarm != committedAlarm) {
     committedAlarm = kj::mv(newAlarm);
     ++alarmVersion;
-    if (debugAlarmSync) {
-      KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: committed alarm changed", logDate(committedAlarm),
-          alarmVersion);
-    }
   }
 }
 
@@ -202,13 +192,6 @@ kj::Promise<void> ActorCommitter::commit(
   // We assume that exceptions thrown during commit will propagate to the caller, such that they
   // will ensure cancelDeferredAlarmDeletion() is called, if necessary.
 
-  bool haveAlarmForDebug = false;
-
-  if (debugAlarmSync) {
-    KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: commit entered", (pendingCommit != kj::none),
-        alarmVersion, logDate(committedAlarm));
-  }
-
   KJ_IF_SOME(pending, pendingCommit) {
     // If an earlier commit() invocation is already in the process of updating precommit
     // alarms but has not yet made the commitCallback() call, it should be OK to wait on it to
@@ -217,19 +200,8 @@ kj::Promise<void> ActorCommitter::commit(
     // scheduleCommit() depends on that callback not having started yet: it promises a callback
     // that starts after the call. `pendingCommit` is cleared in the same turn that invokes the
     // callback, so a commit never merges with one whose callback is already in flight.
-    kj::Maybe<kj::Date> alarmBeforeMerge;
-    if (debugAlarmSync) {
-      alarmBeforeMerge = committedAlarm;
-      KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: Commit merge waiting", logDate(alarmBeforeMerge),
-          alarmVersion);
-    }
     commitSpan.setTag("merged_with_pending_commit"_kjc, true);
     co_await pending.addBranch();
-    if (debugAlarmSync) {
-      auto alarmAfterMerge = committedAlarm;
-      KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: Commit merge resumed", logDate(alarmBeforeMerge),
-          logDate(alarmAfterMerge), alarmVersion);
-    }
     co_return;
   }
 
@@ -247,7 +219,6 @@ kj::Promise<void> ActorCommitter::commit(
   // ensure correctness in workerd.
   KJ_IF_SOME(p, precommitAlarmState.schedulingPromise) {
     auto alarmSpan = commitSpan.newChild("actor_sqlite_alarm_sync"_kjc);
-    haveAlarmForDebug = true;
     co_await p;
   }
 
@@ -255,16 +226,8 @@ kj::Promise<void> ActorCommitter::commit(
   // alarm update request for the earlier time and wait for it to complete.  This helps ensure
   // that the successfully scheduled alarm time is always earlier or equal to the alarm state in
   // the successfully persisted db.
-  int syncIterations = 0;
-  auto startAlarmState = committedAlarm;
   while (willFireEarlier(committedAlarm, alarmScheduledNoLaterThan)) {
     auto alarmSpan = commitSpan.newChild("actor_sqlite_alarm_sync"_kjc);
-    if (debugAlarmSync) {
-      haveAlarmForDebug = true;
-      auto currentAlarmState = committedAlarm;
-      KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: Move earlier loop iteration", syncIterations,
-          logDate(currentAlarmState), logDate(alarmScheduledNoLaterThan), alarmVersion);
-    }
     // Note that we do not pass alarmLaterInFlight here. We don't need to for the following
     // reasons:
     //
@@ -278,11 +241,6 @@ kj::Promise<void> ActorCommitter::commit(
     // future turn of the event loop. That means we're going to suspend, even if the promise is
     // ready, which means we'd take a performance hit.
     co_await requestScheduledAlarm(committedAlarm, kj::READY_NOW);
-    syncIterations++;
-  }
-  if (debugAlarmSync && syncIterations > 0) {
-    KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: Move earlier loop complete", logDate(startAlarmState),
-        "ended_with", logDate(committedAlarm), "iterations", syncIterations, alarmVersion);
   }
 
   // Issue the commitCallback() request to persist the db state, then synchronously clear the
@@ -295,11 +253,6 @@ kj::Promise<void> ActorCommitter::commit(
   // update.
   auto alarmVersionBeforeAsync = alarmVersion;
 
-  if (debugAlarmSync) {
-    KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: Captured state before persisting to SQLite async",
-        logDate(alarmStateForCommit), alarmVersionBeforeAsync);
-  }
-
   auto commitCallbackPromise = commitCallback(SpanParent(commitSpan));
   pendingCommit = kj::none;
 
@@ -307,19 +260,9 @@ kj::Promise<void> ActorCommitter::commit(
   co_await commitCallbackPromise;
   lastConfirmedAlarmDbState = alarmStateForCommit;
 
-  if (debugAlarmSync && haveAlarmForDebug) {
-    KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: Persisted in SQLite", "sqlite_has",
-        logDate(alarmStateForCommit), "alarmScheduledNoLaterThan",
-        logDate(alarmScheduledNoLaterThan), alarmVersion);
-  }
-
   // Notify any merged commit() requests that the db persistence completed.
   fulfiller->fulfill();
 
-  if (debugAlarmSync) {
-    KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: Version check", alarmVersionBeforeAsync, alarmVersion,
-        "match", (alarmVersion == alarmVersionBeforeAsync));
-  }
   // If another commit modified the alarm while we were async, skip post-commit alarm sync.
   //
   // We do this for a few reasons:
@@ -331,10 +274,6 @@ kj::Promise<void> ActorCommitter::commit(
   if (alarmVersion == alarmVersionBeforeAsync) {
     // No intervening alarm changes, it is safe to schedule a move-later alarm update if needed.
     if (willFireEarlier(alarmScheduledNoLaterThan, alarmStateForCommit)) {
-      if (debugAlarmSync) {
-        KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: Moving alarm later", "sqlite_has",
-            logDate(alarmStateForCommit), logDate(alarmScheduledNoLaterThan), alarmVersion);
-      }
       scheduleLaterAlarm(alarmStateForCommit, commitSpan);
     }
   }

@@ -31,18 +31,12 @@ void disableAllowUnconfirmed(ActorCacheOps::WriteOptions& options, kj::StringPtr
 ActorSqlite::ActorSqlite(kj::Own<SqliteDatabase> dbParam,
     OutputGate& outputGate,
     kj::Function<kj::Promise<void>(SpanParent)> commitCallback,
-    Hooks& hooks,
-    bool debugAlarmSyncParam)
+    Hooks& hooks)
     : ActorSqliteBase(outputGate),
       db(kj::mv(dbParam)),
       kv(*db),
       metadata(*db),
-      debugAlarmSync(debugAlarmSyncParam),
-      committer(kj::mv(commitCallback),
-          hooks,
-          commitTasks,
-          metadata.getAlarm(),
-          DebugAlarmSync(debugAlarmSync)),
+      committer(kj::mv(commitCallback), hooks, commitTasks, metadata.getAlarm()),
       commitTasks(*this),
       blockTasks(*this) {
   db->onWrite(KJ_BIND_METHOD(*this, onWrite));
@@ -590,12 +584,7 @@ kj::Maybe<kj::Promise<void>> ActorSqlite::setAlarm(
   // TODO(someday): When deleting alarm data in an otherwise empty database, clear the database to
   // free up resources?
 
-  if (metadata.setAlarm(newAlarmTime, options.allowUnconfirmed)) {
-    if (debugAlarmSync) {
-      KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: setAlarm called", logDate(newAlarmTime),
-          committer.getAlarmVersion());
-    }
-  }
+  metadata.setAlarm(newAlarmTime, options.allowUnconfirmed);
 
   KJ_IF_SOME(exp, currentTxn.tryGet<ExplicitTxn*>()) {
     exp->setAlarmDirty();
@@ -710,12 +699,7 @@ ActorCacheInterface::DeleteAllResults ActorSqlite::deleteAll(
       // event of a failure here, between deleteAll() and setAlarm(), we could theoretically lose the
       // current alarm state when running under workerd.  Not sure if there's a practical way to avoid
       // this.
-      if (metadata.setAlarm(localAlarmState, options.allowUnconfirmed)) {
-        if (debugAlarmSync) {
-          KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: deleteAll restored alarm",
-              logDate(localAlarmState), committer.getAlarmVersion());
-        }
-      }
+      metadata.setAlarm(localAlarmState, options.allowUnconfirmed);
     }
   }
 
@@ -742,12 +726,7 @@ void ActorSqlite::deleteFinishedAlarm(SpanParent span) {
   // metadata.setAlarm() doesn't go through the regular write path with a traceSpan parameter.
   currentCommitSpan = kj::mv(span);
   // the safe thing to do is to require confirmation.
-  if (metadata.setAlarm(kj::none, /*allowUnconfirmed=*/false)) {
-    if (debugAlarmSync) {
-      KJ_LOG(WARNING, "NOSENTRY DEBUG_ALARM: maybeDeleteDeferredAlarm cleared alarm",
-          committer.getAlarmVersion());
-    }
-  }
+  metadata.setAlarm(kj::none, /*allowUnconfirmed=*/false);
   haveDeferredDelete = false;
 }
 

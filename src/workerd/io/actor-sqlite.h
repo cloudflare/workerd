@@ -35,8 +35,7 @@ class ActorSqlite final: public ActorSqliteBase, private kj::TaskSet::ErrorHandl
   explicit ActorSqlite(kj::Own<SqliteDatabase> dbParam,
       OutputGate& outputGate,
       kj::Function<kj::Promise<void>(SpanParent)> commitCallback,
-      Hooks& hooks = Hooks::getDefaultHooks(),
-      bool debugAlarmSync = false);
+      Hooks& hooks = Hooks::getDefaultHooks());
   ~ActorSqlite() noexcept(false);
 
   // If no transaction is open, this starts an implicit one, whose commit it is.
@@ -236,9 +235,6 @@ class ActorSqlite final: public ActorSqliteBase, private kj::TaskSet::ErrorHandl
   // during it and its commit did not cover the call, because it rolled back, failed to commit, or
   // had already committed, schedules a commit now, or breaks the output gate if it can't.
   void commitIfStillScheduled();
-
-  // Debug flag for tracing alarm synchronization issues for specific namespaces
-  bool debugAlarmSync = false;
 
   ActorCommitter committer;
 

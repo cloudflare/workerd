@@ -7,16 +7,12 @@
 #include "actor-cache.h"
 
 #include <workerd/io/trace.h>
-#include <workerd/util/strong-bool.h>
 
 #include <kj/async.h>
 #include <kj/function.h>
 #include <kj/time.h>
 
 namespace workerd {
-
-// Whether to log each step of synchronizing the alarm with the alarm scheduler.
-WD_STRONG_BOOL(DebugAlarmSync);
 
 // What happens around the local SQLite commits of an actor, whichever way it runs SQLite: the actor's
 // alarm is scheduled before a commit that needs it earlier, the embedder makes the commit durable, and
@@ -58,8 +54,7 @@ class ActorCommitter final: public kj::PtrTarget {
   ActorCommitter(kj::Function<kj::Promise<void>(SpanParent)> commitCallback,
       Hooks& hooks,
       kj::TaskSet& tasks,
-      kj::Maybe<kj::Date> alarm,
-      DebugAlarmSync debugAlarmSync);
+      kj::Maybe<kj::Date> alarm);
   KJ_DISALLOW_COPY_AND_MOVE(ActorCommitter);
 
   kj::Weak<ActorCommitter> addWeak() {
@@ -118,10 +113,6 @@ class ActorCommitter final: public kj::PtrTarget {
   kj::Maybe<kj::Date> getConfirmedAlarm() const {
     return lastConfirmedAlarmDbState;
   }
-  // Increments on every locally committed alarm change.
-  uint64_t getAlarmVersion() const {
-    return alarmVersion;
-  }
 
  private:
   kj::Function<kj::Promise<void>(SpanParent)> commitCallback;
@@ -166,9 +157,6 @@ class ActorCommitter final: public kj::PtrTarget {
   // redundant post-commit alarm syncs and avoid overwriting a newer commit's alarm.
   uint64_t alarmVersion = 0;
 
-  // Debug flag for tracing alarm synchronization issues for specific namespaces
-  DebugAlarmSync debugAlarmSync;
-
   // Issues a request to the alarm scheduler for the given time, returning a promise that resolves
   // when the request is confirmed.
   kj::Promise<void> requestScheduledAlarm(
@@ -186,8 +174,5 @@ class ActorCommitter final: public kj::PtrTarget {
   // Resolves once `count` tracked move-later requests have finished, or once none is in flight.
   kj::Promise<void> whenLaterAlarmRequestsFinished(uint64_t count);
 };
-
-// Makes a kj::Maybe<kj::Date> loggable: the date, or kj::maxValue for none.
-kj::Date logDate(kj::Maybe<kj::Date> maybeDate);
 
 }  // namespace workerd
