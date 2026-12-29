@@ -167,6 +167,10 @@ class RequestObserver: public kj::Refcounted {
   // subsequent reportFailure() from the cancellation's rejection must not overwrite this outcome.
   virtual void reportCanceled() {}
 
+  // Maps exceptions carrying a resource-limit detail (memory, CPU, wall time) to their
+  // corresponding EventOutcome, or kj::none if no limit detail is present.
+  static kj::Maybe<EventOutcome> limitOutcomeFromException(const kj::Exception& e);
+
   static EventOutcome outcomeFromException(
       const kj::Exception& e, FailureSource source = FailureSource::OTHER);
 

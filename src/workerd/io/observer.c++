@@ -60,13 +60,20 @@ kj::Maybe<FeatureObserver&> FeatureObserver::get() {
   return kj::none;
 }
 
-EventOutcome RequestObserver::outcomeFromException(const kj::Exception& e, FailureSource source) {
+kj::Maybe<EventOutcome> RequestObserver::limitOutcomeFromException(const kj::Exception& e) {
   if (e.getDetail(MEMORY_LIMIT_DETAIL_ID) != kj::none) {
     return EventOutcome::EXCEEDED_MEMORY;
   } else if (e.getDetail(CPU_LIMIT_DETAIL_ID) != kj::none) {
     return EventOutcome::EXCEEDED_CPU;
   } else if (e.getDetail(WALL_TIME_LIMIT_DETAIL_ID) != kj::none) {
     return EventOutcome::EXCEEDED_WALL_TIME;
+  }
+  return kj::none;
+}
+
+EventOutcome RequestObserver::outcomeFromException(const kj::Exception& e, FailureSource source) {
+  KJ_IF_SOME(outcome, limitOutcomeFromException(e)) {
+    return outcome;
   } else if (e.getDetail(SCRIPT_KILLED_DETAIL_ID) != kj::none) {
     return EventOutcome::KILL_SWITCH;
   } else if (source == RequestObserver::FailureSource::DEFERRED_PROXY &&
