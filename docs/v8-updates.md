@@ -102,11 +102,6 @@ from the V8 directory.
     `llvm-libc` is pinned in `build/deps/v8.MODULE.bazel` instead. Set its commit to the
     `third_party/llvm-libc/src` revision in V8's `DEPS`; the update helper does not.
 
-    If the new `com_googlesource_chromium_icu` commit changes `U_ICU_VERSION_MAJOR_NUM`
-    (in `source/common/unicode/uvernum.h`), update `RUST_ICU_MAJOR_VERSION_NUMBER` in
-    `build/deps/rust.MODULE.bazel`. If `rust_icu_sys` has no `bindgen/lib_<version>.rs` for the
-    new version, update the crate as well.
-
     V8 builds `temporal_capi` (see `deps/rust/Cargo.toml`) from Chromium's
     `third_party/rust`, at the revision in V8's `DEPS`. Every crate in its runtime
     dependency tree should resolve to the version locked in that revision's
@@ -156,10 +151,8 @@ rebases the patches, regenerates `patches/v8/*.patch`, and updates:
 - the `dragonbox`, `fast_float`, `fp16`, and `highway` commits in
   `build/deps/deps.jsonc`.
 
-It also regenerates `com_googlesource_chromium_icu` in `build/deps/gen/deps.MODULE.bazel`
-and sets `RUST_ICU_MAJOR_VERSION_NUMBER` in `build/deps/rust.MODULE.bazel` to the major
-version of the new ICU commit, and aligns the Rust crates V8 builds from Chromium's
-`third_party/rust` (see step 10).
+It also regenerates `com_googlesource_chromium_icu` in `build/deps/gen/deps.MODULE.bazel`,
+and aligns the Rust crates V8 builds from Chromium's `third_party/rust` (see step 10).
 
 If the rebase stops because of conflicts, resolve and continue it in the temporary
 checkout:

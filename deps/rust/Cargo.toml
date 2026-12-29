@@ -75,9 +75,6 @@ pico-args = "0"
 # The OTLP span exporter (src/rust/otlp) encodes its requests with prost. Its messages are written
 # out as structs, so neither prost-build nor protoc is involved.
 prost = "0.14"
-# Use rust_icu's checked-in bindings for the Chromium ICU version linked by workerd. ICU itself is
-# supplied by Bazel, so bindgen, icu-config, and rust_icu's library-linking features stay disabled.
-rust_icu_sys = { version = "5.8", default-features = false, features = ["renaming", "icu_version_in_env"] }
 # ring rather than aws-lc-rs: its crates.io package builds with plain cc (no cmake/NASM).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"

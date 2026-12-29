@@ -1,5 +1,5 @@
 {
-  "checksum": "53cec61b59b8a2c925bdd7c9585b194f852ce7fc86ed2d933c46e051bec7d1d4",
+  "checksum": "b92224fc1b88e4da5655f74f7cae661e69c46c5a0f9828fc0a961ed9f564a220",
   "crates": {
     "ada-url 4.0.0": {
       "build_script_attrs": {
@@ -1127,7 +1127,6 @@
           {"id": "prost 0.14.6", "target": "prost"},
           {"id": "quote 1.0.47", "target": "quote"},
           {"id": "regex 1.13.2", "target": "regex"},
-          {"id": "rust_icu_sys 5.8.0", "target": "rust_icu_sys"},
           {"id": "rustls 0.23.49", "target": "rustls"},
           {"id": "rustls-platform-verifier 0.7.1", "target": "rustls_platform_verifier"},
           {"id": "rustls-webpki 0.103.17", "target": "webpki"},
@@ -2741,21 +2740,6 @@
         }
       ]
     },
-    "lazy_static 1.5.1": {
-      "common_attrs": {"edition": "2015"},
-      "license": "MIT OR Apache-2.0",
-      "repository": {
-        "Http": {
-          "sha256": "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb",
-          "url": "https://static.crates.io/crates/lazy_static/1.5.1/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {"crate_name": "lazy_static", "crate_root": "src/lib.rs"}
-        }
-      ]
-    },
     "libc 0.2.192": {
       "build_script_attrs": {},
       "common_attrs": {
@@ -3367,28 +3351,6 @@
         }
       ]
     },
-    "paste 1.0.15": {
-      "build_script_attrs": {},
-      "common_attrs": {
-        "edition": "2018",
-        "extra_deps": [":build_script_build"]
-      },
-      "license": "MIT OR Apache-2.0",
-      "repository": {
-        "Http": {
-          "sha256": "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a",
-          "url": "https://static.crates.io/crates/paste/1.0.15/download"
-        }
-      },
-      "targets": [
-        {
-          "ProcMacro": {"crate_name": "paste", "crate_root": "src/lib.rs"}
-        },
-        {
-          "BuildScript": {"crate_name": "build_script_build", "crate_root": "build.rs"}
-        }
-      ]
-    },
     "percent-encoding 2.3.2": {
       "common_attrs": {
         "crate_features": ["alloc", "default", "std"],
@@ -3863,63 +3825,6 @@
       "targets": [
         {
           "Library": {"crate_name": "ring", "crate_root": "src/lib.rs"}
-        },
-        {
-          "BuildScript": {"crate_name": "build_script_build", "crate_root": "build.rs"}
-        }
-      ]
-    },
-    "rust_icu_release 5.8.0": {
-      "common_attrs": {
-        "crate_features": ["default", "icu_config", "renaming", "use-bindgen"],
-        "deps": [
-          {"id": "anyhow 1.0.105", "target": "anyhow"}
-        ],
-        "edition": "2024"
-      },
-      "license": "Apache-2.0",
-      "repository": {
-        "Http": {
-          "sha256": "adff2447072626b05450f000578265104ba9df89e67e781ee54add74abed97e8",
-          "url": "https://static.crates.io/crates/rust_icu_release/5.8.0/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {"crate_name": "rust_icu_release", "crate_root": "src/lib.rs"}
-        }
-      ]
-    },
-    "rust_icu_sys 5.8.0": {
-      "build_script_attrs": {
-        "deps": [
-          {"id": "anyhow 1.0.105", "target": "anyhow"},
-          {"id": "lazy_static 1.5.1", "target": "lazy_static"},
-          {"id": "rust_icu_release 5.8.0", "target": "rust_icu_release"}
-        ],
-        "links": "icuuc"
-      },
-      "common_attrs": {
-        "crate_features": ["icu_version_in_env", "renaming"],
-        "deps": [
-          {"id": "libc 0.2.192", "target": "libc"}
-        ],
-        "edition": "2018",
-        "extra_deps": [":build_script_build"],
-        "proc_macro_deps": [
-          {"id": "paste 1.0.15", "target": "paste"}
-        ]
-      },
-      "license": "Apache-2.0",
-      "repository": {
-        "Http": {
-          "sha256": "7bf2afe1327bd09e8d50bcf8abcea97410a10b2f10b932e994abad414038a711",
-          "url": "https://static.crates.io/crates/rust_icu_sys/5.8.0/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {"crate_name": "rust_icu_sys", "crate_root": "src/lib.rs"}
         },
         {
           "BuildScript": {"crate_name": "build_script_build", "crate_root": "build.rs"}
@@ -6190,7 +6095,6 @@
     "prost 0.14.6",
     "quote 1.0.47",
     "regex 1.13.2",
-    "rust_icu_sys 5.8.0",
     "rustls 0.23.49",
     "rustls-platform-verifier 0.7.1",
     "rustls-webpki 0.103.17",
@@ -6215,10 +6119,10 @@
   "inputs": {
     "cargo_bazel_version": "0.18.0",
     "cargo_config": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
-    "cargo_lock": "sha256:50003058fa0363e443be21431d9836f344e29f340ffe334cf8bb73aad8b6717c",
+    "cargo_lock": "sha256:0dd50817cb85a345178a0a2881985adcf00f4308f5a3b0745f107368dbbd7d4e",
     "direct_packages": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "manifests": "sha256:a238c597bb3f6a74282413474dbb869acd5c66496e70af0a6288ee8cb717113e",
-    "resolution": "sha256:58cc17f4b76f6425788a4b5cdaa424ce9a501d218dffb873f67cbe7807eec87d",
+    "manifests": "sha256:58307f1a021594f524508767593f7d1a622961543030677406a5b3d1b8cbc714",
+    "resolution": "sha256:9cc5637360cc281c020e5526feb8d18441288dffc5a70f20114922096aa17526",
     "resolver_version": "2",
     "rustc_cfgs": "sha256:475e5f88a44b469dc6b0a2371f7c3138c785cff26452d340ddd9a0caf37d0223",
     "rustc_release": "1.100.1",
