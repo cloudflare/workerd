@@ -671,7 +671,8 @@ class JsDate final: public JsBase<v8::Date, JsDate> {
  public:
   kj::String toUTCString(Lock& js) const;
   kj::String toISOString(Lock& js) const;
-  operator kj::Date() const;
+  // Milliseconds since the epoch, like Date.prototype.getTime(): NaN for an invalid date.
+  double getTime() const;
   using JsBase<v8::Date, JsDate>::JsBase;
 };
 

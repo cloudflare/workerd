@@ -495,8 +495,8 @@ kj::String JsDate::toISOString(jsg::Lock& js) const {
   return str.toString(js);
 }
 
-JsDate::operator kj::Date() const {
-  return kj::UNIX_EPOCH + (static_cast<int64_t>(inner->ValueOf()) * kj::MILLISECONDS);
+double JsDate::getTime() const {
+  return inner->ValueOf();
 }
 
 JsRegExp Lock::regexp(kj::StringPtr str, RegExpFlags flags, kj::Maybe<uint32_t> backtrackLimit) {

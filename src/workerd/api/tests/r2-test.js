@@ -4,6 +4,7 @@
 
 import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
+import { WorkerEntrypoint } from 'cloudflare:workers';
 
 const key = 'basicKey';
 const body = 'content';
@@ -329,6 +330,21 @@ async function compareResponse(res, { head, body } = {}, bytes) {
   }
 }
 
+// Answers a request for the key 'echo' with the request's options, minus the fields that every
+// request has, so that a test can check what the binding sent. A get, head or put returns them as
+// the object's version, and createMultipartUpload as the upload ID.
+function echoRequest(jsonRequest) {
+  const { version, method, object, ...options } = jsonRequest;
+  const echoed = JSON.stringify(options);
+  if (method === 'createMultipartUpload') {
+    return Response.json({ uploadId: echoed });
+  }
+  const head = { version: echoed };
+  return method === 'put'
+    ? Response.json({ ...objResponse, ...head })
+    : buildGetResponse({ head });
+}
+
 // TODO: Let each test configure expected calls and responses shared by both transports.
 // For example, head('missing') -> not found should produce HTTP 404 or JSRPC null.
 // Each adapter should verify the method and arguments, reject unexpected calls, and encode
@@ -409,6 +425,10 @@ const testWorker = {
 
         if (jsonRequest.object.startsWith('rpc-multipart-')) {
           return handleTrackedMultipartRequest(jsonRequest, uploadedBody);
+        }
+
+        if (jsonRequest.object === 'echo') {
+          return echoRequest(jsonRequest);
         }
 
         switch (jsonRequest.object) {
@@ -796,6 +816,9 @@ const testWorker = {
           throw new Error(`Unexpected list prefix: ${jsonRequest.prefix}`);
         }
         assert(['get', 'head'].includes(jsonRequest.method));
+        if (jsonRequest.object === 'echo') {
+          return echoRequest(jsonRequest);
+        }
         switch (jsonRequest.object) {
           case 'basicKey':
           case 'rpc-lazy-body':
@@ -1487,6 +1510,179 @@ export const r2ValidationTests = {
         message:
           'Part number must be between 1 and 10000 (inclusive). Actual value was: 0',
       }
+    );
+  },
+};
+
+// The range values that don't fit the integers the binding converts them to, with what the
+// binding sends for each and the trace tags it reports. A value of 2^64 or more doesn't fit the
+// uint64 sent to R2 and is sent as 2^63; a value of 2^63 or more doesn't fit the int64 of a trace
+// tag and is reported as INT64_MIN.
+export function outOfRangeRangeCases() {
+  const tooLargeSent = '9223372036854775808';
+  const tooLargeTag = -(2n ** 63n);
+  const sentTooLarge = (field) => ({ [field]: tooLargeSent });
+
+  const cases = [];
+  for (const field of ['offset', 'length', 'suffix']) {
+    for (const value of [Infinity, 2 ** 64, 1e300]) {
+      cases.push({
+        range: { [field]: value },
+        sent: sentTooLarge(field),
+        tags: { [field]: tooLargeTag },
+      });
+    }
+    // Below 2^64, the value is sent as itself, but the tag can't hold it.
+    for (const value of [2 ** 63, 2 ** 64 - 2048]) {
+      cases.push({
+        range: { [field]: value },
+        sent: { [field]: BigInt(value).toString() },
+        tags: { [field]: tooLargeTag },
+      });
+    }
+  }
+  // A literal or user input that overflows a double is Infinity.
+  // eslint-disable-next-line no-loss-of-precision
+  for (const value of [1e400, Number('1e400')]) {
+    cases.push({
+      range: { offset: value },
+      sent: sentTooLarge('offset'),
+      tags: { offset: tooLargeTag },
+    });
+  }
+  cases.push({
+    range: { offset: 0, length: Infinity },
+    sent: { offset: '0', ...sentTooLarge('length') },
+    tags: { offset: 0n, length: tooLargeTag },
+  });
+  return cases;
+}
+
+// What the binding sends for each of outOfRangeRangeCases(). r2-instrumentation-test.js checks
+// the trace tags that these calls report.
+export const r2OutOfRangeRangeTests = {
+  async test(ctrl, env) {
+    for (const { range, sent } of outOfRangeRangeCases()) {
+      const object = await env.BUCKET.get('echo', { range });
+      assert.deepStrictEqual(
+        JSON.parse(object.version),
+        { range: sent },
+        `range ${JSON.stringify(range, (_, v) => (v === Infinity ? 'Infinity' : v))}`
+      );
+    }
+  },
+};
+
+// A Worker that passes its incoming request's headers to the binding, as onlyIf for /get and as
+// httpMetadata for /put and /createMultipartUpload, and responds with what the binding sent.
+export class R2HeaderForwarder extends WorkerEntrypoint {
+  async fetch(request) {
+    const bucket = this.env.BUCKET;
+    const { headers } = request;
+    switch (new URL(request.url).pathname) {
+      case '/get':
+        return new Response(
+          (await bucket.get('echo', { onlyIf: headers })).version
+        );
+      case '/put':
+        return new Response(
+          (await bucket.put('echo', body, { httpMetadata: headers })).version
+        );
+      case '/createMultipartUpload':
+        return new Response(
+          (
+            await bucket.createMultipartUpload('echo', {
+              httpMetadata: headers,
+            })
+          ).uploadId
+        );
+    }
+    throw new Error(`Unexpected request: ${request.url}`);
+  }
+}
+
+// What the binding sends for dates that don't fit the integers that R2 takes.
+export const r2OutOfRangeDateTests = {
+  async test(ctrl, env, ctx) {
+    const forwarded = async (path, headers) => {
+      const response = await ctx.exports.R2HeaderForwarder.fetch(
+        `http://forwarder${path}`,
+        { headers }
+      );
+      return JSON.parse(await response.text());
+    };
+
+    // A date header that doesn't parse is sent as the epoch.
+    assert.deepStrictEqual(
+      await forwarded('/get', { 'if-modified-since': 'garbage' }),
+      { onlyIf: { uploadedAfter: '0', secondsGranularity: true } }
+    );
+    assert.deepStrictEqual(
+      await forwarded('/get', { 'if-unmodified-since': 'garbage' }),
+      { onlyIf: { uploadedBefore: '0', secondsGranularity: true } }
+    );
+    assert.deepStrictEqual(await forwarded('/put', { expires: 'garbage' }), {
+      httpFields: { cacheExpiry: '0' },
+    });
+    assert.deepStrictEqual(
+      await forwarded('/createMultipartUpload', { expires: 'garbage' }),
+      { httpFields: { cacheExpiry: '0' } }
+    );
+    assert.deepStrictEqual(
+      JSON.parse(
+        (
+          await env.BUCKET.put('echo', body, {
+            onlyIf: new Headers({
+              'if-modified-since': 'garbage',
+              'if-unmodified-since': 'garbage',
+            }),
+          })
+        ).version
+      ),
+      {
+        onlyIf: {
+          uploadedBefore: '0',
+          uploadedAfter: '0',
+          secondsGranularity: true,
+        },
+      }
+    );
+
+    // A date after 2262 overflows kj::Date's int64 nanoseconds, and wraps around modulo 2^64 of
+    // them: 3000-01-01 is 32503680000000 ms, which wraps to -4389808147419 ms, sent as an unsigned
+    // 64-bit number.
+    const year3000 = 'Wed, 01 Jan 3000 00:00:00 GMT';
+    const wrapped = '18446739683901404197';
+    assert.deepStrictEqual(
+      await forwarded('/get', { 'if-modified-since': year3000 }),
+      { onlyIf: { uploadedAfter: wrapped, secondsGranularity: true } }
+    );
+    assert.deepStrictEqual(await forwarded('/put', { expires: year3000 }), {
+      httpFields: { cacheExpiry: wrapped },
+    });
+
+    // A Date 1 ms before the epoch is sent as -1 ms, which as an unsigned 64-bit number is
+    // UINT64_MAX. That collides with the value the wire format reads as an absent field, so R2
+    // receives no uploadedAfter or cacheExpiry at all.
+    assert.deepStrictEqual(
+      JSON.parse(
+        (
+          await env.BUCKET.get('echo', {
+            onlyIf: { uploadedAfter: new Date(-1) },
+          })
+        ).version
+      ),
+      { onlyIf: {} }
+    );
+    assert.deepStrictEqual(
+      JSON.parse(
+        (
+          await env.BUCKET.put('echo', body, {
+            httpMetadata: { cacheExpiry: new Date(-1) },
+          })
+        ).version
+      ),
+      { httpFields: {} }
     );
   },
 };

@@ -16,7 +16,8 @@ const unitTests :Workerd.Config = (
           ( name = "R2_LIST_HONOR_INCLUDE", text = "true" ),
         ],
         compatibilityFlags = ["nodejs_compat", "service_binding_extra_handlers",
-                              "streams_enable_constructors", "r2_list_honor_include"],
+                              "streams_enable_constructors", "r2_list_honor_include",
+                              "enable_ctx_exports"],
       )
     ),
   ],

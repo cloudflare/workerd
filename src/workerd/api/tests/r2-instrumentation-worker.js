@@ -8,4 +8,5 @@ export {
   default,
   deletePerKeyErrorParityTests,
   r2ValidationTests,
+  r2OutOfRangeRangeTests,
 } from './r2-test.js';

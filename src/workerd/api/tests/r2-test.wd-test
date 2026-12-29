@@ -29,7 +29,8 @@ const unitTests :Workerd.Config = (
 
 const tailWorker :Workerd.Worker = (
   modules = [
-    (name = "worker", esModule = embed "r2-instrumentation-test.js")
+    (name = "worker", esModule = embed "r2-instrumentation-test.js"),
+    (name = "r2-test.js", esModule = embed "r2-test.js"),
   ],
   compatibilityFlags = ["experimental", "nodejs_compat"],
 );

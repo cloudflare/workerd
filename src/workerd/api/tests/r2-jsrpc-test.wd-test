@@ -25,7 +25,7 @@ const unitTests :Workerd.Config = (
         ],
         compatibilityFlags = ["experimental", "nodejs_compat", "service_binding_extra_handlers",
                                "streams_enable_constructors", "r2_list_honor_include",
-                               "r2_binding_jsrpc"],
+                               "r2_binding_jsrpc", "enable_ctx_exports"],
       )
     ),
     ( name = "r2-test", worker = Passthrough.passthroughWorker ),

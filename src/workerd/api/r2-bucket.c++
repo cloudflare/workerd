@@ -53,6 +53,27 @@ static bool isWholeNumber(double x) {
   return modf(x, &intpart) == 0;
 }
 
+// Converts a range offset, length or suffix, which the caller has checked is a non-negative whole
+// number, to the value sent to R2. A value below 2^64 is sent as itself. A value of 2^64 or more,
+// Infinity included, doesn't fit and is sent as 2^63; UINT64_MAX can't be sent, because the wire
+// format reads it as an absent field.
+static uint64_t rangeValueToUint64(double value) {
+  if (value < 0x1p64) {
+    return static_cast<uint64_t>(value);
+  }
+  return 1ull << 63;
+}
+
+// Converts a range offset, length or suffix, which the caller has checked is a non-negative whole
+// number, to the int64_t that its trace tag reports. A value below 2^63 is reported as itself; a
+// value of 2^63 or more doesn't fit and is reported as INT64_MIN.
+static int64_t rangeValueToTraceTag(double value) {
+  if (value < 0x1p63) {
+    return static_cast<int64_t>(value);
+  }
+  return kj::minValue;
+}
+
 static jsg::Optional<kj::Array<kj::byte>> copyBytes(
     const jsg::Optional<kj::Array<kj::byte>>& bytes) {
   return bytes.map([](const kj::Array<kj::byte>& value) { return kj::heapArray<kj::byte>(value); });
@@ -73,8 +94,20 @@ static jsg::Dict<kj::String> copyStringDict(const jsg::Dict<kj::String>& dict) {
 // TODO(perf): Would be nice to expose the v8 internals for parsing a date/stringifying it as
 // something an embedder can call directly rather than doing this rigamarole. It would also avoid
 // concerns about the user overriding the methods we're invoking.
+//
+// A value that isn't a date (NaN) becomes the epoch, and a date that kj::Date's int64_t
+// nanoseconds can't hold (before 1677 or after 2262) wraps around modulo 2^64 nanoseconds. Both
+// are kept so that existing requests send the same bytes.
 static kj::Date parseDate(jsg::Lock& js, kj::StringPtr value) {
-  return js.date(value);
+  double millis = js.date(value).getTime();
+  if (std::isnan(millis)) {
+    return kj::UNIX_EPOCH;
+  }
+  // A valid JavaScript date is a whole number of milliseconds within 8.64e15 of the epoch, so it
+  // fits an int64_t; only the conversion to nanoseconds can overflow.
+  constexpr uint64_t NANOS_PER_MILLI = kj::MILLISECONDS / kj::NANOSECONDS;
+  auto nanos = static_cast<uint64_t>(static_cast<int64_t>(millis)) * NANOS_PER_MILLI;
+  return kj::UNIX_EPOCH + static_cast<int64_t>(nanos) * kj::NANOSECONDS;
 }
 
 static kj::String toUTCString(jsg::Lock& js, kj::Date date) {
@@ -453,9 +486,9 @@ void initGetOptions(TraceContext& traceContext, jsg::Lock& js, Builder& builder,
               ") must be greater than or equal to 0.");
           JSG_REQUIRE(isWholeNumber(offset), RangeError, "Invalid range. Starting offset (", offset,
               ") must be an integer, not floating point.");
-          rangeBuilder.setOffset(static_cast<uint64_t>(offset));
+          rangeBuilder.setOffset(rangeValueToUint64(offset));
           traceContext.setTag(
-              "cloudflare.r2.request.range.offset"_kjc, static_cast<int64_t>(offset));
+              "cloudflare.r2.request.range.offset"_kjc, rangeValueToTraceTag(offset));
         }
 
         KJ_IF_SOME(length, r.length) {
@@ -464,9 +497,9 @@ void initGetOptions(TraceContext& traceContext, jsg::Lock& js, Builder& builder,
           JSG_REQUIRE(isWholeNumber(length), RangeError, "Invalid range. Length (", length,
               ") must be an integer, not floating point.");
 
-          rangeBuilder.setLength(static_cast<uint64_t>(length));
+          rangeBuilder.setLength(rangeValueToUint64(length));
           traceContext.setTag(
-              "cloudflare.r2.request.range.length"_kjc, static_cast<int64_t>(length));
+              "cloudflare.r2.request.range.length"_kjc, rangeValueToTraceTag(length));
         }
         KJ_IF_SOME(suffix, r.suffix) {
           JSG_REQUIRE(r.offset == kj::none, TypeError, "Suffix is incompatible with offset.");
@@ -477,9 +510,9 @@ void initGetOptions(TraceContext& traceContext, jsg::Lock& js, Builder& builder,
           JSG_REQUIRE(isWholeNumber(suffix), RangeError, "Invalid range. Suffix (", suffix,
               ") must be an integer, not floating point.");
 
-          rangeBuilder.setSuffix(static_cast<uint64_t>(suffix));
+          rangeBuilder.setSuffix(rangeValueToUint64(suffix));
           traceContext.setTag(
-              "cloudflare.r2.request.range.suffix"_kjc, static_cast<int64_t>(suffix));
+              "cloudflare.r2.request.range.suffix"_kjc, rangeValueToTraceTag(suffix));
         }
       }
 

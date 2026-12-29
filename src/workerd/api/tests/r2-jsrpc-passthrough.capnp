@@ -19,7 +19,7 @@ using Workerd = import "/workerd/workerd.capnp";
 # Modules for a user Worker that runs the canonical and shared suites.
 const userModules :List(Workerd.Worker.Module) = [
   ( name = "worker",
-    esModule = "export { default, deletePerKeyErrorParityTests, r2ValidationTests, r2BindingApiTests, r2MultipartApiTests } from './r2-test.js';" ),
+    esModule = "export { default, deletePerKeyErrorParityTests, r2ValidationTests, r2BindingApiTests, r2MultipartApiTests, r2OutOfRangeRangeTests, r2OutOfRangeDateTests, R2HeaderForwarder } from './r2-test.js';" ),
   ( name = "r2-test.js", esModule = embed "r2-test.js" ),
 ];
 

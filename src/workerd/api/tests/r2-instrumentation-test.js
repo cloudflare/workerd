@@ -7,12 +7,13 @@ import {
   spans,
   testTailHandler,
 } from 'test:instrumentation-tail';
+import { outOfRangeRangeCases } from './r2-test.js';
 
 // Use shared instrumentation test tail worker
 export default testTailHandler;
 
 export const test = {
-  async test() {
+  async test(ctrl, env) {
     // Wait for all the tailStream executions to finish
     await Promise.allSettled(invocationPromises);
 
@@ -43,6 +44,25 @@ export const test = {
     }
     received = received.filter(
       (span) => span['cloudflare.r2.request.key'] !== 'must-not-call'
+    );
+
+    // The range tags that r2OutOfRangeRangeTests reports for values that don't fit them.
+    const echoSpans = received.filter(
+      (span) => span['cloudflare.r2.request.key'] === 'echo'
+    );
+    const rangeTag = 'cloudflare.r2.request.range.';
+    assert.deepStrictEqual(
+      echoSpans.map((span) =>
+        Object.fromEntries(
+          Object.entries(span)
+            .filter(([name]) => name.startsWith(rangeTag))
+            .map(([name, value]) => [name.slice(rangeTag.length), value])
+        )
+      ),
+      outOfRangeRangeCases().map(({ tags }) => tags)
+    );
+    received = received.filter(
+      (span) => span['cloudflare.r2.request.key'] !== 'echo'
     );
 
     // spans emitted by r2-test.js in execution order
