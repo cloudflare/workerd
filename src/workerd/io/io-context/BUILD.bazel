@@ -134,14 +134,14 @@ wd_cc_library(
 )
 
 # io-context inside a request of a real worker and in a Durable Object, and the IoContext that
-# Rust builtin modules see when a request resolves them. Large: most of its cases start a worker
-# of their own, which with every autogate on adds up to more than the moderate timeout in a debug
-# build. Sharded because under TSan all its cases together take about 30 s on a quiet machine and
-# past the 60 s cap on a loaded CI runner.
+# Rust builtin modules see when a request resolves them. Large: most of its cases start one or
+# more worker isolates of their own, and with all autogates on in debug builds the bootstrap
+# scripts are compiled from source. Sharded so that each shard stays well within the 60 s timeout
+# on loaded ARM64 debug and TSan CI runners.
 kj_test(
     size = "large",
     src = "io-context-test.c++",
-    shard_count = 4,
+    shard_count = 8,
     deps = [
         ":ffi",
         ":io-context-test-bridge",
