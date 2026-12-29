@@ -207,7 +207,7 @@ jsg::JsValue deserialize(
   auto type = contentType.orDefault(IncomingQueueMessage::ContentType::V8);
 
   if (type == IncomingQueueMessage::ContentType::TEXT) {
-    return js.str(body);
+    return js.str(body.asChars());
   } else if (type == IncomingQueueMessage::ContentType::BYTES) {
     return jsg::JsUint8Array::create(js, body);
   } else if (type == IncomingQueueMessage::ContentType::JSON) {
