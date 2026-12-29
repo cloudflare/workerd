@@ -372,5 +372,65 @@ KJ_TEST("Bundle module names are stored decoded") {
   });
 }
 
+KJ_TEST("Deep directory chains do not overflow the stack on open, stat, remove, or destruction") {
+  TestFixture fixture;
+
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    auto vfs = newVirtualFileSystem(kj::heap<FsMap>(), getTmpDirectoryImpl());
+    auto maybeRoot = KJ_ASSERT_NONNULL(vfs->resolve(env.js, "file:///"_url));
+    auto& rootDir = maybeRoot.get<kj::Rc<Directory>>();
+
+    // A directory refuses to add itself as an entry.
+    auto selfDir = Directory::newWritable(env.js);
+    KJ_EXPECT(selfDir->add(env.js, "self", selfDir.addRef()) == FsError::INVALID_PATH);
+
+    auto first = Directory::newWritable(env.js);
+    auto second = Directory::newWritable(env.js);
+    KJ_EXPECT(first->add(env.js, "child", selfDir.addRef()) == kj::none);
+    KJ_EXPECT(second->add(env.js, "other", selfDir.addRef()) == FsError::NOT_PERMITTED);
+    KJ_EXPECT(first->rename(env.js, "child", *second, "bad/name") == FsError::INVALID_PATH);
+    KJ_EXPECT(selfDir->add(env.js, "cycle", first.addRef()) == FsError::INVALID_PATH);
+    KJ_EXPECT(first->rename(env.js, "child", *second, "other") == kj::none);
+    // Only the new parent would create a cycle after the move.
+    KJ_EXPECT(selfDir->add(env.js, "cycle", second.addRef()) == FsError::INVALID_PATH);
+    KJ_EXPECT(selfDir->add(env.js, "former-parent", first.addRef()) == kj::none);
+    KJ_EXPECT(second->remove(env.js, kj::Path({"other"}), {}).get<FsError>() == FsError::NOT_EMPTY);
+    KJ_EXPECT(first->add(env.js, "cycle", second.addRef()) == FsError::INVALID_PATH);
+    KJ_EXPECT(second->remove(env.js, kj::Path({"other"}), {.recursive = true}).get<bool>());
+    KJ_EXPECT(second->add(env.js, "again", selfDir.addRef()) == kj::none);
+
+    constexpr size_t kDepth = 25000;
+    kj::Vector<kj::String> segments(kDepth + 1);
+    for (size_t i = 0; i < kDepth; i++) {
+      segments.add(kj::str("d"));
+    }
+    segments.add(kj::str("leaf.txt"));
+    kj::Path deepPath(segments.releaseAsArray());
+
+    auto created = KJ_ASSERT_NONNULL(
+        rootDir->tryOpen(env.js, deepPath, Directory::OpenOptions{.createAs = FsType::FILE}));
+    KJ_EXPECT(created.is<kj::Rc<File>>());
+
+    auto statted = KJ_ASSERT_NONNULL(rootDir->stat(env.js, deepPath));
+    KJ_EXPECT(statted.get<Stat>().type == FsType::FILE);
+
+    auto opened = KJ_ASSERT_NONNULL(rootDir->tryOpen(env.js, deepPath, {}));
+    KJ_EXPECT(opened.get<kj::Rc<File>>().get() == created.get<kj::Rc<File>>().get());
+    KJ_EXPECT(rootDir->remove(env.js, deepPath, {}).get<bool>());
+    KJ_EXPECT(rootDir->tryOpen(env.js, deepPath, {}) == kj::none);
+
+    // Hold a strong reference to a child directory while its parent is removed and destroyed,
+    // verifying that parent teardown clears the child's back-pointer cleanly.
+    auto midNode =
+        KJ_ASSERT_NONNULL(rootDir->tryOpen(env.js, kj::Path({"d", "d"}), Directory::OpenOptions{}));
+    auto midDir = kj::mv(midNode.get<kj::Rc<Directory>>());
+    KJ_EXPECT(rootDir->add(env.js, "saved", midDir.addRef()) == FsError::NOT_PERMITTED);
+
+    KJ_EXPECT(rootDir->remove(env.js, kj::Path({"d"}), {.recursive = true}).get<bool>());
+    KJ_EXPECT(rootDir->stat(env.js, deepPath) == kj::none);
+    KJ_EXPECT(rootDir->add(env.js, "saved", midDir.addRef()) == kj::none);
+  });
+}
+
 }  // namespace
 }  // namespace workerd

@@ -446,6 +446,18 @@ class Directory: public kj::Refcounted {
   bool hasSameBacking(File& file);
   bool hasSameBacking(Directory& dir);
 
+  // Move one entry between writable parents. Validate before changing either directory.
+  virtual kj::Maybe<FsError> rename(jsg::Lock& js,
+      kj::StringPtr name,
+      Directory& dest,
+      kj::StringPtr destName) KJ_WARN_UNUSED_RESULT {
+    return FsError::NOT_PERMITTED;
+  }
+
+  virtual const Directory* unwrapDirectory() const {
+    return this;
+  }
+
   // Attempts to move the given file or directory this directory with the given
   // name. If the name already exists an exception will be thrown. The name must
   // not contain any path separators. If this directory is read only, an exception

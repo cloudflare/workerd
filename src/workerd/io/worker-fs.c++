@@ -56,6 +56,11 @@ thread_local SymbolicLinkRecursionGuardScope* symbolicLinkGuard = nullptr;
 // on the stack.
 static thread_local TmpDirStoreScope* tmpDirStorageScope = nullptr;
 
+// Active iterative teardown queue for ~DirectoryBase(), shared across writable and read-only
+// DirectoryBase instantiations so destroying deep directory trees uses constant stack space.
+thread_local kj::Vector<kj::HashMap<kj::String, Directory::Item>>* activeDirectoryTeardown =
+    nullptr;
+
 // A ScopedRootDirectory is a special directory implementation whose contents
 // are those of a directory that belongs to the current request. Outside of a
 // request, it is an empty directory that refuses additions.
@@ -153,6 +158,21 @@ class ScopedRootDirectory final: public Directory {
       return dir->getBacking();
     }
     return kj::none;
+  }
+
+  const Directory* unwrapDirectory() const override {
+    KJ_IF_SOME(dir, tryGetDirectory()) {
+      return dir->unwrapDirectory();
+    }
+    return this;
+  }
+
+  kj::Maybe<FsError> rename(
+      jsg::Lock& js, kj::StringPtr name, Directory& dest, kj::StringPtr destName) override {
+    KJ_IF_SOME(dir, tryGetDirectory()) {
+      return dir->rename(js, name, dest, destName);
+    }
+    return FsError::NOT_PERMITTED;
   }
 
   kj::StringPtr jsgGetMemoryName() const override {
@@ -263,6 +283,15 @@ class LazyDirectory final: public Directory {
     return getDirectory()->getUniqueId(js);
   }
 
+  const Directory* unwrapDirectory() const override {
+    return getDirectory()->unwrapDirectory();
+  }
+
+  kj::Maybe<FsError> rename(
+      jsg::Lock& js, kj::StringPtr name, Directory& dest, kj::StringPtr destName) override {
+    return getDirectory()->rename(js, name, dest, destName);
+  }
+
  private:
   mutable kj::OneOf<kj::Rc<Directory>, kj::Function<kj::Rc<Directory>()>> lazyDir;
 
@@ -317,7 +346,28 @@ class DirectoryBase final: public Directory {
     KJ_DASSERT(!Writable);
   }
 
+  template <bool>
+  friend class DirectoryBase;
+
+  ~DirectoryBase() noexcept(false) {
+    if (entries.size() == 0) return;
+    clearChildParents();
+    if (activeDirectoryTeardown != nullptr) {
+      activeDirectoryTeardown->add(kj::mv(entries));
+      return;
+    }
+    kj::Vector<kj::HashMap<kj::String, Item>> pending;
+    activeDirectoryTeardown = &pending;
+    KJ_DEFER(activeDirectoryTeardown = nullptr);
+    pending.add(kj::mv(entries));
+    while (!pending.empty()) {
+      auto map = kj::mv(pending.back());
+      pending.removeLast();
+    }
+  }
+
   kj::Maybe<kj::OneOf<FsError, Stat>> stat(jsg::Lock& js, kj::PathPtr ptr) override {
+    DirectoryBase* cur = descend(ptr);
     // When the path ptr size is 0, then we're looking for the stat of this directory.
     if (ptr.size() == 0) {
       return kj::Maybe<kj::OneOf<FsError, Stat>>(Stat{
@@ -329,7 +379,7 @@ class DirectoryBase final: public Directory {
     }
 
     // Otherwise, we need to look up the entry...
-    KJ_IF_SOME(found, entries.find(ptr[0])) {
+    KJ_IF_SOME(found, cur->entries.find(ptr[0])) {
       KJ_SWITCH_ONEOF(found) {
         KJ_CASE_ONEOF(file, kj::Rc<File>) {
           // We found a file. If the remaining path is empty, yay! Return the stat.
@@ -409,12 +459,13 @@ class DirectoryBase final: public Directory {
 
   kj::Maybe<FsNodeWithError> tryOpen(
       jsg::Lock& js, kj::PathPtr path, OpenOptions opts = {}) override {
+    DirectoryBase* cur = descend(path);
     if (path.size() == 0) {
       // An empty path ends up just returning this directory.
-      return kj::Maybe<FsNodeWithError>(kj::Rc<Directory>(addRefToThis()));
+      return kj::Maybe<FsNodeWithError>(kj::Rc<Directory>(cur->addRefToThis()));
     }
 
-    KJ_IF_SOME(found, entries.find(path[0])) {
+    KJ_IF_SOME(found, cur->entries.find(path[0])) {
       if (path.size() == 1) {
         // We found the entry, return it.
         KJ_SWITCH_ONEOF(found) {
@@ -485,7 +536,7 @@ class DirectoryBase final: public Directory {
     // if the directory is writable and the createAs parameter is set.
     if constexpr (Writable) {
       KJ_IF_SOME(type, opts.createAs) {
-        return tryCreate(js, path, type);
+        return cur->tryCreate(js, path, type);
       }
     } else {
       if (opts.createAs != kj::none) {
@@ -507,21 +558,13 @@ class DirectoryBase final: public Directory {
       if (!canHold(fileOrDirectory)) {
         return FsError::CROSS_DEVICE;
       }
-      auto ret = ([&]() -> Item {
-        KJ_SWITCH_ONEOF(fileOrDirectory) {
-          KJ_CASE_ONEOF(file, kj::Rc<File>) {
-            return file.addRef();
-          }
-          KJ_CASE_ONEOF(dir, kj::Rc<Directory>) {
-            return dir.addRef();
-          }
-          KJ_CASE_ONEOF(link, kj::Rc<SymbolicLink>) {
-            return link.addRef();
-          }
-        }
-        KJ_UNREACHABLE;
-      })();
-      entries.insert(kj::str(name), kj::mv(ret));
+      KJ_IF_SOME(dir, fileOrDirectory.tryGet<kj::Rc<Directory>>()) {
+        // Mounts and read-only trees are installed by Builder, never by a writable directory.
+        auto* child = dynamic_cast<DirectoryBase*>(dir.get());
+        if (child == nullptr || child->parent != nullptr) return FsError::NOT_PERMITTED;
+        if (isOrDescendsFrom(*child)) return FsError::INVALID_PATH;
+      }
+      insert(name, kj::mv(fileOrDirectory));
       return kj::none;
     } else {
       return FsError::NOT_PERMITTED;
@@ -539,18 +582,20 @@ class DirectoryBase final: public Directory {
       jsg::Lock& js, kj::PathPtr path, RemoveOptions opts = {}) override {
     if constexpr (Writable) {
       if (path.size() == 0) return false;
-      KJ_IF_SOME(found, entries.find(path[0])) {
+      DirectoryBase* cur = descend(path);
+      KJ_IF_SOME(found, cur->entries.find(path[0])) {
         KJ_SWITCH_ONEOF(found) {
           KJ_CASE_ONEOF(file, kj::Rc<File>) {
             if (path.size() != 1) return FsError::NOT_DIRECTORY;
-            return entries.erase(path[0]);
+            return cur->entries.erase(path[0]);
           }
           KJ_CASE_ONEOF(dir, kj::Rc<Directory>) {
             if (path.size() == 1) {
               if (dir->count(js) > 0 && !opts.recursive) {
                 return FsError::NOT_EMPTY;
               }
-              return entries.erase(path[0]);
+              cur->unlinkChild(found);
+              return cur->entries.erase(path[0]);
             }
             return dir->remove(js, path.slice(1, path.size()), kj::mv(opts));
           }
@@ -560,7 +605,7 @@ class DirectoryBase final: public Directory {
             // we are trying to remove the target of the symbolic link
             // which we do not allow.
             if (path.size() != 1) return FsError::NOT_DIRECTORY;
-            return entries.erase(path[0]);
+            return cur->entries.erase(path[0]);
           }
         }
       }
@@ -626,11 +671,108 @@ class DirectoryBase final: public Directory {
     return kj::none;
   }
 
+  kj::Maybe<FsError> rename(
+      jsg::Lock& js, kj::StringPtr name, Directory& dest, kj::StringPtr destName) override {
+    if constexpr (!Writable) return FsError::NOT_PERMITTED;
+    // Opening the empty path gives us the actual directory behind a scoped or lazy root.
+    auto destNode =
+        KJ_UNWRAP_OR(dest.tryOpen(js, kj::Path(nullptr)), return FsError::NOT_PERMITTED);
+    auto& destOpened =
+        KJ_UNWRAP_OR(destNode.tryGet<kj::Rc<Directory>>(), return FsError::NOT_PERMITTED);
+    auto* to = dynamic_cast<DirectoryBase*>(destOpened.get());
+    if (to == nullptr) return FsError::NOT_PERMITTED;
+    if (!validatePathWithNoSeparators(destName)) return FsError::INVALID_PATH;
+    auto& source = KJ_UNWRAP_OR(entries.find(name), return FsError::NOT_FOUND);
+    auto* child = childOf(source);
+    if (child != nullptr && to->isOrDescendsFrom(*child)) return FsError::INVALID_PATH;
+    if (!to->canHold(source)) return FsError::CROSS_DEVICE;
+
+    Item moved;
+    KJ_SWITCH_ONEOF(source) {
+      KJ_CASE_ONEOF(file, kj::Rc<File>) {
+        moved = file.addRef();
+      }
+      KJ_CASE_ONEOF(dir, kj::Rc<Directory>) {
+        moved = dir.addRef();
+      }
+      KJ_CASE_ONEOF(link, kj::Rc<SymbolicLink>) {
+        moved = link.addRef();
+      }
+    }
+    KJ_IF_SOME(existing, to->entries.find(destName)) {
+      // Two hard links to the same node are a no-op, even across parents.
+      KJ_SWITCH_ONEOF(moved) {
+        KJ_CASE_ONEOF(file, kj::Rc<File>) {
+          KJ_IF_SOME(other, existing.template tryGet<kj::Rc<File>>()) {
+            if (file.get() == other.get()) return kj::none;
+          }
+        }
+        KJ_CASE_ONEOF(dir, kj::Rc<Directory>) {
+          auto& other = KJ_UNWRAP_OR(
+              existing.template tryGet<kj::Rc<Directory>>(), return FsError::NOT_DIRECTORY);
+          if (dir.get() == other.get()) return kj::none;
+          if (other->count(js) != 0) return FsError::NOT_EMPTY;
+        }
+        KJ_CASE_ONEOF(link, kj::Rc<SymbolicLink>) {
+          KJ_IF_SOME(other, existing.template tryGet<kj::Rc<SymbolicLink>>()) {
+            if (link.get() == other.get()) return kj::none;
+          }
+        }
+      }
+      if (child == nullptr && existing.template is<kj::Rc<Directory>>())
+        return FsError::NOT_PERMITTED_ON_DIRECTORY;
+      to->unlinkChild(existing);
+      existing = kj::mv(moved);
+      if (child != nullptr) child->parent = to;
+    } else {
+      // Insertion may grow the map and invalidate source. Only use the name after this point.
+      to->insert(destName, kj::mv(moved));
+    }
+    KJ_ASSERT(entries.erase(name));
+    return kj::none;
+  }
+
  private:
+  // Non-owning. Only writable directories have parents. A parent clears this before
+  // releasing the entry, including when a handle outlives the parent.
+  DirectoryBase* parent = nullptr;
   kj::Maybe<kj::Rc<FsBacking>> backing;
   kj::HashMap<kj::String, Item> entries;
   mutable kj::Maybe<kj::String> maybeUniqueId;
   mutable kj::Maybe<jsg::ExternalMemoryAdjustment> maybeMemoryAdjustment;
+
+  bool isOrDescendsFrom(const DirectoryBase& ancestor) const {
+    for (auto* p = this; p != nullptr; p = p->parent) {
+      if (p == &ancestor) return true;
+    }
+    return false;
+  }
+
+  static DirectoryBase* childOf(Item& item) {
+    KJ_IF_SOME(dir, item.tryGet<kj::Rc<Directory>>()) {
+      return dynamic_cast<DirectoryBase*>(dir.get());
+    }
+    return nullptr;
+  }
+
+  void insert(kj::StringPtr name, Item item) {
+    auto* child = childOf(item);
+    entries.insert(kj::str(name), kj::mv(item));
+    if (child != nullptr) child->parent = this;
+  }
+
+  void unlinkChild(Item& item) {
+    if (auto* child = childOf(item)) {
+      KJ_DASSERT(child->parent == this);
+      child->parent = nullptr;
+    }
+  }
+
+  void clearChildParents() {
+    if constexpr (Writable) {
+      for (auto& entry: entries) unlinkChild(entry.value);
+    }
+  }
 
   // Whether `item` has the same backing as this directory. Symbolic links are only paths, so any
   // directory can hold one.
@@ -649,68 +791,64 @@ class DirectoryBase final: public Directory {
     KJ_UNREACHABLE;
   }
 
+  // Advances across consecutive DirectoryBase children while more than one path segment remains,
+  // keeping deep path lookups off the C++ call stack.
+  DirectoryBase* descend(kj::PathPtr& path) {
+    DirectoryBase* cur = this;
+    while (path.size() > 1) {
+      auto& found = KJ_UNWRAP_OR_RETURN(cur->entries.find(path[0]), cur);
+      auto& dir = KJ_UNWRAP_OR_RETURN(found.tryGet<kj::Rc<Directory>>(), cur);
+      auto* next = dynamic_cast<DirectoryBase*>(dir.get());
+      if (next == nullptr) return cur;
+      cur = next;
+      path = path.slice(1, path.size());
+    }
+    return cur;
+  }
+
   // Called by tryOpen to create a new file or directory at the given path.
   kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>> tryCreate(
       jsg::Lock& js, kj::PathPtr path, FsType createAs) {
+    using CreateResult = kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>;
     KJ_DASSERT(Writable);
     KJ_DASSERT(path.size() > 0);
 
-    // If the path size is one, then we are creating the file or directory
-    // in *this* directory.
-    if (path.size() == 1) {
-      switch (createAs) {
-        case FsType::FILE: {
-          KJ_SWITCH_ONEOF(newFile(js, kj::none)) {
-            KJ_CASE_ONEOF(err, FsError) {
-              return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(err);
-            }
-            KJ_CASE_ONEOF(file, kj::Rc<File>) {
-              auto ret = file.addRef();
-              entries.insert(kj::str(path[0]), kj::mv(file));
-              return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(kj::mv(ret));
-            }
+    CreateResult ret;
+    Item leaf;
+    switch (createAs) {
+      case FsType::FILE: {
+        KJ_SWITCH_ONEOF(newFile(js, kj::none)) {
+          KJ_CASE_ONEOF(err, FsError) {
+            return kj::Maybe<CreateResult>(err);
           }
-          KJ_UNREACHABLE;
+          KJ_CASE_ONEOF(file, kj::Rc<File>) {
+            ret = file.addRef();
+            leaf = kj::mv(file);
+          }
         }
-        case FsType::DIRECTORY: {
-          auto dir = newDirectory(js);
-          auto ret = dir.addRef();
-          entries.insert(kj::str(path[0]), kj::mv(dir));
-          return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(kj::mv(ret));
-        }
-        case FsType::SYMLINK: {
-          return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(
-              FsError::NOT_PERMITTED);
-        }
+        break;
+      }
+      case FsType::DIRECTORY: {
+        auto dir = newDirectory(js);
+        ret = dir.addRef();
+        leaf = kj::mv(dir);
+        break;
+      }
+      case FsType::SYMLINK: {
+        return kj::Maybe<CreateResult>(FsError::NOT_PERMITTED);
       }
     }
 
-    // Otherwise we need to recursively create a directory and ask it to create the file.
-    auto dir = newDirectory(js);
-    KJ_IF_SOME(ret,
-        dir->tryOpen(js, path.slice(1, path.size()),
-            OpenOptions{
-              .createAs = createAs,
-            })) {
-      // We will only create the new subdirectory in this directory if the
-      // child target was successfully created/opened.
-      entries.insert(kj::str(path[0]), kj::mv(dir));
-      KJ_SWITCH_ONEOF(ret) {
-        KJ_CASE_ONEOF(file, kj::Rc<File>) {
-          return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(kj::mv(file));
-        }
-        KJ_CASE_ONEOF(dir, kj::Rc<Directory>) {
-          return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(kj::mv(dir));
-        }
-        KJ_CASE_ONEOF(link, kj::Rc<SymbolicLink>) {
-          KJ_UNREACHABLE;
-        }
-        KJ_CASE_ONEOF(err, FsError) {
-          return kj::Maybe<kj::OneOf<FsError, kj::Rc<File>, kj::Rc<Directory>>>(err);
-        }
-      }
+    // Build any missing intermediate directories bottom-up so nothing is inserted into
+    // `entries` unless leaf creation succeeded, and without growing the call stack.
+    for (size_t i = path.size(); --i > 0;) {
+      auto nextParent = newDirectory(js);
+      auto& parentBase = KJ_ASSERT_NONNULL(dynamic_cast<DirectoryBase*>(nextParent.get()));
+      parentBase.insert(path[i], kj::mv(leaf));
+      leaf = kj::mv(nextParent);
     }
-    return kj::none;
+    insert(path[0], kj::mv(leaf));
+    return kj::Maybe<CreateResult>(kj::mv(ret));
   }
 };
 
