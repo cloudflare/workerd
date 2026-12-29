@@ -3,8 +3,8 @@ load("//images/container-client-test:images.bzl", "CONTAINER_TEST_IMAGES")
 
 _TAGS = [
     "js-test",
+    "no-sandbox",  # Connects to containers on the host's network.
     "requires-container-engine",
-    "requires-network",  # Accesses unix:///var/run/docker.sock
 ]
 
 wd_js_test(

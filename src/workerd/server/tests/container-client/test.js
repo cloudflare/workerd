@@ -755,32 +755,6 @@ export class DurableObjectExample extends DurableObject {
     await restoreMonitor;
   }
 
-  async testImageAlias() {
-    const container = this.ctx.container;
-    const image = 'cloudflare/debian-trixie';
-
-    container.start({
-      enableInternet: true,
-      image,
-      entrypoint: [
-        'node',
-        '-e',
-        "require('http').createServer((_, res) => res.end('Hello World!')).listen(8080)",
-      ],
-    });
-    const monitor = container.monitor().catch((_err) => {});
-
-    // The alias's image is pulled from its registry when the engine doesn't have it, which can
-    // outlast a health check request's timeout. inspect() waits for start() to finish, pull
-    // included.
-    const info = await container.inspect();
-    assert.strictEqual(info.image, 'cloudflare/debian-trixie');
-
-    await this.waitUntilContainerIsHealthy();
-    await container.destroy();
-    await monitor;
-  }
-
   async testInstanceTypeValidation() {
     const container = this.ctx.container;
 
@@ -3271,16 +3245,6 @@ export const testImageOverride = {
     );
     const stub = env.MY_CONTAINER.get(id);
     await stub.testImageOverride();
-  },
-};
-
-export const testImageAlias = {
-  async test(_ctrl, env) {
-    const id = env.MY_CONTAINER.idFromName(
-      getRandomDurableObjectName('testImageAlias')
-    );
-    const stub = env.MY_CONTAINER.get(id);
-    await stub.testImageAlias();
   },
 };
 

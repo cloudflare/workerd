@@ -12,7 +12,7 @@ wd_test(
     shard_count = 8,
     supports_sharding = True,
     tags = [
+        "no-sandbox",  # Connects to containers on the host's network.
         "requires-container-engine",
-        "requires-network",  # Accesses unix://var/run/docker.sock
     ],
 )

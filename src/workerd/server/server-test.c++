@@ -2822,6 +2822,14 @@ class FakeDocker {
     receive("POST /containers/{name}/start HTTP/1.1", loc).respond("204 No Content");
   }
 
+  // A start() up to its question whether Docker has the image that an alias stands for.
+  Request aliasInspected(kj::SourceLocation loc = {}) {
+    sidecarStarts(loc);
+    sidecarConfigured(FULL_EGRESS_CONFIG, loc);
+    egressConfigUpdated(loc);
+    return receive(kj::str("GET /images/", ALIASED_IMAGE, "/json HTTP/1.1"), loc);
+  }
+
   // A container's removal: by a failed start(), destroy() or the client's shutdown.
   void containerRemoved(kj::StringPtr suffix = ""_kj, kj::SourceLocation loc = {}) {
     receive(kj::str("DELETE /containers/{name}", suffix, "\\?force=true HTTP/1.1"), loc)
@@ -2842,6 +2850,10 @@ class FakeDocker {
   kj::String sidecarCreate;
   kj::String containerCreate;
   kj::Vector<kj::String> egressConfigs;
+
+  // The image that "cloudflare/debian-trixie" stands for, pinned by digest and URI-encoded.
+  static constexpr kj::StringPtr ALIASED_IMAGE =
+      "docker\\.io%2Flibrary%2Fnode%3A[^/ ]+%40sha256%3A[0-9a-f]{64}"_kj;
 
   // The bridge network. On Linux the egress listener binds the gateway's address, so it is the
   // loopback address the test can reach.
@@ -2932,6 +2944,14 @@ const kj::StringPtr FAKE_DOCKER_CONFIG = R"CONFIG((
               `  async startAndMonitor(container) {
               `    container.start();
               `    return container.monitor();
+              `  }
+              `  async startAliasAndMonitor(container) {
+              `    container.start({image: "cloudflare/debian-trixie"});
+              `    return container.monitor();
+              `  }
+              `  async startAliasAndInspect(container) {
+              `    container.start({image: "cloudflare/debian-trixie"});
+              `    return (await container.inspect()).image;
               `  }
               `  async destroyWithReason(container) {
               `    await container.destroy(new Error("aborted"));
@@ -3110,6 +3130,69 @@ KJ_TEST("Server: a container Docker restarts is running, and gets its sidecar ba
   t.docker.sidecarConfigured(FakeDocker::PORT_ONLY_EGRESS_CONFIG);
   t.expectResult("ok ok true");
   auto monitor = t.docker.monitored();
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: an image alias is pulled if Docker lacks its image, and reported as the alias") {
+  FakeDockerTest t("startAliasAndInspect");
+  t.docker.actorStarts();
+  t.docker.aliasInspected().respond("404 Not Found");
+  t.docker
+      .receive(kj::str("POST /images/create\\?fromImage=", FakeDocker::ALIASED_IMAGE, " HTTP/1.1"))
+      .respond("200 OK");
+  t.docker.receive(kj::str("GET /images/", FakeDocker::ALIASED_IMAGE, "/json HTTP/1.1"))
+      .respond("200 OK", "{}");
+  t.docker.containerStarts();
+  // Docker reports the image by the name the container was created with.
+  std::cmatch image;
+  KJ_ASSERT(std::regex_search(t.docker.containerCreate.cStr(), image,
+                std::regex(R"re("Image":"(docker\.io/library/node:[^"]+)")re")),
+      t.docker.containerCreate);
+  auto monitor = t.docker.monitored();
+  t.docker.receive("GET /containers/{name}/json HTTP/1.1")
+      .respond("200 OK",
+          kj::str(R"({"State":{"Status":"running"},"Config":{"Image":")", image[1].str().c_str(),
+              R"("}})"));
+  t.expectResult("ok ok cloudflare/debian-trixie");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: an image alias whose image Docker has is not pulled") {
+  FakeDockerTest t("startAliasAndMonitor");
+  t.docker.actorStarts();
+  t.docker.aliasInspected().respond("200 OK", "{}");
+  t.docker.containerStarts();
+  t.docker.monitored().respond("200 OK", R"({"StatusCode":0})");
+  t.expectResult("ok ok undefined");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a container whose image alias can't be pulled fails to start") {
+  FakeDockerTest t("startAliasAndMonitor");
+  t.docker.actorStarts();
+  t.docker.aliasInspected().respond("404 Not Found");
+  t.docker
+      .receive(kj::str("POST /images/create\\?fromImage=", FakeDocker::ALIASED_IMAGE, " HTTP/1.1"))
+      .respond("500 Internal Server Error", "no such host");
+  // No container was created, so its removal finds none.
+  t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1").respond("404 Not Found");
+  t.expectResult("ok Error: Container failed to start");
+  t.docker.expectNoRequest();
+}
+
+KJ_TEST("Server: a container whose image alias Docker lacks after its pull fails to start") {
+  FakeDockerTest t("startAliasAndMonitor");
+  t.docker.actorStarts();
+  t.docker.aliasInspected().respond("404 Not Found");
+  t.docker
+      .receive(kj::str("POST /images/create\\?fromImage=", FakeDocker::ALIASED_IMAGE, " HTTP/1.1"))
+      .respond("200 OK", R"({"error":"no such host"})");
+  // Docker can report a pull's failure in the body of a 200, so the client looks for the image.
+  t.docker.receive(kj::str("GET /images/", FakeDocker::ALIASED_IMAGE, "/json HTTP/1.1"))
+      .respond("404 Not Found");
+  // No container was created, so its removal finds none.
+  t.docker.receive("DELETE /containers/{name}\\?force=true HTTP/1.1").respond("404 Not Found");
+  t.expectResult("ok Error: Container failed to start");
   t.docker.expectNoRequest();
 }
 
