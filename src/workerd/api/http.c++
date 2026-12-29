@@ -2537,20 +2537,30 @@ kj::Maybe<jsg::Ref<Fetcher>> Fetcher::cloneForSnapshot() const {
   return kj::none;
 }
 
-void Fetcher::registerOverride(jsg::Lock& js, uint16_t overridePort) {
+void Fetcher::registerOverride(
+    jsg::Lock& js, uint16_t overridePort, IgnoreSocketOptions ignoreSocketOptions) {
   if (target.hasConnectOverride()) {
+    KJ_REQUIRE(ignoreSocketOptions == overrideIgnoresSocketOptions,
+        "virtual host already registered with different socket option handling");
     return;
   }
-  target.registerOverride(js, overridePort, [self = JSG_THIS](jsg::Lock& js) mutable {
+  overrideIgnoresSocketOptions = ignoreSocketOptions;
+  target.registerOverride(js, overridePort,
+      [self = JSG_THIS, ignoreSocketOptions](
+          jsg::Lock& js, jsg::Optional<SocketOptions> options) mutable {
+    if (ignoreSocketOptions) {
+      options = kj::none;
+    }
     return self->connect(js,
         kj::str(KJ_ASSERT_NONNULL(self->target.getHostInternal()), ":",
             KJ_ASSERT_NONNULL(self->target.getPortInternal())),
-        kj::none);
+        kj::mv(options));
   });
 }
 
-kj::String Fetcher::mapVirtualHost(jsg::Lock& js, uint16_t port) {
-  registerOverride(js, port);
+kj::String Fetcher::mapVirtualHost(
+    jsg::Lock& js, uint16_t port, IgnoreSocketOptions ignoreSocketOptions) {
+  registerOverride(js, port, ignoreSocketOptions);
   return kj::str(KJ_ASSERT_NONNULL(target.getHostInternal()), ":",
       KJ_ASSERT_NONNULL(target.getPortInternal()));
 }
@@ -2567,7 +2577,8 @@ kj::Maybe<kj::Own<ExtendedFetcher>> ExtendedFetcher::copyForSnapshot() const {
 kj::StringPtr ExtendedFetcher::getHost(jsg::Lock& js) {
   // Ensures the connect override is registered on the global scope using registerOverride(), then
   // returns the random hostname.
-  registerOverride(js, KJ_ASSERT_NONNULL(getServiceTarget().getPortInternal()));
+  registerOverride(
+      js, KJ_ASSERT_NONNULL(getServiceTarget().getPortInternal()), IgnoreSocketOptions::NO);
   return KJ_ASSERT_NONNULL(getServiceTarget().getHostInternal());
 }
 

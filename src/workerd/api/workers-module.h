@@ -94,10 +94,20 @@ class EntrypointsModule final: public jsg::Object {
   // expose an importable `cache` proxy.
   jsg::Optional<RustCacheContext> getCtxCache(jsg::Lock& js);
 
+  struct MapVirtualHostOptions {
+    // Drop the socket options passed to `connect()` for the virtual host instead of forwarding
+    // them to `fetcher`.
+    jsg::Optional<bool> ignoreSocketOptions;
+    JSG_STRUCT(ignoreSocketOptions);
+  };
+
   // Equivalent of ctx.mapVirtualHost() for internal modules, which have no access to ctx. Returns
   // `host:port`. Can be called outside of a request, so bindings can map their host when they are
   // constructed.
-  kj::String mapVirtualHost(jsg::Lock& js, ServiceStub fetcher, uint16_t port);
+  kj::String mapVirtualHost(jsg::Lock& js,
+      ServiceStub fetcher,
+      uint16_t port,
+      jsg::Optional<MapVirtualHostOptions> options);
 
   // Immediately condemn and terminate the current isolate. In workerd for now this just aborts the
   // process.
@@ -146,7 +156,8 @@ class EntrypointsModule final: public jsg::Object {
 };
 
 #define EW_WORKERS_MODULE_ISOLATE_TYPES                                                            \
-  api::WorkerEntrypoint, api::WorkflowEntrypoint, api::DurableObjectBase, api::EntrypointsModule
+  api::WorkerEntrypoint, api::WorkflowEntrypoint, api::DurableObjectBase, api::EntrypointsModule,  \
+      api::EntrypointsModule::MapVirtualHostOptions
 
 // The TypeScript base classes (src/per_isolate/entrypoints.ts), which main-post.ts loads under
 // the TS_RPC_ENTRYPOINTS autogate.

@@ -99,10 +99,15 @@ void Hyperdrive::registerConnectOverride() {
     JSG_REQUIRE(++suffix != start, Error, "no free Hyperdrive address available");
   }
 
+  // Hyperdrive serves a local plaintext connection and keeps ignoring the socket options, as it
+  // did before connect overrides received them. Refusing options it can't honor, such as
+  // `secureTransport`, could break database drivers that already pass them.
   globalScope.setConnectOverride(kj::str(randomHost, ":", port),
-      [self = JSG_THIS](jsg::Lock& js) mutable { return self->connect(js); });
+      [self = JSG_THIS](
+          jsg::Lock& js, jsg::Optional<SocketOptions>) mutable { return self->connect(js); });
   globalScope.setConnectOverride(kj::str(randomIp, ":", port),
-      [self = JSG_THIS](jsg::Lock& js) mutable { return self->connect(js); });
+      [self = JSG_THIS](
+          jsg::Lock& js, jsg::Optional<SocketOptions>) mutable { return self->connect(js); });
   globalScope.setDnsOverride(kj::str(randomHost), kj::str(randomIp));
   registeredConnectOverride = true;
 }

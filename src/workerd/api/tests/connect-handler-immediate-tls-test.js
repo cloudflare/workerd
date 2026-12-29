@@ -4,6 +4,7 @@
 //
 // Coverage for a connect() handler serving a peer that asks for secureTransport 'on' over a
 // service binding. The handlers are in connect-handler-test-proxy.js.
+import { connect } from 'cloudflare:sockets';
 import { ok, rejects, strictEqual } from 'assert';
 
 async function readAll(socket) {
@@ -30,6 +31,22 @@ function writeEarly(socket, text) {
 export const immediateTlsThroughRelay = {
   async test(ctrl, env) {
     const socket = env.RELAY.connect('db.example:5432', {
+      secureTransport: 'on',
+    });
+    strictEqual(socket.secureTransport, 'on');
+    const written = writeEarly(socket, 'ping\r\n');
+    await socket.opened;
+    await written;
+    strictEqual(await readAll(socket), 'secure:ping\r\n');
+  },
+};
+
+// The same, reached through the global connect() and a virtual host that maps to the binding.
+// The connect override has to pass the socket options on, or the connection arrives as plaintext
+// and the handler sees secureTransport 'off'.
+export const immediateTlsThroughVirtualHost = {
+  async test(ctrl, env, ctx) {
+    const socket = connect(ctx.mapVirtualHost(env.RELAY, 5432), {
       secureTransport: 'on',
     });
     strictEqual(socket.secureTransport, 'on');

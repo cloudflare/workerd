@@ -478,11 +478,14 @@ class Fetcher: public jsg::Object, public ServiceTargetHolder {
   JSG_SERIALIZABLE(rpc::SerializationTag::SERVICE_STUB);
 
   // Set up a connection string override for a random `.workers.alt` host and the given port.
-  void registerOverride(jsg::Lock& js, uint16_t overridePort);
+  // `connect()` to that host forwards its socket options to this stub, unless
+  // `ignoreSocketOptions` says to drop them.
+  void registerOverride(
+      jsg::Lock& js, uint16_t overridePort, IgnoreSocketOptions ignoreSocketOptions);
 
   // Registers the connection string override (if not already registered) and returns the mapped
   // `host:port`. Shared by ctx.mapVirtualHost() and the internal Hyperdrive binding.
-  kj::String mapVirtualHost(jsg::Lock& js, uint16_t port);
+  kj::String mapVirtualHost(jsg::Lock& js, uint16_t port, IgnoreSocketOptions ignoreSocketOptions);
 
   kj::Maybe<uint16_t> getPortInternal() const {
     return target.getPortInternal();
@@ -503,6 +506,7 @@ class Fetcher: public jsg::Object, public ServiceTargetHolder {
 
  private:
   ServiceTarget target;
+  IgnoreSocketOptions overrideIgnoresSocketOptions = IgnoreSocketOptions::NO;
 
   // The base-type copy behind snapshotClone() and cloneForSnapshot().
   kj::Maybe<kj::Own<Fetcher>> copyForSnapshot() const;

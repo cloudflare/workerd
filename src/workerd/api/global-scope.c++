@@ -222,7 +222,7 @@ jsg::Optional<jsg::Ref<AccessContext>> ExecutionContext::getAccess(jsg::Lock& js
 
 kj::String ExecutionContext::mapVirtualHost(jsg::Lock& js, ServiceStub fetcher, uint16_t port) {
   // Set up override, or return existing magic hostname if override already exists.
-  return fetcher.mapVirtualHost(js, port);
+  return fetcher.mapVirtualHost(js, port, IgnoreSocketOptions::NO);
 }
 
 void ExecutionContext::abort(jsg::Lock& js, jsg::Optional<jsg::Value> reason) {

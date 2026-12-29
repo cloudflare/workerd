@@ -1312,11 +1312,11 @@ jsg::Ref<Socket> connectImpl(jsg::Lock& js,
     auto& globalScope = ioContext.getCurrentLock().getGlobalScope();
     if (!udp) {
       KJ_IF_SOME(fn, globalScope.getConnectOverride(addressStr)) {
-        return fn(js);
+        return fn(js, kj::mv(options));
       }
       KJ_IF_SOME(key, mappedOverrideKey) {
         KJ_IF_SOME(fn, globalScope.getConnectOverride(key)) {
-          return fn(js);
+          return fn(js, kj::mv(options));
         }
       }
     }

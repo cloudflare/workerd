@@ -863,8 +863,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   // overridden via callbacks rather than using the default Socket connect() logic.
   // This is useful for allowing generic client libraries to connect to private local services using
   // just a provided address (rather than requiring them to support being passed a binding to call
-  // binding.connect() on).
-  using ConnectFn = kj::Function<jsg::Ref<api::Socket>(jsg::Lock&)>;
+  // binding.connect() on). The callback receives the options passed to connect().
+  using ConnectFn =
+      kj::Function<jsg::Ref<api::Socket>(jsg::Lock&, jsg::Optional<api::SocketOptions>)>;
   void setConnectOverride(kj::String networkAddress, ConnectFn connectFn);
   kj::Maybe<ConnectFn&> getConnectOverride(kj::StringPtr networkAddress);
 

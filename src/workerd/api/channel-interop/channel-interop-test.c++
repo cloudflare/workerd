@@ -492,7 +492,7 @@ KJ_TEST("mapVirtualHost() from Rust registers the Fetcher's virtual host, as C++
     // Later calls return the same host and port, whatever their port.
     KJ_EXPECT(Harness::eval(env, "probe.mapVirtualHost(service, 1)") == hostAndPort);
     // So does C++.
-    KJ_EXPECT(fetcher->mapVirtualHost(js, 1) == hostAndPort);
+    KJ_EXPECT(fetcher->mapVirtualHost(js, 1, IgnoreSocketOptions::NO) == hostAndPort);
   });
 }
 

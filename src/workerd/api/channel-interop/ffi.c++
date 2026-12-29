@@ -78,7 +78,8 @@ bool fetcher_call_rpc_method(v8::Isolate* isolate,
 bool fetcher_map_virtual_host(
     v8::Isolate* isolate, const Fetcher& fetcher, uint16_t port, ::rust::String& result) {
   return jsg_cpp::callCpp(isolate, [&](jsg::Lock& js) {
-    auto hostAndPort = const_cast<Fetcher&>(fetcher).mapVirtualHost(js, port);
+    auto hostAndPort =
+        const_cast<Fetcher&>(fetcher).mapVirtualHost(js, port, IgnoreSocketOptions::NO);
     result = ::rust::String(hostAndPort.cStr(), hostAndPort.size());
   });
 }
