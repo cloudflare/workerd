@@ -7,10 +7,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { strictEqual } from 'node:assert';
 
+// A synchronous gc() scans the native stack conservatively for C++ heap
+// objects, so a stale stack slot can keep a store alive. This GC runs from a V8
+// task, which skips the scan, queued before yielding so that it and the
+// finalizers run before the test resumes.
 async function collect(isDone) {
   for (let i = 0; i < 10 && !isDone(); i++) {
-    gc();
-    await scheduler.wait(1);
+    const collected = gc({ type: 'major', execution: 'async' });
+    await scheduler.wait(0);
+    await collected;
   }
 }
 
