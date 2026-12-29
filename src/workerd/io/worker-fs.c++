@@ -796,7 +796,7 @@ class DirectoryBase final: public Directory {
   DirectoryBase* descend(kj::PathPtr& path) {
     DirectoryBase* cur = this;
     while (path.size() > 1) {
-      auto& found = KJ_UNWRAP_OR_RETURN(cur->entries.find(path[0]), cur);
+      Item& found = KJ_UNWRAP_OR_RETURN(cur->entries.find(path[0]), cur);
       auto& dir = KJ_UNWRAP_OR_RETURN(found.tryGet<kj::Rc<Directory>>(), cur);
       auto* next = dynamic_cast<DirectoryBase*>(dir.get());
       if (next == nullptr) return cur;
