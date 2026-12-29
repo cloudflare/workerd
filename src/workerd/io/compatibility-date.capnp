@@ -2021,4 +2021,17 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # Makes `WebSocket.send()` convert a string message to a USVString, as the WHATWG WebSockets spec
   # requires, so each unpaired surrogate is sent as U+FFFD. Without the flag an unpaired surrogate
   # is sent as its WTF-8 bytes, which makes the text frame invalid UTF-8.
+
+  flagshipUseCallerDefaultForDisabled @222 :Bool
+      $compatEnableFlag("flagship_use_caller_default_for_disabled")
+      $compatDisableFlag("no_flagship_use_caller_default_for_disabled")
+      $compatEnableDate("2027-01-12");
+  # When enabled, the Flagship Workers binding's typed accessors and deprecated `get()` with a
+  # default return the caller's `defaultValue` when a flag is disabled (with no `TYPE_MISMATCH`
+  # error): `*Details` methods return an evaluation details object with `reason: "DISABLED"`
+  # and no `variant`, while `*Value` methods and `get()` return the bare `defaultValue`. In
+  # addition, typed accessor methods require `defaultValue` on all evaluations (both enabled
+  # and disabled flags) and throw if it is omitted at runtime. Without the flag, disabled flags
+  # return the flag's configured `default_variation`. This flag is consumed by the Flagship
+  # binding rather than directly by workerd.
 }
