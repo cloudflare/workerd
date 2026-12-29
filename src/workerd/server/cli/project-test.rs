@@ -91,6 +91,7 @@ pub(super) fn bound_entries(config: Config) -> Vec<String> {
                     format!("{name}=env:{}", v.unwrap().to_str().unwrap())
                 }
                 worker::binding::Which::KvNamespace(_) => format!("{name}=kv"),
+                worker::binding::Which::WorkerLoader(_) => format!("{name}=worker-loader"),
                 _ => panic!("unexpected binding"),
             }
         })
@@ -376,6 +377,7 @@ fn unknown_fields_in_a_build_output_are_ignored() {
     let config = r#"{ "name": "app", "compatibilityDate": "2026-01-01",
         "env": { "KV": { "type": "kv", "idd": "x" },
                  "S": { "type": "secret", "newField": 1 },
+                 "LOADER": { "type": "worker-loader", "newField": 1 },
                  "RL": { "type": "rate-limit", "namespace": "1",
                          "simple": { "limit": 1, "period": 60, "burst": 2 } } },
         "exports": { "C": { "type": "durable-object", "storage": "sqlite", "newField": 1 } },
@@ -567,4 +569,109 @@ fn a_project_whose_build_output_workerd_cannot_read_is_an_error() {
         let e = load_worker(&project(files), false).err().unwrap();
         assert!(e.ends_with(error), "{e}");
     }
+}
+
+#[test]
+fn worker_loader_in_build_output_and_source_config() {
+    let config = r#"{ "name": "app", "compatibilityDate": "2026-01-01",
+        "env": { "LOADER": { "type": "worker-loader" },
+                 "OTHER": { "type": "worker-loader" } },
+        "manifest": { "type": "partial", "mainModule": "index.js", "modules": {} } }"#;
+    let dir = project(&[
+        (&format!("{WORKER}/worker.config.json"), config),
+        (&format!("{WORKER}/bundle/index.js"), MAIN),
+    ]);
+    // Works without --experimental and emits anonymous workerLoader bindings with no limits.
+    let built = load_worker(&dir, false).unwrap();
+    let message = read(built);
+    let root = message.get_root::<config::Reader>().unwrap();
+    let services = root.get_services().unwrap();
+    assert_eq!(services.len(), 1);
+    let service::Which::Worker(worker) = services.get(0).which().unwrap() else {
+        panic!("expected a worker service");
+    };
+    let bindings = worker.unwrap().get_bindings().unwrap();
+    assert_eq!(bindings.len(), 2);
+    for (i, expected_name) in [(0, "LOADER"), (1, "OTHER")] {
+        let binding = bindings.get(i);
+        assert_eq!(binding.get_name().unwrap(), expected_name);
+        let worker::binding::Which::WorkerLoader(loader) = binding.which().unwrap() else {
+            panic!("expected a workerLoader binding");
+        };
+        assert!(!loader.has_id());
+        assert!(!loader.has_limits());
+    }
+
+    // WORKERD_ISOLATE_MEMORY_MB fills missing limits on project worker-loader bindings.
+    let with_mem = load_worker(&dir, false)
+        .unwrap()
+        .with_environment(|name| (name == "WORKERD_ISOLATE_MEMORY_MB").then(|| "64".into()))
+        .unwrap();
+    let message = read(with_mem);
+    let services = message
+        .get_root::<config::Reader>()
+        .unwrap()
+        .get_services()
+        .unwrap();
+    let service::Which::Worker(worker) = services.get(0).which().unwrap() else {
+        panic!("expected a worker service");
+    };
+    for binding in worker.unwrap().get_bindings().unwrap() {
+        let worker::binding::Which::WorkerLoader(loader) = binding.which().unwrap() else {
+            panic!("expected a workerLoader binding");
+        };
+        assert_eq!(loader.get_limits().unwrap().get_memory_mb(), 64);
+    }
+
+    // Deployments support worker-loader bindings and pass deployment validation.
+    let path = named_config(dir.to_str().unwrap()).unwrap().unwrap();
+    let process = Process::new(None, None, Vec::new());
+    let (name, deployment) = load_deployment(path.to_str().unwrap(), None, &process).unwrap();
+    assert_eq!(name, "app");
+    assert_eq!(crate::deploy::check(&name, &deployment.to_bytes()), Ok(()));
+    assert_eq!(
+        bound_entries(deployment),
+        ["LOADER=worker-loader", "OTHER=worker-loader"]
+    );
+
+    // cloudflare.config.json parses worker-loader in worker.env before bundling.
+    let source = json!({
+        "worker": {
+            "name": "app",
+            "compatibilityDate": "2026-01-01",
+            "entrypoint": "index.js",
+            "env": { "LOADER": { "type": "worker-loader" } }
+        }
+    });
+    let source_dir = project(&[(SOURCE_CONFIG, &source.to_string())]);
+    let result =
+        build_output::read_source(&source_dir.join(SOURCE_CONFIG), &|_| unreachable!(), &|w| {
+            assert!(matches!(w.env.get("LOADER"), Some(Binding::WorkerLoader)));
+            Err("checked".to_owned())
+        });
+    assert_eq!(result.err().unwrap(), "checked");
+
+    // Empty binding names and assets-only workers with worker-loader are rejected.
+    let empty_name = r#"{ "name": "app", "compatibilityDate": "2026-01-01",
+        "env": { "": { "type": "worker-loader" } },
+        "manifest": { "type": "partial", "mainModule": "index.js", "modules": {} } }"#;
+    let empty_dir = project(&[
+        (&format!("{WORKER}/worker.config.json"), empty_name),
+        (&format!("{WORKER}/bundle/index.js"), MAIN),
+    ]);
+    assert_eq!(
+        load_worker(&empty_dir, false).err().unwrap(),
+        "worker-loader binding name cannot be empty"
+    );
+
+    let assets_only_cfg = r#"{ "name": "app", "compatibilityDate": "2026-01-01",
+        "env": { "LOADER": { "type": "worker-loader" } } }"#;
+    let assets_dir = project(&[
+        (&format!("{WORKER}/worker.config.json"), assets_only_cfg),
+        (&format!("{WORKER}/assets/index.html"), "hi"),
+    ]);
+    assert_eq!(
+        load_worker(&assets_dir, true).err().unwrap(),
+        "env.LOADER needs a Worker, but there is no main module"
+    );
 }

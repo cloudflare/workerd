@@ -2,9 +2,10 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 //
-// `workerd serve` of a project's build output, as `cf build` and the Vite
-// plugin write it: the entry Worker answers, a module that only the scan of
-// bundle/ finds loads, and a Durable Object keeps its storage across a
+// `workerd serve` of project configs (`cloudflare.config.json`,
+// `.cloudflare/output` build output as `cf build` and the Vite plugin write
+// it, and `wrangler.jsonc`): the entry Worker answers, a module that only the
+// scan of bundle/ finds loads, and a Durable Object keeps its storage across a
 // restart, in the project's .cloudflare/state rather than the Worker's
 // directory. Then the real output of `cf build` (cf 1.0.0-rc.9, Vite plugin
 // 2.0.0-rc.10, 2026-12-07; formatted by prettier) in fixtures/: hello is the
@@ -274,4 +275,144 @@ test('a build output with secret bindings', async (t) => {
     ),
     { GREETING: 'hi', API_KEY: 'from-file' }
   );
+});
+
+test('worker-loader bindings work across project configs without --experimental', async (t) => {
+  const workerSource = `
+    export default {
+      async fetch(request, env) {
+        const make = (label) => ({
+          compatibilityDate: '2026-01-01',
+          mainModule: 'main.js',
+          modules: {
+            'main.js': \`export default { fetch() { return new Response(\${JSON.stringify(label)}); } };\`,
+          },
+        });
+        const a = env.LOADER_A.get('shared-name', () => make('from-a'));
+        const b = env.LOADER_B.get('shared-name', () => make('from-b'));
+        const [ra, rb] = await Promise.all([
+          a.getEntrypoint().fetch(request).then((r) => r.text()),
+          b.getEntrypoint().fetch(request).then((r) => r.text()),
+        ]);
+        return Response.json({ ra, rb });
+      },
+    };
+  `;
+
+  // 1. cloudflare.config.json
+  const sourceDir = await mkdtemp(
+    join(env.TEST_TMPDIR ?? tmpdir(), 'loader-source-')
+  );
+  await write(sourceDir, {
+    'cloudflare.config.json': JSON.stringify({
+      worker: {
+        name: 'app',
+        compatibilityDate: '2026-01-01',
+        entrypoint: 'index.js',
+        env: {
+          LOADER_A: { type: 'worker-loader' },
+          LOADER_B: { type: 'worker-loader' },
+        },
+      },
+    }),
+    'index.js': workerSource,
+  });
+  const sourceServer = await serve(
+    sourceDir,
+    [],
+    { WORKERD_ESBUILD: esbuild },
+    null
+  );
+  assert.ok(sourceServer.stop, sourceServer.stderr);
+  t.after(sourceServer.stop);
+  assert.deepStrictEqual(JSON.parse(await get(sourceServer)), {
+    ra: 'from-a',
+    rb: 'from-b',
+  });
+  await sourceServer.stop();
+
+  // 2. .cloudflare/output build output
+  const outputDir = await mkdtemp(
+    join(env.TEST_TMPDIR ?? tmpdir(), 'loader-output-')
+  );
+  await write(outputDir, {
+    [`${WORKER}/worker.config.json`]: JSON.stringify({
+      name: 'app',
+      compatibilityDate: '2026-01-01',
+      env: {
+        LOADER_A: { type: 'worker-loader' },
+        LOADER_B: { type: 'worker-loader' },
+      },
+      manifest: { type: 'partial', mainModule: 'index.js', modules: {} },
+    }),
+    [`${WORKER}/bundle/index.js`]: workerSource,
+  });
+  const outputServer = await serve(outputDir, [], {}, '');
+  assert.ok(outputServer.stop, outputServer.stderr);
+  t.after(outputServer.stop);
+  assert.deepStrictEqual(JSON.parse(await get(outputServer)), {
+    ra: 'from-a',
+    rb: 'from-b',
+  });
+  await outputServer.stop();
+
+  // 3. wrangler.jsonc (also verify --multithreaded and compiled binary config)
+  const wranglerDir = await mkdtemp(
+    join(env.TEST_TMPDIR ?? tmpdir(), 'loader-wrangler-')
+  );
+  await write(wranglerDir, {
+    'wrangler.jsonc': JSON.stringify({
+      name: 'app',
+      main: 'index.js',
+      compatibility_date: '2026-01-01',
+      no_bundle: true,
+      worker_loaders: [{ binding: 'LOADER_A' }, { binding: 'LOADER_B' }],
+    }),
+    'index.js': workerSource,
+  });
+  const wranglerServer = await serve(wranglerDir, [], {}, 'wrangler.jsonc');
+  assert.ok(wranglerServer.stop, wranglerServer.stderr);
+  t.after(wranglerServer.stop);
+  assert.deepStrictEqual(JSON.parse(await get(wranglerServer)), {
+    ra: 'from-a',
+    rb: 'from-b',
+  });
+  await wranglerServer.stop();
+
+  const mtServer = await serve(
+    wranglerDir,
+    ['--multithreaded', '--loops=2'],
+    {},
+    'wrangler.jsonc'
+  );
+  assert.ok(mtServer.stop, mtServer.stderr);
+  t.after(mtServer.stop);
+  assert.deepStrictEqual(JSON.parse(await get(mtServer)), {
+    ra: 'from-a',
+    rb: 'from-b',
+  });
+  await mtServer.stop();
+
+  await writeFile(
+    join(wranglerDir, 'app.bin'),
+    execFileSync(env.WORKERD_BINARY, [
+      'compile',
+      '--config-only',
+      join(wranglerDir, 'wrangler.jsonc'),
+    ])
+  );
+  // Compiled project binaries include the Cache API service, which requires --experimental.
+  const compiledServer = await serve(
+    wranglerDir,
+    ['-b', '--experimental'],
+    {},
+    'app.bin'
+  );
+  assert.ok(compiledServer.stop, compiledServer.stderr);
+  t.after(compiledServer.stop);
+  assert.deepStrictEqual(JSON.parse(await get(compiledServer)), {
+    ra: 'from-a',
+    rb: 'from-b',
+  });
+  await compiledServer.stop();
 });

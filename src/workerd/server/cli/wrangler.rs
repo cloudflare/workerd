@@ -11,8 +11,8 @@
 //! `--inspector-addr` can make a `.wasm` module's source map URL absolute. Supported fields:
 //! `name`, `main`, `compatibility_date`, `compatibility_flags`, `vars`, `secrets`,
 //! `durable_objects`, `exports`, `migrations`, `kv_namespaces`, `r2_buckets`, `triggers` (`crons`),
-//! `queues`, `workflows`, `d1_databases`, `secrets_store_secrets`, `ratelimits`, `assets`,
-//! `no_bundle` and `$schema`. Fields that apply
+//! `queues`, `workflows`, `d1_databases`, `secrets_store_secrets`, `ratelimits`, `worker_loaders`,
+//! `assets`, `no_bundle` and `$schema`. Fields that apply
 //! only to deploys to Cloudflare ([`deploy_only`]) are ignored with a warning. Any other field is
 //! an error rather than silently ignored. `preview_id`, `preview_bucket_name`, `jurisdiction` and
 //! `remote` are ignored; a D1 database is named by its `preview_database_id`, else its
@@ -83,6 +83,8 @@ struct Wrangler {
     #[serde(default)]
     ratelimits: Vec<Ratelimit>,
     #[serde(default)]
+    worker_loaders: Vec<WorkerLoader>,
+    #[serde(default)]
     no_bundle: bool,
     assets: Option<Assets>,
     observability: Option<IgnoredAny>,
@@ -133,6 +135,12 @@ struct Ratelimit {
     name: String,
     namespace_id: String,
     simple: SimpleLimit,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerLoader {
+    binding: String,
 }
 
 #[derive(Deserialize)]
@@ -454,6 +462,11 @@ pub(super) fn read(file: &Path, watch: Watch, check: Check) -> Result<Worker, St
             let name = f.name.clone();
             (f.binding.clone(), Binding::Workflow { name })
         }))
+        .chain(
+            w.worker_loaders
+                .into_iter()
+                .map(|l| (l.binding, Binding::WorkerLoader)),
+        )
         .chain((w.assets.as_ref().and_then(|a| a.binding.clone())).map(|b| (b, Binding::Assets)));
     let mut env = BTreeMap::new();
     for (name, binding) in bindings {

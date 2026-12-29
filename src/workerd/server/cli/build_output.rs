@@ -11,7 +11,7 @@
 
 #![expect(
     clippy::empty_enums,
-    reason = "serde derives an empty field enum for Env::Secret {}"
+    reason = "serde derives an empty field enum for Env::Secret {} and Env::WorkerLoader {}"
 )]
 
 use std::collections::BTreeMap;
@@ -145,6 +145,11 @@ enum Env {
         store_id: String,
         secret_name: String,
     },
+    #[expect(
+        clippy::empty_enum_variants_with_brackets,
+        reason = "serde ignores unknown fields on a unit variant of an internally tagged enum"
+    )]
+    WorkerLoader {},
     #[serde(other)]
     Other,
 }
@@ -477,6 +482,7 @@ fn bindings(
                 store_id,
                 secret_name,
             },
+            Env::WorkerLoader {} => Binding::WorkerLoader,
             Env::Other => return Err(format!("{at}: {kind} bindings are not supported")),
         };
         bindings.insert(name, binding);

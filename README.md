@@ -183,21 +183,22 @@ Kubernetes manifest and `workerd serve --help` for all cluster options.
 | Cache API | The `caches` API, kept on disk | Experimental |
 | Secrets Store | Read-only secrets from environment variables | Experimental |
 | Rate limits | Request counters, kept in memory | Experimental |
-| Dynamic Workers | Workers loaded at runtime (`config.capnp`) | Experimental |
+| Dynamic Workers | Workers loaded at runtime | Experimental |
 | Python Workers | Workers written in Python (`config.capnp`) | Experimental |
 
-Experimental services require `--experimental` (except Python Workers, which
-use the `python_workers` compatibility flag). Unknown `wrangler.json` fields
-are errors. Run `workerd -h` and `workerd serve -h` for the full list of
-supported `wrangler.json` fields, environment variables, and binding caveats.
+Experimental services require `--experimental` (except Dynamic Workers, which
+need no flag, and Python Workers, which use the `python_workers` compatibility
+flag). Unknown `wrangler.json` fields are errors. Run `workerd -h` and
+`workerd serve -h` for the full list of supported `wrangler.json` fields,
+environment variables, and binding caveats.
 
 **Not supported:** Workers AI, AI Search, Vectorize, Hyperdrive, Browser
 Rendering, Images, Stream, Media Transformations, Email Workers, Containers (in
 `wrangler.json`), Pipelines, Workers for Platforms, VPC Services, and mTLS
 certificates.
 
-For full control (TLS sockets, multiple services, Dynamic or Python Workers),
-configure `workerd` with Cap'n Proto instead of `wrangler.json`; see
+For full control (TLS sockets, multiple services, Python Workers), configure
+`workerd` with Cap'n Proto instead of `wrangler.json`; see
 [src/workerd/server/workerd.capnp](src/workerd/server/workerd.capnp) and
 [samples/](samples) (start with [samples/wrangler](samples/wrangler) or
 [samples/helloworld_esm](samples/helloworld_esm)).

@@ -11,8 +11,10 @@ documentation](https://developers.cloudflare.com/dynamic-workers/) and the
 reference](https://developers.cloudflare.com/dynamic-workers/api-reference/)
 for the API.
 
-Use `config.capnp`, the native workerd configuration format, to configure
-a Worker Loader. The binding needs `--experimental`.
+Declare a Worker Loader with `{ "type": "worker-loader" }` in `worker.env`
+(`cloudflare.config.json`) or `env` (build output), with
+`"worker_loaders": [{ "binding": "LOADER" }]` in `wrangler.json` /
+`wrangler.jsonc`, or with `workerLoader = ()` in `config.capnp`.
 
 ## Example
 
@@ -22,17 +24,16 @@ Worker from a string and sends its console logs to a Tail Worker.
 <!-- workerd-example: dynamic-worker-tails -->
 
 ```sh
-workerd serve --experimental ./dynamic-worker-tails/config.capnp
+workerd serve ./dynamic-worker-tails
 curl http://localhost:8787/
 ```
 
 workerd prints the log line of the loaded Worker, then the copy that the
 Tail Worker receives.
 
-Dynamic Workers work in a cluster. To join one, a `config.capnp` also needs
-a writable `disk` service named `do-storage`. Each instance compiles the
-code that it loads, and a loaded Worker never moves to another instance. A
-loaded Worker's modules can total 64 MiB, and its `env` 1 MiB.
+Dynamic Workers work in a cluster and with `workerd deploy`. Each instance
+compiles the code that it loads, and a loaded Worker never moves to another
+instance. A loaded Worker's modules can total 64 MiB, and its `env` 1 MiB.
 
 ## Memory limits
 
@@ -40,9 +41,9 @@ Each loaded isolate uses the same [default memory limit](workers.md#memory-limit
 as a regular Worker: `WORKERD_ISOLATE_MEMORY_MB` if set, otherwise V8's own limits.
 Setting a limit on the host Worker changes only the host's limit.
 
-To allow 64 MiB per loaded isolate, replace `workerLoader = ()` in the
-example with `workerLoader = (limits = (memoryMb = 64))`. This overrides
-the environment variable. Bindings that share an `id` must use the same limit.
+In `config.capnp`, set a per-binding limit with
+`workerLoader = (limits = (memoryMb = 64))`. This overrides the environment
+variable. Bindings that share an `id` must use the same limit.
 
 If workerd terminates a loaded isolate for exceeding its limit, the host
 Worker can load a fresh isolate under the same name.

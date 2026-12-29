@@ -13,23 +13,23 @@
 //! disks and the Cache API's entries are in the state directory too. `workerd compile` translates
 //! for a server that joins no cluster. Joined, KV keeps its large values in the cluster's bucket.
 //!
-//! Every binding but `text`, `json`, `secret` and `durable-object`, every trigger and assets need
-//! `--experimental`. `kv` bindings are bindings to the Worker `<name>-kv` (the bundled module
-//! `/workerd/kv.js`), with the namespace's `id` (else its binding name) in their props. Its objects
-//! are in the state directory's `kv/`, and its large values in `kv/blobs/` there. `r2` bindings
-//! are bindings to the Worker `<name>-r2` (the bundled module `/workerd/r2.js`) in the same way,
-//! with the bucket's name (else the binding name) in their props. Its objects are in the state
-//! directory's `r2/`, one store object per R2 object. `scheduled` triggers are the schedule of the
-//! Worker `<name>-cron` (the bundled module `/workerd/cron.js`), whose objects are in the state
-//! directory's `cron/`. Queues are served by the Worker `<name>-queues` (the bundled module
-//! `/workerd/queues.js`): each `queue` binding is a producer, and each `queue` trigger a consumer
-//! that delivers to this Worker; its messages are in the state directory's `queues/`. Workflows run
-//! on the Worker `<name>-workflows` (the bundled module `/workerd/workflows.js`), the engine of
-//! this Worker's `workflowsEngine`; each `workflow` binding is the Workflow API over it, and its
-//! instances are in the state directory's `workflows/`. Its step limit and default retention
-//! apply. `secret` bindings become `fromEnvironment` bindings of the same name. If unset,
-//! `serve` fails and `test`, `bench`, and `repl` warn and omit the binding. `compile` defers
-//! the lookup to runtime.
+//! Every binding but `text`, `json`, `secret`, `durable-object` and `worker-loader`, every trigger
+//! and assets need `--experimental`. `kv` bindings are bindings to the Worker `<name>-kv` (the
+//! bundled module `/workerd/kv.js`), with the namespace's `id` (else its binding name) in their
+//! props. Its objects are in the state directory's `kv/`, and its large values in `kv/blobs/`
+//! there. `r2` bindings are bindings to the Worker `<name>-r2` (the bundled module
+//! `/workerd/r2.js`) in the same way, with the bucket's name (else the binding name) in their
+//! props. Its objects are in the state directory's `r2/`, one store object per R2 object.
+//! `scheduled` triggers are the schedule of the Worker `<name>-cron` (the bundled module
+//! `/workerd/cron.js`), whose objects are in the state directory's `cron/`. Queues are served by
+//! the Worker `<name>-queues` (the bundled module `/workerd/queues.js`): each `queue` binding is a
+//! producer, and each `queue` trigger a consumer that delivers to this Worker; its messages are in
+//! the state directory's `queues/`. Workflows run on the Worker `<name>-workflows` (the bundled
+//! module `/workerd/workflows.js`), the engine of this Worker's `workflowsEngine`; each `workflow`
+//! binding is the Workflow API over it, and its instances are in the state directory's
+//! `workflows/`. Its step limit and default retention apply. `secret` bindings become
+//! `fromEnvironment` bindings of the same name. If unset, `serve` fails and `test`, `bench`, and
+//! `repl` warn and omit the binding. `compile` defers the lookup to runtime.
 //! `d1` bindings are the D1 API over the Worker `<name>-d1` (the bundled module `/workerd/d1.js`),
 //! with the database's `id`, else the binding name, in their props; migrations are not applied. Its
 //! databases are in the state directory's `d1/`. `secrets-store-secret` bindings are the entrypoint
@@ -167,6 +167,7 @@ enum Binding {
         store_id: String,
         secret_name: String,
     },
+    WorkerLoader,
 }
 
 impl Binding {
@@ -185,6 +186,7 @@ impl Binding {
             Self::Assets => "assets",
             Self::RateLimit { .. } => "rate-limit",
             Self::SecretsStoreSecret { .. } => "secrets-store-secret",
+            Self::WorkerLoader => "worker-loader",
         }
     }
 }
@@ -820,11 +822,16 @@ fn set_modules(worker: worker::Builder<'_>, sources: &[Source]) -> Result<(), St
     Ok(())
 }
 
-/// Bindings other than `text`, `json`, `secret` and `durable-object`, triggers and assets need
-/// `--experimental`, and a deployment cannot have them yet.
+/// Bindings other than `text`, `json`, `secret`, `durable-object` and `worker-loader`, triggers
+/// and assets need `--experimental`, and a deployment cannot have them yet.
 fn check_experimental(w: &Worker, target: &Target) -> Result<(), String> {
     let bindings = (w.env.iter())
-        .filter(|(_, b)| !matches!(b.kind(), "text" | "json" | "secret" | "durable-object"))
+        .filter(|(_, b)| {
+            !matches!(
+                b.kind(),
+                "text" | "json" | "secret" | "durable-object" | "worker-loader"
+            )
+        })
         .map(|(name, b)| (format!("env.{name}"), format!("{} bindings", b.kind())));
     let others = [
         (!w.crons.is_empty(), "triggers", "scheduled triggers"),
@@ -872,6 +879,7 @@ fn secret_variable(secret_name: &str) -> String {
 /// A rate limit's period is 10 or 60 seconds, as on Cloudflare. Two Secrets Store secrets of
 /// different names cannot read the same variable, and an unset one is a warning. Declared `secret`
 /// bindings are forbidden in deployments. Warn mode omits missing secrets as Miniflare does.
+/// `worker-loader` binding names cannot be empty.
 fn check_bindings(w: &mut Worker, target: &Target) -> Result<(), String> {
     let mut names = BTreeMap::new();
     let mut missing = Vec::new();
@@ -928,6 +936,9 @@ fn check_bindings(w: &mut Worker, target: &Target) -> Result<(), String> {
                     }
                     _ => {}
                 }
+            }
+            Binding::WorkerLoader if binding.is_empty() => {
+                return Err("worker-loader binding name cannot be empty".to_owned());
             }
             _ => {}
         }
@@ -1359,6 +1370,9 @@ fn set_bindings(worker: worker::Builder<'_>, w: &Worker, name: &str) {
                     Some("AssetWorker"),
                     Value::Null,
                 );
+            }
+            Binding::WorkerLoader => {
+                out.init_worker_loader();
             }
         }
     }

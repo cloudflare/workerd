@@ -46,16 +46,17 @@ feature does not cause an error, that is a bug.
 | VPC Services | **No** |
 | mTLS certificates | **No** |
 
-Experimental services need `--experimental`. Python Workers run without
-it. Rate limits count in memory on each instance, or per worker thread
-when serving multithreaded (the default in cluster mode; pass
-`--multithreaded=off` for per-instance counts). The value of a Secrets
-Store secret comes from an upper-cased environment variable at startup
-(for example `api-key` reads `API_KEY`), and `WORKERD_*` variable names
-are reserved.
+Experimental services need `--experimental`. Python Workers and Dynamic
+Workers run without it. Rate limits count in memory on each instance, or
+per worker thread when serving multithreaded (the default in cluster mode;
+pass `--multithreaded=off` for per-instance counts). The value of a
+Secrets Store secret comes from an upper-cased environment variable at
+startup (for example `api-key` reads `API_KEY`), and `WORKERD_*` variable
+names are reserved.
 
 In a cluster, D1, KV, Queues, R2, and Workflows keep their data in the
-bucket. `workerd deploy` takes only Workers, Durable Objects, and Facets.
+bucket. `workerd deploy` takes Workers, Durable Objects, Facets, and Dynamic
+Workers.
 
 ## Runtime APIs
 
@@ -164,7 +165,7 @@ or after the newest date that the binary supports, stops startup.
 For `wrangler.json` and `wrangler.jsonc`, run `workerd -h` to see the
 supported keys and which ones need `--experimental`. Set `compatibility_date`.
 workerd warns about deploy settings such as `routes` and refuses unsupported
-bindings such as `worker_loaders`.
+bindings such as `browser`.
 
 workerd bundles `main` with esbuild, as Wrangler does. `no_bundle` skips
 esbuild, and workerd loads `main` and the modules beside it as they are.

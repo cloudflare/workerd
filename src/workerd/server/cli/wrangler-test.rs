@@ -61,6 +61,7 @@ fn a_build_output_translates_as_its_wrangler_config_does() {
                                   "simple": { "limit": 10, "period": 60 } }],
                  "secrets_store_secrets": [{ "binding": "KEY", "store_id": "s1",
                                              "secret_name": "key" }],
+                 "worker_loaders": [{ "binding": "LOADER" }],
                  "triggers": { "crons": ["*/5 * * * *"] },
                  "assets": { "directory": "assets", "binding": "ASSETS", "html_handling": "none" } }"#,
         ),
@@ -82,6 +83,7 @@ fn a_build_output_translates_as_its_wrangler_config_does() {
                    "LIMIT": { "type": "rate-limit", "namespace": "1001",
                               "simple": { "limit": 10, "period": 60 } },
                    "KEY": { "type": "secrets-store-secret", "storeId": "s1", "secretName": "key" },
+                   "LOADER": { "type": "worker-loader" },
                    "ASSETS": { "type": "assets" } },
                  "exports": {
                    "Counter": { "type": "durable-object", "storage": "sqlite" },
@@ -2244,6 +2246,98 @@ fn secrets_in_wrangler_config() {
             r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
                  "secrets": { "optional": ["A"] } }"#,
             "unknown field `optional`",
+        ),
+    ] {
+        let e = load_project(&[("wrangler.jsonc", config), ("index.js", "")])
+            .err()
+            .unwrap();
+        assert!(e.contains(want), "{e}");
+    }
+}
+
+#[test]
+fn worker_loaders_in_wrangler_config() {
+    let dir = project(&[
+        (
+            "wrangler.jsonc",
+            r#"{ "name": "app", "main": "index.js", "compatibility_date": "2026-01-01",
+                 "no_bundle": true,
+                 "worker_loaders": [{ "binding": "LOADER" }, { "binding": "OTHER" }] }"#,
+        ),
+        ("index.js", MAIN),
+    ]);
+    let path = dir.join("wrangler.jsonc");
+    let path_str = path.to_str().unwrap();
+    let process = Process::new(None, None, Vec::new());
+
+    // Works without --experimental and creates no extra services or state directories.
+    let config = load(path_str, &process, &RunOptions::default(), None, false).unwrap();
+    assert!(!dir.join(".cloudflare").exists());
+    let message = read(config);
+    let services = message
+        .get_root::<config::Reader>()
+        .unwrap()
+        .get_services()
+        .unwrap();
+    assert_eq!(services.len(), 1);
+    let service::Which::Worker(worker) = services.get(0).which().unwrap() else {
+        panic!("expected a worker service");
+    };
+    let bindings = worker.unwrap().get_bindings().unwrap();
+    assert_eq!(bindings.len(), 2);
+    for (i, expected_name) in [(0, "LOADER"), (1, "OTHER")] {
+        let binding = bindings.get(i);
+        assert_eq!(binding.get_name().unwrap(), expected_name);
+        let worker::binding::Which::WorkerLoader(loader) = binding.which().unwrap() else {
+            panic!("expected a workerLoader binding");
+        };
+        assert!(!loader.has_id());
+        assert!(!loader.has_limits());
+    }
+
+    // Deployments include worker_loaders bindings and pass deployment validation.
+    let (name, deployment) = load_deployment(path_str, None, &process).unwrap();
+    assert_eq!(name, "app");
+    assert_eq!(crate::deploy::check(&name, &deployment.to_bytes()), Ok(()));
+    assert_eq!(
+        bound_entries(deployment),
+        ["LOADER=worker-loader", "OTHER=worker-loader"]
+    );
+
+    // --env-file cannot collide with a worker_loaders binding.
+    let colliding_env = Vars(vec![("LOADER".to_owned(), "oops".to_owned())]);
+    let err = load_with_env(path_str, false, &colliding_env, &|_| false)
+        .err()
+        .unwrap();
+    assert!(err.contains("\"LOADER\" is bound more than once"), "{err}");
+
+    // Empty binding, duplicates, collisions, missing binding, and unknown fields are errors.
+    for (config, want) in [
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "worker_loaders": [{ "binding": "" }] }"#,
+            "worker-loader binding name cannot be empty",
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "worker_loaders": [{ "binding": "LOADER" }, { "binding": "LOADER" }] }"#,
+            r#""LOADER" is bound more than once"#,
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "vars": { "LOADER": "x" },
+                 "worker_loaders": [{ "binding": "LOADER" }] }"#,
+            r#""LOADER" is bound more than once"#,
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "worker_loaders": [{}] }"#,
+            "missing field `binding`",
+        ),
+        (
+            r#"{ "main": "index.js", "compatibility_date": "2026-01-01", "no_bundle": true,
+                 "worker_loaders": [{ "binding": "LOADER", "limits": {} }] }"#,
+            "unknown field `limits`",
         ),
     ] {
         let e = load_project(&[("wrangler.jsonc", config), ("index.js", "")])

@@ -254,8 +254,9 @@ pub const SHARED_NOTE: &str = shared_note!();
 pub const MAIN: &str = "\
 workerd runs Cloudflare Workers on your own machines: JavaScript,
 TypeScript, Wasm and Python, on one machine or many.
-Durable Objects, KV, Queues, D1, R2, Workflows, Cron Triggers, static
-assets, Cache API, Secrets Store and rate limits are built in.
+Durable Objects, Dynamic Workers, KV, Queues, D1, R2, Workflows, Cron
+Triggers, static assets, Cache API, Secrets Store and rate limits are
+built in.
 
 Usage:
   workerd serve [config]             Serve the Worker (default: .)
@@ -284,7 +285,7 @@ Config:
   cloudflare.config.json, wrangler.json or wrangler.jsonc, in that order.
   Name a file to override discovery. Wrangler fields:
     $schema, name, main, compatibility_date, compatibility_flags, vars,
-    secrets, durable_objects, exports, migrations, no_bundle
+    secrets, durable_objects, exports, migrations, worker_loaders, no_bundle
     with --experimental: kv_namespaces, r2_buckets, triggers, queues,
     workflows, d1_databases, secrets_store_secrets, ratelimits, assets
   Deploy-only fields are ignored with a warning. Other unknown fields

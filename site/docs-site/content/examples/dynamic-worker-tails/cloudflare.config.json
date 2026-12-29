@@ -1,0 +1,10 @@
+{
+  "worker": {
+    "name": "dynamic-worker-tails",
+    "entrypoint": "index.js",
+    "compatibilityDate": "2026-11-01",
+    "env": {
+      "LOADER": { "type": "worker-loader" }
+    }
+  }
+}

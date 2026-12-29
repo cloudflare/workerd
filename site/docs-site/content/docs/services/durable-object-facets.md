@@ -34,9 +34,4 @@ facet's database is part of the root object's log in the bucket, so it moves
 with the root. The databases are separate, so a root transaction does not
 include the writes of a facet.
 
-## Differences from Cloudflare
-
-- A [Worker Loader](dynamic-workers.md) class can supply a facet only from
-  a `config.capnp` with `--experimental`.
-
 See also [Cloudflare compatibility](../cloudflare-compat.md#services).

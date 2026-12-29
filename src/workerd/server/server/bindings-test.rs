@@ -478,23 +478,15 @@ fn experimental_bindings_are_refused_without_the_flag() {
         let mut class = bindings.reborrow().get(2);
         class.set_name("CLASS");
         class.init_durable_object_class().set_name("svc");
-        let mut loader = bindings.reborrow().get(3);
-        loader.set_name("LOADER");
-        let mut wl = loader.init_worker_loader();
-        wl.set_id("loader-id");
-        wl.init_limits().set_memory_mb(64);
-        let mut anonymous_loader = bindings.reborrow().get(4);
-        anonymous_loader.set_name("ANON_LOADER");
-        anonymous_loader.init_worker_loader();
-        let mut debug = bindings.reborrow().get(5);
+        let mut debug = bindings.reborrow().get(3);
         debug.set_name("DEBUG");
         debug.set_workerd_debug_port(());
-        let mut engine = bindings.get(6);
+        let mut engine = bindings.get(4);
         engine.set_name("AE");
         engine.init_analytics_engine().set_name("ae-svc");
     };
 
-    let compiled = compile(&worker_message(7, build), &no_actors(), false);
+    let compiled = compile(&worker_message(5, build), &no_actors(), false);
     assert_eq!(
         compiled.errors,
         [
@@ -505,10 +497,6 @@ fn experimental_bindings_are_refused_without_the_flag() {
             "Durable Object class bindings are an experimental feature which may change or go \
                  away in the future. You must run workerd with `--experimental` to use this \
                  feature.",
-            "Worker loader bindings are an experimental feature which may change or go away \
-                 in the future. You must run workerd with `--experimental` to use this feature.",
-            "Worker loader bindings are an experimental feature which may change or go away \
-                 in the future. You must run workerd with `--experimental` to use this feature.",
             "workerdDebugPort bindings are an experimental feature which may change or go \
                  away in the future. You must run workerd with `--experimental` to use this \
                  feature.",
@@ -518,10 +506,9 @@ fn experimental_bindings_are_refused_without_the_flag() {
     );
     assert!(rendered(&compiled.globals).is_empty());
     assert!(compiled.actor_classes.is_empty());
-    assert!(compiled.worker_loaders.is_empty());
     assert!(!compiled.has_debug_port);
 
-    let compiled = compile(&worker_message(7, build), &no_actors(), true);
+    let compiled = compile(&worker_message(5, build), &no_actors(), true);
     assert_eq!(compiled.errors, Vec::<String>::new());
     assert_eq!(
         rendered(&compiled.globals),
@@ -530,8 +517,6 @@ fn experimental_bindings_are_refused_without_the_flag() {
             "(name = \"CACHE\", memoryCache = (cacheId = \"shared\", maxKeys = 10, \
                  maxValueSize = 20, maxTotalValueSize = 30))",
             "(name = \"CLASS\", actorClass = 0)",
-            "(name = \"LOADER\", workerLoader = 0)",
-            "(name = \"ANON_LOADER\", workerLoader = 1)",
             "(name = \"DEBUG\", workerdDebugPort = ())",
             "(name = \"AE\", analyticsEngine = (channel = 2, dataset = \"ae-svc\"))",
         ]
@@ -539,6 +524,30 @@ fn experimental_bindings_are_refused_without_the_flag() {
     assert_eq!(
         without_context(&compiled.actor_classes),
         [designator("svc")]
+    );
+    assert!(compiled.has_debug_port);
+}
+
+#[test]
+fn worker_loader_does_not_require_experimental() {
+    let message = worker_message(2, |mut bindings| {
+        let mut loader = bindings.reborrow().get(0);
+        loader.set_name("LOADER");
+        let mut wl = loader.init_worker_loader();
+        wl.set_id("loader-id");
+        wl.init_limits().set_memory_mb(64);
+        let mut anonymous_loader = bindings.get(1);
+        anonymous_loader.set_name("ANON_LOADER");
+        anonymous_loader.init_worker_loader();
+    });
+    let compiled = compile(&message, &no_actors(), false);
+    assert_eq!(compiled.errors, Vec::<String>::new());
+    assert_eq!(
+        rendered(&compiled.globals),
+        [
+            "(name = \"LOADER\", workerLoader = 0)",
+            "(name = \"ANON_LOADER\", workerLoader = 1)",
+        ]
     );
     assert_eq!(
         compiled.worker_loaders,
@@ -555,7 +564,6 @@ fn experimental_bindings_are_refused_without_the_flag() {
             },
         ]
     );
-    assert!(compiled.has_debug_port);
 }
 
 #[test]
@@ -568,7 +576,7 @@ fn worker_loader_accepts_maximum_memory_limit() {
             .init_limits()
             .set_memory_mb(MAX_ISOLATE_MEMORY_MB);
     });
-    let compiled = compile(&message, &no_actors(), true);
+    let compiled = compile(&message, &no_actors(), false);
     assert_eq!(
         compiled.worker_loaders[0].memory_limit_mb,
         MAX_ISOLATE_MEMORY_MB
@@ -585,7 +593,7 @@ fn worker_loader_rejects_excessive_memory_limit() {
             .init_limits()
             .set_memory_mb(4096);
     });
-    let compiled = compile(&message, &no_actors(), true);
+    let compiled = compile(&message, &no_actors(), false);
     assert_eq!(
         compiled.errors,
         ["workerLoader binding \"SANDBOX\" limits.memoryMb (4096) cannot exceed 3584 MiB."]
