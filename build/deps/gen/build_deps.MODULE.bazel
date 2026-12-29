@@ -87,14 +87,13 @@ single_version_override(
 git_repository(
     name = "llvm_runtimes",
     build_file = "@workerd//:build/BUILD.llvm-runtimes",
-    commit = "85ac560262434c9ccfc0c183ec22d4138ed647fb",
+    commit = "392dfff97d29b59d77e5cac6d4b6ef2585fe7117",
     patch_strip = 1,
     patches = [
         "//:patches/llvm_runtimes/0001-libunwind-Trust-the-eh_frame_hdr-table-on-a-miss.patch",
     ],
     remote = "https://github.com/llvm/llvm-project.git",
     sparse_checkout_patterns = [
-        "cmake",
         "libc/hdr",
         "libc/include",
         "libc/shared",
@@ -102,7 +101,6 @@ git_repository(
         "libcxx",
         "libcxxabi",
         "libunwind",
-        "runtimes",
     ],
 )
 
@@ -114,9 +112,6 @@ bazel_dep(name = "protobuf", version = "37.0-rc3")
 
 # rules_cc
 bazel_dep(name = "rules_cc", version = "0.2.31")
-
-# rules_foreign_cc
-bazel_dep(name = "rules_foreign_cc", version = "0.17.0")
 
 # rules_multirun
 bazel_dep(name = "rules_multirun", version = "0.14.0")

@@ -27,6 +27,13 @@ WptArchiveInfo = provider(fields = {
     "zip": "The patched, repacked WPT zip archive for indexed reads.",
 })
 
+def _exec_python(ctx):
+    """The Python runtime of the platform that actions run on.
+
+    `_python` is built in the exec configuration, so the toolchain it resolves is the exec one.
+    """
+    return ctx.attr._python[platform_common.ToolchainInfo].py3_runtime
+
 def _served_dir_name(test_name):
     return "{}_wpt_served".format(test_name)
 
@@ -35,7 +42,7 @@ def _served_dir_name(test_name):
 ### -------------------------------------------------------------------------------
 
 def _wpt_archive_impl(ctx):
-    python_files = ctx.attr._python[DefaultInfo].default_runfiles.files
+    python = _exec_python(ctx)
     out_zip = ctx.actions.declare_file("{}.zip".format(ctx.label.name))
     out_cacert = ctx.actions.declare_file("{}_cacert.pem".format(ctx.label.name))
 
@@ -49,11 +56,11 @@ def _wpt_archive_impl(ctx):
         args.add("--patch", p)
 
     ctx.actions.run(
-        executable = ctx.file._python,
+        executable = python.interpreter,
         arguments = [args],
         inputs = depset(
             [ctx.file.archive, ctx.file._tool] + ctx.files.patches,
-            transitive = [python_files],
+            transitive = [python.files],
         ),
         outputs = [out_zip, out_cacert],
         mnemonic = "WptRepack",
@@ -71,8 +78,7 @@ wpt_archive = rule(
         "archive": attr.label(allow_single_file = True, mandatory = True),
         "patches": attr.label_list(allow_files = [".patch"]),
         "_python": attr.label(
-            default = Label("//build/tools/python:python3"),
-            allow_single_file = True,
+            default = Label("@rules_python//python:current_py_toolchain"),
             cfg = "exec",
         ),
         "_tool": attr.label(
@@ -192,7 +198,7 @@ def wpt_test(name, wpt_directory, config, compat_date = "", compat_flags = [], a
 ### -------------------------------------------------------------------------------------
 
 def _wpt_suite_gen_impl(ctx):
-    python_files = ctx.attr._python[DefaultInfo].default_runfiles.files
+    python = _exec_python(ctx)
     archive_info = ctx.attr.wpt_archive[WptArchiveInfo]
 
     js_out = ctx.actions.declare_file("{}-test.generated.js".format(ctx.attr.test_name))
@@ -243,11 +249,11 @@ def _wpt_suite_gen_impl(ctx):
     args.add("--config", config_file)
 
     ctx.actions.run(
-        executable = ctx.file._python,
+        executable = python.interpreter,
         arguments = [args],
         inputs = depset(
             [archive_info.zip, config_file, ctx.file._tool],
-            transitive = [python_files],
+            transitive = [python.files],
         ),
         outputs = outputs,
         mnemonic = "WptSuiteGen",
@@ -284,8 +290,7 @@ _wpt_suite_gen = rule(
         "include_tentative": attr.bool(default = False),
         "exclude_test_dirs": attr.string_list(default = []),
         "_python": attr.label(
-            default = Label("//build/tools/python:python3"),
-            allow_single_file = True,
+            default = Label("@rules_python//python:current_py_toolchain"),
             cfg = "exec",
         ),
         "_tool": attr.label(
@@ -341,7 +346,7 @@ EOF
 
 def _wpt_server_entrypoint_impl(ctx):
     """Extracts wptserve runtime files into a TreeArtifact and creates a sidecar launcher."""
-    build_python_files = ctx.attr._python[DefaultInfo].default_runfiles.files
+    build_python = _exec_python(ctx)
     runtime_python = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
     archive_info = ctx.attr.wpt_archive[WptArchiveInfo]
 
@@ -354,11 +359,11 @@ def _wpt_server_entrypoint_impl(ctx):
     args.add("--out-dir", runtime_dir.path)
 
     ctx.actions.run(
-        executable = ctx.file._python,
+        executable = build_python.interpreter,
         arguments = [args],
         inputs = depset(
             [archive_info.zip, ctx.file._tool],
-            transitive = [build_python_files],
+            transitive = [build_python.files],
         ),
         outputs = [runtime_dir],
         mnemonic = "WptServeRuntime",
@@ -396,8 +401,7 @@ wpt_server_entrypoint = rule(
             mandatory = True,
         ),
         "_python": attr.label(
-            default = Label("//build/tools/python:python3"),
-            allow_single_file = True,
+            default = Label("@rules_python//python:current_py_toolchain"),
             cfg = "exec",
         ),
         "_tool": attr.label(

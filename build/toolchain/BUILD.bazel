@@ -1,0 +1,26 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load(":libcxx.bzl", "libcxx_archive")
+
+# Set only by libcxx_archive's transition (libcxx.bzl).
+bool_flag(
+    name = "libcxx_bootstrap",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "bootstrap",
+    flag_values = {":libcxx_bootstrap": "true"},
+)
+
+# The C++ runtime that the Linux toolchains link into every program (libcxx.bzl).
+libcxx_archive(
+    name = "libcxx",
+    archive = select({
+        ":bootstrap": None,
+        "//conditions:default": "@llvm_runtimes//:runtimes",
+    }),
+    # Built only through the Linux toolchains; macOS's links the system's libc++.
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+)

@@ -34,10 +34,10 @@ cc_test(
         "async-io-test.c++",
         "io-test-helpers.h",
     ],
-    # Statically linked on every platform. Bazel links cc_test binaries dynamically by default;
-    # under --config=tsan on Linux each shared library then carries its own unwinder, and an
-    # exception thrown in libkj-rs-io-lib.so that unwinds through a frame in libkj-async-io.so
-    # (kj's inline owning wrap*Fd overloads) aborts in _Unwind_SetGR. One binary, one unwinder.
+    # Statically linked on every platform. Bazel links cc_test binaries dynamically by default; on
+    # Linux each shared library then carries its own unwinder, and an exception thrown in
+    # libkj-rs-io-lib.so that unwinds through a frame in libkj-async-io.so (kj's inline owning
+    # wrap*Fd overloads) aborts in _Unwind_SetGR. One binary, one unwinder.
     linkstatic = True,
     deps = [
         ":bridge",

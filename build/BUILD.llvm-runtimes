@@ -1,94 +1,193 @@
+# libc++, libc++abi and libunwind, as the one static library that the Linux toolchains link into
+# every program (//build/toolchain:libcxx), in place of the libraries that an LLVM installation has.
+# The rules reproduce what LLVM's CMake build compiles for Linux with LLVM_ENABLE_RUNTIMES="libcxx;
+# libcxxabi;libunwind", static libraries and otherwise default options, with flags from each
+# library's CMakeLists.txt and cmake/config-ix.cmake. The sources are each library's src/ directory,
+# less what its src/CMakeLists.txt leaves out for Linux, as LLVM's own Bazel build
+# (utils/bazel/llvm-project-overlay) lists them from LLVM 24 on. Check those CMake files when
+# updating the sources.
+#
+# The libraries compile against the toolchain's libc++ headers, which come with the LLVM release of
+# the same version.
+
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_foreign_cc//foreign_cc:defs.bzl", "cmake")
+load("@rules_cc//cc:cc_static_library.bzl", "cc_static_library")
 
-package(default_visibility = ["//visibility:public"])
+package(default_visibility = ["//visibility:private"])
 
-filegroup(
-    name = "srcs",
-    srcs = glob(
-        ["**"],
-        exclude = ["BUILD.bazel"],
-    ),
-)
+# Several defines below (HAVE___CXA_THREAD_ATEXIT_IMPL, _LIBUNWIND_HAVE_GETAUXVAL and the
+# *_LINK_*_LIB ones) record what LLVM's CMake build detects in the glibc sysroot: libpthread, librt
+# and libdl are separate libraries, and getauxval() and __cxa_thread_atexit_impl() exist. With the
+# *_LINK_*_LIB defines, each library names the libraries it needs with `#pragma comment(lib, ...)`,
+# which lld turns into link dependencies.
 
-_CACHE_ENTRIES = {
-    # libc++'s build maps its generated headers back to their sources in the debug info, by a path
-    # that names the execution root, in an option that follows every flag CMake is given, and the
-    # last map that matches a path is the one applied. This is CMake's default rule with the map
-    # that set_file_prefix_map (below) passes repeated after the flags, so that it is the last.
-    "CMAKE_CXX_COMPILE_OBJECT": "<CMAKE_CXX_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -ffile-prefix-map=$$EXT_BUILD_ROOT=. -o <OBJECT> -c <SOURCE>",
-    # The toolchain's static libunwind is off (see features below), so CMake's test programs, which
-    # link the TSan runtime, take GCC's shared unwinder from the sysroot instead.
-    "CMAKE_EXE_LINKER_FLAGS": "-unwindlib=libgcc",
-    "CMAKE_SHARED_LINKER_FLAGS": "-unwindlib=libgcc",
-    "LIBCXX_ENABLE_ABI_LINKER_SCRIPT": "OFF",
-    "LIBCXX_ENABLE_SHARED": "OFF",
-    "LIBCXX_ENABLE_STATIC": "ON",
-    "LIBCXX_INCLUDE_BENCHMARKS": "OFF",
-    "LIBCXX_INCLUDE_TESTS": "OFF",
-    "LIBCXX_INSTALL_HEADERS": "OFF",
-    "LIBCXXABI_ENABLE_SHARED": "OFF",
-    "LIBCXXABI_ENABLE_STATIC": "ON",
-    "LIBCXXABI_INCLUDE_TESTS": "OFF",
-    # The shared unwinder does not link the TSan runtime and therefore cannot contain TSan hooks.
-    "LIBUNWIND_ADDITIONAL_COMPILE_FLAGS": "-fno-sanitize=thread",
-    "LIBUNWIND_ENABLE_SHARED": "ON",
-    "LIBUNWIND_ENABLE_STATIC": "OFF",
-    "LIBUNWIND_INCLUDE_TESTS": "OFF",
-    "LLVM_ENABLE_RUNTIMES": "libcxx;libcxxabi;libunwind",
-    "LLVM_INCLUDE_TESTS": "OFF",
-    "Python3_EXECUTABLE": "$(execpath @workerd//build/tools/python:python3)",
-}
+# libc++abi and libunwind enable their assertions in every build mode (LIBCXXABI_ENABLE_ASSERTIONS
+# and LIBUNWIND_ENABLE_ASSERTIONS).
+_ASSERTION_COPTS = ["-UNDEBUG"]
 
-cmake(
-    name = "libcxx",
-    # The runtimes' build requires Python, which the action takes from the Python toolchain rather
-    # than the host.
-    build_data = ["@workerd//build/tools/python:python3"],
-    cache_entries = select({
-        # TSan must observe synchronization in out-of-line libc++ functions such as shared_ptr's
-        # weak-count release.
-        "@workerd//build/platforms:sanitizer_thread": dict(
-            _CACHE_ENTRIES,
-            LLVM_USE_SANITIZER = "Thread",
-        ),
-        "//conditions:default": _CACHE_ENTRIES,
-    }),
-    env = {
-        "CFLAGS": "-Wno-error",
-        "CXXFLAGS": "-Wno-error",
-    },
-    # Without the C++ toolchain's own runtimes: its libc++ (its <config>_nomsan_stdlib feature),
-    # whose headers would otherwise come before those of the libc++ being built, and the libraries
-    # it links into everything (default_link_libs), whose static libunwind clashes with the shared
-    # one built here.
-    features = [
-        "-default_link_libs",
-        "-local-aarch64-linux_nomsan_stdlib",
-        "-local-x86_64-linux_nomsan_stdlib",
-    ],
-    lib_source = ":srcs",
-    out_shared_libs = ["libunwind.so.1"],
-    out_static_libs = [
-        "libc++.a",
-        "libc++abi.a",
-    ],
-    # CMake compiles from absolute paths under the execution root, which the debug info and the
-    # assertion messages would carry. That root differs between machines and sandboxes, so no two
-    # builds of these libraries would be the same bytes, and a machine holding another copy than
-    # the one a link or test result was built against would find none of them in the remote cache.
-    set_file_prefix_map = True,
-    targets = [
-        "cxx_experimental",
-        "cxx_static",
-        "cxxabi_static",
-        "unwind_shared",
-    ],
-    working_directory = "runtimes",
+_ASSERTION_DEFINES = ["_DEBUG"]
+
+# Like LLVM's release builds of these libraries: optimized whatever the compilation mode, and
+# without the sanitizers that --copt enables. Warnings are off: the sources are LLVM's, and
+# workerd's warning flags aren't meant for them.
+_COMMON_COPTS = [
+    "-O3",
+    "-fno-sanitize=all",
+    "-w",
+]
+
+# Except that under TSan, libc++ and libc++abi are instrumented: TSan must observe synchronization
+# in out-of-line libc++ functions such as shared_ptr's weak-count release.
+_TSAN_COPTS = select({
+    "@workerd//build/platforms:sanitizer_thread": ["-fsanitize=thread"],
+    "//conditions:default": [],
+})
+
+# Header libraries, used through implementation_deps so that their include paths stay with the
+# runtimes' own sources.
+
+# Headers private to libc++'s sources, which libc++abi includes too.
+cc_library(
+    name = "libcxx_private_headers",
+    includes = ["libcxx/src"],
+    textual_hdrs = glob([
+        "libcxx/src/**/*.h",
+        "libcxx/src/**/*.ipp",
+    ]),
 )
 
 cc_library(
+    name = "libunwind_headers",
+    includes = ["libunwind/include"],
+    textual_hdrs = glob(["libunwind/include/**/*.h"]),
+)
+
+# The shared utilities of LLVM's libc, with which libc++ parses floating-point numbers. They
+# include each other from the root of libc/.
+cc_library(
+    name = "libc_shared_headers",
+    includes = ["libc"],
+    textual_hdrs = glob([
+        "libc/hdr/**/*.h",
+        "libc/include/**/*.h",
+        "libc/shared/**/*.h",
+        "libc/src/__support/**/*.h",
+        "libc/src/__support/**/*.inc",
+    ]),
+)
+
+cc_library(
+    name = "libcxx",
+    srcs = glob(
+        ["libcxx/src/**/*.cpp"],
+        exclude = [
+            # libc++abi defines operator new and delete (LIBCXX_ENABLE_NEW_DELETE_DEFINITIONS).
+            "libcxx/src/new.cpp",
+            # libc++experimental, a library of its own.
+            "libcxx/src/experimental/**",
+            # Other platforms' support, and the libdispatch PSTL backend.
+            "libcxx/src/pstl/**",
+            "libcxx/src/support/**",
+        ],
+    ),
+    copts = _COMMON_COPTS + _TSAN_COPTS + [
+        "-faligned-allocation",
+        "-fsized-deallocation",
+        "-fvisibility=hidden",
+    ],
+    cxxopts = ["-std=c++26"],
+    implementation_deps = [
+        ":libc_shared_headers",
+        ":libcxx_private_headers",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "LIBCXX_BUILDING_LIBCXXABI",
+        "LIBC_NAMESPACE=__llvm_libc_common_utils",
+        "_LIBCPP_AVAILABILITY_MINIMUM_HEADER_VERSION=2",
+        "_LIBCPP_BUILDING_LIBRARY",
+        "_LIBCPP_LINK_PTHREAD_LIB",
+        "_LIBCPP_LINK_RT_LIB",
+        "_LIBCPP_REMOVE_TRANSITIVE_INCLUDES",
+    ],
+    deps = [":libcxxabi"],
+)
+
+cc_library(
+    name = "libcxxabi",
+    srcs = glob(
+        ["libcxxabi/src/**/*.cpp"],
+        exclude = [
+            # For builds without exceptions, which cxa_exception.cpp's definitions replace.
+            "libcxxabi/src/cxa_noexception.cpp",
+            # Apple's.
+            "libcxxabi/src/vendor/**",
+        ],
+    ),
+    copts = _ASSERTION_COPTS + _COMMON_COPTS + _TSAN_COPTS + [
+        "-fsized-deallocation",
+        "-fvisibility=hidden",
+    ],
+    implementation_deps = [
+        ":libcxx_private_headers",
+        ":libunwind_headers",
+    ],
+    linkstatic = True,
+    local_defines = _ASSERTION_DEFINES + [
+        "HAVE___CXA_THREAD_ATEXIT_IMPL",
+        "LIBCXX_BUILDING_LIBCXXABI",
+        "_LIBCPP_AVAILABILITY_MINIMUM_HEADER_VERSION=2",
+        "_LIBCPP_BUILDING_LIBRARY",
+        "_LIBCXXABI_BUILDING_LIBRARY",
+        "_LIBCXXABI_LINK_PTHREAD_LIB",
+    ],
+    textual_hdrs = glob([
+        "libcxxabi/src/**/*.def",
+        "libcxxabi/src/**/*.h",
+        "libcxxabi/src/**/*.inc",
+    ]),
+    deps = [":libunwind"],
+)
+
+cc_library(
+    name = "libunwind",
+    srcs = glob(
+        [
+            "libunwind/src/*.S",
+            "libunwind/src/*.c",
+            "libunwind/src/*.cpp",
+        ],
+        # AIX's.
+        exclude = ["libunwind/src/Unwind_AIXExtras.cpp"],
+    ),
+    # The C sources are compiled with exceptions, so that the functions that unwind, such as
+    # _Unwind_RaiseException, aren't marked nounwind, which breaks LTO builds of libunwind.
+    conlyopts = [
+        "-std=c99",
+        "-fexceptions",
+    ],
+    copts = _ASSERTION_COPTS + _COMMON_COPTS + ["-funwind-tables"],
+    cxxopts = [
+        "-std=c++17",
+        "-fno-exceptions",
+        "-fno-rtti",
+    ],
+    implementation_deps = [":libunwind_headers"],
+    linkstatic = True,
+    local_defines = _ASSERTION_DEFINES + [
+        "_LIBUNWIND_HAVE_GETAUXVAL",
+        "_LIBUNWIND_IS_NATIVE_ONLY",
+        "_LIBUNWIND_LINK_DL_LIB",
+        "_LIBUNWIND_LINK_PTHREAD_LIB",
+    ],
+    textual_hdrs = glob([
+        "libunwind/src/*.h",
+        "libunwind/src/*.hpp",
+    ]),
+)
+
+cc_static_library(
     name = "runtimes",
-    # A statically-linked unwinder in each shared library cannot propagate exceptions across DSOs.
+    visibility = ["//visibility:public"],
     deps = [":libcxx"],
 )

@@ -1,15 +1,19 @@
 # The C/C++ LLVM toolchains:
-# - Linux: LLVM's release build of clang, lld and libc++, over Chromium's Debian bullseye sysroot
-#   (glibc 2.31), so Linux builds take no compiler, linker, headers or libraries from the host.
+# - Linux: LLVM's release build of clang and lld, with libc++ built from source, over Chromium's
+#   Debian bullseye sysroot (glibc 2.31), so Linux builds take no compiler, linker, headers or
+#   libraries from the host.
 # - Windows: hermetic-llvm's minimal Windows x64 MSVC build of clang-cl, lld-link and llvm-lib
 #   over the host's Visual Studio / Windows SDK headers and libraries.
 # - macOS: Xcode's toolchain (apple_support), plus an optional Bazel-fetched ld64.lld from
 #   hermetic-llvm's minimal macOS archive for --config=macos_lld / --config=macos_lld_icf.
-bazel_dep(name = "toolchains_llvm", version = "1.14.0")
+bazel_dep(name = "toolchains_llvm", version = "1.15.0")
 single_version_override(
     module_name = "toolchains_llvm",
     patch_strip = 1,
-    patches = ["//:patches/toolchains_llvm/per-action-files.patch"],
+    patches = [
+        "//:patches/toolchains_llvm/per-action-files.patch",
+        "//:patches/toolchains_llvm/libcxx-archive.patch",
+    ],
 )
 
 # Chromium's sysroots, pared down to the C library, kernel headers and GCC runtime support.
@@ -69,13 +73,15 @@ sysroot(
 
 LLVM_VERSION = "23.1.5"
 
-# One toolchain per Linux CPU. exec_os and exec_arch make each download the Linux distribution
-# whatever the host is, so a macOS client can build on Linux remote executors (--config=bazelflare).
+# One toolchain per Linux CPU. Each toolchain links //build/toolchain:libcxx, built for the target.
+# exec_os and exec_arch make each download the Linux distribution whatever the host is, so a macOS
+# client can build on Linux remote executors (--config=bazelflare).
 llvm = use_extension("@toolchains_llvm//toolchain/extensions:llvm.bzl", "llvm")
 llvm.toolchain(
     name = "llvm_linux_x86_64",
     exec_arch = "x86_64",
     exec_os = "linux",
+    libcxx_archive = "//build/toolchain:libcxx",
     llvm_version = LLVM_VERSION,
 )
 llvm.sysroot(
@@ -87,6 +93,7 @@ llvm.toolchain(
     name = "llvm_linux_aarch64",
     exec_arch = "aarch64",
     exec_os = "linux",
+    libcxx_archive = "//build/toolchain:libcxx",
     llvm_version = LLVM_VERSION,
 )
 llvm.sysroot(

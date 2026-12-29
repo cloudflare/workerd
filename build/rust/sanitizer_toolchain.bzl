@@ -34,7 +34,7 @@ _HOSTS = {
     "linux_x86_64": struct(
         cpu = "@platforms//cpu:x86_64",
         dylib_ext = ".so",
-        extra_rustc_flags = ["-Ctarget-feature=+sse4.2,+pclmulqdq"],
+        extra_rustc_flags = ["-Ctarget-feature=+sse4.2,+pclmulqdq,+popcnt"],
         os = "@platforms//os:linux",
         rust_tools = "@rust_nightly_linux_x86_64",
         sanitizer_rustc_flags = {},
