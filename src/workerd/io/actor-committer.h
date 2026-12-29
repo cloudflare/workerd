@@ -27,9 +27,8 @@ class ActorCommitter final: public kj::PtrTarget {
    public:
     // Makes a request to the alarm manager to run the alarm handler at the given time, returning
     // a promise that resolves when the scheduling has succeeded. `priorTask` is any work we must
-    // wait on prior to scheduling the new request, as of this writing, this would be the
-    // alarmLaterInFlight promise, which tracks any in-flight request to move the alarm "later"
-    // than is currently set.
+    // wait on prior to scheduling the new request, so that the alarm manager gets the requests one
+    // after the other.
     //
     // The default implementation throws, since there is no alarm manager to talk to. An embedder
     // that constructs an actor's storage which can never schedule alarms should override this to
@@ -79,12 +78,13 @@ class ActorCommitter final: public kj::PtrTarget {
   // the state that it returned.
   kj::Promise<void> commit(PrecommitAlarmState precommitAlarmState, SpanParent parentSpan);
 
-  // Requests `targetTime` from the alarm scheduler after any in-flight move-later request,
-  // tracking the request in `alarmLaterInFlight` (with errors caught so the chain stays usable)
-  // while returning an uncaught branch so the caller observes any scheduling failure.
-  kj::Promise<void> rescheduleTrackedAlarm(kj::Maybe<kj::Date> targetTime);
+  // Requests the committed alarm, which must be confirmed, from the alarm scheduler again, after
+  // any tracked request in flight. Tracks the request in `alarmLaterInFlight` (with errors caught
+  // so the chain stays usable) while returning an uncaught branch so the caller observes any
+  // scheduling failure.
+  kj::Promise<void> rescheduleTrackedAlarm();
 
-  // Resolves once any currently in-flight move-later request — and any pending one coalesced
+  // Resolves once any currently in-flight tracked request — and any pending one coalesced
   // behind it — has finished, without waiting for requests queued by later commits.
   kj::Promise<void> whenCurrentLaterAlarmRequestsFinished();
 
@@ -109,9 +109,10 @@ class ActorCommitter final: public kj::PtrTarget {
   kj::Maybe<kj::Date> getCommittedAlarm() const {
     return committedAlarm;
   }
-  // The alarm state for which we last received confirmation that the db was durably stored.
-  kj::Maybe<kj::Date> getConfirmedAlarm() const {
-    return lastConfirmedAlarmDbState;
+  // Whether every local commit that changed the alarm is confirmed to be durable. If not, the actor
+  // may come back with an older alarm.
+  bool isAlarmConfirmed() const {
+    return confirmedAlarmVersion == alarmVersion;
   }
 
  private:
@@ -120,7 +121,26 @@ class ActorCommitter final: public kj::PtrTarget {
   kj::TaskSet& commitTasks;
 
   kj::Maybe<kj::Date> committedAlarm;
-  kj::Maybe<kj::Date> lastConfirmedAlarmDbState;
+
+  // Every locally committed alarm change has its own version. Its time doesn't tell whether an
+  // alarm is still the same: the actor may have changed it and set it back since.
+  uint64_t alarmVersion = 0;
+
+  // The version in the last commit that is confirmed to be durable.
+  uint64_t confirmedAlarmVersion = 0;
+
+  // The version that the scheduler was last asked for, whether or not it has succeeded.
+  uint64_t requestedAlarmVersion = 0;
+
+  struct CommittedAlarm {
+    kj::Maybe<kj::Date> time;
+    uint64_t version;
+  };
+
+  // A confirmed alarm that is requested once the request in flight has finished, even if a later
+  // one is committed by then, whose confirmation may take long. No alarm committed since is
+  // earlier.
+  kj::Maybe<CommittedAlarm> parkedAlarm;
 
   // The latest time we'd expect a scheduled alarm to fire, given the current set of in-flight
   // scheduling requests, without yet knowing if any of them succeeded or failed.  We use this
@@ -128,50 +148,53 @@ class ActorCommitter final: public kj::PtrTarget {
   // the alarm value in the persisted database state.
   kj::Maybe<kj::Date> alarmScheduledNoLaterThan;
 
+  // Numbers the requests to the alarm scheduler. One that moves the alarm later changes
+  // `alarmScheduledNoLaterThan` when it is made. Any other changes it when it finishes, but only if
+  // it is still the latest.
+  uint64_t latestAlarmRequest = 0;
+
   // A promise for an in-progress alarm notification update and database commit.
   kj::Maybe<kj::ForkedPromise<void>> pendingCommit;
 
-  // Promise for the latest tracked "move alarm later" operation (and every earlier one), resolving
-  // once it finishes and laterAlarmRequestsFinished has counted it. Used to serialize move-earlier
-  // and later move-later operations, and waited on by sync().
+  // Promise for the latest tracked request for an alarm that is committed already (and every
+  // earlier one), resolving once it finishes and laterAlarmRequestsFinished has counted it. Every
+  // later request waits for it, and so does sync(). Most of these move the alarm later, since a
+  // commit that needs an earlier one requests it first.
   kj::ForkedPromise<void> alarmLaterInFlight = kj::Promise<void>(kj::READY_NOW).fork();
 
-  // True when a "move alarm later" request is currently in-flight via scheduleLaterAlarm().
+  // True while a request that requestInBackground() made is in flight. An alarm that is confirmed
+  // meanwhile waits in `parkedAlarm`.
   bool alarmLaterIsInFlight = false;
 
-  // How many move-later requests scheduleLaterAlarm() and armAlarm() have started, and how many of
-  // them have finished, successfully or not. sync() counts these rather than waiting for
-  // alarmLaterIsInFlight to clear, which may never happen while commits keep moving the alarm
-  // later, and can clear while an armAlarm() request is still in flight.
+  // How many tracked requests have started, and how many of them have finished, successfully or
+  // not. sync() counts these rather than waiting for alarmLaterIsInFlight to clear, which may never
+  // happen while commits keep changing the alarm, and can clear while an armAlarm() request is
+  // still in flight.
   uint64_t laterAlarmRequestsStarted = 0;
   uint64_t laterAlarmRequestsFinished = 0;
 
-  // When a "move alarm later" request is already in-flight and we need to schedule
-  // another one, we store the desired alarm time here. When the in-flight request
-  // completes, it checks this variable and starts a new request if needed. The outer
-  // Maybe indicates whether there is a pending time at all; the inner Maybe<Date> is
-  // the alarm time to set (where kj::none means "clear the alarm").
-  kj::Maybe<kj::Maybe<kj::Date>> pendingLaterAlarmTime;
-
-  // Used to detect if another commit modified the alarm while we were async, allowing us to skip
-  // redundant post-commit alarm syncs and avoid overwriting a newer commit's alarm.
-  uint64_t alarmVersion = 0;
-
   // Issues a request to the alarm scheduler for the given time, returning a promise that resolves
-  // when the request is confirmed.
+  // when the request is confirmed. `priorTask` must be a branch of `alarmLaterInFlight`, unless no
+  // other request can be in flight.
   kj::Promise<void> requestScheduledAlarm(
       kj::Maybe<kj::Date> requestedTime, kj::Promise<void> priorTask);
 
-  // Schedules a "move alarm later" operation. If no move-later is currently in-flight, starts one
-  // immediately. If one is already in-flight, stores the desired time in `pendingLaterAlarmTime`
-  // so it will be picked up when the current in-flight operation completes.
-  void scheduleLaterAlarm(kj::Maybe<kj::Date> newAlarmTime, SpanParent parentSpan);
+  // The same for the committed alarm.
+  kj::Promise<void> requestCommittedAlarm(kj::Promise<void> priorTask);
 
-  // Tracks a settled move-later request so sync() can wait for it and later requests serialize
-  // behind it through alarmLaterInFlight.
+  // Requests the committed alarm in the background, if it is confirmed and hasn't been requested
+  // yet.
+  void requestConfirmedAlarm(SpanParent parentSpan);
+
+  // Requests a confirmed alarm in the background. If such a request is in flight, that happens once
+  // it has finished.
+  void requestInBackground(CommittedAlarm alarm, SpanParent parentSpan);
+
+  // Tracks a settled request so sync() can wait for it and later requests serialize behind it
+  // through alarmLaterInFlight.
   void trackLaterAlarmRequest(kj::Promise<void> settled);
 
-  // Resolves once `count` tracked move-later requests have finished, or once none is in flight.
+  // Resolves once `count` tracked requests have finished, or once none is in flight.
   kj::Promise<void> whenLaterAlarmRequestsFinished(uint64_t count);
 };
 

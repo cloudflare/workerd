@@ -776,6 +776,15 @@ kj_test(
 )
 
 kj_test(
+    src = "actor-sqlite-alarm-orders-test.c++",
+    deps = [
+        ":actor",
+        ":io-gate",
+        "//src/workerd/util:sqlite",
+    ],
+)
+
+kj_test(
     src = "actor-sqlite-test.c++",
     deps = [
         ":actor",

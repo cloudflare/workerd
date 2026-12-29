@@ -29,7 +29,6 @@ ActorCommitter::ActorCommitter(kj::Function<kj::Promise<void>(SpanParent)> commi
       hooks(hooks),
       commitTasks(tasks),
       committedAlarm(alarm),
-      lastConfirmedAlarmDbState(alarm),
       // Because we preserve an invariant that scheduled alarms are always at or earlier than
       // persisted db alarm state, it should be OK to populate our idea of the latest scheduled alarm
       // using the current db alarm state.  At worst, it may perform one unnecessary scheduling
@@ -52,13 +51,24 @@ kj::Promise<void> ActorCommitter::requestScheduledAlarm(
     alarmScheduledNoLaterThan = requestedTime;
   }
 
+  auto requestNumber = ++latestAlarmRequest;
   return hooks.scheduleRun(requestedTime, kj::mv(priorTask))
-      .then([weakThis = addWeakToThis(), movingAlarmLater, requestedTime]() {
+      .then([weakThis = addWeakToThis(), movingAlarmLater, requestedTime, requestNumber]() {
     if (!movingAlarmLater) {
-      KJ_REQUIRE_NONNULL(weakThis.tryGet(), "ActorCommitter destroyed before alarm was scheduled")
-          .alarmScheduledNoLaterThan = requestedTime;
+      auto& self = KJ_REQUIRE_NONNULL(
+          weakThis.tryGet(), "ActorCommitter destroyed before alarm was scheduled");
+      // A newer request may have moved the alarm later since. If so, alarmScheduledNoLaterThan has
+      // the newer time already.
+      if (requestNumber == self.latestAlarmRequest) {
+        self.alarmScheduledNoLaterThan = requestedTime;
+      }
     }
   });
+}
+
+kj::Promise<void> ActorCommitter::requestCommittedAlarm(kj::Promise<void> priorTask) {
+  requestedAlarmVersion = alarmVersion;
+  return requestScheduledAlarm(committedAlarm, kj::mv(priorTask));
 }
 
 void ActorCommitter::trackLaterAlarmRequest(kj::Promise<void> settled) {
@@ -77,37 +87,43 @@ void ActorCommitter::trackLaterAlarmRequest(kj::Promise<void> settled) {
   }).fork();
 }
 
-kj::Promise<void> ActorCommitter::rescheduleTrackedAlarm(kj::Maybe<kj::Date> targetTime) {
-  // Issue a single requestScheduledAlarm call, fork it, and use one branch for tracking (with
+kj::Promise<void> ActorCommitter::rescheduleTrackedAlarm() {
+  KJ_ASSERT(isAlarmConfirmed());
+
+  // Issue a single requestCommittedAlarm call, fork it, and use one branch for tracking (with
   // error catching so the chain remains usable) and the other for the caller (which propagates
-  // errors). We track it directly here rather than using scheduleLaterAlarm() because callers
+  // errors). We track it directly here rather than using requestConfirmedAlarm() because callers
   // need that separate uncaught branch.
-  auto schedulingPromise = requestScheduledAlarm(targetTime, alarmLaterInFlight.addBranch()).fork();
-  // Clear any stale pending time so that when the existing completion handler fires it does not
-  // start a redundant scheduleLaterAlarm for the same time that we are already scheduling.
-  pendingLaterAlarmTime = kj::none;
+  auto schedulingPromise = requestCommittedAlarm(alarmLaterInFlight.addBranch()).fork();
   trackLaterAlarmRequest(schedulingPromise.addBranch().catch_([](kj::Exception&& e) {
-    // If an exception occurs when scheduling the alarm later, it's OK -- the alarm will
-    // eventually fire at the earlier time, and the rescheduling will be retried.
-    // We catch here to prevent the chain from breaking on errors.
+    // Caught so that later requests can still wait for this one. The caller's branch gets the
+    // failure, too.
     LOG_WARNING_PERIODICALLY("NOSENTRY SQLite reschedule later alarm failed", e);
   }));
   commitTasks.add(alarmLaterInFlight.addBranch());
   return schedulingPromise.addBranch();
 }
 
-void ActorCommitter::scheduleLaterAlarm(kj::Maybe<kj::Date> newAlarmTime, SpanParent parentSpan) {
+void ActorCommitter::requestConfirmedAlarm(SpanParent parentSpan) {
+  if (requestedAlarmVersion == alarmVersion) return;
+  // The commit that changed the alarm requests it once it is confirmed. Until then, the actor may
+  // still come back with an earlier alarm.
+  if (!isAlarmConfirmed()) return;
+  requestInBackground(
+      CommittedAlarm{.time = committedAlarm, .version = alarmVersion}, kj::mv(parentSpan));
+}
+
+void ActorCommitter::requestInBackground(CommittedAlarm alarm, SpanParent parentSpan) {
   if (alarmLaterIsInFlight) {
-    // There's already a move-later request in-flight. Just store the desired time; the in-flight
-    // request's completion handler will pick it up and start a new request. This overwrites any
-    // previously pending time, which is fine -- only the latest value matters.
-    pendingLaterAlarmTime = newAlarmTime;
+    // Only the latest confirmed alarm matters once the request in flight has finished.
+    parkedAlarm = alarm;
     return;
   }
 
   // Requested before the state below changes, so that if scheduleRun() throws synchronously, no
   // request is left in flight that later commits and sync() would wait on forever.
-  auto request = requestScheduledAlarm(newAlarmTime, alarmLaterInFlight.addBranch());
+  requestedAlarmVersion = alarm.version;
+  auto request = requestScheduledAlarm(alarm.time, alarmLaterInFlight.addBranch());
   alarmLaterIsInFlight = true;
   auto settled = kj::mv(request)
                      .attach(parentSpan.newChild("actor_sqlite_alarm_sync"_kjc))
@@ -122,9 +138,10 @@ void ActorCommitter::scheduleLaterAlarm(kj::Maybe<kj::Date> newAlarmTime, SpanPa
   commitTasks.add(alarmLaterInFlight.addBranch()
                       .then([this]() {
     alarmLaterIsInFlight = false;
-    KJ_IF_SOME(nextTime, kj::mv(pendingLaterAlarmTime)) {
-      if (!willFireEarlier(committedAlarm, nextTime)) {
-        scheduleLaterAlarm(nextTime, nullptr);
+    KJ_IF_SOME(alarm, kj::mv(parkedAlarm)) {
+      // It may have been requested in the meantime, e.g. by armAlarm().
+      if (alarm.version > requestedAlarmVersion) {
+        requestInBackground(alarm, nullptr);
       }
     }
   }).catch_([](kj::Exception&& e) {
@@ -135,15 +152,20 @@ void ActorCommitter::scheduleLaterAlarm(kj::Maybe<kj::Date> newAlarmTime, SpanPa
 }
 
 kj::Promise<void> ActorCommitter::whenCurrentLaterAlarmRequestsFinished() {
-  // A commit either started a request, or, if one was in flight, left its time in
-  // pendingLaterAlarmTime for the request that starts once that one finishes.
+  // A commit either started a request, or, if one was in flight, left its alarm to the request that
+  // starts once that one finishes. No such request follows if the alarm has been requested in the
+  // meantime, e.g. by armAlarm().
+  bool parkedAlarmNeedsRequest = false;
+  KJ_IF_SOME(alarm, parkedAlarm) {
+    parkedAlarmNeedsRequest = alarm.version > requestedAlarmVersion;
+  }
   return whenLaterAlarmRequestsFinished(
-      laterAlarmRequestsStarted + (pendingLaterAlarmTime == kj::none ? 0 : 1));
+      laterAlarmRequestsStarted + (parkedAlarmNeedsRequest ? 1 : 0));
 }
 
 kj::Promise<void> ActorCommitter::whenLaterAlarmRequestsFinished(uint64_t count) {
-  // The request counted on may never start, e.g. when a commit that moves the alarm earlier drops
-  // the pending time. That commit requests its own alarm before it commits.
+  // The request counted on may never start, e.g. when another commit moves the alarm earlier. That
+  // commit requests its own alarm before it commits.
   if (laterAlarmRequestsFinished >= count ||
       (laterAlarmRequestsFinished == laterAlarmRequestsStarted && !alarmLaterIsInFlight)) {
     return kj::READY_NOW;
@@ -168,11 +190,6 @@ ActorCommitter::PrecommitAlarmState ActorCommitter::startPrecommit(
     //
     // By waiting on any in-flight "move later" alarm, we correctly serialize our `scheduleRun()`
     // calls to the alarm manager.
-    // Clear any pending move-later alarm time. Since we are about to move the alarm
-    // earlier, any coalesced later time is now obsolete. This also prevents the
-    // scheduleLaterAlarm completion handler from starting a concurrent scheduleRun
-    // when it drains pendingLaterAlarmTime after the current in-flight request resolves.
-    pendingLaterAlarmTime = kj::none;
     state.schedulingPromise = requestScheduledAlarm(alarmToCommit, alarmLaterInFlight.addBranch());
   }
   return kj::mv(state);
@@ -182,6 +199,13 @@ void ActorCommitter::recordCommittedAlarm(kj::Maybe<kj::Date> newAlarm) {
   if (newAlarm != committedAlarm) {
     committedAlarm = kj::mv(newAlarm);
     ++alarmVersion;
+    KJ_IF_SOME(parked, parkedAlarm) {
+      // The actor may come back with this earlier alarm, even if it moves the alarm later again
+      // before this commit is confirmed.
+      if (willFireEarlier(committedAlarm, parked.time)) {
+        parkedAlarm = kj::none;
+      }
+    }
   }
 }
 
@@ -218,6 +242,8 @@ kj::Promise<void> ActorCommitter::commit(
   // while() loop, but needed to be initiated synchronously before the local database commit to
   // ensure correctness in workerd.
   KJ_IF_SOME(p, precommitAlarmState.schedulingPromise) {
+    // startPrecommit() requested the alarm that has been committed locally since.
+    requestedAlarmVersion = alarmVersion;
     auto alarmSpan = commitSpan.newChild("actor_sqlite_alarm_sync"_kjc);
     co_await p;
   }
@@ -228,42 +254,32 @@ kj::Promise<void> ActorCommitter::commit(
   // the successfully persisted db.
   while (willFireEarlier(committedAlarm, alarmScheduledNoLaterThan)) {
     auto alarmSpan = commitSpan.newChild("actor_sqlite_alarm_sync"_kjc);
-    // Note that we do not pass alarmLaterInFlight here. We don't need to for the following
-    // reasons:
-    //
-    //  1. We already waited for it in the precommitAlarmState promise above.
-    //  2. We set the `pendingCommit` prior to yielding to the event loop earlier, so any subsequent
-    //     commits have to wait for us to fulfill the pendingCommit promise. In short, no one could
-    //     have started another "move-later" alarm, not until we finish.
-    //
-    // While we *could* pass the alarmLaterInFlight promise (it wouldn't be incorrect), when
-    // calling addBranch() on a resolved ForkedPromise, the continuation would be evaluated on a
-    // future turn of the event loop. That means we're going to suspend, even if the promise is
-    // ready, which means we'd take a performance hit.
-    co_await requestScheduledAlarm(committedAlarm, kj::READY_NOW);
+    // This waits for tracked requests like any other, so that an older one can't arrive after it.
+    co_await requestCommittedAlarm(alarmLaterInFlight.addBranch());
   }
+
+  // Capture the alarm version before going async, since this commit confirms no later one.
+  auto alarmVersionBeforeAsync = alarmVersion;
 
   // Issue the commitCallback() request to persist the db state, then synchronously clear the
   // pending commit so that the next commit() invocation starts its own set of precommit alarm
   // updates and db commit.
-  auto alarmStateForCommit = committedAlarm;
-
-  // Capture the alarm version before going async to detect concurrent alarm changes. If the
-  // alarmVersion changes while we are in-flight, we should skip attempting any move-later alarm
-  // update.
-  auto alarmVersionBeforeAsync = alarmVersion;
-
   auto commitCallbackPromise = commitCallback(SpanParent(commitSpan));
   pendingCommit = kj::none;
 
   // Wait for the db to persist.
   co_await commitCallbackPromise;
-  lastConfirmedAlarmDbState = alarmStateForCommit;
+  // This commit covers the ones before it, in case it is confirmed first.
+  confirmedAlarmVersion = kj::max(confirmedAlarmVersion, alarmVersionBeforeAsync);
 
   // Notify any merged commit() requests that the db persistence completed.
   fulfiller->fulfill();
 
-  // If another commit modified the alarm while we were async, skip post-commit alarm sync.
+  // Request the alarm now, unless that was necessary before the commit. This includes an alarm that
+  // the scheduler seems to have already, because the actor changed it and set it back: an earlier
+  // request may have failed, or the scheduler may have run the alarm since.
+  //
+  // If another commit modified the alarm while we were async, this does nothing.
   //
   // We do this for a few reasons:
   //  1. The other commit will handle its own alarm sync
@@ -271,12 +287,7 @@ kj::Promise<void> ActorCommitter::commit(
   //  3. This coalesces redundant alarm updates for better performance
   //  4. This avoids race conditions where a later commit moved the alarm earlier, requiring a
   //     pre-commit alarm update, and this update may have already been made before we get here.
-  if (alarmVersion == alarmVersionBeforeAsync) {
-    // No intervening alarm changes, it is safe to schedule a move-later alarm update if needed.
-    if (willFireEarlier(alarmScheduledNoLaterThan, alarmStateForCommit)) {
-      scheduleLaterAlarm(alarmStateForCommit, commitSpan);
-    }
-  }
+  requestConfirmedAlarm(commitSpan);
 }
 
 const ActorCommitter::Hooks ActorCommitter::Hooks::DEFAULT = ActorCommitter::Hooks{};
@@ -292,7 +303,7 @@ kj::OneOf<ActorCacheInterface::CancelAlarmHandler, ActorCommitter::RunAlarm> Act
         kj::Date currentTime,
         kj::StringPtr actorId) {
   if (localAlarmState != scheduledTime) {
-    if (localAlarmState == lastConfirmedAlarmDbState) {
+    if (localAlarmState == committedAlarm && isAlarmConfirmed()) {
       // If the local alarm time is already in the past, just run the handler now. This avoids
       // blocking alarm execution on the AlarmManager sync when storage is overloaded. The alarm
       // will either delete itself on success or reschedule on failure.
@@ -309,17 +320,13 @@ kj::OneOf<ActorCacheInterface::CancelAlarmHandler, ActorCommitter::RunAlarm> Act
       if (willFireEarlier(scheduledTime, localAlarmState)) {
         // If the handler's scheduled time is earlier than the clean scheduled time, we may be
         // recovering from a failed db commit or scheduling request, so we need to request that
-        // the alarm be rescheduled for the current db time, and tell the caller to wait for
-        // successful rescheduling before cancelling the current handler invocation.
+        // the alarm be rescheduled for the current db time.
         //
         // TODO(perf): If we already have such a rescheduling request in-flight, might want to
         // coalesce with the existing request?
         LOG_WARNING_PERIODICALLY(
             "NOSENTRY SQLite alarm handler canceled with requestScheduledAlarm.", scheduledTime,
             localAlarmState.orDefault(kj::UNIX_EPOCH), actorId);
-
-        return ActorCacheInterface::CancelAlarmHandler{
-          .waitBeforeCancel = rescheduleTrackedAlarm(localAlarmState)};
       } else {
         // We have a clean local alarm time that is earlier than the handler's scheduled time,
         // which suggests that either the alarm manager is working with stale data or that local
@@ -334,15 +341,11 @@ kj::OneOf<ActorCacheInterface::CancelAlarmHandler, ActorCommitter::RunAlarm> Act
           LOG_WARNING_PERIODICALLY(
               "NOSENTRY SQLite alarm handler canceled.", scheduledTime, actorId, localTime);
         }
-
-        // Tell the caller to wait for successful rescheduling before cancelling the current
-        // handler invocation.
-        //
-        // We pass kj::READY_NOW because being in this branch (SQLite is ahead of the alarm manager)
-        // means there's no recent move-later operation to wait for, so no need for alarmLaterInFlight.
-        return ActorCacheInterface::CancelAlarmHandler{
-          .waitBeforeCancel = requestScheduledAlarm(localAlarmState, kj::READY_NOW)};
       }
+
+      // Tell the caller to wait for successful rescheduling before cancelling the current handler
+      // invocation.
+      return ActorCacheInterface::CancelAlarmHandler{.waitBeforeCancel = rescheduleTrackedAlarm()};
     } else {
       // There's a alarm write that hasn't been set yet pending for a time different than ours --
       // We won't cancel the alarm because it hasn't been confirmed, but we shouldn't delete

@@ -86,12 +86,7 @@ struct ActorSqliteTest final: public kj::PtrTarget {
       KJ_IF_SOME(h, parent.scheduleRunHandler) {
         return h(newAlarmTime);
       }
-      auto desc = newAlarmTime.map([](auto& t) {
-        return kj::str("scheduleRun(", t, ")");
-      }).orDefault(kj::str("scheduleRun(none)"));
-      auto [promise, fulfiller] = kj::newPromiseAndFulfiller<void>();
-      parent.calls.add(Call{kj::mv(desc), kj::mv(fulfiller)});
-      return kj::mv(promise);
+      return parent.recordScheduleRun(newAlarmTime);
     }
 
     ActorSqliteTest& parent;
@@ -137,6 +132,28 @@ struct ActorSqliteTest final: public kj::PtrTarget {
     auto [promise, fulfiller] = kj::newPromiseAndFulfiller<void>();
     calls.add(Call{kj::str("commit"), kj::mv(fulfiller)});
     return kj::mv(promise);
+  }
+
+  kj::Promise<void> recordScheduleRun(kj::Maybe<kj::Date> newAlarmTime) {
+    auto desc = newAlarmTime.map([](auto& t) {
+      return kj::str("scheduleRun(", t, ")");
+    }).orDefault(kj::str("scheduleRun(none)"));
+    auto [promise, fulfiller] = kj::newPromiseAndFulfiller<void>();
+    calls.add(Call{kj::mv(desc), kj::mv(fulfiller)});
+    return kj::mv(promise);
+  }
+
+  // Makes the mock scheduler send a request only once its `priorTask` has finished, as a scheduler
+  // does that can't keep concurrent requests in order. Without this, it sends every request at
+  // once.
+  void sendRequestsAfterPriorTask() {
+    scheduleRunWithPriorHandler = [this](kj::Maybe<kj::Date> newAlarmTime,
+                                      kj::Promise<void> priorTask) -> kj::Promise<void> {
+      return priorTask.then([weakThis = addWeakToThis(), newAlarmTime]() {
+        return KJ_REQUIRE_NONNULL(weakThis.tryGet(), "test ended before scheduleRun")
+            .recordScheduleRun(newAlarmTime);
+      });
+    };
   }
 
   // Polls the event loop, then asserts that the description of calls up to this point match the
@@ -901,6 +918,67 @@ KJ_TEST("does not cancel handler when local db alarm state is earlier than sched
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
 }
 
+KJ_TEST("does not cancel handler when neither setting nor deleting its alarm is confirmed") {
+  ActorSqliteTest test;
+
+  // Set an alarm and delete it again, leaving both commits in flight.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  auto setCommit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+  test.setAlarm(kj::none);
+  auto deleteCommit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+
+  // The database has no alarm, as before the two commits. But if only the first of them becomes
+  // durable, the actor comes back with the alarm, so the scheduler must keep it for now.
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+  }
+  test.pollAndExpectCalls({});
+
+  // The scheduler is told to delete the alarm once its deletion is confirmed.
+  setCommit->fulfill();
+  test.pollAndExpectCalls({});
+  deleteCommit->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(none)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+}
+
+KJ_TEST(
+    "requests an alarm again that was deleted and set back while the scheduler ran an older one") {
+  ActorSqliteTest test;
+
+  // Move the alarm from 1ms to 5ms, but let the request for that fail, so the scheduler keeps 1ms.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.setAlarm(fiveMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(5ms)"})[0]->reject(
+      KJ_EXCEPTION(DISCONNECTED, "scheduler unreachable"));
+  test.pollAndExpectCalls({});
+
+  // Delete the alarm and set it back, leaving both commits in flight.
+  test.setAlarm(kj::none);
+  auto deleteCommit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+  test.setAlarm(fiveMs);
+  auto setCommit = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+
+  // The scheduler runs the alarm at 1ms, and drops it once the handler has succeeded.
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+  }
+  test.pollAndExpectCalls({});
+
+  // It has no alarm now, so it must be asked for 5ms again, although that was the last request.
+  deleteCommit->fulfill();
+  test.pollAndExpectCalls({});
+  setCommit->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(5ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+}
+
 KJ_TEST("getAlarm() returns null during handler") {
   ActorSqliteTest test;
 
@@ -1328,8 +1406,8 @@ KJ_TEST("rejected move-later alarm scheduling request does not break gate") {
 
 KJ_TEST("rapid move-later alarm changes coalesce into bounded scheduleRun calls") {
   // When many commits each move the alarm time later while a scheduleRun is already in-flight,
-  // the scheduleLaterAlarm mechanism should coalesce them into at most one pending request,
-  // rather than chaining N promises (one per commit).
+  // they should coalesce into at most one pending request, rather than chaining N promises (one per
+  // commit).
   ActorSqliteTest test;
 
   // Initialize alarm state to 1ms.
@@ -1378,28 +1456,28 @@ KJ_TEST("rapid move-later alarm changes coalesce into bounded scheduleRun calls"
 
 KJ_TEST("armAlarmHandler with coalesced pending alarms schedules reschedule exactly once") {
   // Verifies two properties:
-  // 1. No duplicate scheduleRun(6ms): armAlarmHandler clears pendingLaterAlarmTime so the
-  //    FORK_A completion handler does not re-issue it.
+  // 1. No duplicate scheduleRun(6ms): armAlarmHandler has requested it, so the FORK_A completion
+  //    handler does not re-issue it.
   // 2. Future commits (10ms) that arrive after armAlarmHandler fires are correctly handled:
-  //    they queue in pendingLaterAlarmTime, get picked up by FORK_A's completion handler,
-  //    and chain off FORK_B (armAlarmHandler's fork) so the order is 3ms -> 6ms -> 10ms.
+  //    they get picked up by FORK_A's completion handler, and chain off FORK_B (armAlarmHandler's
+  //    fork) so the order is 3ms -> 6ms -> 10ms.
   ActorSqliteTest test;
 
-  // Initialize alarm to 1ms and fully commit it so lastConfirmedAlarmDbState = 1ms.
+  // Initialize alarm to 1ms and fully commit it.
   test.setAlarm(oneMs);
   test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   test.pollAndExpectCalls({});
   KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
 
-  // Move alarm to 3ms -- scheduleRun(3ms) goes in-flight via scheduleLaterAlarm.
+  // Move alarm to 3ms -- scheduleRun(3ms) goes in-flight via requestConfirmedAlarm.
   // alarmLaterIsInFlight=true, alarmLaterInFlight=FORK_A.
   test.setAlarm(threeMs);
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   auto fulfiller3Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]);
 
   // While 3ms scheduleRun is in-flight, rapidly move to 4ms then 6ms.
-  // Both coalesce into pendingLaterAlarmTime=6ms; no new scheduleRun issued.
+  // Both coalesce into one pending request for 6ms; no new scheduleRun issued.
   test.setAlarm(fourMs);
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   test.pollAndExpectCalls({});
@@ -1411,8 +1489,8 @@ KJ_TEST("armAlarmHandler with coalesced pending alarms schedules reschedule exac
 
   // The 1ms alarm fires. armAlarmHandler sees scheduledTime=1ms, localAlarmState=6ms.
   // willFireEarlier(1ms, 6ms) => reschedule-later path:
-  //   requestScheduledAlarm(6ms, FORK_A.addBranch()) called synchronously -> FORK_B
-  //   pendingLaterAlarmTime cleared to kj::none
+  //   requestCommittedAlarm(FORK_A.addBranch()) called synchronously for 6ms -> FORK_B
+  //   requestedAlarmVersion = alarmVersion, so nothing is pending any more
   //   alarmLaterInFlight = FORK_B
   //   alarmLaterIsInFlight unchanged (still true, owned by FORK_A lifecycle)
   auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
@@ -1424,18 +1502,17 @@ KJ_TEST("armAlarmHandler with coalesced pending alarms schedules reschedule exac
 
   // Commit for 10ms arrives while scheduleRun(3ms) is still in-flight.
   // alarmLaterIsInFlight=true (FORK_A lifecycle still active) so 10ms is correctly
-  // queued: pendingLaterAlarmTime=Some(10ms). FORK_B is referenced by alarmLaterInFlight.
+  // left for later. FORK_B is referenced by alarmLaterInFlight.
   test.setAlarm(tenMs);
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   test.pollAndExpectCalls({});  // No scheduleRun yet -- coalesced into pending.
 
   // Fulfill scheduleRun(3ms). FORK_A resolves. FORK_A completion handler fires:
   //   alarmLaterIsInFlight=false
-  //   pendingLaterAlarmTime=Some(10ms) -> scheduleLaterAlarm(10ms)
+  //   parkedAlarm's version > requestedAlarmVersion -> requestInBackground()
   //     requestScheduledAlarm(10ms, FORK_B.addBranch()) -> FORK_C chains off FORK_B
   //     scheduleRun(10ms) issued synchronously
-  // Importantly: scheduleRun(6ms) is NOT issued again here -- pendingLaterAlarmTime
-  // held 10ms (not 6ms), because armAlarmHandler had already cleared the 6ms.
+  // Importantly: scheduleRun(6ms) is NOT issued again here -- armAlarmHandler has requested it.
   fulfiller3Ms->fulfill();
   auto fulfiller10Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(10ms)"})[0]);
 
@@ -1455,15 +1532,15 @@ KJ_TEST("armAlarmHandler with coalesced pending alarms schedules reschedule exac
 }
 
 KJ_TEST("coalesced move-later followed by move-earlier does not race") {
-  // Regression test for a race condition where a coalesced pendingLaterAlarmTime could
-  // be drained concurrently with a move-earlier scheduleRun. The fix is that
-  // ActorCommitter::startPrecommit() clears pendingLaterAlarmTime when setting up a
-  // move-earlier, so the completion handler finds nothing to drain.
+  // Regression test for a race condition where a coalesced move-later could be requested
+  // concurrently with a move-earlier scheduleRun. The fix is that the completion handler only
+  // requests an alarm that hasn't been requested yet, and a commit that moves the alarm earlier
+  // requests its own.
   //
   // Scenario: alarm at 1ms -> move to 5ms (later, in-flight) -> move to 10ms (coalesced)
   // -> move to 2ms (earlier). Without the fix, after the 5ms RPC completes, both
   // scheduleRun(10ms) and scheduleRun(2ms) would fire concurrently. With the fix,
-  // only scheduleRun(2ms) fires because the coalesced 10ms was cleared.
+  // only scheduleRun(2ms) fires because the coalesced 10ms is obsolete.
   ActorSqliteTest test;
 
   // Both counters are value-initialized to 0.
@@ -1518,25 +1595,25 @@ KJ_TEST("coalesced move-later followed by move-earlier does not race") {
   KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
 
   // 2. Move alarm to 5ms (later). The db commit completes, then scheduleRun(5ms)
-  //    fires post-commit via scheduleLaterAlarm. Hold the fulfiller to keep it in-flight.
+  //    fires post-commit via requestConfirmedAlarm. Hold the fulfiller to keep it in-flight.
   test.setAlarm(fiveMs);
   drainCalls({"commit"})[0]->fulfill();
   auto fulfiller5Ms = kj::mv(drainCalls({"scheduleRun(5ms)"})[0]);
 
   // 3. While scheduleRun(5ms) is in-flight, move alarm to 10ms (later).
-  //    Since alarmLaterIsInFlight is true, 10ms is coalesced into pendingLaterAlarmTime.
+  //    Since alarmLaterIsInFlight is true, 10ms is left for later.
   test.setAlarm(tenMs);
   drainCalls({"commit"})[0]->fulfill();
   drainCalls({});  // No scheduleRun -- coalesced into pending.
 
-  // 4. Move alarm earlier to 2ms. ActorCommitter::startPrecommit() clears
-  //    pendingLaterAlarmTime and calls requestScheduledAlarm(2ms, FORK_5.addBranch()).
+  // 4. Move alarm earlier to 2ms. ActorCommitter::startPrecommit() calls
+  //    requestScheduledAlarm(2ms, FORK_5.addBranch()).
   //    The priorTask-respecting handler blocks until FORK_5 resolves.
   test.setAlarm(twoMs);
   drainCalls({});  // scheduleRun(2ms) blocked on priorTask.
 
   // 5. Fulfill scheduleRun(5ms). FORK_5 resolves:
-  //    - Completion handler: pendingLaterAlarmTime was cleared -> no drain, no-op.
+  //    - Completion handler: 2ms has been requested -> no-op.
   //    - Move-earlier priorTask resolves -> scheduleRun(2ms) fires.
   fulfiller5Ms->fulfill();
   auto fulfiller2Ms = kj::mv(drainCalls(
@@ -1555,6 +1632,77 @@ KJ_TEST("coalesced move-later followed by move-earlier does not race") {
   for (int i = 0; i < 20; i++) test.ws.poll();
 
   KJ_ASSERT(expectSync(test.getAlarm()) == twoMs);
+}
+
+KJ_TEST("armAlarmHandler's request for an earlier alarm doesn't overlap with other requests") {
+  ActorSqliteTest test;
+  test.sendRequestsAfterPriorTask();
+
+  // Initialize alarm state to 1ms.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // Move the alarm to 3ms, and leave the request for that in flight.
+  test.setAlarm(threeMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  auto fulfiller3Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]);
+
+  // The scheduler has a later alarm than the database, so it is asked for 3ms again, but only once
+  // the request in flight has finished.
+  auto armResult = test.actor.armAlarmHandler(tenMs, nullptr, testCurrentTime);
+  KJ_ASSERT(armResult.is<ActorSqlite::CancelAlarmHandler>());
+  auto& cancelResult = armResult.get<ActorSqlite::CancelAlarmHandler>();
+  auto sync = KJ_ASSERT_NONNULL(test.sync());
+  test.pollAndExpectCalls({});
+
+  // The request for an alarm at 2ms waits for both. If one of them could still arrive after it, the
+  // scheduler would end up with 3ms, and the alarm would fire late.
+  test.setAlarm(twoMs);
+  test.pollAndExpectCalls({});
+
+  fulfiller3Ms->fulfill();
+  auto fulfillerRepeated3Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]);
+  KJ_ASSERT(!cancelResult.waitBeforeCancel.poll(test.ws));
+  KJ_ASSERT(!sync.poll(test.ws));
+  fulfillerRepeated3Ms->fulfill();
+  KJ_ASSERT(cancelResult.waitBeforeCancel.poll(test.ws));
+  KJ_ASSERT(sync.poll(test.ws));
+
+  test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+}
+
+KJ_TEST("a finished alarm request doesn't hide that a newer one deleted the alarm") {
+  ActorSqliteTest test;
+  test.sendRequestsAfterPriorTask();
+
+  // Initialize alarm state to 5ms.
+  test.setAlarm(fiveMs);
+  test.pollAndExpectCalls({"scheduleRun(5ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // The scheduler still has an older time, so it is asked for 5ms again. That stays in flight.
+  auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+  KJ_ASSERT(armResult.is<ActorSqlite::CancelAlarmHandler>());
+  auto fulfiller5Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(5ms)"})[0]);
+
+  // Delete the alarm. The scheduler is asked to do the same once the request in flight finishes.
+  test.setAlarm(kj::none);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+  fulfiller5Ms->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(none)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // The scheduler has no alarm now, so an alarm at 5ms must be scheduled before it is committed.
+  test.setAlarm(fiveMs);
+  test.pollAndExpectCalls({"scheduleRun(5ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
 }
 
 KJ_TEST("parked move-later alarm is not applied when subsequent commit moved alarm earlier") {
@@ -1577,7 +1725,7 @@ KJ_TEST("parked move-later alarm is not applied when subsequent commit moved ala
   auto fulfiller3Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]);
 
   // 3. Move alarm to 10ms (later). Commit finishes.
-  // Since scheduleRun(3ms) is in-flight, 10ms is coalesced into pendingLaterAlarmTime.
+  // Since scheduleRun(3ms) is in-flight, 10ms is left for later.
   test.setAlarm(tenMs);
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   test.pollAndExpectCalls({});  // No scheduleRun yet: coalesced into pending.
@@ -1592,8 +1740,7 @@ KJ_TEST("parked move-later alarm is not applied when subsequent commit moved ala
   // 5. While the 6ms commit is in-flight (waiting on commitCallback), the 3ms scheduleRun completes.
   // Without the fix, the completion handler would drain the stale parked 10ms and schedule it,
   // leaving the scheduled alarm at 10ms (later than the committed 6ms).
-  // With the fix, the completion handler checks metadata.getAlarm() and drops the stale
-  // parked 10ms because the stored alarm (6ms) is earlier, so no scheduleRun(10ms) is issued.
+  // With the fix, the 6ms commit has dropped the parked time, so no scheduleRun(10ms) is issued.
   fulfiller3Ms->fulfill();
   test.pollAndExpectCalls({});  // No scheduleRun(10ms)!
 
@@ -1605,6 +1752,91 @@ KJ_TEST("parked move-later alarm is not applied when subsequent commit moved ala
   test.pollAndExpectCalls({});
 
   KJ_ASSERT(expectSync(test.getAlarm()) == sixMs);
+}
+
+KJ_TEST("parked move-later alarm is not applied when the alarm was moved earlier and back since") {
+  ActorSqliteTest test;
+
+  // Initialize alarm state to 1ms.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+
+  // Move the alarm to 3ms, and leave the request for that in flight. A request for 10ms waits for
+  // it.
+  test.setAlarm(threeMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  auto fulfiller3Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]);
+  test.setAlarm(tenMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // Move the alarm to 6ms and back to 10ms, leaving both commits in flight.
+  test.setAlarm(sixMs);
+  auto commitFulfiller6Ms = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+  test.setAlarm(tenMs);
+  auto commitFulfiller10Ms = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+
+  // If only the first of them becomes durable, the actor comes back with the alarm at 6ms, so the
+  // scheduler must not have a later one until the second is confirmed.
+  fulfiller3Ms->fulfill();
+  test.pollAndExpectCalls({});
+  commitFulfiller6Ms->fulfill();
+  test.pollAndExpectCalls({});
+  commitFulfiller10Ms->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(10ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+}
+
+KJ_TEST("parked move-later alarm is applied while the commit of an even later one is in flight") {
+  ActorSqliteTest test;
+
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+
+  // Move the alarm to 3ms, and leave the request for that in flight. A request for 6ms waits for
+  // it.
+  test.setAlarm(threeMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  auto fulfiller3Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]);
+  test.setAlarm(sixMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // Whether or not the commit for 10ms becomes durable, the scheduler may have the alarm at 6ms. It
+  // must not keep the one at 3ms until then.
+  test.setAlarm(tenMs);
+  auto commitFulfiller10Ms = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+  fulfiller3Ms->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(6ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  commitFulfiller10Ms->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(10ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+}
+
+KJ_TEST("an alarm is confirmed even if an earlier commit is confirmed after it") {
+  ActorSqliteTest test;
+
+  // Set the alarm and move it later, leaving both commits in flight.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  auto commitFulfiller1Ms = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+  test.setAlarm(threeMs);
+  auto commitFulfiller3Ms = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+
+  commitFulfiller3Ms->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]->fulfill();
+  commitFulfiller1Ms->fulfill();
+  test.pollAndExpectCalls({});
+
+  // So the handler for the outdated time is canceled.
+  auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+  KJ_ASSERT(armResult.is<ActorSqlite::CancelAlarmHandler>());
+  test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]->fulfill();
+  armResult.get<ActorSqlite::CancelAlarmHandler>().waitBeforeCancel.wait(test.ws);
 }
 
 KJ_TEST("an exception thrown during merged commits does not hang") {
@@ -2848,14 +3080,14 @@ KJ_TEST("sync() waits when armAlarmHandler() takes over a coalesced move-later a
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   auto fulfiller2Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]);
 
-  // While 2ms is in flight, 3ms is coalesced into pendingLaterAlarmTime.
+  // While 2ms is in flight, 3ms is left for later.
   test.setAlarm(threeMs);
   auto syncBeforeArm = KJ_ASSERT_NONNULL(test.sync());
   test.pollAndExpectCalls({"commit"})[0]->fulfill();
   test.pollAndExpectCalls({});
   KJ_ASSERT(!syncBeforeArm.poll(test.ws));
 
-  // The stale 1ms alarm runs, taking over the coalesced 3ms request and clearing the pending time.
+  // The stale 1ms alarm runs, taking over the coalesced 3ms request.
   auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
   KJ_ASSERT(armResult.is<ActorSqlite::CancelAlarmHandler>());
   auto& cancelResult = armResult.get<ActorSqlite::CancelAlarmHandler>();
@@ -2877,6 +3109,44 @@ KJ_TEST("sync() waits when armAlarmHandler() takes over a coalesced move-later a
   syncBeforeArm.wait(test.ws);
   syncAfterArm.wait(test.ws);
   test.pollAndExpectCalls({});
+}
+
+KJ_TEST("sync() doesn't wait for alarms after a coalesced one that armAlarmHandler() requested") {
+  ActorSqliteTest test;
+
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // While 2ms is in flight, 3ms is left for later. The stale 1ms alarm runs, and requests 3ms.
+  test.setAlarm(twoMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  auto fulfiller2Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]);
+  test.setAlarm(threeMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+  auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+  KJ_ASSERT(armResult.is<ActorSqlite::CancelAlarmHandler>());
+  auto fulfiller3Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(3ms)"})[0]);
+
+  auto syncPromise = KJ_ASSERT_NONNULL(test.sync());
+  KJ_ASSERT(!syncPromise.poll(test.ws));
+
+  // This commit comes after sync(). Its request starts once 2ms has finished.
+  test.setAlarm(fourMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+  fulfiller2Ms->fulfill();
+  auto fulfiller4Ms = kj::mv(test.pollAndExpectCalls({"scheduleRun(4ms)"})[0]);
+  KJ_ASSERT(!syncPromise.poll(test.ws));
+
+  // The scheduler has 3ms, which is all that sync() is about, while 4ms is still in flight.
+  fulfiller3Ms->fulfill();
+  KJ_ASSERT(syncPromise.poll(test.ws));
+  syncPromise.wait(test.ws);
+
+  fulfiller4Ms->fulfill();
 }
 
 KJ_TEST("sync() waits for a coalesced move-later alarm request, but not for later ones") {

@@ -151,7 +151,7 @@ kj::Promise<kj::Maybe<kj::Date>> ActorSqliteBase::abandonAlarm(kj::Date schedule
       co_return kj::none;
     }
     co_await KJ_ASSERT_NONNULL(onNoPendingFlush(nullptr));
-  } while (isCommitPending() || committer.getCommittedAlarm() != committer.getConfirmedAlarm());
+  } while (isCommitPending() || !committer.isAlarmConfirmed());
 
   requireNotBroken();
   KJ_REQUIRE(
@@ -167,7 +167,7 @@ kj::Promise<kj::Maybe<kj::Date>> ActorSqliteBase::abandonAlarm(kj::Date schedule
       // replying so the scheduler's stored row cannot stay stuck at `scheduledTime` (for instance
       // if an earlier move-later sync failed or an overdue alarm bypassed sync in
       // armAlarmHandler()).
-      co_await committer.rescheduleTrackedAlarm(storedTime);
+      co_await committer.rescheduleTrackedAlarm();
       co_return storedTime;
     }
     co_await deleteAbandonedAlarm();
@@ -181,7 +181,7 @@ kj::Promise<kj::Maybe<kj::Date>> ActorSqliteBase::abandonAlarm(kj::Date schedule
   // before telling the scheduler. Delete the entry before replying, or the scheduler runs the alarm
   // from it again. The commit above requests the deletion too, but doesn't wait for it and drops
   // its failure.
-  co_await committer.rescheduleTrackedAlarm(kj::none);
+  co_await committer.rescheduleTrackedAlarm();
   co_return kj::none;
 }
 
@@ -200,6 +200,11 @@ kj::Maybe<kj::Promise<void>> ActorSqliteBase::onNoPendingFlush(SpanParent parent
   // that alarm's handler completes, or aborts without a retry, the scheduler drops it, so if the
   // request is then canceled, e.g. by an abort, or fails, the new alarm is left only in the
   // database.
+  //
+  // If a commit moves the alarm earlier before that request starts, the request is dropped, since
+  // that commit requests its own alarm first. A later alarm replaces the requested one only once
+  // its commit is confirmed. sync() doesn't wait for requests that later commits add, because the
+  // alarm may keep changing.
   //
   // When the database has no alarm, sync() doesn't wait for the scheduler: if the scheduler still
   // runs an alarm that the database no longer has, armAlarmHandler() cancels its handler and

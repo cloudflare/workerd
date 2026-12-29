@@ -683,7 +683,6 @@ ActorCacheInterface::DeleteAllResults ActorSqlite::deleteAll(
   }
 
   uint count = kv.deleteAll();
-  committer.recordCommittedAlarm(metadata.getAlarm());
 
   // Reset alarm state, if necessary.  If no alarm is set, OK to just leave metadata table
   // uninitialized.
@@ -691,8 +690,8 @@ ActorCacheInterface::DeleteAllResults ActorSqlite::deleteAll(
     if (deleteAllOptions.deleteAlarm) {
       // The caller wants the alarm deleted along with KV data. kv.deleteAll() already wiped the
       // database (including the alarm metadata), so metadata.getAlarm() returns kj::none without
-      // creating any tables or rows, and recordCommittedAlarm() above updated the committed alarm and
-      // alarmVersion so in-flight commits don't perform stale post-commit alarm scheduling.
+      // creating any tables or rows, and recordCommittedAlarm() below updates the committed alarm
+      // and alarmVersion so in-flight commits don't perform stale post-commit alarm scheduling.
       haveDeferredDelete = false;
     } else {
       // TODO(correctness): Since workerd doesn't have a separate durability step, in the unlikely
@@ -702,6 +701,9 @@ ActorCacheInterface::DeleteAllResults ActorSqlite::deleteAll(
       metadata.setAlarm(localAlarmState, options.allowUnconfirmed);
     }
   }
+  // A restored alarm is committed together with the deletion. So if it was committed before, it is
+  // still the same alarm, and the scheduler doesn't have to be asked for it again.
+  committer.recordCommittedAlarm(metadata.getAlarm());
 
   return {
     .backpressure = kj::none,
