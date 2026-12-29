@@ -1571,7 +1571,10 @@ enum Resolved {
 
 impl Resolved {
     fn is_down(&self) -> bool {
-        matches!(self, Self::Remote(connection, _) if connection.is_down())
+        match self {
+            Self::Here(container) => container.is_dormant(),
+            Self::Remote(connection, _) => connection.is_down(),
+        }
     }
 }
 
@@ -1626,7 +1629,8 @@ impl ChannelOrigin {
 
 /// A stub's channel to an actor in a clustered namespace. Its first request finds the leader;
 /// the stub stays with that instance, as a local stub stays with its container, until the
-/// instance answers that the object moved, or the connection to it is lost (`MovedHook`).
+/// instance answers that the object moved, the connection to it is lost (`MovedHook`), or a
+/// local container enters dormancy (`ActorContainer::is_dormant`).
 /// A failure before the request reaches that instance is marked as not delivered
 /// (`not_delivered`): a peer that forwards the request answers it so, and its caller may retry.
 struct RoutedChannel {
@@ -1776,7 +1780,8 @@ impl Channel for RoutedChannel {
             // When a relay of a peer's request that waited for a handoff must have started by.
             let mut relay_by: Option<Instant> = None;
             let resolved = loop {
-                // A resolution over a session known to be down would fail unsent: resolve again.
+                // A resolution over a session known to be down or a dormant local container
+                // would fail or hit a detached instance: resolve again.
                 let live = bound
                     .borrow()
                     .clone()
@@ -1977,6 +1982,8 @@ pub struct ActorContainer {
     facet_id: Cell<Option<u32>>,
     /// Whether a request holds the actor, per the actor's `ActorHooks`.
     active: Cell<bool>,
+    /// Requests awaiting `get_actor()` on this container before reaching a running actor.
+    pending_starts: Cell<usize>,
     /// Test evictions waiting for the actor to become inactive.
     idle: Notify,
     on_broken_task: RefCell<Option<TaskHandle>>,
@@ -1987,6 +1994,8 @@ pub struct ActorContainer {
     retirement: RefCell<Option<Shared<RemoteHandle<Result<()>>>>>,
     /// A clustered root's leadership, for as long as the container is in its namespace's map.
     led: RefCell<Option<Led>>,
+    /// Whether this clustered root cleanly entered dormancy and left its namespace map.
+    dormant: Cell<bool>,
     /// Set as a clustered root is handed off (`hand_off`), and true once it is gone.
     handoff: RefCell<Option<watch::Sender<bool>>>,
     /// How busy a clustered root has been: a draining instance hands off the busiest first.
@@ -2058,11 +2067,13 @@ impl ActorContainer {
             isolate_facets: OnceCell::new(),
             facet_id: Cell::new(None),
             active: Cell::new(false),
+            pending_starts: Cell::new(0),
             idle: Notify::new(),
             on_broken_task: RefCell::new(None),
             shutdown_task: RefCell::new(None),
             retirement: RefCell::new(None),
             led: RefCell::new(None),
+            dormant: Cell::new(false),
             handoff: RefCell::new(None),
             heat: Cell::new(Heat::default()),
             causes: RefCell::new(Causes::default()),
@@ -2198,6 +2209,13 @@ impl ActorContainer {
     /// Whether a running actor exists.
     fn is_running(&self) -> bool {
         self.actor.borrow().is_some()
+    }
+
+    /// Whether this clustered root was cleanly evicted into dormancy without breaking: its
+    /// leadership was given up and it left its namespace map, so any stub still holding it must
+    /// resolve the object anew rather than reusing this container.
+    fn is_dormant(&self) -> bool {
+        self.dormant.get()
     }
 
     /// Keeps the running actor's hibernation manager for the actor that replaces it.
@@ -2415,11 +2433,32 @@ impl ActorContainer {
         if let Some(actor) = running {
             return client.request_on(metadata, &actor);
         }
+        let pending = PendingStart::new(self);
         Ok(PromisedInterface::new(async move {
+            let _pending = pending;
             let actor = client.get_actor().await?;
             client.request_on(metadata, &actor)
         })
         .into_kj())
+    }
+}
+
+/// Keeps `ActorContainer::pending_starts` incremented while a `PromisedInterface` awaits
+/// `get_actor()` and starts its request on the actor.
+struct PendingStart(Rc<ActorContainer>);
+
+impl PendingStart {
+    fn new(container: &Rc<ActorContainer>) -> Self {
+        container
+            .pending_starts
+            .set(container.pending_starts.get() + 1);
+        Self(Rc::clone(container))
+    }
+}
+
+impl Drop for PendingStart {
+    fn drop(&mut self) {
+        self.0.pending_starts.set(self.0.pending_starts.get() - 1);
     }
 }
 
@@ -2716,29 +2755,57 @@ impl ActorContainer {
                 ));
             }
             this.evict_when_idle(hibernate).await?;
-            // A non-hibernating test eviction of an otherwise unreferenced clustered root also
-            // drops its container and runs its cluster eviction into dormancy, matching what idle
-            // container expiration does after `CONTAINER_EXPIRATION`.
-            if !hibernate
-                && this.is_root()
-                && this.led.borrow().is_some()
-                && !this.is_running()
-                && this.broken_reason.borrow().is_none()
-                && let Some(ns) = this.namespace.upgrade()
-                && ns
-                    .actors
-                    .borrow()
-                    .get(&this.key)
-                    .is_some_and(|c| Rc::ptr_eq(c, &this))
-                // The only strong references left are `ns.actors` and `this`.
-                && Weak::strong_count(&this.this) <= 2
-                && !this.facets.borrow().values().any(|f| f.has_clients())
-            {
-                let led = this.led.borrow_mut().take();
-                ns.remove_container(&this);
-                drop(this);
-                if let Some(led) = led {
-                    led.evict().await;
+            // A non-hibernating test eviction of a clustered root also drops its container from
+            // the namespace and runs its cluster eviction into dormancy, achieving the same
+            // dormancy transition as idle container expiration after `CONTAINER_EXPIRATION` but
+            // checking explicit liveness instead of `has_clients()`. Stale `RoutedChannel`
+            // bindings or completed-request interfaces whose Cap'n Proto release has not arrived
+            // yet across threads or peers do not block dormancy; any stub still bound to this
+            // container sees `is_dormant()` and re-resolves cleanly on its next request.
+            if !hibernate && this.is_root() && this.led.borrow().is_some() {
+                let ns = this.namespace.upgrade();
+                let in_map = ns.as_ref().is_some_and(|ns| {
+                    let actors = ns.actors.borrow();
+                    let entry = actors.get(&this.key);
+                    entry.is_some_and(|c| Rc::ptr_eq(c, &this))
+                });
+                let skip_reason = if this.is_running() {
+                    Some("actor is running")
+                } else if this.broken_reason.borrow().is_some() {
+                    Some("container is broken")
+                } else if this.retirement.borrow().is_some() {
+                    Some("retirement in progress")
+                } else if this.handoff.borrow().is_some() {
+                    Some("handoff in progress")
+                } else if this.pending_starts.get() != 0 {
+                    Some("pending starts")
+                } else if this.tree_active() {
+                    Some("actor tree is active")
+                } else if !in_map {
+                    Some("container not in namespace")
+                } else if this.facets.borrow().values().any(|f| f.has_clients()) {
+                    Some("facet has clients")
+                } else {
+                    None
+                };
+                if let Some(reason) = skip_reason {
+                    let key = &this.key;
+                    tracing::debug!("skipping dormancy for {key}: {reason}");
+                } else if let Some(ns) = ns {
+                    let facets = std::mem::take(&mut *this.facets.borrow_mut());
+                    for facet in facets.values() {
+                        facet.abort(None);
+                    }
+                    drop(facets);
+                    let manager = this.manager.borrow_mut().take();
+                    let led = this.led.borrow_mut().take();
+                    this.dormant.set(true);
+                    ns.remove_container(&this);
+                    drop(manager);
+                    drop(this);
+                    if let Some(led) = led {
+                        led.evict().await;
+                    }
                 }
             }
             Ok(())

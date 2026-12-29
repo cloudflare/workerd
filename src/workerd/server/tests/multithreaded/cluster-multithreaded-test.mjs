@@ -1058,6 +1058,65 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
       await node0.waitForStderr(new RegExp(`/${d.id} epoch 1 resumes at \\d+`));
     }
 
+    // 4b. A cross-thread stub held on another worker thread must not block
+    //     non-hibernating test eviction from entering dormancy, and reusing
+    //     that held stub afterward must re-resolve and resume epoch 1 cleanly.
+    const dormantTarget = dormantPair[1];
+    let dormantHolder = null;
+    for (let i = 0; i < 12 && dormantHolder === null; i++) {
+      const name = `dormant-holder-${i}`;
+      const probe = await fetchJson(
+        node0.httpPort,
+        `/get?ns=pinned&name=${name}`
+      );
+      assert.equal(probe.status, 200, JSON.stringify(probe.body));
+      assert.equal(probe.body.nodeId, 'node0');
+      if (probe.body.isolateId !== dormantTarget.isolateId) {
+        dormantHolder = name;
+      }
+    }
+    assert.ok(
+      dormantHolder !== null,
+      'expected a pinned holder DO on a distinct worker thread of node0'
+    );
+    const heldBefore = await fetchJson(
+      node0.httpPort,
+      `/hold-stub?ns=pinned&name=${dormantHolder}&target=${dormantTarget.name}`
+    );
+    assert.equal(heldBefore.status, 200, JSON.stringify(heldBefore.body));
+    assert.equal(heldBefore.body.count, 3);
+    const evHeld = await fetchJson(
+      node0.httpPort,
+      `/evict?name=${dormantTarget.name}&close=1`
+    );
+    assert.equal(evHeld.status, 200, JSON.stringify(evHeld.body));
+    await node0.waitForStderr(
+      new RegExp(
+        `/${dormantTarget.id} epoch 1 dormant at \\d+[\\s\\S]*/${dormantTarget.id} epoch 1 dormant at \\d+`
+      )
+    );
+    const wokenHeld = await fetchJson(
+      node0.httpPort,
+      `/call-held?ns=pinned&name=${dormantHolder}&target=${dormantTarget.name}`
+    );
+    assert.equal(wokenHeld.status, 200, JSON.stringify(wokenHeld.body));
+    assert.equal(wokenHeld.body.nodeId, 'node0');
+    assert.equal(wokenHeld.body.isolateId, dormantTarget.isolateId);
+    assert.equal(wokenHeld.body.count, 3);
+    await node0.waitForStderr(
+      new RegExp(
+        `/${dormantTarget.id} epoch 1 resumes at \\d+[\\s\\S]*/${dormantTarget.id} epoch 1 resumes at \\d+`
+      )
+    );
+    const heldAfterRecord = JSON.parse(
+      await s3GetText(s3.port, `${objectPrefix(dormantTarget.id)}/leader.json`)
+    );
+    assert.equal(
+      heldAfterRecord.epoch,
+      1,
+      `dormant DO ${dormantTarget.name} should resume epoch 1 via held stub: ${JSON.stringify(heldAfterRecord)}`
+    );
+
     // 5. Clustered Cache API (proxied from worker threads to coordinator) shares entries
     //    once both nodes have passed the cluster cache join window.
     const cacheDeadline = Date.now() + 20_000;
