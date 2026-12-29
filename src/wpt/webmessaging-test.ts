@@ -73,6 +73,11 @@ export default {
     expectedFailures: [''],
   },
   'MessagePort_onmessage_start.any.js': {},
+  'broadcastchannel/after-navigation.window.js': {
+    comment:
+      'Requires document and iframes; BroadcastChannel is not implemented',
+    omittedTests: true,
+  },
   'broadcastchannel/basics.any.js': {
     comment: 'BroadcastChannel is not implemented in workerd',
     disabledTests: true,

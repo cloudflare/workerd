@@ -114,7 +114,7 @@
       "file_regex": "wpt-.*.tar.gz",
       "file_type": "file",
       "downloaded_file_path": "wpt.tar.gz",
-      "freeze_version": "wpt-c906cf5f8"
+      "freeze_version": "wpt-2a34bc409"
     },
     // Pin SQLite trunk because updates can change behavior that Workers depend on and
     // the patches usually need rebasing. See patches/sqlite/README.md for how to upgrade.

@@ -136,7 +136,7 @@ use_repo(http, "sqlite3")
 http.file(
     name = "wpt",
     downloaded_file_path = "wpt.tar.gz",
-    sha256 = "ab7d5fd2a34f86338a2f4ab7ef516ac1f3620dfb8264b16c4204181020e90725",
-    url = "https://github.com/cloudflare/workerd-tools/releases/download/wpt-c906cf5f8/wpt-c906cf5f8.tar.gz",
+    sha256 = "13e1057cf13a38ab5a5f9014a5b2c8a058a02fb598e39395e2503912a1310497",
+    url = "https://github.com/cloudflare/workerd-tools/releases/download/wpt-2a34bc409/wpt-2a34bc409.tar.gz",
 )
 use_repo(http, "wpt")

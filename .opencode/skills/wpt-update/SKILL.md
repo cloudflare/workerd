@@ -293,6 +293,10 @@ python3 tools/cross/format.py --check git
 git diff --check
 ```
 
+If workerd is a directory of a parent repository that provides its own
+formatter wrapper, run that wrapper from the parent root instead, as the
+parent's `AGENTS.md` describes, because it covers the workerd files too.
+
 Running `python3 tools/cross/format.py git` without `--check` applies the
 formatting to the reported files. Rerun the affected targets afterwards.
 
