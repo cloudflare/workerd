@@ -229,6 +229,10 @@ use_repo(http, "wasm_tools_windows_x64")
 http.archive(
     name = "workers_sdk",
     build_file = "@workerd//build/workers_sdk:BUILD.workers_sdk",
+    patch_strip = 1,
+    patches = [
+        "//:patches/workers_sdk/0001-Don-t-report-inspector-errors-once-the-runtime-stops.patch",
+    ],
     sha256 = "6f6ddd277a197a789fd34a94849d3f763ed6515e4d5483314159b5d14c27e7fe",
     strip_prefix = "cloudflare-workers-sdk-caea5dc",
     type = "tgz",

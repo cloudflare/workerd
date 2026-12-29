@@ -1,0 +1,144 @@
+Don't report inspector errors once the runtime stops
+
+Miniflare is ready once its inspector proxies exist, not once they have
+connected to workerd. Disposing or reloading it before then stopped
+workerd first, so the connection failed with ECONNREFUSED and the proxy
+logged that as an error. Tell the proxies that workerd is about to stop.
+
+diff --git a/packages/miniflare/src/index.ts b/packages/miniflare/src/index.ts
+index b6bc5f0..db9ef88 100644
+--- a/packages/miniflare/src/index.ts
++++ b/packages/miniflare/src/index.ts
+@@ -3003,6 +3003,7 @@ export class Miniflare {
+ 			// Names include the session, so the ended session's resources can be
+ 			// removed while the next workerd starts.
+ 			this.#artifactsController.detachRuntime();
++			this.#maybeInspectorProxyController?.detachRuntime();
+ 			await runtime.dispose();
+ 			this.#endContainerSession(containerSession.ended);
+ 		}
+@@ -3032,6 +3033,7 @@ export class Miniflare {
+ 				// released as it stops. Detach only once the old one is sure to stop:
+ 				// every other path that stops workerd detaches before it, too.
+ 				this.#artifactsController.detachRuntime();
++				this.#maybeInspectorProxyController?.detachRuntime();
+ 				return runtime.updateConfig(
+ 					configBuffer,
+ 					runtimeOpts,
+@@ -4209,6 +4211,7 @@ export class Miniflare {
+ 		try {
+ 			// The Git listeners close only after other cleanup below.
+ 			this.#artifactsController.detachRuntime();
++			this.#maybeInspectorProxyController?.detachRuntime();
+ 			runtimeDisposePromise = Promise.resolve(this.#runtime?.dispose());
+ 		} catch (error) {
+ 			runtimeDisposePromise = Promise.reject(error);
+diff --git a/packages/miniflare/src/plugins/core/inspector-proxy/inspector-proxy-controller.ts b/packages/miniflare/src/plugins/core/inspector-proxy/inspector-proxy-controller.ts
+index 85ea5f8..946e9e1 100644
+--- a/packages/miniflare/src/plugins/core/inspector-proxy/inspector-proxy-controller.ts
++++ b/packages/miniflare/src/plugins/core/inspector-proxy/inspector-proxy-controller.ts
+@@ -337,6 +337,16 @@ export class InspectorProxyController {
+ 		return this.#waitForReady();
+ 	}
+ 
++	/**
++	 * Stops reporting errors on the connections to the runtime, until the next
++	 * `updateConnection()`. Call it before anything stops the runtime.
++	 */
++	detachRuntime(): void {
++		for (const proxy of this.#proxies) {
++			proxy.detachRuntime();
++		}
++	}
++
+ 	async dispose(): Promise<void> {
+ 		await Promise.all(this.#proxies.map((proxy) => proxy.dispose()));
+ 
+diff --git a/packages/miniflare/src/plugins/core/inspector-proxy/inspector-proxy.ts b/packages/miniflare/src/plugins/core/inspector-proxy/inspector-proxy.ts
+index 03503ff..3d9a45f 100644
+--- a/packages/miniflare/src/plugins/core/inspector-proxy/inspector-proxy.ts
++++ b/packages/miniflare/src/plugins/core/inspector-proxy/inspector-proxy.ts
+@@ -18,7 +18,7 @@ export class InspectorProxy {
+ 	#log: Log;
+ 	#workerName: string;
+ 	#runtimeWs: WebSocket;
+-	#disposed = false;
++	#runtimeDetached = false;
+ 
+ 	#devtoolsWs?: WebSocket;
+ 	#devtoolsHaveFileSystemAccess = false;
+@@ -29,14 +29,14 @@ export class InspectorProxy {
+ 		this.#runtimeWs = runtimeWs;
+ 		this.#runtimeWs.once("open", () => this.#handleRuntimeWebSocketOpen());
+ 		// Without a listener, an error on this socket is thrown as an uncaught
+-		// exception. The runtime resets the connection when it shuts down, such as
+-		// when Miniflare is disposed or reloads, which is expected and not worth
+-		// reporting as an error. Closing the socket on purpose, even before its
+-		// handshake finishes, also makes `ws` emit an error, so ignore errors once
+-		// disposed. `ws` sets the socket to closing before emitting any error, so
+-		// its `readyState` can't tell these apart from failures to connect.
++		// exception. The runtime resets the connection when it shuts down, which is
++		// expected and not worth reporting as an error. Closing the socket on
++		// purpose, even before its handshake finishes, also makes `ws` emit an
++		// error, so ignore errors once detached. `ws` sets the socket to closing
++		// before emitting any error, so its `readyState` can't tell these apart
++		// from failures to connect.
+ 		this.#runtimeWs.on("error", (error: NodeJS.ErrnoException) => {
+-			if (this.#disposed) {
++			if (this.#runtimeDetached) {
+ 				return;
+ 			}
+ 			if (error.code === "ECONNRESET") {
+@@ -178,8 +178,17 @@ export class InspectorProxy {
+ 		this.#runtimeWs.send(JSON.stringify(message));
+ 	}
+ 
++	/**
++	 * Ignores errors on the runtime connection from now on. Call it before
++	 * anything stops the runtime: if the connection is still being made, it fails
++	 * once the runtime is gone.
++	 */
++	detachRuntime(): void {
++		this.#runtimeDetached = true;
++	}
++
+ 	async dispose(): Promise<void> {
+-		this.#disposed = true;
++		this.detachRuntime();
+ 		clearInterval(this.#runtimeKeepAliveInterval);
+ 
+ 		this.#devtoolsWs?.close();
+diff --git a/packages/miniflare/test/plugins/core/inspector-proxy/index.spec.ts b/packages/miniflare/test/plugins/core/inspector-proxy/index.spec.ts
+index b3aea9b..3b54a2d 100644
+--- a/packages/miniflare/test/plugins/core/inspector-proxy/index.spec.ts
++++ b/packages/miniflare/test/plugins/core/inspector-proxy/index.spec.ts
+@@ -194,6 +194,29 @@ test("InspectorProxy: reports failures to connect to the runtime", async ({
+ 	await proxy.dispose();
+ });
+ 
++test("InspectorProxy: stopping the runtime before the proxy connects reports no errors", async ({
++	expect,
++}) => {
++	// Find a port nothing is listening on
++	const server = net.createServer();
++	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
++	const { port } = server.address() as net.AddressInfo;
++	await new Promise((resolve) => server.close(resolve));
++
++	const log = new TestLog();
++	const logError = vi.spyOn(log, "error").mockImplementation(() => {});
++	const runtimeWs = new WebSocket(`ws://127.0.0.1:${port}/core:user:worker`);
++	const proxy = new InspectorProxy(log, "worker", runtimeWs);
++	const runtimeWsClosed = new Promise((resolve) =>
++		runtimeWs.once("close", resolve)
++	);
++	proxy.detachRuntime();
++	await runtimeWsClosed;
++
++	expect(logError).not.toHaveBeenCalled();
++	await proxy.dispose();
++});
++
+ test("InspectorProxy: /json/version should provide details about the inspector version", async ({
+ 	expect,
+ }) => {
