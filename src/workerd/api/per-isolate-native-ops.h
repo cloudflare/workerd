@@ -39,7 +39,9 @@ namespace workerd {
 //   before taking a pointer into memory that JavaScript owns, such as an ArrayBuffer's backing
 //   store, which that JavaScript could detach or resize.
 // * Whatever it is called with, an op may throw, but must not crash the process, read or write
-//   memory it doesn't own, or reach state that belongs to another Worker or request.
+//   memory it doesn't own, or reach state that belongs to another Worker or request. The one
+//   exception is nativeOps('fuzzilli'), whose op crashes the process on purpose and exists only in
+//   builds with WORKERD_FUZZILLI.
 struct NativeOps {
   // The name a script passes to nativeOps().
   kj::StringPtr name;

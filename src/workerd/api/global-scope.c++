@@ -7,9 +7,6 @@
 #include <workerd/api/cache.h>
 #include <workerd/api/crypto/crypto.h>
 #include <workerd/api/events.h>
-#ifdef WORKERD_FUZZILLI
-#include <workerd/api/fuzzilli.h>
-#endif
 #include <workerd/api/hibernatable-web-socket.h>
 #include <workerd/api/http.h>
 #include <workerd/api/js-event-target.h>
@@ -1278,13 +1275,6 @@ void ServiceWorkerGlobalScope::setDnsOverride(kj::String hostname, kj::String ip
 kj::Maybe<kj::StringPtr> ServiceWorkerGlobalScope::getDnsOverride(kj::StringPtr hostname) {
   return dnsOverrides.find(hostname);
 }
-
-#ifdef WORKERD_FUZZILLI
-void ServiceWorkerGlobalScope::fuzzilli(jsg::Lock& js, jsg::Arguments<jsg::Value> args) {
-  // Delegate to the fuzzilli handler in fuzzilli.c++
-  fuzzilli_handler(js, args);
-}
-#endif
 
 void ServiceWorkerGlobalScope::queueMicrotask(jsg::Lock& js, jsg::Function<void()> task) {
   // Nests inside the turn that runs it, rather than causing a turn.

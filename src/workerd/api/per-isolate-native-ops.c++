@@ -15,6 +15,9 @@
 #include <workerd/api/entrypoints-bootstrap.h>
 #include <workerd/api/event-target-bootstrap.h>
 #include <workerd/api/filesystem-bootstrap.h>
+#ifdef WORKERD_FUZZILLI
+#include <workerd/api/fuzzilli.h>
+#endif
 #include <workerd/api/global-scope.h>
 #include <workerd/api/navigator-bootstrap.h>
 #include <workerd/api/per-isolate-bootstrap.h>
@@ -951,6 +954,19 @@ static void GetPerformancePrototype(const v8::FunctionCallbackInfo<v8::Value>& a
 static const v8::CFunction fast_mark_promise_handled_ =
     v8::CFunction::Make(MarkPromiseHandledFastApi);
 
+#ifdef WORKERD_FUZZILLI
+// Runs the command that the first argument names, with the second as its argument. FUZZILLI_CRASH
+// crashes the process on purpose, to test that the fuzzer notices, so this is the one op that may.
+static void RunFuzzilliCommand(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    jsg::Arguments<jsg::Value> values(kj::arr(js.v8Ref(args[0]), js.v8Ref(args[1])));
+    fuzzilli_handler(js, values);
+    return js.v8Undefined();
+  });
+}
+#endif
+
 v8::Local<v8::Value> makeMethod(jsg::Lock& js,
     v8::FunctionCallback callback,
     v8::SideEffectType sideEffect,
@@ -1051,6 +1067,14 @@ void initializeEvents(jsg::Lock& js, jsg::JsObject ops) {
 // nativeOps('filesystem'): filesystem-bootstrap.h.
 void initializeFilesystem(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "createFileSystemWriteContext"_kj, CreateFileSystemWriteContext);
+}
+
+// nativeOps('fuzzilli'): fuzzilli.h. Empty unless built with WORKERD_FUZZILLI, so a script checks
+// that the op exists.
+void initializeFuzzilli(jsg::Lock& js, jsg::JsObject ops) {
+#ifdef WORKERD_FUZZILLI
+  setNativeOp(js, ops, "fuzzilli"_kj, RunFuzzilliCommand);
+#endif
 }
 
 // nativeOps('io'): request-io.h, and recognizing a service binding to fetch through one.
@@ -1179,6 +1203,7 @@ constexpr NativeOps NATIVE_OPS[] = {
   {"entrypoints"_kj, &initializeEntrypoints},
   {"events"_kj, &initializeEvents},
   {"filesystem"_kj, &initializeFilesystem},
+  {"fuzzilli"_kj, &initializeFuzzilli},
   {"globals"_kj, &initializeGlobals},
   {"io"_kj, &initializeIo},
   {"mime"_kj, &initializeMime},

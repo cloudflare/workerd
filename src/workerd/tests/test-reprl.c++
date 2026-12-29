@@ -62,6 +62,12 @@ void expect_failure(struct reprl_context* ctx, const char* code) {
     KJ_FAIL_REQUIRE("Execution unexpectedly succeeded", code);
   }
 }
+
+// Expects `code` to succeed and to write exactly `expected` to the fuzzer's output channel.
+void expect_fuzzout(struct reprl_context* ctx, const char* code, kj::StringPtr expected) {
+  expect_success(ctx, code);
+  KJ_EXPECT(kj::StringPtr(reprl_fetch_fuzzout(ctx)) == expected, code);
+}
 #endif  // __linux__
 
 KJ_TEST("REPRL basic functionality") {
@@ -105,6 +111,20 @@ KJ_TEST("REPRL basic functionality") {
 
   // Verify that rejected promises are properly reset between executions
   expect_failure(ctx, "function fail() { throw 42; }; fail()");
+
+  // Verify that the fuzzilli global exists and works. The crash commands below can't show this: a
+  // ReferenceError would fail them too.
+  expect_success(ctx, "if (typeof fuzzilli !== 'function') throw 'failure';");
+  expect_fuzzout(ctx, "fuzzilli('FUZZILLI_PRINT', 'hello');", "hello\n"_kj);
+
+  // Verify that a missing or mistyped argument throws a TypeError rather than crashing
+  expect_success(ctx, "fuzzilli();");
+  expect_success(ctx,
+      "for (const args of [[], ['0'], [0.5]]) {"
+      "  let error;"
+      "  try { fuzzilli('FUZZILLI_CRASH', ...args); } catch (e) { error = e; }"
+      "  if (!(error instanceof TypeError)) throw 'failure';"
+      "}");
 
   // Verify that fuzzilli crash command is detected as failure
   expect_failure(ctx, "fuzzilli('FUZZILLI_CRASH',0);");

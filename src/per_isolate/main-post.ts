@@ -552,6 +552,32 @@ if (compatFlags['expose_serialization_test_class']) {
   });
 }
 
+// fuzzilli(), through which the Fuzzilli fuzzer prints and tests crashes, on
+// the global scope's prototype, with all three attributes true. The op exists
+// only in builds with WORKERD_FUZZILLI, so other builds never have the global.
+// It wraps the op, which user code must not reach, and is a method so that it
+// is not a constructor.
+if (compatFlags['experimental']) {
+  const { fuzzilli: nativeFuzzilli } = nativeOps('fuzzilli');
+  if (nativeFuzzilli !== undefined) {
+    const { fuzzilli } = {
+      fuzzilli(operation: unknown, arg: unknown): void {
+        nativeFuzzilli(operation, arg);
+      },
+    };
+    ObjectDefineProperties(globalPrototype, {
+      __proto__: null,
+      fuzzilli: {
+        __proto__: null,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: fuzzilli,
+      },
+    });
+  }
+}
+
 if (compatFlags['nodejs_compat_v2']) {
   // `Buffer` and `process` are writable, enumerable, configurable native data
   // properties of the global. node-globals.ts loads on first read and replaces

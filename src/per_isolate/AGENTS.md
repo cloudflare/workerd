@@ -29,6 +29,13 @@ at context creation, before any user code. C++ entry point:
   `per_isolate-env.d.ts` included), and cannot crash the process or break
   memory safety whatever it is called with. See `NativeOps` in
   `src/workerd/api/per-isolate-native-ops.h` for the rules.
+  `nativeOps('fuzzilli')`, whose op crashes the process on purpose, is the
+  one exception, and is empty except in builds with `WORKERD_FUZZILLI`.
+- The scripts are the same in every build. What depends on a compile-time
+  macro is gated in C++: the `#ifdef` goes around the `setNativeOp()` call,
+  not the set, since `nativeOps()` throws for an unknown name. The op is an
+  optional member in `per_isolate-env.d.ts`, and the script checks that it
+  exists, as `main-post.ts` does for `fuzzilli()`.
 - Two phases. `main.ts`, and every module it loads as it runs, may depend
   on autogates but not on compatibility flags, since a startup snapshot
   shares their effects between Workers with different flags.

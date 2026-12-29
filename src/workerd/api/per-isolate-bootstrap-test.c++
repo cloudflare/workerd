@@ -175,5 +175,26 @@ KJ_TEST("LazyDataPropertyGetter reads own exports and ignores prototype getters"
   });
 }
 
+KJ_TEST("main-post installs fuzzilli() only in fuzzilli builds, under the experimental flag") {
+#ifdef WORKERD_FUZZILLI
+  constexpr bool IS_FUZZILLI_BUILD = true;
+#else
+  constexpr bool IS_FUZZILLI_BUILD = false;
+#endif
+
+  for (bool experimental: {false, true}) {
+    capnp::MallocMessageBuilder message;
+    auto flags = message.initRoot<CompatibilityFlags>();
+    flags.setWorkerdExperimental(experimental);
+
+    TestFixture fixture({.featureFlags = flags.asReader()});
+    withOwnContext(fixture, [&](jsg::Lock& js, CompatibilityFlags::Reader flags) {
+      runPerIsolateBootstrap(js);
+      runPostSnapshotBootstrap(js, flags);
+      KJ_EXPECT(js.global().has(js, "fuzzilli"_kj) == (IS_FUZZILLI_BUILD && experimental));
+    });
+  }
+}
+
 }  // namespace
 }  // namespace workerd

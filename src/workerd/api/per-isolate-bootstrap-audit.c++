@@ -72,7 +72,7 @@ constexpr kj::StringPtr AUDIT_SCRIPT = R"js((function () {
     'CacheStorage', 'Cache', 'HTMLRewriter', 'FileSystemHandle', 'FileSystemFileHandle',
     'FileSystemDirectoryHandle', 'StorageManager', 'Performance', 'PerformanceEntry',
     'PerformanceMark', 'PerformanceMeasure', 'PerformanceResourceTiming', 'PerformanceObserver',
-    'PerformanceObserverEntryList',
+    'PerformanceObserverEntryList', 'fuzzilli',
   ]) {
     INSTALLED_GLOBALS[name] = true;
   }

@@ -18,12 +18,6 @@
 #include "scheduler.h"
 
 #include <workerd/api/hibernation-event-params.h>
-#ifdef WORKERD_FUZZILLI
-#include "unsafe.h"
-
-#include <workerd/api/fuzzilli.h>
-#endif
-
 #include <workerd/io/io-own.h>
 #include <workerd/io/io-timers.h>
 #include <workerd/io/observer.h>
@@ -885,10 +879,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
   void queueMicrotask(jsg::Lock& js, jsg::Function<void()> task);
 
-#ifdef WORKERD_FUZZILLI
-  void fuzzilli(jsg::Lock& js, jsg::Arguments<jsg::Value> args);
-#endif
-
   TimeoutId::NumberType setTimeout(jsg::Lock& js,
       jsg::Function<void(jsg::Arguments<jsg::Value>)> function,
       jsg::Optional<double> msDelay,
@@ -949,11 +939,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
     JSG_METHOD(fetch);
 
-#ifdef WORKERD_FUZZILLI
-    if (flags.getWorkerdExperimental()) {
-      JSG_METHOD(fuzzilli);
-    }
-#endif
+    // In builds with WORKERD_FUZZILLI, main-post.ts installs fuzzilli() here, on the prototype,
+    // under the experimental flag. It calls nativeOps('fuzzilli').
 
     JSG_TS_ROOT();
     // JSG_TS_DEFINE_LITERAL is used here instead of JSG_TS_DEFINE because the TypeScript definition

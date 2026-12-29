@@ -313,6 +313,14 @@ interface NativeOpsByName {
     ): FileSystemWriteContext;
   };
 
+  // Fuzzing support. A set always exists, so an op that only some builds have
+  // is an optional member, which a script checks for before using it.
+  fuzzilli: {
+    // Runs a command of the Fuzzilli fuzzer (api/fuzzilli.h), such as
+    // FUZZILLI_PRINT, with its argument. Only in builds with WORKERD_FUZZILLI.
+    fuzzilli?(operation: unknown, arg: unknown): void;
+  };
+
   // request-io.h, and bootstrap-utils.h's isFetcher().
   io: {
     // The request-bound I/O handle, bound to the current request, or

@@ -84,7 +84,13 @@ KJ_TEST("nativeOps() returns the one object of the native ops of each name") {
     };
 
     // Each set of ops, workerd's and the bootstrap's own, is a frozen object with no prototype
-    // that holds at least one op, and nativeOps() returns the same object every time.
+    // that holds at least one op, and nativeOps() returns the same object every time. The exception
+    // is `fuzzilli`, which is empty unless built with WORKERD_FUZZILLI.
+#ifdef WORKERD_FUZZILLI
+    constexpr bool HAS_FUZZILLI_OP = true;
+#else
+    constexpr bool HAS_FUZZILLI_OP = false;
+#endif
     auto isFrozen =
         KJ_ASSERT_NONNULL(KJ_ASSERT_NONNULL(js.global().get(js, "Object").tryCast<jsg::JsObject>())
                               .get(js, "isFrozen")
@@ -100,7 +106,8 @@ KJ_TEST("nativeOps() returns the one object of the native ops of each name") {
       KJ_EXPECT(isFrozen.call(js, js.undefined(), ops).isTruthy(js), name);
       auto members =
           ops.getPropertyNames(js, jsg::OWN_ONLY, jsg::ALL_PROPERTIES, jsg::SKIP_INDICES);
-      KJ_EXPECT(members.size() > 0, name);
+      bool expectOps = name != "fuzzilli"_kj || HAS_FUZZILLI_OP;
+      KJ_EXPECT((members.size() > 0) == expectOps, name);
       KJ_EXPECT(getOps(name).strictEquals(ops), name);
     }
     KJ_EXPECT(KJ_ASSERT_NONNULL(getOps("types"_kj).tryCast<jsg::JsObject>())

@@ -107,15 +107,10 @@ void fuzzilli_handler(workerd::jsg::Lock& js, workerd::jsg::Arguments<workerd::j
   }
 
   if (strcmp(*operation, "FUZZILLI_CRASH") == 0) {
-    auto maybeArg =
-        v8::Local<v8::Int32>::Cast(args[1].getHandle(isolate))->Int32Value(js.v8Context());
-    if (!maybeArg.IsJust()) {
-      KJ_LOG(ERROR, "Maybe arg is empty...\n");
-      fflush(stdout);
-      return;
-    }
-    int32_t arg = maybeArg.FromJust();
-    switch (arg) {
+    JSG_REQUIRE(args.size() > 1, TypeError, "FUZZILLI_CRASH expects an int32 argument");
+    v8::Local<v8::Value> arg = args[1].getHandle(isolate);
+    JSG_REQUIRE(arg->IsInt32(), TypeError, "FUZZILLI_CRASH expects an int32 argument");
+    switch (arg.As<v8::Int32>()->Value()) {
       case 0:
         IMMEDIATE_CRASH();
         break;
@@ -160,6 +155,7 @@ void fuzzilli_handler(workerd::jsg::Lock& js, workerd::jsg::Arguments<workerd::j
         break;
     }
   } else if (strcmp(*operation, "FUZZILLI_PRINT") == 0) {
+    JSG_REQUIRE(args.size() > 1, TypeError, "FUZZILLI_PRINT expects an argument");
     static FILE* fzliout = nullptr;
     if (!fzliout) {
       fzliout = fdopen(REPRL_DWFD, "w");
