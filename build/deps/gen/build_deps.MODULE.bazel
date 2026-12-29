@@ -229,14 +229,10 @@ use_repo(http, "wasm_tools_windows_x64")
 http.archive(
     name = "workers_sdk",
     build_file = "@workerd//build/workers_sdk:BUILD.workers_sdk",
-    patch_strip = 1,
-    patches = [
-        "//:patches/workers_sdk/0001-Don-t-report-inspector-errors-once-the-runtime-stops.patch",
-    ],
-    sha256 = "6f6ddd277a197a789fd34a94849d3f763ed6515e4d5483314159b5d14c27e7fe",
-    strip_prefix = "cloudflare-workers-sdk-caea5dc",
+    sha256 = "d944b5cdd65431a6499b7a9496a4c09b02575286b012c17237a0c727cb525033",
+    strip_prefix = "cloudflare-workers-sdk-9ef6f5f",
     type = "tgz",
-    url = "https://github.com/cloudflare/workers-sdk/tarball/caea5dc4a70d190546f15e0365df70dbe43340b2",
+    url = "https://github.com/cloudflare/workers-sdk/tarball/9ef6f5f5aa3176c5ce3800724f1affce6029d5cc",
 )
 use_repo(http, "workers_sdk")
 

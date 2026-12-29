@@ -213,10 +213,7 @@
       "owner": "cloudflare",
       "repo": "workers-sdk",
       "branch": "main",
-      "build_file": "@workerd//build/workers_sdk:BUILD.workers_sdk",
-      "patches": [
-        "//:patches/workers_sdk/0001-Don-t-report-inspector-errors-once-the-runtime-stops.patch"
-      ]
+      "build_file": "@workerd//build/workers_sdk:BUILD.workers_sdk"
     },
     {
       "name": "workers_sdk_pnpm_linux_x64",

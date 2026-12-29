@@ -430,7 +430,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "Gpc10+Pa1YlRvMB6HcDlNcY4ipWs6QIaus6uK11oGGs=",
+        "usagesDigest": "OeqmjcpNi/WxkSkcZvfSw18+Ml/KT1pjWMglLGbltOc=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -849,21 +849,19 @@
               "patch_args": [],
               "patch_cmds": [],
               "patch_cmds_win": [],
-              "patch_strip": 1,
+              "patch_strip": 0,
               "patch_tool": "",
-              "patches": [
-                "@@//:patches/workers_sdk/0001-Don-t-report-inspector-errors-once-the-runtime-stops.patch"
-              ],
+              "patches": [],
               "remote_file_integrity": {},
               "remote_file_urls": {},
               "remote_module_file_integrity": "",
               "remote_module_file_urls": [],
               "remote_patch_strip": 0,
               "remote_patches": {},
-              "sha256": "6f6ddd277a197a789fd34a94849d3f763ed6515e4d5483314159b5d14c27e7fe",
-              "strip_prefix": "cloudflare-workers-sdk-caea5dc",
+              "sha256": "d944b5cdd65431a6499b7a9496a4c09b02575286b012c17237a0c727cb525033",
+              "strip_prefix": "cloudflare-workers-sdk-9ef6f5f",
               "type": "tgz",
-              "url": "https://github.com/cloudflare/workers-sdk/tarball/caea5dc4a70d190546f15e0365df70dbe43340b2",
+              "url": "https://github.com/cloudflare/workers-sdk/tarball/9ef6f5f5aa3176c5ce3800724f1affce6029d5cc",
               "urls": [],
               "workspace_file_content": ""
             }
