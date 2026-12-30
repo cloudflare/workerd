@@ -368,6 +368,16 @@ jsg::Ref<FormData> FormData::constructor(jsg::Lock& js) {
   return js.alloc<FormData>();
 }
 
+void FormData::visitForGc(jsg::GcVisitor& visitor) {
+  // Without this visit every File stays strong, and a cycle FormData -> File -> JS -> FormData
+  // is never collected.
+  for (auto& entry: data) {
+    KJ_IF_SOME(file, entry.value.tryGet<jsg::Ref<File>>()) {
+      visitor.visit(file);
+    }
+  }
+}
+
 void FormData::append(jsg::Lock& js,
     kj::String name,
     kj::OneOf<jsg::Ref<File>, jsg::Ref<Blob>, kj::String> value,

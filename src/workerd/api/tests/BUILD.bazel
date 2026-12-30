@@ -1230,6 +1230,11 @@ wd_test(
 )
 
 wd_test(
+    src = "form-data-gc-test.wd-test",
+    data = ["form-data-gc-test.js"],
+)
+
+wd_test(
     src = "warnings-test.wd-test",
     args = ["--experimental"],
     data = [

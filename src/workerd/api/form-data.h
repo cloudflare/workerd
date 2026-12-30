@@ -185,6 +185,8 @@ public:
     tracker.trackField("data", data.asPtr());
   }
 
+  void visitForGc(jsg::GcVisitor& visitor);
+
 private:
   kj::Vector<Entry> data;
 
