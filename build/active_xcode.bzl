@@ -22,7 +22,7 @@ xcode_config(name = "host_xcodes")
 """
 
 def _one_line(text):
-    return " ".join(text.strip().split())
+    return " ".join([line.strip() for line in text.splitlines() if line.strip()])
 
 def _extract_line_value(text, prefix):
     idx = text.find(prefix)
