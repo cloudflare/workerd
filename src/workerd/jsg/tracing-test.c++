@@ -435,6 +435,41 @@ struct TraceTestContext: public Object, public ContextGlobal {
     return kj::arr(kj::mv(obj1), kj::mv(obj2));
   }
 
+  // Takes a heap snapshot, which calls each shim's Trace() with a visitor that is not a GC's (V8
+  // contract A11), and returns how many GcDetectors it found an ItemQueue's shim to point to. Only
+  // the queue's Trace() adds those edges, so the count shows what the snapshot's visit reached.
+  int takeHeapSnapshot(jsg::Lock& js) {
+    struct Deleter: public kj::Disposer {
+      void disposeImpl(void* ptr) const override {
+        const_cast<v8::HeapSnapshot*>(static_cast<const v8::HeapSnapshot*>(ptr))->Delete();
+      }
+    };
+    static const Deleter deleter;
+    auto snapshot = kj::Own<const v8::HeapSnapshot>(
+        js.v8Isolate->GetHeapProfiler()->TakeHeapSnapshot(nullptr, nullptr, true, true), deleter);
+    auto nameOf = [&](const v8::HeapGraphNode* node) {
+      return kj::str(*v8::String::Utf8Value(js.v8Isolate, node->GetName()));
+    };
+    // A shim's node has a child named after the class of the object it holds.
+    auto isShimOf = [&](const v8::HeapGraphNode* node, kj::StringPtr className) {
+      if (nameOf(node) != "CppgcShim") return false;
+      for (int i = 0; i < node->GetChildrenCount(); i++) {
+        if (nameOf(node->GetChild(i)->GetToNode()) == className) return true;
+      }
+      return false;
+    };
+    int detectors = 0;
+    for (int i = 0; i < snapshot->GetNodesCount(); i++) {
+      auto node = snapshot->GetNode(i);
+      if (!isShimOf(node, "workerd / ItemQueue")) continue;
+      for (int j = 0; j < node->GetChildrenCount(); j++) {
+        auto child = node->GetChild(j)->GetToNode();
+        if (child != node && isShimOf(child, "workerd / GcDetector")) detectors++;
+      }
+    }
+    return detectors;
+  }
+
   // Hides `detector` in an opaque wrapper, the kind that jsg::Promise uses to carry C++ values.
   jsg::JsValue wrapOpaquely(jsg::Lock& js, jsg::Ref<GcDetector> detector) {
     return jsg::JsValue(wrapOpaque(js.v8Context(), kj::mv(detector)));
@@ -456,6 +491,7 @@ struct TraceTestContext: public Object, public ContextGlobal {
     JSG_METHOD(putBack);
     JSG_METHOD(makeGcDetectorPair);
     JSG_METHOD(makeGcDetectorBoxPair);
+    JSG_METHOD(takeHeapSnapshot);
     JSG_METHOD(makeInstancePropertyGcDetectorPair);
     JSG_METHOD(makeInheritedInstancePropertyGcDetectorPair);
     JSG_METHOD(makeShadowingInstancePropertyGcDetectorPair);
@@ -892,6 +928,49 @@ KJ_TEST("minor GC keeps the wrapper a WeakRef points to") {
       });
     });
   });
+}
+
+// Heap snapshots trace every wrapper with a visitor that isn't a GC's, and JSG treats that visit
+// like a GC's: it re-syncs handle modes and asserts that no traced handle has to turn strong (V8
+// contract A11). A snapshot runs a full GC first, so its Trace() sees the modes that GC just set.
+// Snapshots taken at each step of a workload that makes Refs and values strong and traced, and
+// moves them between holders, must reach the queued objects and change no GC outcome.
+KJ_TEST("heap snapshots taken during a workload with Refs and values change nothing") {
+  Evaluator<TraceTestContext, TraceTestIsolate> e(v8System);
+  e.expectEval(R"(
+    // A C++-held Ref to a wrapped object, a box with a wrapperless child, and a queue holding a
+    // value and a Ref that no GC has traced yet.
+    strongRef = new NumberBox(1);
+    let boxes = makeGcDetectorBoxPair();
+    let pair = makeGcDetectorPair();
+    const queue = new ItemQueue();
+    queue.pushValue(pair[0]);
+    queue.pushDetector(pair[1]);
+    assert(takeHeapSnapshot() == 2, "the snapshot did not trace both queued GcDetectors");
+
+    // After a GC the handles of wrapped holders are traced, including those of the box's
+    // wrapperless inner object.
+    gc();
+    assert(takeHeapSnapshot() == 2, "the snapshot did not trace both queued GcDetectors");
+
+    // An item taken out of the queue goes strong, and traced again once it is put back.
+    take(queue);
+    assert(takeHeapSnapshot() == 1, "the snapshot traced an item taken out of the queue");
+    putBack(queue);
+    assert(takeHeapSnapshot() == 2, "the snapshot did not trace an item put back in the queue");
+    gc();
+    takeHeapSnapshot();
+
+    // The snapshots changed no liveness: what is still referenced survives, the rest is collected.
+    const inner = boxes[1].inner;
+    assert(!inner.siblingCollected, "a referenced GcDetector was collected");
+    boxes[0] = null;
+    takeHeapSnapshot();
+    gc();
+    assert(inner.siblingCollected, "an unreferenced GcDetector box was not collected");
+    assert(strongRef.value == 1);
+  )",
+      "undefined", "undefined");
 }
 
 // Creates a GcEpilogueOffender and drops its wrapper in a scavenge.
