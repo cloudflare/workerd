@@ -2970,11 +2970,20 @@ void WritableStreamInternalController::visitForGc(jsg::GcVisitor& visitor) {
     visitor.visit(locked);
   }
   visitor.visit(maybeClosureWaitable, maybePendingAbort);
+  // Without this visit the reason stays strong, and a reason that reaches this stream keeps it
+  // alive forever.
+  KJ_IF_SOME(errored, state.tryGetUnsafe<StreamStates::Errored>()) {
+    visitor.visit(errored);
+  }
 }
 
 void ReadableStreamInternalController::visitForGc(jsg::GcVisitor& visitor) {
   KJ_IF_SOME(locked, readState.tryGetUnsafe<ReaderLocked>()) {
     visitor.visit(locked);
+  }
+  // As in WritableStreamInternalController::visitForGc().
+  KJ_IF_SOME(errored, state.tryGetUnsafe<StreamStates::Errored>()) {
+    visitor.visit(errored);
   }
 }
 
