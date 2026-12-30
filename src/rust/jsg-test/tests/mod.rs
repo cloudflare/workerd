@@ -78,6 +78,7 @@ mod symbol;
 mod termination;
 mod to_js_creator;
 mod to_js_errors;
+mod trace_panic;
 mod traceable_gc;
 mod traced_global_lifetime;
 mod tunneled_exception;

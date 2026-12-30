@@ -318,6 +318,8 @@ aborts:
 - A write during a visit into a cell it reads panics: a `jsg::Cell` refuses writes on the thread
   while a visit or a heap snapshot reads one in place, a `jsg::RefCell` is borrowed while it is
   visited, and a std `Cell` or `RefCell`, which holds no GC references, is not read at all.
+- A panic in `trace` aborts the process, since `trace` runs inside V8's GC, whose frames can't
+  be unwound (`wrappable_invoke_trace` in `v8.rs`).
 
 Bad: a resource field `counter: std::rc::Rc<Cell<u32>>` cloned into a future, which doesn't
 compile. Fix: an `Arc<AtomicU32>`, or read the counter under the lock in the callback that runs

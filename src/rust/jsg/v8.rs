@@ -6239,13 +6239,25 @@ unsafe fn wrappable_invoke_drop(wrappable: Pin<&mut ffi::Wrappable>) {
 }
 
 unsafe fn wrappable_invoke_trace(wrappable: &ffi::Wrappable, visitor: *mut ffi::GcVisitor) {
-    // SAFETY: wrappable is valid. visitor is a valid C++ GcVisitor pointer.
-    unsafe {
-        let Some(trait_ptr) = ffi::TraitObjectPtr::from_wrappable(wrappable) else {
-            return;
-        };
-        let mut gc_visitor = GcVisitor::from_ffi(visitor);
-        trait_ptr.as_gc_ref().trace(&mut gc_visitor);
+    // `trace` runs from `jsgVisitForGc`, which V8's GC calls from frames built without
+    // exceptions. A panic that cxx turned into a C++ exception would unwind through them, skipping
+    // V8's scope destructors, and V8 would abort later and somewhere else. Abort at the panic
+    // instead. The visits outside GC (`addStrongRef`, `attachWrapper` and the like) abort too: a
+    // half-finished visit leaves the references' strengths inconsistent.
+    let traced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: wrappable is valid. visitor is a valid C++ GcVisitor pointer.
+        unsafe {
+            let Some(trait_ptr) = ffi::TraitObjectPtr::from_wrappable(wrappable) else {
+                return;
+            };
+            let mut gc_visitor = GcVisitor::from_ffi(visitor);
+            trait_ptr.as_gc_ref().trace(&mut gc_visitor);
+        }
+    }));
+    if traced.is_err() {
+        // The panic hook has already reported the panic. Nothing more is written here: a write to
+        // stderr could block, or fail and panic outside `catch_unwind`.
+        std::process::abort();
     }
 }
 
