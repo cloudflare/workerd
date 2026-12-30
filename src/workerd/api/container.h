@@ -237,9 +237,14 @@ class Container: public jsg::Object {
   };
 
   struct SnapshotRestoreParams {
-    kj::String id;
+    // Optional only so that start() can reject a missing id, which a required kj::String would
+    // convert to "undefined".
+    jsg::Optional<kj::String> id;
 
     JSG_STRUCT(id);
+    JSG_STRUCT_TS_OVERRIDE({
+      id: string;
+    });
   };
 
   struct SnapshotOptions {

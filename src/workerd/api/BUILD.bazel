@@ -1132,6 +1132,15 @@ kj_test(
     ],
 )
 
+# Pins what a script sees of ctx.container, for ports of it to check themselves against.
+kj_test(
+    src = "container-parity-test.c++",
+    deps = [
+        "//src/workerd/io",
+        "//src/workerd/tests:test-fixture",
+    ],
+)
+
 kj_test(
     src = "container-test.c++",
     # 45 cases each start an isolate; on a loaded ARM64 machine with all autogates on they can

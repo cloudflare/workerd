@@ -49,7 +49,9 @@ kj::Maybe<kj::Path> parseRestorePath(kj::StringPtr path) {
       "Directory snapshot restore path must be absolute. Got: ", path);
 
   try {
-    auto parsed = kj::Path::parse(path.slice(1));
+    // eval() skips empty components wherever they are, so "//data" and "/a//b" parse like
+    // "/data" and "/a/b".
+    auto parsed = kj::Path(nullptr).eval(path);
     if (parsed.size() == 0) {
       return kj::none;
     }
@@ -432,8 +434,9 @@ void Container::start(jsg::Lock& js, jsg::Optional<StartupOptions> maybeOptions)
     JSG_REQUIRE(image.size() > 0, TypeError, "Container image reference cannot be empty.");
   }
   KJ_IF_SOME(containerSnapshot, options.containerSnapshot) {
-    JSG_REQUIRE(
-        containerSnapshot.id.size() > 0, TypeError, "Container snapshot ID cannot be empty.");
+    auto& id =
+        JSG_REQUIRE_NONNULL(containerSnapshot.id, TypeError, "Container snapshot ID is required.");
+    JSG_REQUIRE(id.size() > 0, TypeError, "Container snapshot ID cannot be empty.");
   }
 
   invalidateTcpPortStates();
@@ -525,18 +528,19 @@ void Container::start(jsg::Lock& js, jsg::Optional<StartupOptions> maybeOptions)
       auto restorePath = JSG_REQUIRE_NONNULL(effectiveRestorePath, Error,
           "Directory snapshot restore requires a mountPoint when no snapshot is given.");
 
-      JSG_REQUIRE_NONNULL(parseRestorePath(restorePath), Error,
+      auto parsedPath = JSG_REQUIRE_NONNULL(parseRestorePath(restorePath), Error,
           "Directory snapshot cannot be restored to root directory.");
 
       KJ_IF_SOME(snap, restore.snapshot) {
         entry.setSnapshotId(snap.id);
       }
-      entry.setRestorePath(restorePath);
+      // Sends the path as parsed, so "/a/./b/" goes out as "/a/b".
+      entry.setRestorePath(parsedPath.toString(true));
     }
   }
 
   KJ_IF_SOME(containerSnapshot, options.containerSnapshot) {
-    req.getSource().setContainerSnapshotId(containerSnapshot.id);
+    req.getSource().setContainerSnapshotId(KJ_ASSERT_NONNULL(containerSnapshot.id));
   }
 
   req.setCompatibilityFlags(flags);
@@ -867,6 +871,17 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
     }
   }
 
+  // An invalid stdin string rejects the promise instead of throwing like the checks above,
+  // because scripts have always seen this error as a rejection.
+  KJ_IF_SOME(stdinOption, options.$stdin) {
+    KJ_IF_SOME(mode, stdinOption.tryGet<kj::String>()) {
+      if (mode != "pipe") {
+        return js.rejectedPromise<jsg::Ref<ExecProcess>>(JSG_KJ_EXCEPTION(
+            FAILED, TypeError, "stdin must be a ReadableStream or the string \"pipe\"."));
+      }
+    }
+  }
+
   auto signal = options.signal.map([&js](JsAbortSignal& signal) { return signal.addRef(js); });
 
   // We have to await, because PID won't be available until the response resolves
@@ -916,8 +931,7 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
         }
         // user sets "pipe"... they want to consume the API with the stdin WritableStream
         KJ_CASE_ONEOF(mode, kj::String) {
-          JSG_REQUIRE(
-              mode == "pipe", TypeError, "stdin must be a ReadableStream or the string \"pipe\".");
+          KJ_ASSERT(mode == "pipe", "exec() checks stdin before sending the RPC");
           auto sink = newSystemStream(kj::mv(stdinWriter), StreamEncoding::IDENTITY, ioContext);
           auto writable = JsWritableStream::create(js, ioContext, kj::mv(sink),
               ioContext.getMetrics().tryCreateWritableByteStreamObserver());
