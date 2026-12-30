@@ -835,6 +835,9 @@ kj_test(
 
 kj_test(
     src = "trace-stream-test.c++",
+    # Most cases start a fresh TestFixture isolate. Three shards keep each run well within the 15s
+    # medium-test timeout on loaded ARM64 debug executors with all autogates on.
+    shard_count = 3,
     deps = [
         ":io",
         "//src/workerd/tests:test-fixture",

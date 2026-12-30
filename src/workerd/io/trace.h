@@ -673,7 +673,7 @@ struct StreamDiagnosticsEvent final {
 
   // The count of dropped events for the "droppedEvents" diagnostic. When we support other event
   // types, this should be replaced with a kj::OneOf<> of all the different types.
-  uint32_t droppedEventsCount;
+  uint32_t droppedEventsCount = 0;
 
   void copyTo(rpc::Trace::StreamDiagnosticsEvent::Builder builder) const;
   StreamDiagnosticsEvent clone() const;

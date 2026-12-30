@@ -734,17 +734,12 @@ StreamDiagnosticsEvent::StreamDiagnosticsEvent(uint32_t droppedEventsCount)
     : droppedEventsCount(droppedEventsCount) {}
 
 StreamDiagnosticsEvent::StreamDiagnosticsEvent(rpc::Trace::StreamDiagnosticsEvent::Reader reader) {
+  // A diagnostic that is undefined, or of a kind this schema doesn't know, is invalid.
   auto diagnosticReader = reader.getDiagnostic();
-  switch (diagnosticReader.which()) {
-    case rpc::Trace::StreamDiagnosticsEvent::Diagnostic::UNDEFINED:
-      KJ_FAIL_ASSERT("received invalid diagnostics event");
-      break;
-    case rpc::Trace::StreamDiagnosticsEvent::Diagnostic::DROPPED_EVENTS:
-      auto droppedEvents = diagnosticReader.getDroppedEvents();
-      droppedEventsCount = droppedEvents.getCount();
-      KJ_DASSERT(droppedEventsCount > 0);
-      break;
-  }
+  KJ_REQUIRE(diagnosticReader.isDroppedEvents(), "received invalid diagnostics event");
+  droppedEventsCount = diagnosticReader.getDroppedEvents().getCount();
+  // This checks our own writer in debug builds. A count of 0 from a peer reaches JS in release.
+  KJ_DASSERT(droppedEventsCount > 0);
 }
 
 void StreamDiagnosticsEvent::copyTo(rpc::Trace::StreamDiagnosticsEvent::Builder builder) const {
