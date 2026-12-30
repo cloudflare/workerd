@@ -140,6 +140,10 @@ namespace workerd::util {
      toggling it at runtime can leave a non-class handler's reused ctx of one class while new      \
      ones are of the other. */                                                                     \
   V(RUST_EXECUTION_CONTEXT)                                                                        \
+  /* A ReadableStream's value queue visits the chunks buffered in its consumers, once per chunk,   \
+     so an unread chunk that refers back to its own stream no longer keeps the stream alive.       \
+     When disabled, buffered chunks are strong references until they are read. */                  \
+  V(VALUE_QUEUE_VISITS_BUFFERED_VALUES)                                                            \
   /* Uses capnp-serde-json's decoded R2 responses for the binding result. Both decoders run        \
      and compare their results in either gate state. api/r2-json.h lists what to remove once       \
      the gate is on everywhere. */                                                                 \

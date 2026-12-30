@@ -7,6 +7,7 @@
 #include "common.h"
 
 #include <workerd/jsg/jsg.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/consume.h>
 #include <workerd/util/ring-buffer.h>
 #include <workerd/util/small-weak-vector.h>
@@ -146,6 +147,7 @@ template <typename Self>
 class QueueImpl;
 
 class ByteQueue;
+class ValueQueue;
 
 // DrainingReadResult is defined in common.h
 
@@ -268,11 +270,19 @@ class QueueImpl final: public kj::PtrTarget {
   // only visitor, since a handle visited from two parents is strong or traced depending on which
   // visited last. close(), error(), and a controller about to drop the queue call
   // makePendingReadsStrong() before the queue stops being visited.
+  //
+  // With the VALUE_QUEUE_VISITS_BUFFERED_VALUES autogate, a ValueQueue also visits the values
+  // buffered in its consumers. A teed stream's consumers share buffered entries, so the queue is
+  // their only visitor too, for the same reason. Every consumer holds the controller that owns
+  // the queue, so the queue is visited while any consumer is reachable. makePendingReadsStrong()
+  // also makes the buffered values strong, since consumers keep reading them after the queue is
+  // gone.
   void visitForGc(jsg::GcVisitor& visitor) {
     allConsumers.forEach([&](auto& consumer) { consumer.visitPendingReads(visitor); });
   }
 
-  // Makes the consumers' pending reads strong, for a queue about to stop being visited.
+  // Makes the consumers' pending reads, and with the autogate their buffered values, strong, for a
+  // queue about to stop being visited.
   void makePendingReadsStrong() {
     allConsumers.forEach([](auto& consumer) { consumer.makePendingReadsStrong(); });
   }
@@ -574,15 +584,37 @@ class ConsumerImpl final: public kj::PtrTarget {
     KJ_IF_SOME(errored, state.tryGetErrorUnsafe()) {
       visitor.visit(errored.reason);
     }
-    // The buffer isn't visited, because its entries can be shared with other consumers. The
-    // pending reads are visited by the queue; see QueueImpl::visitForGc().
+    // The buffer isn't visited here, because its entries can be shared with other consumers. The
+    // pending reads, and with the autogate the buffered values, are visited by the queue; see
+    // QueueImpl::visitForGc().
+  }
+
+  // True if the queue visits the values buffered in its consumers. Autogates are set once at
+  // startup, so a buffered value is never left traced by a queue that stopped visiting it.
+  static bool visitsBufferedValues() {
+    if constexpr (kj::isSameType<Self, ValueQueue>()) {
+      return util::Autogate::isEnabled(util::AutogateKey::VALUE_QUEUE_VISITS_BUFFERED_VALUES);
+    } else {
+      // A ByteQueue buffers bytes, not JavaScript values.
+      return false;
+    }
   }
 
   // A read promise reaches the reader that made it, and through it the stream, so a pending read
   // must be visited for a stream whose read never settles to be collected.
+  // With the autogate, a buffered value that reaches its own stream must be visited too, or the
+  // stream leaks. Only the queue calls this, so each entry has one visitor.
   void visitPendingReads(jsg::GcVisitor& visitor) {
     KJ_IF_SOME(ready, state.tryGetActiveUnsafe()) {
       visitor.visitAll(ready.readRequests);
+      if (visitsBufferedValues()) {
+        for (auto& item: ready.buffer) {
+          KJ_IF_SOME(entry, item.template tryGet<QueueEntry>()) {
+            // NOLINTNEXTLINE(jsg-shared-visit): only the queue visits entries, for all consumers.
+            visitor.visit(*entry.entry);
+          }
+        }
+      }
     }
   }
 
@@ -590,6 +622,14 @@ class ConsumerImpl final: public kj::PtrTarget {
     KJ_IF_SOME(ready, state.tryGetActiveUnsafe()) {
       for (auto& request: ready.readRequests) {
         request.makeStrong();
+      }
+      if (visitsBufferedValues()) {
+        auto isolate = jsg::Lock::current().v8Isolate;
+        for (auto& item: ready.buffer) {
+          KJ_IF_SOME(entry, item.template tryGet<QueueEntry>()) {
+            jsg::GcVisitor::makeStrong(isolate, *entry.entry);
+          }
+        }
       }
     }
   }

@@ -58,6 +58,13 @@ wd_test(
 )
 
 wd_test(
+    src = "value-queue-gc-test.wd-test",
+    # Runs the C++ streams, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    data = ["value-queue-gc-test.js"],
+)
+
+wd_test(
     src = "streams-byob-progress-test.wd-test",
     # Runs the C++ streams, which the ts-web-streams autogate would replace.
     all_autogates_variant_excludes = ["ts-web-streams"],
