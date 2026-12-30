@@ -102,6 +102,11 @@ namespace workerd::util {
   /* The `Cloudflare` global is the TypeScript implementation from the per-isolate bootstrap       \
      (src/per_isolate/cloudflare-global.ts) rather than the C++ class in api/global-scope.h. */    \
   V(TS_CLOUDFLARE_GLOBAL)                                                                          \
+  /* Release builds throw when a jsg::Ref adds or removes a strong reference to a Wrappable bound  \
+     to an isolate without holding its lock, as debug builds always do. In a noexcept Ref move     \
+     constructor the throw terminates the process. With the gate off, release builds log the first \
+     add and the first remove per process. See Wrappable::addStrongRef(). */                       \
+  V(STRONG_REF_REQUIRES_LOCK)                                                                      \
   /* The `scheduler` global is the TypeScript implementation from the per-isolate bootstrap        \
      (src/per_isolate/scheduler.ts), a WebIDL layer over the same native timer and abort           \
      handling, rather than the C++ Scheduler class in api/scheduler.h. */                          \

@@ -4,6 +4,8 @@
 
 #include "jsg-test.h"
 
+#include <workerd/util/autogate.h>
+
 #include <signal.h>
 
 #include <kj/thread.h>
@@ -892,6 +894,53 @@ KJ_TEST("Ref<T> whose wrapper was detached destroyed after isolate teardown") {
   });
   stored = kj::none;
 }
+
+// Changing the strong refcount of a bound Wrappable needs its isolate's lock. Debug builds always
+// throw; release builds throw with the STRONG_REF_REQUIRES_LOCK autogate on.
+KJ_TEST("strong refs to a bound Wrappable can't change without the isolate lock") {
+  util::Autogate::initAutogateForTest({util::AutogateKey::STRONG_REF_REQUIRES_LOCK});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+  ProtoIsolate isolate(v8System, kj::heap<IsolateObserver>());
+  kj::Maybe<Ref<NumberBox>> stored;
+  isolate.runInLockScope([&](ProtoIsolate::Lock& lock) {
+    JSG_WITHIN_CONTEXT_SCOPE(
+        lock, lock.newContext<ProtoContext>().getHandle(lock.v8Isolate), [&](Lock& js) {
+      auto box = js.alloc<NumberBox>(1);
+      // Wrapping binds the box to the isolate.
+      lock.getTypeHandler<Ref<NumberBox>>().wrap(js, box.addRef());
+      stored = kj::mv(box);
+    });
+  });
+
+  auto& box = KJ_ASSERT_NONNULL(stored);
+  KJ_EXPECT_THROW_MESSAGE("referencing wrapper without isolate lock", box.addRef());
+  isolate.runInLockScope([&](ProtoIsolate::Lock& lock) { stored = kj::none; });
+}
+
+#ifndef KJ_DEBUG
+KJ_TEST("release builds log a strong ref change without the isolate lock when the gate is off") {
+  util::Autogate::initAutogateNamesForTest({}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+  ProtoIsolate isolate(v8System, kj::heap<IsolateObserver>());
+  kj::Maybe<Ref<NumberBox>> stored;
+  isolate.runInLockScope([&](ProtoIsolate::Lock& lock) {
+    JSG_WITHIN_CONTEXT_SCOPE(
+        lock, lock.newContext<ProtoContext>().getHandle(lock.v8Isolate), [&](Lock& js) {
+      auto box = js.alloc<NumberBox>(1);
+      lock.getTypeHandler<Ref<NumberBox>>().wrap(js, box.addRef());
+      stored = kj::mv(box);
+    });
+  });
+
+  {
+    KJ_EXPECT_LOG(ERROR, "referencing wrapper without isolate lock");
+    // Dropped under the lock below, so that only the add is off-lock.
+    auto extra = KJ_ASSERT_NONNULL(stored).addRef();
+    isolate.runInLockScope([&](ProtoIsolate::Lock& lock) { auto drop = kj::mv(extra); });
+  }
+  isolate.runInLockScope([&](ProtoIsolate::Lock& lock) { stored = kj::none; });
+}
+#endif
 
 KJ_TEST("Memory Allocation Error Propagation") {
   class MyAllocator final: public v8::ArrayBuffer::Allocator {

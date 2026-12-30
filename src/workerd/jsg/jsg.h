@@ -1737,7 +1737,11 @@ class Ref {
     if (other.strong) {
       other.strong = false;
     } else {
+      // Mark this Ref strong only once the add succeeds, so a throw doesn't leave it claiming a
+      // reference it never took.
+      strong = false;
       inner->addStrongRef();
+      strong = true;
     }
     return *this;
   }

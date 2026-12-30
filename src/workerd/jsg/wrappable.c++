@@ -734,11 +734,31 @@ v8::Local<v8::Object> Wrappable::getHandle(v8::Isolate* isolate) {
   return KJ_REQUIRE_NONNULL(tryGetHandle(isolate));
 }
 
+namespace {
+
+// Changing the strong refcount of a bound Wrappable without its isolate's lock races with the GC
+// and with other threads. Debug builds always throw, and so do release builds with the
+// STRONG_REF_REQUIRES_LOCK autogate on. Otherwise the caller logs the first add and the first
+// remove per process, so that the rollout can tell whether production does this.
+bool strongRefWithoutLockThrows() {
+#ifdef KJ_DEBUG
+  return true;
+#else
+  return util::Autogate::isEnabled(util::AutogateKey::STRONG_REF_REQUIRES_LOCK);
+#endif
+}
+
+}  // namespace
+
 void Wrappable::addStrongRef() {
   // The `isolate == nullptr` check here ensures that `js.alloc<T>()` can be used with no
   // isolate, simply allocating the object as a normal C++ heap object.
-  KJ_DREQUIRE(isolate == nullptr || v8::Isolate::TryGetCurrent() != nullptr,
-      "referencing wrapper without isolate lock");
+  if (KJ_UNLIKELY(isolate != nullptr && v8::Isolate::TryGetCurrent() == nullptr)) {
+    if (strongRefWithoutLockThrows()) {
+      KJ_FAIL_REQUIRE("referencing wrapper without isolate lock");
+    }
+    LOG_ERROR_ONCE("referencing wrapper without isolate lock", kj::getStackTrace());
+  }
   if (strongRefcount++ == 0) {
     // This object previously had no strong references, but now it has one.
     KJ_IF_SOME(shim, getShim()) {
@@ -754,8 +774,12 @@ void Wrappable::addStrongRef() {
   }
 }
 void Wrappable::removeStrongRef() {
-  KJ_DREQUIRE(isolate == nullptr || v8::Isolate::TryGetCurrent() == isolate,
-      "destroying wrapper without isolate lock");
+  if (KJ_UNLIKELY(isolate != nullptr && v8::Isolate::TryGetCurrent() != isolate)) {
+    if (strongRefWithoutLockThrows()) {
+      KJ_FAIL_REQUIRE("destroying wrapper without isolate lock");
+    }
+    LOG_ERROR_ONCE("destroying wrapper without isolate lock", kj::getStackTrace());
+  }
   if (--strongRefcount == 0) {
     // This was the last strong reference.
     if (!hasWrapper()) {
