@@ -14,8 +14,11 @@ js_library(
 # leader's lease, a quarter of the default in cluster-test.wd-test, and the
 # drain tests wait out stop deadlines. `COSTS` in cluster-test.mjs spreads
 # those evenly across the shards. Add takeovers to the simulations instead.
-# `cpu:4` gives each shard a dedicated executor so debug/sanitizer builds are
-# not CPU-starved into watchdog fences or timeouts.
+# `test.slots` gives each shard a bazelflare executor of its own so debug and
+# sanitizer builds are not CPU-starved into watchdog fences or timeouts. A tag
+# of `cpu:4` would too, but it also reserves four CPUs where Bazel runs the
+# tests itself. The shards mostly wait, and GitHub's macOS runners have five
+# CPUs, so they would run one at a time and leave most of the machine idle.
 [wd_js_test(
     name = name,
     size = "large",
@@ -43,9 +46,13 @@ js_library(
         "BROKEN_NODE_CONFIG": "$(rootpath :cluster-broken-node.wd-test)",
         "BROKEN_DEPLOYMENTS_CONFIG": "$(rootpath :cluster-broken-deployments.wd-test)",
     },
+    exec_properties = select({
+        "//build/bazelflare:on_bazelflare": {"test.slots": "1"},
+        "//conditions:default": {},
+    }),
     shard_count = shards,
     tags = [
-        "cpu:4",
+        "cpu:2",
         "js-test",
     ],
 ) for name, tests, config, shards in [

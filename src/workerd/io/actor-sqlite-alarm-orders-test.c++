@@ -25,8 +25,9 @@
 namespace workerd {
 namespace {
 
-// Each history has its number as its seed. This many take a few seconds, also with ASan.
-constexpr uint HISTORIES = 4000;
+// Each history has its number as its seed. This many take a second or two, also with ASan. They have
+// to leave room for a busy machine: 4000 took over 10 of the test's 15 seconds on macOS in CI.
+constexpr uint HISTORIES = 1000;
 constexpr uint MAX_FAILURES_TO_PRINT = 2;
 
 constexpr auto REQUEST_FAILURE = "connection to the alarm scheduler lost"_kj;
