@@ -1831,8 +1831,16 @@ void DigestStream::visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
 
 void DigestStream::visitForGc(jsg::GcVisitor& visitor) {
   visitor.visit(promise);
-  KJ_IF_SOME(ready, state.tryGet<Ready>()) {
-    visitor.visit(ready.resolver);
+  KJ_SWITCH_ONEOF(state) {
+    KJ_CASE_ONEOF(ready, Ready) {
+      visitor.visit(ready.resolver);
+    }
+    KJ_CASE_ONEOF(closed, StreamStates::Closed) {}
+    KJ_CASE_ONEOF(errored, StreamStates::Errored) {
+      // Without this visit the reason stays strong, and a reason that reaches this stream keeps
+      // it alive forever.
+      visitor.visit(errored);
+    }
   }
 }
 

@@ -1138,6 +1138,13 @@ wd_test(
 )
 
 wd_test(
+    src = "digest-stream-gc-test.wd-test",
+    # Runs the C++ DigestStream, which the ts-web-streams autogate would replace.
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    data = ["digest-stream-gc-test.js"],
+)
+
+wd_test(
     src = "encoding-test.wd-test",
     args = ["--experimental"],
     data = [
