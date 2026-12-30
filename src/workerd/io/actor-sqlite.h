@@ -102,6 +102,7 @@ class ActorSqlite final: public ActorSqliteBase, private kj::TaskSet::ErrorHandl
       override;
   DeleteAllResults deleteAll(
       WriteOptions options, SpanParent traceSpan, DeleteAllOptions deleteAllOptions = {}) override;
+  void abort(const kj::Exception& exception) override;
   kj::Promise<kj::String> getCurrentBookmark(SpanParent parentSpan) override;
   // See ActorCacheInterface
 
@@ -238,7 +239,12 @@ class ActorSqlite final: public ActorSqliteBase, private kj::TaskSet::ErrorHandl
 
   ActorCommitter committer;
 
-  // Declared after `committer`, whose work these are.
+  // Canceled on abort() to stop in-flight commits, deleteAll() commits, and blocked transactions
+  // synchronously. Declared before `commitTasks` and `blockTasks` so normal destruction drops those
+  // tasks first.
+  kj::Canceler abortCanceler;
+
+  // Declared after `committer` and `abortCanceler`, whose work these are.
   kj::TaskSet commitTasks;
 
   // Tasks queued by blockTransaction().

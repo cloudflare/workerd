@@ -4810,6 +4810,14 @@ void Worker::Actor::shutdownActorCache(kj::Maybe<const kj::Exception&> error) {
   }
 }
 
+void Worker::Actor::abortActorCache(const kj::Exception& error) {
+  KJ_IF_SOME(ac, impl->actorCache) {
+    ac.get()->abort(error);
+  } else {
+    // The actor was aborted before the actor cache was constructed, nothing to do.
+  }
+}
+
 namespace {
 
 kj::Exception makeInFlightActorError(const kj::Exception& error) {

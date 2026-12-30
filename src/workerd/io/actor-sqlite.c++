@@ -253,17 +253,21 @@ void ActorSqlite::ExplicitTxn::commitImpl() {
     // Unlike ImplicitTxn, which locks the output gate at the start of the first write that requires
     // confirmation, ExplicitTxn only locks when we're going to confirm the commit.  I think this
     // makes since given the explicit commit call.
-    auto commitPromise = kj::evalNow([this, &precommitAlarmState]() {
+    auto commitPromise = actorSqlite.abortCanceler
+                             .wrap(kj::evalNow([this, &precommitAlarmState]() {
       return actorSqlite.committer.commit(
           kj::mv(KJ_ASSERT_NONNULL(precommitAlarmState)), actorSqlite.currentCommitSpan.addRef());
-    })
+    }))
                              .catch_([outputGate = actorSqlite.outputGate.addWeak(),
                                          spanParent = actorSqlite.currentCommitSpan.addRef()](
-                                         kj::Exception&& e) mutable {
+                                         kj::Exception&& e) mutable -> kj::Promise<void> {
       // Unconditionally break the output gate if commit threw an error, no matter whether the
-      // commit was confirmed or unconfirmed.
-      return KJ_REQUIRE_NONNULL(outputGate.tryGet(), "OutputGate destroyed before commit failed")
-          .lockWhile(kj::Promise<void>(kj::mv(e)), kj::mv(spanParent));
+      // commit was confirmed or unconfirmed. If the gate was already destroyed (e.g. a retained
+      // lastCommit branch settling during teardown), propagate the error directly.
+      KJ_IF_SOME(gate, outputGate.tryGet()) {
+        return gate.lockWhile(kj::Promise<void>(kj::mv(e)), kj::mv(spanParent));
+      }
+      return kj::mv(e);
     });
     if (someWriteConfirmed) {
       commitPromise = actorSqlite.outputGate.lockWhile(
@@ -330,7 +334,7 @@ void ActorSqlite::blockTransaction(kj::Promise<void> promise) {
     startImplicitTxn();
   }
 
-  blockTasks.add(promise.catch_([this](kj::Exception&& e) {
+  blockTasks.add(abortCanceler.wrap(kj::mv(promise)).catch_([this](kj::Exception&& e) {
     // We didn't wrap the whole promise in the outputGate because we want to leave it up to the
     // app to specify allowUnconfirmed on the actual write that contained the externals that
     // required asynchronous handling. But if the external promise failed, we should probably
@@ -367,11 +371,17 @@ void ActorSqlite::startImplicitTxn() {
   auto txn = kj::heap<ImplicitTxn>(*this);
 
   auto commitPromise =
-      startImplicitTxnImpl(kj::mv(txn))
+      abortCanceler
+          .wrap(startImplicitTxnImpl(kj::mv(txn)))
           // Unconditionally break the output gate if commit threw an error, no matter whether the
-          // commit was confirmed or unconfirmed.
-          .catch_([this](kj::Exception&& e) {
-    return outputGate.lockWhile(kj::Promise<void>(kj::mv(e)), nullptr);
+          // commit was confirmed or unconfirmed. Capture a weak gate rather than `this` so a
+          // retained lastCommit branch (e.g. from scheduleCommit() or sync()) settling during
+          // ~ActorSqlite() never dereferences a destroyed ActorSqlite or OutputGate.
+          .catch_([weakOutputGate = outputGate.addWeak()](kj::Exception&& e) -> kj::Promise<void> {
+    KJ_IF_SOME(gate, weakOutputGate.tryGet()) {
+      return gate.lockWhile(kj::Promise<void>(kj::mv(e)), nullptr);
+    }
+    return kj::mv(e);
   })
           // We need to wait for this in commitTasks and in lastCommit.
           .fork();
@@ -674,8 +684,9 @@ ActorCacheInterface::DeleteAllResults ActorSqlite::deleteAll(
 
   if (!deleteAllCommitScheduled) {
     // Make sure a commit callback is queued for the deleteAll().
-    commitTasks.add(outputGate.lockWhile(
-        kj::evalLater([weakThis = addWeakToThis()]() mutable -> kj::Promise<void> {
+    commitTasks.add(
+        outputGate.lockWhile(abortCanceler.wrap(kj::evalLater(
+                                 [weakThis = addWeakToThis()]() mutable -> kj::Promise<void> {
       auto& self =
           KJ_REQUIRE_NONNULL(weakThis.tryGet(), "ActorSqlite destroyed before deleteAll() commit");
       // Don't commit if shutdown() has been called.
@@ -697,8 +708,8 @@ ActorCacheInterface::DeleteAllResults ActorSqlite::deleteAll(
             self.committer.startPrecommit(self.committer.getCommittedAlarm());
         return self.committer.commit(kj::mv(precommitAlarmState), self.currentCommitSpan.addRef());
       }
-    }),
-        currentCommitSpan.addRef()));
+    })),
+            currentCommitSpan.addRef()));
     deleteAllCommitScheduled = true;
   }
 
@@ -730,6 +741,12 @@ ActorCacheInterface::DeleteAllResults ActorSqlite::deleteAll(
     .backpressure = kj::none,
     .count = count,
   };
+}
+
+void ActorSqlite::abort(const kj::Exception& exception) {
+  shutdown(exception);
+  committer.abort(exception);
+  abortCanceler.cancel(exception);
 }
 
 kj::Maybe<ActorCommitter&> ActorSqlite::tryGetCommitter() {

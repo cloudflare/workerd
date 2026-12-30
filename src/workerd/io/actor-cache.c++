@@ -688,6 +688,7 @@ kj::OneOf<ActorCache::GetResultList, kj::Promise<ActorCache::GetResultList>> Act
 
 kj::OneOf<kj::Maybe<kj::Date>, kj::Promise<kj::Maybe<kj::Date>>> ActorCache::getAlarm(
     ReadOptions options) {
+  requireNotTerminal(nullptr);
   options.noCache = options.noCache || lru.options.noCache;
 
   // If in cache return time
@@ -1952,6 +1953,7 @@ kj::Maybe<kj::Promise<void>> ActorCache::put(
 
 kj::Maybe<kj::Promise<void>> ActorCache::setAlarm(
     kj::Maybe<kj::Date> newAlarmTime, WriteOptions options, SpanParent traceSpan) {
+  requireNotTerminal(traceSpan.addRef());
   options.noCache = options.noCache || lru.options.noCache;
   KJ_IF_SOME(time, currentAlarmTime.tryGet<KnownAlarmTime>()) {
     // If we're in the alarm handler and haven't set the time yet,
@@ -2289,27 +2291,35 @@ void ActorCache::ensureFlushScheduled(const WriteOptions& options, SpanParent tr
     // Capture the trace span from the first write in this flush batch.
     currentFlushSpan = kj::mv(traceSpan);
 
-    auto flushPromise = lastFlush.addBranch()
-                            .attach(kj::defer([this]() {
-      flushScheduled = false;
-      flushScheduledWithOutputGate = false;
-      // Reset the flush span for the next batch
-      currentFlushSpan = nullptr;
+    auto flushPromise = abortCanceler.wrap(lastFlush.addBranch()
+                                               .attach(kj::defer([weakThis = addWeakToThis()]() {
+      KJ_IF_SOME(self, weakThis.tryGet()) {
+        self.flushScheduled = false;
+        self.flushScheduledWithOutputGate = false;
+        // Reset the flush span for the next batch
+        self.currentFlushSpan = nullptr;
+      }
     })).then([weakThis = addWeakToThis()]() {
       auto& self = KJ_REQUIRE_NONNULL(weakThis.tryGet(), "ActorCache destroyed before flush");
       ++self.flushesEnqueued;
       return kj::evalNow([&self]() {
         // `flushImpl()` can throw, so we need to wrap it in `evalNow()` to observe all pathways.
         return self.flushImpl();
-      }).attach(kj::defer([&self]() { --self.flushesEnqueued; }));
-    });
+      }).attach(kj::defer([weakThis]() {
+        KJ_IF_SOME(self, weakThis.tryGet()) {
+          --self.flushesEnqueued;
+        }
+      }));
+    }));
 
     if (options.allowUnconfirmed) {
       // Don't apply output gate. But, if an exception is thrown, we still want to break the gate,
       // so arrange for that.
       flushPromise = flushPromise.catch_([weakThis = addWeakToThis()](kj::Exception&& e) {
-        return KJ_REQUIRE_NONNULL(weakThis.tryGet(), "ActorCache destroyed during flush")
-            .gate.lockWhile(kj::Promise<void>(kj::mv(e)), nullptr);
+        KJ_IF_SOME(self, weakThis.tryGet()) {
+          return self.gate.lockWhile(kj::Promise<void>(kj::mv(e)), nullptr);
+        }
+        return kj::Promise<void>(kj::mv(e));
       });
     } else {
       flushPromise = gate.lockWhile(kj::mv(flushPromise), currentFlushSpan.addRef());
@@ -2382,6 +2392,18 @@ void ActorCache::shutdown(kj::Maybe<const kj::Exception&> maybeException) {
   } else {
     // We've already experienced a terminal exception either from shutdown or OOM, there should
     // already be a flush scheduled that will break the output gate.
+  }
+}
+
+void ActorCache::abort(const kj::Exception& exception) {
+  shutdown(exception);
+  // Cancel flushes first via `abortCanceler` (wrapping scheduled flushes outside their retry/error
+  // handler) before canceling `oomCanceler` (which cancels in-flight reads without adding a
+  // second canceler adapter to every read).
+  abortCanceler.cancel(exception);
+  oomCanceler.cancel(exception);
+  KJ_IF_SOME(deleteAllState, requestedDeleteAll) {
+    deleteAllState.countFulfiller->reject(exception.clone());
   }
 }
 

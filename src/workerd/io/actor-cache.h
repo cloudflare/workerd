@@ -259,6 +259,12 @@ class ActorCacheInterface: public ActorCacheOps, public kj::PtrTarget {
 
   virtual void shutdown(kj::Maybe<const kj::Exception&> maybeException) = 0;
 
+  // Like shutdown(), but also synchronously cancels local in-flight storage RPCs, flushes,
+  // commits, and alarm scheduling requests (stopping retries and new requests) even if another
+  // reference keeps the cache alive. Already-sent wire messages rely on storage-layer ownership
+  // fencing.
+  virtual void abort(const kj::Exception& exception) = 0;
+
   // Possible armAlarmHandler() return values:
   //
   // Alarm should be canceled without retry (because alarm state has changed such that the
@@ -441,6 +447,7 @@ class ActorCache final: public ActorCacheInterface {
       WriteOptions options, SpanParent traceSpan, DeleteAllOptions deleteAllOptions = {}) override;
   kj::Maybe<kj::Promise<void>> evictStale(kj::Date now) override;
   void shutdown(kj::Maybe<const kj::Exception&> maybeException) override;
+  void abort(const kj::Exception& exception) override;
 
   kj::OneOf<CancelAlarmHandler, RunAlarmHandler> armAlarmHandler(kj::Date scheduledTime,
       SpanParent parentSpan,
@@ -847,6 +854,11 @@ class ActorCache final: public ActorCacheInterface {
 
   kj::Maybe<DeleteAllState> requestedDeleteAll;
 
+  // Canceled on abort() to stop in-flight flushes (including deleteAll() and retries)
+  // synchronously without altering ordinary shutdown() or OOM handling. Declared before
+  // `lastFlush` so normal destruction drops `lastFlush` first.
+  kj::Canceler abortCanceler;
+
   // Promise for the completion of the previous flush. We can only execute one flushImpl() at a time
   // because we can't allow out-of-order writes.
   kj::ForkedPromise<void> lastFlush = kj::Promise<void>(kj::READY_NOW).fork();
@@ -858,7 +870,7 @@ class ActorCache final: public ActorCacheInterface {
   // describes the problem.
   kj::Maybe<kj::Exception> maybeTerminalException;
 
-  // Will be canceled if and when `oomException` becomes non-null.
+  // Used to cancel in-flight storage operations if we run out of memory or on abort().
   kj::Canceler oomCanceler;
 
   // Type of a lock on `SharedLru::cleanList`. We use the same lock to protect `currentValues`.

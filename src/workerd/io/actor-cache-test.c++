@@ -5736,11 +5736,13 @@ KJ_TEST("ActorCache can shutdown") {
       test.gate.wait(nullptr).wait(ws);
     }
 
-    // Puts and deletes, even with allowedUnconfirmed, should throw.
+    // Puts, deletes, and alarm operations, even with allowUnconfirmed, should throw.
     WD_EXPECT_THROW(error, test.put("foo", "baz"));
     WD_EXPECT_THROW(error, test.put("foo", "bat", {.allowUnconfirmed = true}));
     WD_EXPECT_THROW(error, test.delete_("foo"));
     WD_EXPECT_THROW(error, test.delete_("foo", {.allowUnconfirmed = true}));
+    WD_EXPECT_THROW(error, test.getAlarm());
+    WD_EXPECT_THROW(error, test.setAlarm(1 * kj::SECONDS + kj::UNIX_EPOCH));
 
     if (!res.shouldBreakOutputGate) {
       // We tried to use storage after shutdown, we should now be breaking the output gate.
@@ -5848,6 +5850,173 @@ KJ_TEST("ActorCache can shutdown") {
     // Nothing else should have made it to storage.
     test.mockStorage->expectNoActivity(test.ws);
   });
+}
+
+KJ_TEST("ActorCache abort cancels in-flight flushes while cache stays alive") {
+  auto verifyAbort = [](ActorCache::WriteOptions writeOptions, kj::Exception abortError) {
+    auto test = ActorCacheTest({.monitorOutputGate = false});
+    auto& ws = test.ws;
+
+    test.put("foo", "bar", writeOptions);
+    auto op = test.mockStorage->expectCall("put", ws).withParams(
+        CAPNP(entries = [(key = "foo", value = "bar")]));
+    auto readPromise = test.get("missing").get<kj::Promise<kj::Maybe<kj::String>>>();
+    auto readOp = test.mockStorage->expectCall("get", ws).withParams(CAPNP(key = "missing"));
+    auto flushPromise = KJ_REQUIRE_NONNULL(test.cache.onNoPendingFlush(nullptr));
+    KJ_EXPECT(!flushPromise.poll(ws));
+    KJ_EXPECT(!readPromise.poll(ws));
+
+    test.cache.abort(abortError);
+    op.expectCanceled();
+    readOp.expectCanceled();
+
+    WD_EXPECT_THROW(abortError, flushPromise.wait(ws));
+    WD_EXPECT_THROW(abortError, readPromise.wait(ws));
+    KJ_EXPECT(test.cache.onNoPendingFlush(nullptr) == kj::none);
+    WD_EXPECT_THROW(abortError, test.gate.wait(nullptr).wait(ws));
+
+    // No retry RPC should have been sent, and subsequent operations fail with the abort error.
+    test.mockStorage->expectNoActivity(ws);
+    WD_EXPECT_THROW(abortError, test.put("foo", "baz", writeOptions));
+    WD_EXPECT_THROW(abortError, test.getAlarm());
+    WD_EXPECT_THROW(abortError, test.setAlarm(1 * kj::SECONDS + kj::UNIX_EPOCH, writeOptions));
+    test.mockStorage->expectNoActivity(ws);
+  };
+
+  verifyAbort({}, KJ_EXCEPTION(DISCONNECTED, "aborted"));
+  verifyAbort({.allowUnconfirmed = true}, KJ_EXCEPTION(DISCONNECTED, "aborted unconfirmed"));
+  verifyAbort({.allowUnconfirmed = true}, KJ_EXCEPTION(FAILED, "aborted with non-disconnect"));
+}
+
+KJ_TEST("ActorCache abort rejects cached and in-memory alarm operations") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+  auto mockPair = MockServer::make<rpc::ActorStorage::Stage>();
+  auto mockStorage = kj::mv(mockPair.mock);
+  ActorCache::SharedLru lru({.neverFlush = true});
+  OutputGate gate;
+
+  struct CountingHooks final: public ActorCache::Hooks {
+    uint alarmUpdates = 0;
+    void updateAlarmInMemory(kj::Maybe<kj::Date>) override {
+      ++alarmUpdates;
+    }
+  } hooks;
+
+  ActorCache cache(kj::mv(mockPair.client), lru, gate, hooks);
+  auto alarmTime = 5 * kj::SECONDS + kj::UNIX_EPOCH;
+  cache.setAlarm(alarmTime, {}, nullptr);
+  KJ_EXPECT(hooks.alarmUpdates == 1);
+
+  auto abortError = KJ_EXCEPTION(DISCONNECTED, "aborted alarm cache");
+  cache.abort(abortError);
+
+  WD_EXPECT_THROW(abortError, cache.getAlarm({}));
+  WD_EXPECT_THROW(abortError, cache.setAlarm(alarmTime, {}, nullptr));
+  WD_EXPECT_THROW(abortError, cache.setAlarm(10 * kj::SECONDS + kj::UNIX_EPOCH, {}, nullptr));
+  KJ_EXPECT(hooks.alarmUpdates == 1);
+  mockStorage->expectNoActivity(ws);
+}
+
+KJ_TEST("ActorCache abort followed by cache destruction settles retained flush branch safely") {
+  enum class FlushStage { BEFORE_FIRST_TURN, IN_FLIGHT, QUEUED_SECOND };
+
+  auto verifyDestroyedAfterAbort = [](ActorCache::WriteOptions writeOptions, FlushStage stage) {
+    kj::EventLoop loop;
+    kj::WaitScope ws(loop);
+    auto mockPair = MockServer::make<rpc::ActorStorage::Stage>();
+    auto mockStorage = kj::mv(mockPair.mock);
+    ActorCache::SharedLru lru({
+      .softLimit = 512 * 1024,
+      .hardLimit = 1024 * 1024,
+      .staleTimeout = 1 * kj::SECONDS,
+      .dirtyListByteLimit = 64 * 1024,
+      .maxKeysPerRpc = 128,
+    });
+    OutputGate gate;
+    auto cache = kj::heap<ActorCache>(kj::mv(mockPair.client), lru, gate);
+
+    cache->put(kj::str("foo"), kj::heapArray("bar"_kj.asBytes()), writeOptions, nullptr);
+    kj::Maybe<MockServer::ExpectedCall> op;
+    if (stage != FlushStage::BEFORE_FIRST_TURN) {
+      op = mockStorage->expectCall("put", ws).withParams(
+          CAPNP(entries = [(key = "foo", value = "bar")]));
+    }
+    if (stage == FlushStage::QUEUED_SECOND) {
+      cache->put(kj::str("bar"), kj::heapArray("baz"_kj.asBytes()), writeOptions, nullptr);
+    }
+    auto flushPromise = KJ_REQUIRE_NONNULL(cache->onNoPendingFlush(nullptr));
+    KJ_EXPECT(!flushPromise.poll(ws));
+
+    auto abortError = KJ_EXCEPTION(DISCONNECTED, "aborted before destroy");
+    cache->abort(abortError);
+    KJ_IF_SOME(call, op) {
+      call.expectCanceled();
+    }
+
+    // Destroy ActorCache before the event loop processes the retained flush rejection.
+    cache = nullptr;
+    WD_EXPECT_THROW(abortError, flushPromise.wait(ws));
+    mockStorage->expectDropped(ws);
+  };
+
+  for (auto stage:
+      {FlushStage::BEFORE_FIRST_TURN, FlushStage::IN_FLIGHT, FlushStage::QUEUED_SECOND}) {
+    verifyDestroyedAfterAbort({}, stage);
+    verifyDestroyedAfterAbort({.allowUnconfirmed = true}, stage);
+  }
+}
+
+KJ_TEST("ActorCache abort cancels stalled deleteAll() while cache stays alive") {
+  auto test = ActorCacheTest({.monitorOutputGate = false});
+  auto& ws = test.ws;
+
+  // Stage a dirty write followed by deleteAll() so flushImpl() runs startFlushTransaction(),
+  // finishes it, and transitions into flushImplDeleteAll().
+  test.put("foo", "bar");
+  auto deleteAllResults = test.cache.deleteAll({}, nullptr);
+  auto countPromise = kj::mv(deleteAllResults.count);
+  auto flushPromise = KJ_REQUIRE_NONNULL(test.cache.onNoPendingFlush(nullptr));
+
+  test.mockStorage->expectCall("put", ws)
+      .withParams(CAPNP(entries = [(key = "foo", value = "bar")]))
+      .thenReturn(CAPNP());
+  auto deleteAllOp = test.mockStorage->expectCall("deleteAll", ws);
+  KJ_EXPECT(!flushPromise.poll(ws));
+  KJ_EXPECT(!countPromise.poll(ws));
+
+  auto abortError = KJ_EXCEPTION(DISCONNECTED, "aborted during deleteAll");
+  test.cache.abort(abortError);
+  deleteAllOp.expectCanceled();
+
+  WD_EXPECT_THROW(abortError, flushPromise.wait(ws));
+  WD_EXPECT_THROW(abortError, countPromise.wait(ws));
+  KJ_EXPECT(test.cache.onNoPendingFlush(nullptr) == kj::none);
+  WD_EXPECT_THROW(abortError, test.gate.wait(nullptr).wait(ws));
+
+  // No retry RPC should have been sent, and subsequent operations fail with the abort error.
+  test.mockStorage->expectNoActivity(ws);
+  WD_EXPECT_THROW(abortError, test.put("foo", "baz"));
+}
+
+KJ_TEST("ActorCache shutdown preserves original error when in-flight flush fails") {
+  auto test = ActorCacheTest({.monitorOutputGate = false});
+  auto& ws = test.ws;
+
+  test.put("foo", "bar");
+  auto op = test.mockStorage->expectCall("put", ws).withParams(
+      CAPNP(entries = [(key = "foo", value = "bar")]));
+  auto flushPromise = KJ_REQUIRE_NONNULL(test.cache.onNoPendingFlush(nullptr));
+  KJ_EXPECT(!flushPromise.poll(ws));
+
+  test.cache.shutdown(KJ_EXCEPTION(DISCONNECTED, "ordinary shutdown"));
+
+  // A genuine storage failure arriving after ordinary shutdown() must keep its original
+  // classification rather than being replaced by the shutdown exception.
+  kj::mv(op).thenThrow(KJ_EXCEPTION(FAILED, "jsg.Error: storage backend failure"));
+
+  KJ_EXPECT_THROW_MESSAGE("jsg.Error: storage backend failure", flushPromise.wait(ws));
+  KJ_EXPECT_THROW_MESSAGE("jsg.Error: storage backend failure", test.gate.wait(nullptr).wait(ws));
 }
 
 KJ_TEST("ActorCache alarm cleared by abandonAlarm") {

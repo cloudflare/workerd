@@ -1248,6 +1248,10 @@ class Worker::Actor final: public kj::Refcounted {
   // interactions between `onAbort` and `onShutdown` promises.
   void shutdownActorCache(kj::Maybe<const kj::Exception&> error);
 
+  // Like shutdownActorCache(), but also synchronously cancels the storage layer's in-flight work.
+  // See ActorCacheInterface::abort().
+  void abortActorCache(const kj::Exception& error);
+
   // Immediately, synchronously abort all work going on in the actor. All requests throw the
   // given exception, marked as delivered to the actor. All background work stops. Any async task
   // that holds a strong reference on the Actor is canceled, so that there should be no more

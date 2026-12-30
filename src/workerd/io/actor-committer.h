@@ -115,6 +115,10 @@ class ActorCommitter final: public kj::PtrTarget {
     return confirmedAlarmVersion == alarmVersion;
   }
 
+  // Synchronously cancels in-flight alarm scheduling requests and pending commit merges, and
+  // prevents new alarm requests or commit callbacks from starting.
+  void abort(const kj::Exception& exception);
+
  private:
   kj::Function<kj::Promise<void>(SpanParent)> commitCallback;
   Hooks& hooks;
@@ -153,6 +157,11 @@ class ActorCommitter final: public kj::PtrTarget {
   // it is still the latest.
   uint64_t latestAlarmRequest = 0;
 
+  // Set by abort(). Declared alongside `abortCanceler` before `alarmLaterInFlight` so normal
+  // destruction drops `alarmLaterInFlight` first.
+  kj::Maybe<kj::Exception> abortException;
+  kj::Canceler abortCanceler;
+
   // A promise for an in-progress alarm notification update and database commit.
   kj::Maybe<kj::ForkedPromise<void>> pendingCommit;
 
@@ -190,9 +199,9 @@ class ActorCommitter final: public kj::PtrTarget {
   // it has finished.
   void requestInBackground(CommittedAlarm alarm, SpanParent parentSpan);
 
-  // Tracks a settled request so sync() can wait for it and later requests serialize behind it
-  // through alarmLaterInFlight.
-  void trackLaterAlarmRequest(kj::Promise<void> settled);
+  // Tracks a request (catching and logging errors so the chain stays usable) so sync() can wait for
+  // it and later requests serialize behind it through alarmLaterInFlight.
+  void trackLaterAlarmRequest(kj::Promise<void> request);
 
   // Resolves once `count` tracked requests have finished, or once none is in flight.
   kj::Promise<void> whenLaterAlarmRequestsFinished(uint64_t count);

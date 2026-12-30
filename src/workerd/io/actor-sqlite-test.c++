@@ -4813,5 +4813,156 @@ KJ_TEST("ActorSqlite abandonAlarm returns kj::none when inAlarmHandler") {
   KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
 }
 
+KJ_TEST("ActorSqlite abort cancels stalled precommit alarm without invoking commitCallback") {
+  ActorSqliteTest test({.monitorOutputGate = false});
+
+  test.setAlarm(oneMs);
+  auto syncPromise = KJ_REQUIRE_NONNULL(test.sync());
+  auto alarmFulfiller = kj::mv(test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]);
+  KJ_EXPECT(!syncPromise.poll(test.ws));
+  KJ_EXPECT(alarmFulfiller->isWaiting());
+
+  auto abortError = KJ_EXCEPTION(DISCONNECTED, "aborted during precommit alarm");
+  test.actor.abort(abortError);
+
+  // The precommit alarm scheduling request must be canceled synchronously while ActorSqlite stays
+  // alive, and commitCallback() must never be invoked even if the alarm fulfiller later resolves.
+  KJ_EXPECT(!alarmFulfiller->isWaiting());
+  alarmFulfiller->fulfill();
+  test.pollAndExpectCalls({});
+
+  KJ_EXPECT_THROW_MESSAGE("aborted during precommit alarm", syncPromise.wait(test.ws));
+  KJ_EXPECT_THROW_MESSAGE("aborted during precommit alarm", test.gate.wait(nullptr).wait(test.ws));
+  KJ_EXPECT_THROW_MESSAGE("aborted during precommit alarm", test.put("k", "v"));
+}
+
+KJ_TEST("ActorSqlite abort cancels in-flight commit and move-later alarm while alive") {
+  // 1. In-flight commit callback is canceled synchronously on abort().
+  {
+    ActorSqliteTest test({.monitorOutputGate = false});
+
+    test.put("foo", "bar");
+    auto syncPromise = KJ_REQUIRE_NONNULL(test.sync());
+    auto commitFulfiller = kj::mv(test.pollAndExpectCalls({"commit"})[0]);
+    KJ_EXPECT(commitFulfiller->isWaiting());
+
+    auto abortError = KJ_EXCEPTION(DISCONNECTED, "aborted during commit");
+    test.actor.abort(abortError);
+
+    KJ_EXPECT(!commitFulfiller->isWaiting());
+    KJ_EXPECT_THROW_MESSAGE("aborted during commit", syncPromise.wait(test.ws));
+    KJ_EXPECT_THROW_MESSAGE("aborted during commit", test.gate.wait(nullptr).wait(test.ws));
+    test.pollAndExpectCalls({});
+  }
+
+  // 2. Stalled post-commit move-later alarm is canceled synchronously on abort().
+  {
+    ActorSqliteTest test({.monitorOutputGate = false});
+
+    test.setAlarm(oneMs);
+    test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+    test.pollAndExpectCalls({"commit"})[0]->fulfill();
+    test.pollAndExpectCalls({});
+
+    // Move the alarm later so requestInBackground() starts an async scheduleRun(2ms) after commit.
+    test.setAlarm(twoMs);
+    test.pollAndExpectCalls({"commit"})[0]->fulfill();
+    auto moveLaterFulfiller = kj::mv(test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]);
+    auto syncPromise = KJ_REQUIRE_NONNULL(test.sync());
+    KJ_EXPECT(!syncPromise.poll(test.ws));
+    KJ_EXPECT(moveLaterFulfiller->isWaiting());
+
+    test.actor.abort(KJ_EXCEPTION(DISCONNECTED, "aborted during move-later alarm"));
+    KJ_EXPECT(!moveLaterFulfiller->isWaiting());
+    KJ_EXPECT_THROW_MESSAGE("aborted during move-later alarm", syncPromise.wait(test.ws));
+    test.pollAndExpectCalls({});
+  }
+}
+
+KJ_TEST(
+    "ActorSqlite destruction with retained scheduleCommit promise does not dereference freed storage") {
+  // Destroy ActorSqlite both while OutputGate is still alive and after OutputGate is destroyed.
+  for (bool destroyGateFirst: {false, true}) {
+    kj::EventLoop loop;
+    kj::WaitScope ws(loop);
+    auto vfsDir = kj::newInMemoryDirectory(kj::nullClock());
+    SqliteDatabase::Vfs vfs(*vfsDir);
+    SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+    ActorSqlite::Hooks hooks;
+
+    kj::Maybe<kj::Own<kj::PromiseFulfiller<void>>> commitFulfiller;
+    kj::Maybe<OutputGate> gate;
+    gate.emplace();
+    kj::Maybe<ActorSqlite> actor;
+    actor.emplace(kj::attachRef(db), KJ_ASSERT_NONNULL(gate), [&](SpanParent) -> kj::Promise<void> {
+      auto [promise, fulfiller] = kj::newPromiseAndFulfiller<void>();
+      commitFulfiller = kj::mv(fulfiller);
+      return kj::mv(promise);
+    }, hooks);
+
+    auto retainedCommit = KJ_ASSERT_NONNULL(actor).scheduleCommit(nullptr);
+    ws.poll();
+    KJ_ASSERT(commitFulfiller != kj::none);
+    KJ_EXPECT(!retainedCommit.poll(ws));
+
+    if (destroyGateFirst) {
+      gate = kj::none;
+    }
+    // Destroy ActorSqlite while `retainedCommit` is still held by the caller.
+    actor = kj::none;
+    KJ_EXPECT(!KJ_ASSERT_NONNULL(commitFulfiller)->isWaiting());
+
+    KJ_EXPECT_THROW_MESSAGE("operation canceled", retainedCommit.wait(ws));
+    if (!destroyGateFirst) {
+      KJ_EXPECT(KJ_ASSERT_NONNULL(gate).isBroken());
+    }
+  }
+}
+
+KJ_TEST("ActorSqlite abort followed by destruction rejects retained sync on move-later alarm") {
+  kj::EventLoop loop;
+  kj::WaitScope ws(loop);
+  auto vfsDir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*vfsDir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+  OutputGate gate;
+
+  struct AlarmHooks final: public ActorSqlite::Hooks {
+    kj::Vector<kj::Own<kj::PromiseFulfiller<void>>> alarmFulfillers;
+    kj::Promise<void> scheduleRun(kj::Maybe<kj::Date>, kj::Promise<void> priorTask) override {
+      auto [promise, fulfiller] = kj::newPromiseAndFulfiller<void>();
+      alarmFulfillers.add(kj::mv(fulfiller));
+      return priorTask.then([p = kj::mv(promise)]() mutable { return kj::mv(p); });
+    }
+  } hooks;
+
+  kj::Maybe<ActorSqlite> actor;
+  actor.emplace(kj::attachRef(db), gate,
+      [](SpanParent) -> kj::Promise<void> { return kj::READY_NOW; }, hooks);
+
+  auto& a = KJ_ASSERT_NONNULL(actor);
+  a.setAlarm(oneMs, {}, nullptr);
+  ws.poll();
+  KJ_ASSERT(hooks.alarmFulfillers.size() == 1);
+  hooks.alarmFulfillers[0]->fulfill();
+  ws.poll();
+
+  // Move the alarm later so the commit completes and a background move-later alarm stays in flight.
+  a.setAlarm(twoMs, {}, nullptr);
+  ws.poll();
+  KJ_ASSERT(hooks.alarmFulfillers.size() == 2);
+  auto moveLaterFulfiller = kj::mv(hooks.alarmFulfillers[1]);
+  auto syncPromise = KJ_REQUIRE_NONNULL(a.onNoPendingFlush(nullptr));
+  KJ_EXPECT(!syncPromise.poll(ws));
+  KJ_EXPECT(moveLaterFulfiller->isWaiting());
+
+  a.abort(KJ_EXCEPTION(DISCONNECTED, "aborted before destroy"));
+  KJ_EXPECT(!moveLaterFulfiller->isWaiting());
+  // Destroy ActorSqlite before the event loop settles `syncPromise`.
+  actor = kj::none;
+
+  KJ_EXPECT_THROW_MESSAGE("aborted before destroy", syncPromise.wait(ws));
+}
+
 }  // namespace
 }  // namespace workerd

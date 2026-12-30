@@ -39,6 +39,9 @@ kj::Promise<void> ActorCommitter::requestScheduledAlarm(
     kj::Maybe<kj::Date> requestedTime, kj::Promise<void> priorTask) {
   // Not using coroutines here, because it's important for correctness in workerd that a
   // synchronously thrown exception in scheduleRun() can escape synchronously to the caller.
+  KJ_IF_SOME(e, abortException) {
+    return e.clone();
+  }
 
   bool movingAlarmLater = willFireEarlier(alarmScheduledNoLaterThan, requestedTime);
   if (movingAlarmLater) {
@@ -52,7 +55,7 @@ kj::Promise<void> ActorCommitter::requestScheduledAlarm(
   }
 
   auto requestNumber = ++latestAlarmRequest;
-  return hooks.scheduleRun(requestedTime, kj::mv(priorTask))
+  return abortCanceler.wrap(hooks.scheduleRun(requestedTime, kj::mv(priorTask)))
       .then([weakThis = addWeakToThis(), movingAlarmLater, requestedTime, requestNumber]() {
     if (!movingAlarmLater) {
       auto& self = KJ_REQUIRE_NONNULL(
@@ -71,7 +74,16 @@ kj::Promise<void> ActorCommitter::requestCommittedAlarm(kj::Promise<void> priorT
   return requestScheduledAlarm(committedAlarm, kj::mv(priorTask));
 }
 
-void ActorCommitter::trackLaterAlarmRequest(kj::Promise<void> settled) {
+void ActorCommitter::trackLaterAlarmRequest(kj::Promise<void> request) {
+  auto settled = kj::mv(request).catch_([weakThis = addWeakToThis()](kj::Exception&& e) {
+    // If an exception occurs when scheduling the alarm later, it's OK -- the alarm will
+    // eventually fire at the earlier time, and the rescheduling will be retried.
+    // We catch here to prevent the chain from breaking on errors.
+    KJ_IF_SOME(self, weakThis.tryGet()) {
+      if (self.abortException != kj::none) return;
+    }
+    LOG_WARNING_PERIODICALLY("NOSENTRY SQLite reschedule later alarm failed", e);
+  });
   ++laterAlarmRequestsStarted;
   // Wait for any earlier tracked request too, so `alarmLaterInFlight` resolves only once both
   // finish, even if a scheduler completes a later request before an earlier one.
@@ -95,11 +107,7 @@ kj::Promise<void> ActorCommitter::rescheduleTrackedAlarm() {
   // errors). We track it directly here rather than using requestConfirmedAlarm() because callers
   // need that separate uncaught branch.
   auto schedulingPromise = requestCommittedAlarm(alarmLaterInFlight.addBranch()).fork();
-  trackLaterAlarmRequest(schedulingPromise.addBranch().catch_([](kj::Exception&& e) {
-    // Caught so that later requests can still wait for this one. The caller's branch gets the
-    // failure, too.
-    LOG_WARNING_PERIODICALLY("NOSENTRY SQLite reschedule later alarm failed", e);
-  }));
+  trackLaterAlarmRequest(schedulingPromise.addBranch());
   commitTasks.add(alarmLaterInFlight.addBranch());
   return schedulingPromise.addBranch();
 }
@@ -114,6 +122,9 @@ void ActorCommitter::requestConfirmedAlarm(SpanParent parentSpan) {
 }
 
 void ActorCommitter::requestInBackground(CommittedAlarm alarm, SpanParent parentSpan) {
+  if (abortException != kj::none) {
+    return;
+  }
   if (alarmLaterIsInFlight) {
     // Only the latest confirmed alarm matters once the request in flight has finished.
     parkedAlarm = alarm;
@@ -125,19 +136,13 @@ void ActorCommitter::requestInBackground(CommittedAlarm alarm, SpanParent parent
   requestedAlarmVersion = alarm.version;
   auto request = requestScheduledAlarm(alarm.time, alarmLaterInFlight.addBranch());
   alarmLaterIsInFlight = true;
-  auto settled = kj::mv(request)
-                     .attach(parentSpan.newChild("actor_sqlite_alarm_sync"_kjc))
-                     .catch_([](kj::Exception&& e) {
-    // If an exception occurs when scheduling the alarm later, it's OK -- the alarm will
-    // eventually fire at the earlier time, and the rescheduling will be retried.
-    // We catch here to prevent the chain from breaking on errors.
-    LOG_WARNING_PERIODICALLY("NOSENTRY SQLite reschedule later alarm failed", e);
-  });
-  trackLaterAlarmRequest(kj::mv(settled));
+  trackLaterAlarmRequest(
+      kj::mv(request).attach(parentSpan.newChild("actor_sqlite_alarm_sync"_kjc)));
 
   commitTasks.add(alarmLaterInFlight.addBranch()
                       .then([this]() {
     alarmLaterIsInFlight = false;
+    if (abortException != kj::none) return;
     KJ_IF_SOME(alarm, kj::mv(parkedAlarm)) {
       // It may have been requested in the meantime, e.g. by armAlarm().
       if (alarm.version > requestedAlarmVersion) {
@@ -164,19 +169,22 @@ kj::Promise<void> ActorCommitter::whenCurrentLaterAlarmRequestsFinished() {
 }
 
 kj::Promise<void> ActorCommitter::whenLaterAlarmRequestsFinished(uint64_t count) {
+  KJ_IF_SOME(e, abortException) {
+    return e.clone();
+  }
   // The request counted on may never start, e.g. when another commit moves the alarm earlier. That
   // commit requests its own alarm before it commits.
   if (laterAlarmRequestsFinished >= count ||
       (laterAlarmRequestsFinished == laterAlarmRequestsStarted && !alarmLaterIsInFlight)) {
     return kj::READY_NOW;
   }
-  return alarmLaterInFlight.addBranch().then(
+  return abortCanceler.wrap(alarmLaterInFlight.addBranch().then(
       [weakThis = addWeakToThis(), count]() -> kj::Promise<void> {
     KJ_IF_SOME(self, weakThis.tryGet()) {
       return self.whenLaterAlarmRequestsFinished(count);
     }
     return kj::READY_NOW;
-  });
+  }));
 }
 
 ActorCommitter::PrecommitAlarmState ActorCommitter::startPrecommit(
@@ -261,6 +269,9 @@ kj::Promise<void> ActorCommitter::commit(
   // Capture the alarm version before going async, since this commit confirms no later one.
   auto alarmVersionBeforeAsync = alarmVersion;
 
+  KJ_IF_SOME(e, abortException) {
+    kj::throwException(e.clone());
+  }
   // Issue the commitCallback() request to persist the db state, then synchronously clear the
   // pending commit so that the next commit() invocation starts its own set of precommit alarm
   // updates and db commit.
@@ -288,6 +299,15 @@ kj::Promise<void> ActorCommitter::commit(
   //  4. This avoids race conditions where a later commit moved the alarm earlier, requiring a
   //     pre-commit alarm update, and this update may have already been made before we get here.
   requestConfirmedAlarm(commitSpan);
+}
+
+void ActorCommitter::abort(const kj::Exception& exception) {
+  if (abortException == kj::none) {
+    abortException = exception.clone();
+  }
+  parkedAlarm = kj::none;
+  abortCanceler.cancel(exception);
+  pendingCommit = kj::none;
 }
 
 const ActorCommitter::Hooks ActorCommitter::Hooks::DEFAULT = ActorCommitter::Hooks{};
