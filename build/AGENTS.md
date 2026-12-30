@@ -72,17 +72,25 @@ that adds workerd-specific static checks:
   (`jsg::Ref`, `jsg::JsRef`, `jsg::V8Ref`, `jsg::Function`, `jsg::Promise`,
   `jsg::Value`, etc., plus `kj::Maybe`/`Array`/`Vector`/
   `OneOf` and `jsg::Optional` wrappers thereof) are missing from `visitForGc()`.
-- `jsg-thread-bound-member`: flags members of JSG resource types that only an
+- `jsg-thread-bound-member`: flags state stored on the V8 heap that only an
   IoContext's thread may touch: non-atomic shared ownership (`kj::Rc`,
-  `kj::WeakRc`, or a `kj::Own` of a `kj::Refcounted` type, another resource's
-  included) and KJ async or I/O objects not held in an `IoOwn`. It looks
-  through library containers, `workerd::RingBuffer`, `jsg::MemoizedIdentity`,
+  `kj::WeakRc`, or a `kj::Own` of a `kj::Refcounted` type, another
+  resource's included) and KJ async, I/O, or Cap'n Proto RPC objects
+  (`capnp::Capability::Client`, `capnp::Response`, `capnp::AnyPointer::Pipeline`,
+  `capnp::RemotePromise`) not held in an `IoOwn`. It checks members of JSG
+  resource types as well as call sites that park values on the V8 heap:
+  `jsg::wrapOpaque()` / `Lock::opaque()` arguments, `jsg::Promise::then()` /
+  `catch_()` continuations and results, `Resolver::resolve()`,
+  `Lock::resolvedPromise()`, `Lock::evalNow()`, and `IoContext::awaitIo*()` /
+  `awaitDeferredProxy()` results. It looks through library containers,
+  `workerd::RingBuffer`, `jsg::MemoizedIdentity`, `jsg::VisitableLambda`,
   structs held by value, exclusive `kj::Own`s and `jsg::TracedOwn`s, and
   `jsg::IsolateRc`s, and for async objects only through `kj::Arc`s and owners
   of atomically counted types, whose last reference may drop on any thread. It
   stops at `IoOwn`, `IoPtr`, `jsg::Ref` and other jsg handles. Suppress a
-  member known to be safe with `// NOLINT(jsg-thread-bound-member)` plus the
-  reason. Run only this check with `--config=clang-tidy-thread-bound-member`.
+  member or call known to be safe with `// NOLINT(jsg-thread-bound-member)`
+  plus the reason. Run only this check with
+  `--config=clang-tidy-thread-bound-member`.
   Test: `//tools/clang-tidy:thread-bound-member-test`.
 - `jsg-traced-own`: flags visiting through a `kj::Own` (directly, through
   `get()`, or through a local reference or pointer to its object) from a

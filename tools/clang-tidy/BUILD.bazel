@@ -6,9 +6,11 @@
     owner (kj::Rc, kj::Arc, or a kj::Own of a refcounted type).
   - `jsg-stable-visit`: flags visitForGc() bodies that visit a member under a
     condition that does not depend on that member.
-  - `jsg-thread-bound-member`: flags JSG resource members that only an
-    IoContext's thread may touch (non-atomic shared ownership, KJ async and
-    I/O objects) held without an IoOwn.
+  - `jsg-thread-bound-member`: flags state stored on the V8 heap (JSG resource
+    members, wrapOpaque()/Lock::opaque() arguments, jsg::Promise continuations
+    and results, and IoContext::awaitIo*()/awaitDeferredProxy() results) that
+    only an IoContext's thread may touch (non-atomic shared ownership, KJ async
+    and I/O objects, and Cap'n Proto RPC handles) held without an IoOwn.
   - `jsg-visit-for-gc`: validates JSG resource types correctly visit their
     GC roots.
   - `jsg-js-reentry`: flags borrows into JSG-owned state used after a call
@@ -380,6 +382,13 @@ wd_sh_test(
         "@platforms//cpu:x86_64",
     ],
 )
+
+exports_files([
+    "thread-bound-member-mocks.h",
+    "thread-bound-member-negative-test.c++",
+    "thread-bound-member-positive-test.c++",
+    "thread-bound-member-test.sh",
+])
 
 sh_test(
     name = "thread-bound-member-test",

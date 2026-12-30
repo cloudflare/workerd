@@ -866,12 +866,12 @@ jsg::Promise<void> whenBothResolved(
   struct Countdown {
     uint pending = 2;
   };
-  auto countdown = kj::rc<Countdown>();
+  auto countdown = jsg::isolateRc<Countdown>(js);
   auto paf = js.newPromiseAndResolver<void>();
 
   auto settle = [&](jsg::Promise<void>& promise) {
     promise.then(js,
-        JSG_VISITABLE_LAMBDA((resolver = paf.resolver.addRef(js), countdown = countdown.addRef()),
+        JSG_VISITABLE_LAMBDA((resolver = paf.resolver.addRef(js), countdown = countdown.addRef(js)),
             (resolver),
             (jsg::Lock& js) {
               if (--countdown->pending == 0) {

@@ -40,6 +40,10 @@ class OneOf {};
 template <typename Key, typename Value>
 class HashMap {};
 template <typename T>
+class Weak {
+  T* ptr;
+};
+template <typename T>
 class Promise {};
 template <typename T>
 class PromiseFulfiller {};
@@ -52,6 +56,25 @@ class AsyncOutputStream: private AsyncObject {};
 class AsyncIoStream: public AsyncInputStream, public AsyncOutputStream {};
 
 }  // namespace kj
+
+namespace capnp {
+
+struct Capability {
+  class Client {};
+};
+class ClientHook: public kj::Refcounted {};
+class PipelineHook: public kj::Refcounted {};
+class RequestHook {};
+class ResponseHook {};
+template <typename Results>
+class Response {};
+template <typename Params, typename Results>
+class Request {};
+struct AnyPointer {
+  class Pipeline {};
+};
+
+}  // namespace capnp
 
 namespace workerd {
 
@@ -86,5 +109,114 @@ class MemoizedIdentity {
   kj::OneOf<T, Value> value;
 };
 
+template <typename T>
+void wrapOpaque(int context, T&& value) {}
+
+template <typename Lambda, typename Visitor>
+class VisitableLambda {
+ public:
+  Lambda lambda;
+  Visitor visitor;
+  VisitableLambda(Lambda l, Visitor v)
+      : lambda(static_cast<Lambda&&>(l)),
+        visitor(static_cast<Visitor&&>(v)) {}
+  template <typename... Args>
+  auto operator()(Args&&... args) {
+    return lambda(static_cast<Args&&>(args)...);
+  }
+};
+
+template <typename T>
+class Promise;
+
+struct Lock {
+  template <typename T>
+  Promise<T> resolvedPromise(T value) {
+    wrapOpaque(0, static_cast<T&&>(value));
+    return {};
+  }
+
+  template <typename T>
+  void opaque(T&& inner) {
+    wrapOpaque(0, static_cast<T&&>(inner));
+  }
+
+  template <typename Func>
+  auto evalNow(Func&& func) -> Promise<decltype(func())> {
+    return resolvedPromise(func());
+  }
+};
+
+template <typename Func>
+void promiseContinuation(Lock& js, Func&& func) {
+  auto wrapper = [func = static_cast<Func&&>(func)](
+                     Lock& innerJs) mutable { return func(innerJs); };
+  wrapOpaque(0, static_cast<decltype(wrapper)&&>(wrapper));
+}
+
+template <typename T>
+class Promise {
+ public:
+  class Resolver {
+   public:
+    void resolve(Lock& js, T value) {}
+    void resolve(Lock& js, Promise<T> promise) {}
+  };
+
+  template <typename Func>
+  auto then(Lock& js, Func&& func) -> Promise<decltype(func(js))> {
+    promiseContinuation(js, static_cast<Func&&>(func));
+    return {};
+  }
+
+  template <typename Func, typename ErrFunc>
+  auto then(Lock& js, Func&& func, ErrFunc&& errFunc) -> Promise<decltype(func(js))> {
+    promiseContinuation(js, static_cast<Func&&>(func));
+    promiseContinuation(js, static_cast<ErrFunc&&>(errFunc));
+    return {};
+  }
+
+  template <typename Func>
+  auto catch_(Lock& js, Func&& func) -> Promise<T> {
+    promiseContinuation(js, static_cast<Func&&>(func));
+    return {};
+  }
+};
+
 }  // namespace jsg
+
+namespace api {
+template <typename T>
+struct DeferredProxy {};
+}  // namespace api
+
+class IoContext {
+ public:
+  template <typename T>
+  jsg::Promise<T> awaitIo(jsg::Lock& js, kj::Promise<T> promise) {
+    return {};
+  }
+
+  template <typename T, typename Func>
+  auto awaitIo(jsg::Lock& js, kj::Promise<T> promise, Func&& func)
+      -> jsg::Promise<decltype(func(js, static_cast<T&&>(*static_cast<T*>(nullptr))))> {
+    return {};
+  }
+
+  template <typename T>
+  jsg::Promise<T> awaitIoLegacy(jsg::Lock& js, kj::Promise<T> promise) {
+    return {};
+  }
+
+  template <typename T>
+  jsg::Promise<T> awaitDeferredProxy(jsg::Lock& js, kj::Promise<api::DeferredProxy<T>>&& promise) {
+    return {};
+  }
+
+  template <typename T, typename Func>
+  kj::Promise<void> awaitJs(jsg::Lock& js, jsg::Promise<T> promise, Func&& func) {
+    return {};
+  }
+};
+
 }  // namespace workerd

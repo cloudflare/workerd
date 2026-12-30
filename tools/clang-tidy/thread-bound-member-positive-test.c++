@@ -166,4 +166,73 @@ class HoldsMemoizedIdentity: public jsg::Object {
   jsg::MemoizedIdentity<kj::Promise<void>> memoizedTask;
 };
 
+// P26: Cap'n Proto Response and AnyPointer::Pipeline on a JSG resource.
+struct RpcResult {};
+class HoldsCapnpResponse: public jsg::Object {
+  capnp::Response<RpcResult> rpcResponse;
+};
+class HoldsCapnpPipeline: public jsg::Object {
+  capnp::AnyPointer::Pipeline rpcPipeline;
+};
+
+// P27-P39: V8-heap opaque values and JS promise continuations.
+struct CapturedPipes {
+  kj::Maybe<kj::Own<kj::AsyncInputStream>> stdoutInput;
+};
+
+void testOpaqueAndPromiseHazards(jsg::Lock& js,
+    IoContext& ioCtx,
+    jsg::Promise<void>& jsPromise,
+    jsg::Promise<capnp::Response<RpcResult>>::Resolver& resolver,
+    kj::Promise<capnp::Response<RpcResult>> kjRpcPromise,
+    kj::Own<kj::AsyncIoStream> stream,
+    kj::Rc<Shared> sharedRc,
+    CapturedPipes pipes,
+    capnp::Response<RpcResult> response) {
+  // P27: direct jsg::wrapOpaque with a KJ stream.
+  jsg::wrapOpaque(0, static_cast<kj::Own<kj::AsyncIoStream>&&>(stream));
+
+  // P28: jsg::Promise::then capturing a non-atomic kj::Rc.
+  (void)jsPromise.then(js, [sharedRc](jsg::Lock&) { return 0; });
+
+  // P29: jsg::Promise::then capturing a struct holding a KJ stream.
+  (void)jsPromise.then(js, [pipes](jsg::Lock&) { return 0; });
+
+  // P30: jsg::Promise::then returning a Cap'n Proto client into jsg::Promise<Client>.
+  (void)jsPromise.then(js, [](jsg::Lock&) -> capnp::Capability::Client { return {}; });
+
+  // P31: two-argument IoContext::awaitIo returning jsg::Promise<capnp::Response<T>>.
+  (void)ioCtx.awaitIo(js, static_cast<kj::Promise<capnp::Response<RpcResult>>&&>(kjRpcPromise));
+
+  // P32: jsg::Promise::Resolver::resolve with a capnp::Response.
+  resolver.resolve(js, static_cast<capnp::Response<RpcResult>&&>(response));
+
+  // P33: jsg::Lock::resolvedPromise with a non-atomic kj::Rc.
+  (void)js.resolvedPromise(sharedRc);
+
+  // P34: jsg::VisitableLambda (JSG_VISITABLE_LAMBDA) capturing a non-atomic kj::Rc.
+  auto visitable = jsg::VisitableLambda([sharedRc](jsg::Lock&) { return 0; }, [](int&) {});
+  (void)jsPromise.then(js, static_cast<decltype(visitable)&&>(visitable));
+
+  // P35: jsg::Lock::opaque with a KJ stream (reported once at caller, not in jsg header).
+  js.opaque(static_cast<kj::Own<kj::AsyncIoStream>&&>(stream));
+
+  // P36: jsg::Lock::evalNow returning a non-atomic kj::Rc (reported once at caller).
+  (void)js.evalNow([&]() { return sharedRc; });
+
+  // P37: IoContext::awaitIoLegacy returning jsg::Promise<capnp::Response<T>>.
+  (void)ioCtx.awaitIoLegacy(
+      js, static_cast<kj::Promise<capnp::Response<RpcResult>>&&>(kjRpcPromise));
+
+  // P38: IoContext::awaitDeferredProxy returning jsg::Promise<capnp::Response<T>>.
+  kj::Promise<api::DeferredProxy<capnp::Response<RpcResult>>> deferredProxyPromise;
+  (void)ioCtx.awaitDeferredProxy(js,
+      static_cast<kj::Promise<api::DeferredProxy<capnp::Response<RpcResult>>>&&>(
+          deferredProxyPromise));
+
+  // P39: 3-arg IoContext::awaitJs with a visitable continuation capturing a non-atomic kj::Rc.
+  auto awaitJsVisitable = jsg::VisitableLambda([sharedRc](jsg::Lock&) {}, [](int&) {});
+  (void)ioCtx.awaitJs(js, jsPromise, static_cast<decltype(awaitJsVisitable)&&>(awaitJsVisitable));
+}
+
 }  // namespace workerd::api

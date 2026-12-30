@@ -1674,7 +1674,8 @@ KJ_TEST("WritableStreamNativeSink pipeFrom rejects while a close is in flight") 
     })
             .then(js,
                 JSG_VISITABLE_LAMBDA((destination = kj::mv(destination),
-                                         fulfiller = kj::mv(paf.fulfiller), &context = env.context),
+                                         fulfiller = env.context.addObject(kj::mv(paf.fulfiller)),
+                                         &context = env.context),
                     (destination),
                     (jsg::Lock & js) mutable {
                       // Extract the sink the way the pipe dispatch would (extraction checks

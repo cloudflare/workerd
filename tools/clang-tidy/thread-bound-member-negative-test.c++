@@ -87,4 +87,36 @@ class HoldsCrossThreadFulfiller: public jsg::Object {
   kj::Own<kj::CrossThreadPromiseFulfiller<void>> crossThreadFulfiller;
 };
 
+// N11-N14: safe V8-heap opaque values and JS promise continuations.
+struct SafeRpcResult {};
+void testSafeOpaqueAndPromises(jsg::Lock& js,
+    IoContext& ioCtx,
+    jsg::Promise<void>& jsPromise,
+    jsg::Promise<int>::Resolver& resolver,
+    kj::Promise<capnp::Response<SafeRpcResult>> kjRpcPromise,
+    IoOwn<kj::AsyncIoStream> ownedStream,
+    kj::Arc<AtomicShared> atomicShared,
+    kj::Weak<kj::Own<kj::PromiseFulfiller<void>>> weakFulfiller) {
+  // N11: jsg::wrapOpaque with IoOwn and plain values.
+  jsg::wrapOpaque(0, static_cast<IoOwn<kj::AsyncIoStream>&&>(ownedStream));
+  jsg::wrapOpaque(0, 42);
+
+  // N12: jsg::Promise::then capturing IoOwn, kj::Arc, and non-owning kj::Weak, and returning IoOwn.
+  (void)jsPromise.then(
+      js, [ownedStream, atomicShared, weakFulfiller](jsg::Lock&) { return ownedStream; });
+
+  // N13: three-argument IoContext::awaitIo consuming capnp::Response and returning plain data.
+  (void)ioCtx.awaitIo(js, static_cast<kj::Promise<capnp::Response<SafeRpcResult>>&&>(kjRpcPromise),
+      [](jsg::Lock&, capnp::Response<SafeRpcResult>&&) { return 42; });
+
+  // N14: Resolver::resolve and resolvedPromise with plain data.
+  resolver.resolve(js, 42);
+  (void)js.resolvedPromise(42);
+
+  // N15: 3-arg IoContext::awaitJs with a non-visitable lambda is stored in IoOwn on IoContext.
+  kj::Own<kj::AsyncIoStream> rawStream;
+  (void)ioCtx.awaitJs(js, jsPromise,
+      [rawStream = static_cast<kj::Own<kj::AsyncIoStream>&&>(rawStream)](jsg::Lock&) {});
+}
+
 }  // namespace workerd::api

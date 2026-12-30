@@ -79,8 +79,23 @@ const llvm::StringRef kThreadBoundBases[] = {
   "kj::HttpService",
   "kj::WebSocket",
   "kj::Network",
+  "kj::DatagramPort",
+  "kj::ConnectionReceiver",
+  "kj::NetworkAddress",
+  "kj::AsyncIoProvider",
+  "kj::LowLevelAsyncIoProvider",
   "capnp::Capability::Client",
   "capnp::ClientHook",
+  "capnp::PipelineHook",
+  "capnp::RequestHook",
+  "capnp::ResponseHook",
+  "capnp::Response",
+  "capnp::Request",
+  "capnp::StreamingRequest",
+  "capnp::CallContext",
+  "capnp::StreamingCallContext",
+  "capnp::AnyPointer::Pipeline",
+  "capnp::AnyStruct::Pipeline",
 };
 
 bool isThreadBound(const clang::CXXRecordDecl* record) {
@@ -104,9 +119,13 @@ const llvm::StringRef kSafeTemplates[] = {
   "workerd::IoOwn",
   "workerd::IoPtr",
   "workerd::ReverseIoOwn",
-  // Non-owning.
+  // Non-owning. Note: kj::Weak's control block (kj::_::WeakCell) uses a non-atomic refcount, so
+  // kj::Weak is only safe on the V8 heap when its referent is also isolate-lock-only (e.g.
+  // ValueQueue/ByteQueue in streams/standard.h and streams/queue.c++). Exempted here to avoid
+  // flagging isolate-lock-only stream internals.
   "kj::ArrayPtr",
   "kj::Ptr",
+  "kj::Weak",
   "std::reference_wrapper",
 };
 
@@ -119,6 +138,8 @@ const llvm::StringRef kJsgContainers[] = {
   "workerd::jsg::Dict",
   // Holds its value by value until it is first wrapped.
   "workerd::jsg::MemoizedIdentity",
+  // Wraps a user lambda and its visitForGc helper for JSG_VISITABLE_LAMBDA.
+  "workerd::jsg::VisitableLambda",
 };
 
 struct Finding {
@@ -127,9 +148,21 @@ struct Finding {
   clang::QualType type;
 };
 
-// Walks the members of one resource field. Each hazard is recorded at the field it is reported
-// at: the resource's field for a hazard in its own type or in a library container's arguments,
-// or the field of a struct the resource holds for a hazard inside that struct.
+// The first template argument of `record`, or a null type if it has none or it is dependent.
+clang::QualType firstTypeArgument(const clang::CXXRecordDecl* record) {
+  const auto* spec = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+  if (spec == nullptr || spec->getTemplateArgs().size() == 0) return {};
+  const auto& argument = spec->getTemplateArgs()[0];
+  if (argument.getKind() != clang::TemplateArgument::Type) return {};
+  auto type = argument.getAsType();
+  if (type.isNull() || type->isDependentType()) return {};
+  return type;
+}
+
+// Walks a type graph for either a resource field or a V8-heap call-site argument/result type.
+// Each hazard records the FieldDecl it was found through: the resource's field or nested struct
+// field for resource checks, or a nested field/capture for call-site checks (null when the hazard
+// is in the call-site type itself).
 class Walker {
  public:
   llvm::SmallVector<Finding, 2> findings;
@@ -228,8 +261,10 @@ class Walker {
       auto pointeeType = firstTypeArgument(record);
       const auto* pointee = pointeeType.isNull() ? nullptr : pointeeType->getAsCXXRecordDecl();
       if (pointee == nullptr) return;
-      // A pointee that is incomplete here is examined in the translation units that define it,
-      // unless it is a library type, which is classified by name and template arguments.
+      // A pointee that is incomplete here cannot be inspected in this TU (for resource members,
+      // TUs that define the pointee examine it; for call-site checks where the call's TU does not
+      // define the pointee, this is a known limitation). Library types are still classified by
+      // name and template arguments.
       if (pointee->getDefinition() == nullptr && !isLibrary(pointee)) return;
       if (isOrDerivesFrom(pointee, "kj::AtomicRefcounted")) {
         walkAtomicPointee(pointeeType, site);
@@ -245,6 +280,11 @@ class Walker {
     }
     if (isThreadBound(record)) {
       addFinding(Hazard::ASYNC, site, type);
+      return;
+    }
+
+    if (record->isLambda()) {
+      walkFields(record);
       return;
     }
 
@@ -276,18 +316,68 @@ class Walker {
       for (const auto& element: argument.pack_elements()) walkTemplateArgument(element, site);
     }
   }
-
-  // The first template argument of `record`, or a null type if it has none or it is dependent.
-  static clang::QualType firstTypeArgument(const clang::CXXRecordDecl* record) {
-    const auto* spec = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
-    if (spec == nullptr || spec->getTemplateArgs().size() == 0) return {};
-    const auto& argument = spec->getTemplateArgs()[0];
-    if (argument.getKind() != clang::TemplateArgument::Type) return {};
-    auto type = argument.getAsType();
-    if (type.isNull() || type->isDependentType()) return {};
-    return type;
-  }
 };
+
+// If `type` is `workerd::jsg::Promise<T>`, returns `T`; otherwise returns a null QualType.
+clang::QualType extractJsgPromiseValueType(clang::QualType type) {
+  if (type.isNull()) return {};
+  type = type.getCanonicalType().getUnqualifiedType();
+  const auto* record = type->getAsCXXRecordDecl();
+  if (record == nullptr || templateOrRecordName(record) != "workerd::jsg::Promise") return {};
+  return firstTypeArgument(record);
+}
+
+bool isInternalJsgOrIoContextBridge(const clang::FunctionDecl* func) {
+  for (const clang::DeclContext* ctx = func; ctx != nullptr; ctx = ctx->getParent()) {
+    const auto* fn = llvm::dyn_cast<clang::FunctionDecl>(ctx);
+    if (fn == nullptr) continue;
+    auto qname = fn->getQualifiedNameAsString();
+    if (qname.starts_with("workerd::jsg::Promise") ||
+        qname.starts_with("workerd::jsg::promiseContinuation") ||
+        qname == "workerd::jsg::Lock::resolvedPromise" || qname == "workerd::jsg::Lock::opaque" ||
+        qname == "workerd::jsg::Lock::evalNow" ||
+        qname.starts_with("workerd::IoContext::awaitIo") ||
+        qname.starts_with("workerd::IoContext::awaitJs") ||
+        qname == "workerd::IoContext::awaitDeferredProxy" ||
+        qname == "workerd::IoContext::attachSpansInternalOnly") {
+      return true;
+    }
+  }
+  return false;
+}
+
+void reportCallFindings(clang::tidy::ClangTidyCheck& check,
+    llvm::DenseSet<std::pair<clang::SourceLocation, const clang::FieldDecl*>>& reportedCalls,
+    clang::SourceLocation loc,
+    const Walker& walker,
+    llvm::StringRef contextDesc) {
+  for (const auto& finding: walker.findings) {
+    if (!reportedCalls.insert({loc, finding.site}).second) continue;
+    if (finding.hazard == Hazard::SHARED) {
+      check.diag(loc,
+          "%0 stores non-atomic shared ownership (%1) on the V8 heap; garbage collection may "
+          "drop it on another thread holding the isolate lock while I/O code updates the count "
+          "without the lock; pass a continuation to IoContext::awaitIo() / awaitJs(), or wrap "
+          "it in IoOwn via IoContext::addObject() / addFunctor()")
+          << contextDesc << finding.type;
+    } else {
+      check.diag(loc,
+          "%0 stores a KJ async or I/O object (%1) on the V8 heap; garbage collection may "
+          "destroy it on another thread holding the isolate lock, away from its event loop; "
+          "pass a continuation to IoContext::awaitIo() / awaitJs(), or wrap it in IoOwn via "
+          "IoContext::addObject() / addFunctor()")
+          << contextDesc << finding.type;
+    }
+    if (finding.site != nullptr) {
+      if (finding.site->getDeclName().isEmpty()) {
+        check.diag(finding.site->getLocation(), "captured here", clang::DiagnosticIDs::Note);
+      } else {
+        check.diag(finding.site->getLocation(), "through %0", clang::DiagnosticIDs::Note)
+            << finding.site;
+      }
+    }
+  }
+}
 
 }  // namespace
 
@@ -298,14 +388,182 @@ void ThreadBoundMemberCheck::registerMatchers(clang::ast_matchers::MatchFinder* 
                          unless(hasName("::workerd::jsg::Object")))
                          .bind("resource"),
       this);
+
+  Finder->addMatcher(callExpr(callee(functionDecl(hasName("::workerd::jsg::wrapOpaque"))),
+                         hasAncestor(functionDecl().bind("enclosingFunc")))
+                         .bind("wrapOpaqueCall"),
+      this);
+
+  Finder->addMatcher(
+      cxxMemberCallExpr(callee(cxxMethodDecl(hasAnyName("then", "catch_"),
+                            ofClass(cxxRecordDecl(hasName("::workerd::jsg::Promise"))))),
+          hasAncestor(functionDecl().bind("enclosingFunc")))
+          .bind("promiseThenCall"),
+      this);
+
+  Finder->addMatcher(cxxMemberCallExpr(callee(cxxMethodDecl(hasName("resolve"),
+                                           ofClass(cxxRecordDecl(hasName("Resolver"),
+                                               hasParent(classTemplateSpecializationDecl(
+                                                   hasName("::workerd::jsg::Promise"))))))),
+                         hasAncestor(functionDecl().bind("enclosingFunc")))
+                         .bind("promiseResolveCall"),
+      this);
+
+  Finder->addMatcher(
+      cxxMemberCallExpr(callee(cxxMethodDecl(hasName("resolvedPromise"),
+                            ofClass(cxxRecordDecl(hasName("::workerd::jsg::Lock"))))),
+          hasAncestor(functionDecl().bind("enclosingFunc")))
+          .bind("resolvedPromiseCall"),
+      this);
+
+  Finder->addMatcher(
+      cxxMemberCallExpr(callee(cxxMethodDecl(hasName("opaque"),
+                            ofClass(cxxRecordDecl(hasName("::workerd::jsg::Lock"))))),
+          hasAncestor(functionDecl().bind("enclosingFunc")))
+          .bind("lockOpaqueCall"),
+      this);
+
+  Finder->addMatcher(
+      cxxMemberCallExpr(callee(cxxMethodDecl(hasName("evalNow"),
+                            ofClass(cxxRecordDecl(hasName("::workerd::jsg::Lock"))))),
+          hasAncestor(functionDecl().bind("enclosingFunc")))
+          .bind("lockEvalNowCall"),
+      this);
+
+  Finder->addMatcher(
+      cxxMemberCallExpr(
+          callee(cxxMethodDecl(hasAnyName("awaitIo", "awaitIoWithInputLock", "awaitIoLegacy",
+                                   "awaitIoWithoutPendingEvent", "awaitDeferredProxy"),
+              ofClass(cxxRecordDecl(hasName("::workerd::IoContext"))))),
+          hasAncestor(functionDecl().bind("enclosingFunc")))
+          .bind("awaitIoCall"),
+      this);
+
+  Finder->addMatcher(
+      cxxMemberCallExpr(callee(cxxMethodDecl(hasName("awaitJs"),
+                            ofClass(cxxRecordDecl(hasName("::workerd::IoContext"))))),
+          hasAncestor(functionDecl().bind("enclosingFunc")))
+          .bind("awaitJsCall"),
+      this);
 }
 
 void ThreadBoundMemberCheck::onStartOfTranslationUnit() {
   reported.clear();
+  reportedCalls.clear();
 }
 
-void ThreadBoundMemberCheck::check(const clang::ast_matchers::MatchFinder::MatchResult& Result) {
-  const auto* resource = Result.Nodes.getNodeAs<clang::CXXRecordDecl>("resource");
+void ThreadBoundMemberCheck::checkWrapOpaque(
+    const clang::CallExpr* call, const clang::FunctionDecl* enclosingFunc) {
+  if (isInternalJsgOrIoContextBridge(enclosingFunc)) return;
+  if (call->getNumArgs() >= 2) {
+    Walker walker;
+    walker.walkType(call->getArg(1)->getType(), nullptr);
+    reportCallFindings(*this, reportedCalls, call->getBeginLoc(), walker, "jsg::wrapOpaque()");
+  }
+}
+
+void ThreadBoundMemberCheck::checkPromiseThen(
+    const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc) {
+  if (isInternalJsgOrIoContextBridge(enclosingFunc)) return;
+  // Argument 0 is jsg::Lock&; arguments 1..N are the continuation functors stored in
+  // OpaqueWrappable on the V8 heap.
+  for (unsigned i = 1; i < call->getNumArgs(); ++i) {
+    const auto* arg = call->getArg(i);
+    Walker walker;
+    walker.walkType(arg->getType(), nullptr);
+    reportCallFindings(
+        *this, reportedCalls, arg->getBeginLoc(), walker, "jsg::Promise continuation");
+  }
+  // Also check the resolved value type T of the returned jsg::Promise<T>.
+  auto resultType = extractJsgPromiseValueType(call->getType());
+  if (!resultType.isNull()) {
+    Walker walker;
+    walker.walkType(resultType, nullptr);
+    reportCallFindings(*this, reportedCalls, call->getExprLoc(), walker, "jsg::Promise result");
+  }
+}
+
+void ThreadBoundMemberCheck::checkPromiseResolve(
+    const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc) {
+  if (isInternalJsgOrIoContextBridge(enclosingFunc)) return;
+  if (call->getNumArgs() >= 2) {
+    auto argType = call->getArg(1)->getType();
+    // Resolving with another jsg::Promise<T> delegates to that promise's own check.
+    if (extractJsgPromiseValueType(argType).isNull()) {
+      Walker walker;
+      walker.walkType(argType, nullptr);
+      reportCallFindings(*this, reportedCalls, call->getArg(1)->getBeginLoc(), walker,
+          "jsg::Promise::Resolver::resolve()");
+    }
+  }
+}
+
+void ThreadBoundMemberCheck::checkLockResolvedPromise(
+    const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc) {
+  if (isInternalJsgOrIoContextBridge(enclosingFunc)) return;
+  if (call->getNumArgs() >= 1) {
+    Walker walker;
+    walker.walkType(call->getArg(0)->getType(), nullptr);
+    reportCallFindings(*this, reportedCalls, call->getArg(0)->getBeginLoc(), walker,
+        "jsg::Lock::resolvedPromise()");
+  }
+}
+
+void ThreadBoundMemberCheck::checkLockOpaque(
+    const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc) {
+  if (isInternalJsgOrIoContextBridge(enclosingFunc)) return;
+  if (call->getNumArgs() >= 1) {
+    Walker walker;
+    walker.walkType(call->getArg(0)->getType(), nullptr);
+    reportCallFindings(
+        *this, reportedCalls, call->getArg(0)->getBeginLoc(), walker, "jsg::Lock::opaque()");
+  }
+}
+
+void ThreadBoundMemberCheck::checkLockEvalNow(
+    const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc) {
+  if (isInternalJsgOrIoContextBridge(enclosingFunc)) return;
+  auto resultType = extractJsgPromiseValueType(call->getType());
+  if (!resultType.isNull()) {
+    Walker walker;
+    walker.walkType(resultType, nullptr);
+    reportCallFindings(*this, reportedCalls, call->getExprLoc(), walker, "jsg::Lock::evalNow()");
+  }
+}
+
+void ThreadBoundMemberCheck::checkAwaitIo(
+    const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc) {
+  if (isInternalJsgOrIoContextBridge(enclosingFunc)) return;
+  auto resultType = extractJsgPromiseValueType(call->getType());
+  if (!resultType.isNull()) {
+    Walker walker;
+    walker.walkType(resultType, nullptr);
+    reportCallFindings(
+        *this, reportedCalls, call->getExprLoc(), walker, "IoContext::awaitIo() result");
+  }
+}
+
+void ThreadBoundMemberCheck::checkAwaitJs(
+    const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc) {
+  if (isInternalJsgOrIoContextBridge(enclosingFunc)) return;
+  // In 3-argument awaitJs(js, promise, func), GC-visitable functors (JSG_VISITABLE_LAMBDA) are
+  // stored in the JS `.then()` handler on the V8 heap so V8 GC can trace their captures, whereas
+  // non-visitable functors live in IoOwn on the IoContext.
+  if (call->getNumArgs() >= 3) {
+    const auto* arg = call->getArg(2);
+    auto canonical = arg->getType().getCanonicalType().getUnqualifiedType();
+    if (const auto* record = canonical->getAsCXXRecordDecl()) {
+      if (templateOrRecordName(record) == "workerd::jsg::VisitableLambda") {
+        Walker walker;
+        walker.walkType(arg->getType(), nullptr);
+        reportCallFindings(*this, reportedCalls, arg->getBeginLoc(), walker,
+            "IoContext::awaitJs() visitable continuation");
+      }
+    }
+  }
+}
+
+void ThreadBoundMemberCheck::checkResource(const clang::CXXRecordDecl* resource) {
   if (resource == nullptr || resource->isDependentContext()) return;
 
   auto report = [&](const Finding& finding, const clang::FieldDecl* top) {
@@ -348,6 +606,35 @@ void ThreadBoundMemberCheck::check(const clang::ast_matchers::MatchFinder::Match
       walker.walkType(field->getType(), field);
       for (const auto& finding: walker.findings) report(finding, field);
     }
+  }
+}
+
+void ThreadBoundMemberCheck::check(const clang::ast_matchers::MatchFinder::MatchResult& Result) {
+  const auto* enclosingFunc = Result.Nodes.getNodeAs<clang::FunctionDecl>("enclosingFunc");
+
+  if (const auto* call = Result.Nodes.getNodeAs<clang::CallExpr>("wrapOpaqueCall")) {
+    checkWrapOpaque(call, enclosingFunc);
+  } else if (const auto* call =
+                 Result.Nodes.getNodeAs<clang::CXXMemberCallExpr>("promiseThenCall")) {
+    checkPromiseThen(call, enclosingFunc);
+  } else if (const auto* call =
+                 Result.Nodes.getNodeAs<clang::CXXMemberCallExpr>("promiseResolveCall")) {
+    checkPromiseResolve(call, enclosingFunc);
+  } else if (const auto* call =
+                 Result.Nodes.getNodeAs<clang::CXXMemberCallExpr>("resolvedPromiseCall")) {
+    checkLockResolvedPromise(call, enclosingFunc);
+  } else if (const auto* call =
+                 Result.Nodes.getNodeAs<clang::CXXMemberCallExpr>("lockOpaqueCall")) {
+    checkLockOpaque(call, enclosingFunc);
+  } else if (const auto* call =
+                 Result.Nodes.getNodeAs<clang::CXXMemberCallExpr>("lockEvalNowCall")) {
+    checkLockEvalNow(call, enclosingFunc);
+  } else if (const auto* call = Result.Nodes.getNodeAs<clang::CXXMemberCallExpr>("awaitIoCall")) {
+    checkAwaitIo(call, enclosingFunc);
+  } else if (const auto* call = Result.Nodes.getNodeAs<clang::CXXMemberCallExpr>("awaitJsCall")) {
+    checkAwaitJs(call, enclosingFunc);
+  } else {
+    checkResource(Result.Nodes.getNodeAs<clang::CXXRecordDecl>("resource"));
   }
 }
 

@@ -7,14 +7,22 @@
 set -euo pipefail
 
 readonly ROOT="${TEST_SRCDIR}/${TEST_WORKSPACE}"
-readonly CLANG_TIDY="${ROOT}/tools/clang_tidy"
-readonly PLUGIN="${ROOT}/tools/clang-tidy/libworkerd-lint.so"
-readonly POSITIVE="${ROOT}/tools/clang-tidy/thread-bound-member-positive-test.c++"
-readonly NEGATIVE="${ROOT}/tools/clang-tidy/thread-bound-member-negative-test.c++"
+readonly CLANG_TIDY="${CLANG_TIDY:-${ROOT}/tools/clang_tidy}"
+readonly PLUGIN="${PLUGIN:-${ROOT}/tools/clang-tidy/libworkerd-lint.so}"
+readonly POSITIVE="${POSITIVE:-${ROOT}/tools/clang-tidy/thread-bound-member-positive-test.c++}"
+readonly NEGATIVE="${NEGATIVE:-${ROOT}/tools/clang-tidy/thread-bound-member-negative-test.c++}"
 readonly CHECKS="-*,jsg-thread-bound-member"
+
+if [[ -n "${CLANG_TIDY_LIBS:-}" ]]; then
+  LD_LIBRARY_PATH=$(
+    for LIBRARY in ${CLANG_TIDY_LIBS}; do dirname "${PWD}/${LIBRARY}"; done | sort -u | tr '\n' ':'
+  )
+  export LD_LIBRARY_PATH
+fi
 
 set +e
 positive_output=$("${CLANG_TIDY}" "--load=${PLUGIN}" --checks="${CHECKS}" \
+  --header-filter='.*thread-bound-member-mocks\.h' \
   --warnings-as-errors='*' "${POSITIVE}" -- -std=c++23 2>&1)
 positive_status=$?
 set -e
@@ -66,6 +74,21 @@ expect_diag "'ringOfRc' holds non-atomic shared ownership" "P23: workerd::RingBu
 expect_diag "'tracedState' holds a KJ async or I/O object" "P24: in a jsg::TracedOwn's object"
 expect_diag "note: through 'tracedTask'" "P24: note at the member"
 expect_diag "'memoizedTask' holds a KJ async or I/O object" "P25: jsg::MemoizedIdentity value"
+expect_diag "'rpcResponse' holds a KJ async or I/O object" "P26a: capnp::Response on resource"
+expect_diag "'rpcPipeline' holds a KJ async or I/O object" "P26b: capnp::AnyPointer::Pipeline on resource"
+expect_diag "jsg::wrapOpaque() stores a KJ async or I/O object" "P27: wrapOpaque with stream"
+expect_diag "jsg::Promise continuation stores non-atomic shared ownership" "P28: then capturing kj::Rc"
+expect_diag "jsg::Promise continuation stores a KJ async or I/O object" "P29: then capturing struct with stream"
+expect_diag "note: through 'stdoutInput'" "P29: note at nested stream field"
+expect_diag "jsg::Promise result stores a KJ async or I/O object" "P30: then returning capnp client"
+expect_diag "IoContext::awaitIo() result stores a KJ async or I/O object" "P31: 2-arg awaitIo returning capnp::Response"
+expect_diag "jsg::Promise::Resolver::resolve() stores a KJ async or I/O object" "P32: resolve with capnp::Response"
+expect_diag "jsg::Lock::resolvedPromise() stores non-atomic shared ownership" "P33: resolvedPromise with kj::Rc"
+expect_diag "jsg::Promise continuation stores non-atomic shared ownership ('kj::Rc<workerd::api::Shared>')" "P34: VisitableLambda capturing kj::Rc"
+expect_diag "jsg::Lock::opaque() stores a KJ async or I/O object" "P35: Lock::opaque with stream"
+expect_diag "jsg::Lock::evalNow() stores non-atomic shared ownership" "P36: Lock::evalNow returning kj::Rc"
+expect_diag "IoContext::awaitIo() result stores a KJ async or I/O object" "P37/P38: awaitIoLegacy / awaitDeferredProxy"
+expect_diag "IoContext::awaitJs() visitable continuation stores non-atomic shared ownership" "P39: awaitJs visitable lambda capturing kj::Rc"
 
 if [[ "${positive_output}" == *"atomicStateRc"* ]]; then
   printf '%s\n' "P14: a kj::Rc inside a kj::Arc's pointee must not be reported." >&2
@@ -73,8 +96,14 @@ if [[ "${positive_output}" == *"atomicStateRc"* ]]; then
   exit 1
 fi
 
-# Exact-count lock: one diagnostic per positive case and two for P6, no more, no fewer.
-expected_count=26
+if [[ "${positive_output}" == *"thread-bound-member-mocks.h:"*"error:"* ]]; then
+  printf '%s\n' "Internal jsg bridge functions in header must not emit diagnostics." >&2
+  printf '%s\n' "${positive_output}" >&2
+  exit 1
+fi
+
+# Exact-count lock: one diagnostic per positive case (two for P6 and P26), no more, no fewer.
+expected_count=41
 actual_count=$(grep -c "\[jsg-thread-bound-member" <<<"${positive_output}" || true)
 if [[ "${actual_count}" -ne "${expected_count}" ]]; then
   printf 'Expected exactly %s jsg-thread-bound-member diagnostics, got %s\n' \
@@ -83,10 +112,13 @@ if [[ "${actual_count}" -ne "${expected_count}" ]]; then
   exit 1
 fi
 
+set +e
 negative_output=$("${CLANG_TIDY}" "--load=${PLUGIN}" --checks="${CHECKS}" \
   --warnings-as-errors='*' "${NEGATIVE}" -- -std=c++23 2>&1)
+negative_status=$?
+set -e
 
-if [[ "${negative_output}" == *"jsg-thread-bound-member"* ]]; then
+if [[ ${negative_status} -ne 0 || "${negative_output}" == *"jsg-thread-bound-member"* ]]; then
   printf '%s\n' "Expected the negative fixtures to be accepted." >&2
   printf '%s\n' "${negative_output}" >&2
   exit 1

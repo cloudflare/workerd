@@ -11,8 +11,10 @@
 
 namespace workerd::clang_tidy {
 
-// Flags state that a JSG resource type (a class derived from jsg::Object) holds directly but that
-// only the thread of an IoContext may touch.
+// Flags state stored on the V8 heap—either as a field of a JSG resource type (a class derived
+// from jsg::Object), wrapped in jsg::wrapOpaque(), resolved into a jsg::Promise<T>, or captured
+// by a jsg::Promise::then() / catch_() continuation—that only the thread of an IoContext may
+// touch.
 //
 // A resource is destroyed, and its members with it, on whichever thread holds the isolate lock
 // at the time: the garbage collector's, or the one that drains the isolate's deferred
@@ -37,9 +39,10 @@ namespace workerd::clang_tidy {
 // other jsg handles. A kj::Rc or kj::Own of a resource is flagged: only a jsg::Ref releases one
 // under the lock.
 //
-// A hazard is reported at the resource's field, with a note at the member inside a struct that
-// holds it, since whether a struct is safe depends on how the resource holds it. Fields known to
-// be safe carry `// NOLINT(jsg-thread-bound-member)` with the reason.
+// A hazard is reported at the resource's field (with a note at the member inside a struct that
+// holds it, since whether a struct is safe depends on how the resource holds it), or at the
+// offending call/argument for V8-heap call-site checks. Fields or call sites known to be safe
+// carry `// NOLINT(jsg-thread-bound-member)` with the reason.
 //
 // Raw pointers, references and the captures of kj::Function are not inspected.
 class ThreadBoundMemberCheck: public clang::tidy::ClangTidyCheck {
@@ -52,9 +55,27 @@ class ThreadBoundMemberCheck: public clang::tidy::ClangTidyCheck {
   void onStartOfTranslationUnit() override;
 
  private:
+  void checkWrapOpaque(const clang::CallExpr* call, const clang::FunctionDecl* enclosingFunc);
+  void checkPromiseThen(
+      const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc);
+  void checkPromiseResolve(
+      const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc);
+  void checkLockResolvedPromise(
+      const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc);
+  void checkLockOpaque(
+      const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc);
+  void checkLockEvalNow(
+      const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc);
+  void checkAwaitIo(const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc);
+  void checkAwaitJs(const clang::CXXMemberCallExpr* call, const clang::FunctionDecl* enclosingFunc);
+  void checkResource(const clang::CXXRecordDecl* resource);
+
   // The resource fields and members already reported in this translation unit, so that a
   // resource matched more than once is reported once.
   llvm::DenseSet<std::pair<const clang::FieldDecl*, const clang::FieldDecl*>> reported;
+  // Call-site locations and nested member sites already reported for V8-heap opaque values and
+  // promise continuations.
+  llvm::DenseSet<std::pair<clang::SourceLocation, const clang::FieldDecl*>> reportedCalls;
 };
 
 }  // namespace workerd::clang_tidy

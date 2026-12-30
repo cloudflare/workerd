@@ -660,8 +660,11 @@ destroy there:
 `jsg::IsolateRc<T>` is a `kj::Rc<T>` whose count changes only under the lock: taking a
 reference needs a `jsg::Lock`, and a reference dropped without the lock is released the next
 time a thread takes it. A plain `kj::Rc` or a `kj::Own` of a `kj::Refcounted` type is a race
-as soon as I/O code takes a reference. The `jsg-thread-bound-member` clang-tidy check flags
-such members, and KJ async objects held without an `IoOwn`.
+as soon as I/O code takes a reference. The `jsg-thread-bound-member` clang-tidy check flags such members—as well as `wrapOpaque()` /
+`Lock::opaque()` arguments, `jsg::Promise` continuations and results, `Resolver::resolve()`,
+`Lock::resolvedPromise()` / `evalNow()`, `IoContext::awaitIo*()` / `awaitDeferredProxy()` results,
+and visitable `IoContext::awaitJs()` continuations—when they hold non-atomic shared ownership or
+KJ/Cap'n Proto async objects without an `IoOwn`.
 
 ## Startup Snapshot
 
