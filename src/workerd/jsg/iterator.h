@@ -896,20 +896,27 @@ class AsyncIteratorBase: public Object {
 
   kj::OneOf<Finished, InnerState> state;
 
+  void popCurrent() {
+    // If state is Finished, then there's nothing we need to do here.
+    KJ_IF_SOME(inner, state.template tryGet<InnerState>()) {
+      inner.impl.popCurrent();
+    }
+  }
+
   void pushCurrent(Lock& js, Promise<void> promise) {
     auto& inner = state.template get<InnerState>();
-    auto result = promise.whenResolved(js).then(js, [self = JSG_THIS](Lock& js) mutable {
-      // If state is Finished, then there's nothing we need to do here.
-      KJ_IF_SOME(inner, self->state.template tryGet<InnerState>()) {
-        inner.impl.popCurrent();
-      }
-      return js.resolvedPromise();
-    }, [self = JSG_THIS](Lock& js, Value value) mutable {
-      KJ_IF_SOME(inner, self->state.template tryGet<InnerState>()) {
-        inner.impl.popCurrent();
-      }
-      return js.rejectedPromise<void>(kj::mv(value));
-    });
+    // The continuations visit `self`: the pending promise can be reachable from this iterator's
+    // state, and an unvisited Ref would root the iterator.
+    auto result = promise.whenResolved(js).then(js,
+        JSG_VISITABLE_LAMBDA((self = JSG_THIS), (self),
+            (Lock& js) {
+              self->popCurrent();
+              return js.resolvedPromise();
+            }),
+        JSG_VISITABLE_LAMBDA((self = JSG_THIS), (self), (Lock& js, Value value) {
+          self->popCurrent();
+          return js.rejectedPromise<void>(kj::mv(value));
+        }));
     // The error is already propagated through the promise returned by nextImpl/returnImpl.
     // Mark as handled so the internally-held promise does not trigger unhandledrejection.
     result.markAsHandled(js);
@@ -929,27 +936,30 @@ class AsyncIteratorBase: public Object {
           return js.resolvedPromise(Next{.done = true});
         }
 
-        auto callNext = [self = JSG_THIS, nextFunc = kj::mv(nextFunc)](Lock& js) mutable {
-          KJ_SWITCH_ONEOF(self->state) {
-            KJ_CASE_ONEOF(finished, Finished) {
+        // The continuations visit `self`, as in pushCurrent().
+        auto callNext = JSG_VISITABLE_LAMBDA(
+            (self = JSG_THIS, nextFunc = kj::mv(nextFunc)), (self), (Lock& js) {
+              KJ_SWITCH_ONEOF(self->state) {
+              KJ_CASE_ONEOF(finished, Finished) {
               return js.resolvedPromise(Next{.done = true});
-            }
-            KJ_CASE_ONEOF(inner, InnerState) {
+              }
+              KJ_CASE_ONEOF(inner, InnerState) {
               auto promise = nextFunc(js, inner.state);
               self->pushCurrent(js, promise.whenResolved(js));
-              return promise.then(
-                  js, [self = kj::mv(self)](Lock& js, kj::Maybe<Type> maybeResult) mutable {
-                KJ_IF_SOME(result, maybeResult) {
-                  return js.resolvedPromise(Next{.done = false, .value = kj::mv(result)});
-                } else {
-                  self->state.template init<Finished>();
-                  return js.resolvedPromise(Next{.done = true});
-                }
-              });
-            }
-          }
-          KJ_UNREACHABLE;
-        };
+              return promise.then(js,
+                  JSG_VISITABLE_LAMBDA(
+                      (self = self.addRef()), (self), (Lock& js, kj::Maybe<Type> maybeResult) {
+                        KJ_IF_SOME(result, maybeResult) {
+                        return js.resolvedPromise(Next{.done = false, .value = kj::mv(result)});
+                        } else {
+                        self->state.template init<Finished>();
+                        return js.resolvedPromise(Next{.done = true});
+                        }
+                      }));
+              }
+              }
+              KJ_UNREACHABLE;
+            });
 
         KJ_IF_SOME(current, inner.impl.maybeCurrent()) {
           auto promise = current.whenResolved(js).then(js, kj::mv(callNext));
@@ -981,22 +991,26 @@ class AsyncIteratorBase: public Object {
 
         inner.impl.returning = true;
 
-        auto callReturn = [self = JSG_THIS, value = kj::mv(value), returnFunc = kj::mv(returnFunc)](
-                              Lock& js) mutable {
-          KJ_SWITCH_ONEOF(self->state) {
-            KJ_CASE_ONEOF(finished, Finished) {
+        // The continuations visit `self`, as in pushCurrent().
+        auto callReturn = JSG_VISITABLE_LAMBDA(
+            (self = JSG_THIS, value = kj::mv(value), returnFunc = kj::mv(returnFunc)), (self),
+            (Lock& js) {
+              KJ_SWITCH_ONEOF(self->state) {
+              KJ_CASE_ONEOF(finished, Finished) {
               return js.resolvedPromise(Next{.done = true, .value = kj::mv(value)});
-            }
-            KJ_CASE_ONEOF(inner, InnerState) {
+              }
+              KJ_CASE_ONEOF(inner, InnerState) {
               return returnFunc(js, inner.state, value)
-                  .then(js, [self = kj::mv(self), value = kj::mv(value)](Lock& js) mutable {
-                self->state.template init<Finished>();
-                return js.resolvedPromise(Next{.done = true, .value = kj::mv(value)});
-              });
-            }
-          }
-          KJ_UNREACHABLE;
-        };
+                  .then(js,
+                      JSG_VISITABLE_LAMBDA(
+                          (self = self.addRef(), value = kj::mv(value)), (self), (Lock& js) {
+                            self->state.template init<Finished>();
+                            return js.resolvedPromise(Next{.done = true, .value = kj::mv(value)});
+                          }));
+              }
+              }
+              KJ_UNREACHABLE;
+            });
 
         // If there is something on the pending stack, we are going to wait for that promise
         // to resolve then call callReturn.

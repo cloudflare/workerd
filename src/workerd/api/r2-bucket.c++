@@ -1718,14 +1718,18 @@ jsg::Promise<jsg::Value> R2Bucket::GetResult::json(jsg::Lock& js) {
 jsg::Promise<jsg::Ref<Blob>> R2Bucket::GetResult::blob(jsg::Lock& js) {
   // Copy-pasted from http.c++
   return arrayBuffer(js).then(
-      js, [self = JSG_THIS](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> buffer) mutable {
-    // httpMetadata can't be null because GetResult always populates it.
-    // Note: `self` (jsg::Ref) is captured to prevent GC from collecting this object while
-    // the promise continuation is pending. Without it, the bare `this` pointer dangles.
-    kj::String contentType =
-        KJ_REQUIRE_NONNULL(self->httpMetadata).contentType.clone().orDefault(nullptr);
-    return js.alloc<Blob>(js, jsg::JsBufferSource(buffer.getHandle(js)), kj::mv(contentType));
-  });
+      js,
+      JSG_VISITABLE_LAMBDA(
+          (self = JSG_THIS), (self), (jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> buffer) {
+            // httpMetadata can't be null because GetResult always populates it.
+            // Note: `self` (jsg::Ref) is captured to prevent GC from collecting this object while
+            // the promise continuation is pending. Without it, the bare `this` pointer dangles. It is
+            // visited, as in Body::blob().
+            kj::String contentType =
+                KJ_REQUIRE_NONNULL(self->httpMetadata).contentType.clone().orDefault(nullptr);
+            return js.alloc<Blob>(
+                js, jsg::JsBufferSource(buffer.getHandle(js)), kj::mv(contentType));
+          }));
 }
 
 R2Bucket::SerializableChecksums R2Bucket::Checksums::toSerializable() const {

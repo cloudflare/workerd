@@ -520,12 +520,13 @@ jsg::Ref<ReadableStream> ReadableStream::pipeThrough(
 
   auto options = kj::mv(maybeOptions).orDefault({});
   options.pipeThrough = true;
-  // The lambda intentionally captures self as a visitable reference, ensuring
-  // JSG_THIS stays alive until the pipe promise resolves.
+  // The lambda captures self as a visitable reference, ensuring JSG_THIS stays alive until the
+  // pipe promise resolves, while letting the GC collect a pipe nothing else reaches.
   controller.pipeTo(js, destination, kj::mv(options))
-      .then(js, [self = JSG_THIS](jsg::Lock& js) {
-    return js.resolvedPromise();
-  }).markAsHandled(js);
+      .then(js,
+          JSG_VISITABLE_LAMBDA(
+              (self = JSG_THIS), (self), (jsg::Lock& js) { return js.resolvedPromise(); }))
+      .markAsHandled(js);
   return kj::mv(transform.readable);
 }
 
@@ -573,14 +574,18 @@ jsg::Promise<kj::Maybe<jsg::V8Ref<v8::Value>>> ReadableStream::nextFunction(
   KJ_IF_SOME(r, state.reader) {
     // read() can run pull(), which can call return() and clear state.reader.
     auto reader = r.addRef();
+    // The reader is visited: the read's pending promise can be reachable from the reader's
+    // stream.
     return reader->read(js).then(
-        js, [reader = reader.addRef()](jsg::Lock& js, ReadResult result) mutable {
-      if (result.done) {
-        reader->releaseLock(js);
-        return js.resolvedPromise(kj::Maybe<jsg::V8Ref<v8::Value>>(kj::none));
-      }
-      return js.resolvedPromise<kj::Maybe<jsg::V8Ref<v8::Value>>>(kj::mv(result.value));
-    });
+        js,
+        JSG_VISITABLE_LAMBDA(
+            (reader = reader.addRef()), (reader), (jsg::Lock& js, ReadResult result) {
+              if (result.done) {
+              reader->releaseLock(js);
+              return js.resolvedPromise(kj::Maybe<jsg::V8Ref<v8::Value>>(kj::none));
+              }
+              return js.resolvedPromise<kj::Maybe<jsg::V8Ref<v8::Value>>>(kj::mv(result.value));
+            }));
   }
   return js.resolvedPromise(kj::Maybe<jsg::V8Ref<v8::Value>>(kj::none));
 }
@@ -594,10 +599,11 @@ jsg::Promise<void> ReadableStream::returnFunction(
       auto promise =
           reader->cancel(js, value.map([&](jsg::V8Ref<v8::Value>& v) { return v.getHandle(js); }));
       reader->releaseLock(js);
-      auto result = promise.then(js, [reader = kj::mv(reader)](jsg::Lock& js) mutable {
-        // Ensure that the reader is not garbage collected until the cancel promise resolves.
-        return js.resolvedPromise();
-      });
+      // Keep the reader alive until the cancel promise resolves. It is visited, since the pending
+      // promise can be reachable from the reader's stream.
+      auto result = promise.then(js,
+          JSG_VISITABLE_LAMBDA((reader = kj::mv(reader)), (reader),
+              (jsg::Lock& js) { return js.resolvedPromise(); }));
       // When the stream is already errored, cancel() returns a rejected promise
       // that propagates through the .then() chain. Mark it as handled so V8 does
       // not fire unhandledrejection events during iterator teardown.

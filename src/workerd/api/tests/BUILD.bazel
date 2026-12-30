@@ -2355,6 +2355,13 @@ wd_test(
 )
 
 wd_test(
+    src = "continuation-ref-gc-test.wd-test",
+    # The C++ streams hold the continuations this tests.
+    all_autogates_variant_excludes = ["ts-web-streams"],
+    data = ["continuation-ref-gc-test.js"],
+)
+
+wd_test(
     # The cyclic and expired-context cases wait for the runtime's hang detection.
     size = "large",
     src = "cross-context-promise-test.wd-test",

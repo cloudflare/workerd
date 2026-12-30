@@ -1,0 +1,20 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  v8Flags = ["--expose-gc"],
+  services = [
+    ( name = "continuation-ref-gc-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "continuation-ref-gc-test.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "enable_weak_ref",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+        ],
+      )
+    ),
+  ],
+);

@@ -291,22 +291,26 @@ jsg::Promise<jsg::Value> Body::json(jsg::Lock& js) {
 
 jsg::Promise<jsg::Ref<Blob>> Body::blob(jsg::Lock& js) {
   // Note: `self` (jsg::Ref) is captured to prevent GC from collecting this object while
-  // the promise continuation is pending. Without it, the bare `this` pointer dangles.
+  // the promise continuation is pending. Without it, the bare `this` pointer dangles. It is
+  // visited, since the pending promise can be reachable from this object.
   return arrayBuffer(js).then(
-      js, [self = JSG_THIS](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> buffer) mutable {
-    kj::String contentType =
-        kj::Maybe<kj::String>(self->headersRef.getCommon(js, capnp::CommonHeaderName::CONTENT_TYPE))
-            .orDefault(nullptr);
+      js,
+      JSG_VISITABLE_LAMBDA(
+          (self = JSG_THIS), (self), (jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> buffer) {
+            kj::String contentType = kj::Maybe<kj::String>(
+                self->headersRef.getCommon(js, capnp::CommonHeaderName::CONTENT_TYPE))
+                                         .orDefault(nullptr);
 
-    if (FeatureFlags::get(js).getBlobStandardMimeType()) {
-      contentType = MimeType::extract(contentType)
-                        .map([](MimeType&& mt) -> kj::String {
-        return mt.toString();
-      }).orDefault(nullptr);
-    }
+            if (FeatureFlags::get(js).getBlobStandardMimeType()) {
+            contentType = MimeType::extract(contentType)
+                              .map([](MimeType&& mt) -> kj::String {
+              return mt.toString();
+            }).orDefault(nullptr);
+            }
 
-    return js.alloc<Blob>(js, jsg::JsBufferSource(buffer.getHandle(js)), kj::mv(contentType));
-  });
+            return js.alloc<Blob>(
+                js, jsg::JsBufferSource(buffer.getHandle(js)), kj::mv(contentType));
+          }));
 }
 
 kj::Maybe<Body::ExtractedBody> Body::clone(jsg::Lock& js) {
