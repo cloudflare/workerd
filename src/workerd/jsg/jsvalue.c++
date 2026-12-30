@@ -412,7 +412,11 @@ int JsString::hashCode() const {
 }
 
 JsString JsString::concat(Lock& js, const JsString& one, const JsString& two) {
-  return JsString(v8::String::Concat(js.v8Isolate, one.inner, two.inner));
+  auto result = v8::String::Concat(js.v8Isolate, one.inner, two.inner);
+  // V8 returns an empty handle, without throwing, when the result would be longer than the
+  // maximum string length.
+  JSG_REQUIRE(!result.IsEmpty(), RangeError, "Invalid string length");
+  return JsString(result);
 }
 
 bool JsString::operator==(const JsString& other) const {

@@ -613,6 +613,7 @@ class JsString final: public JsBase<v8::String, JsString> {
   // code are always internalized.
   JsString internalize(Lock& js) const;
 
+  // Throws a RangeError if the result would be longer than V8's maximum string length.
   static JsString concat(Lock& js, const JsString& one, const JsString& two) KJ_WARN_UNUSED_RESULT;
 
   enum WriteFlags {

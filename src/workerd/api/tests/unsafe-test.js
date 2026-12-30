@@ -2,6 +2,7 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 import { strictEqual, throws } from 'node:assert';
+import { constants } from 'node:buffer';
 
 export const basics = {
   test(ctx, env) {
@@ -72,5 +73,28 @@ export const newWasmModule = {
       new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
     );
     strictEqual(result.constructor, WebAssembly.Module);
+  },
+};
+
+// A string of `length` copies of 'x', built by concatenation so that V8 keeps it as a tree of
+// strings that share their parts instead of allocating each character.
+function longString(length) {
+  let result = '';
+  let piece = 'x';
+  for (let rest = length; rest > 0; rest >>= 1) {
+    if (rest & 1) result += piece;
+    if (rest > 1) piece += piece;
+  }
+  return result;
+}
+
+export const newAsyncFunctionTooLongToConcatenate = {
+  test(ctx, env) {
+    // buffer-nodejs-test.js checks that this is the longest string the isolate can build.
+    const script = longString(constants.MAX_STRING_LENGTH);
+    throws(() => env.unsafe.newAsyncFunction(script), {
+      name: 'RangeError',
+      message: 'Invalid string length',
+    });
   },
 };

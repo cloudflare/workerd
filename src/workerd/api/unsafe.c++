@@ -180,18 +180,18 @@ UnsafeEval::UnsafeEvalFunction UnsafeEval::newAsyncFunction(jsg::Lock& js,
   // function so that the result of running the compiled script is a reference
   // to the compiled function.
 
-  auto prepared = v8::String::Concat(js.v8Isolate, js.strIntern(ASYNC_FN_PREFIX), nameStr);
-  prepared = v8::String::Concat(js.v8Isolate, prepared, js.strIntern(ASYNC_FN_ARG_OPEN));
+  auto prepared = jsg::JsString::concat(js, js.strIntern(ASYNC_FN_PREFIX), nameStr);
+  prepared = jsg::JsString::concat(js, prepared, js.strIntern(ASYNC_FN_ARG_OPEN));
 
   for (auto& arg: args) {
-    prepared = v8::String::Concat(js.v8Isolate, prepared, arg.getHandle(js));
-    prepared = v8::String::Concat(js.v8Isolate, prepared, js.strIntern(","));
+    prepared = jsg::JsString::concat(js, prepared, arg.getHandle(js));
+    prepared = jsg::JsString::concat(js, prepared, js.strIntern(","));
   }
-  prepared = v8::String::Concat(js.v8Isolate, prepared, js.strIntern(ASYNC_FN_ARG_CLOSE));
-  prepared = v8::String::Concat(js.v8Isolate, prepared, script);
-  prepared = v8::String::Concat(js.v8Isolate, prepared, js.strIntern(ASYNC_FN_SUFFIX));
-  prepared = v8::String::Concat(js.v8Isolate, prepared, js.strIntern(";"));
-  prepared = v8::String::Concat(js.v8Isolate, prepared, nameStr);
+  prepared = jsg::JsString::concat(js, prepared, js.strIntern(ASYNC_FN_ARG_CLOSE));
+  prepared = jsg::JsString::concat(js, prepared, script);
+  prepared = jsg::JsString::concat(js, prepared, js.strIntern(ASYNC_FN_SUFFIX));
+  prepared = jsg::JsString::concat(js, prepared, js.strIntern(";"));
+  prepared = jsg::JsString::concat(js, prepared, nameStr);
 
   v8::ScriptOrigin origin(nameStr);
   v8::ScriptCompiler::Source source(prepared, origin);
