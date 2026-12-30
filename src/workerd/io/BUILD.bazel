@@ -1018,9 +1018,9 @@ kj_test(
 
 kj_test(
     src = "worker-entrypoint-test.c++",
-    # Each case creates a fresh TestFixture isolate. Two shards keep each run well within the 15s
-    # medium-test timeout on loaded ARM64 debug executors.
-    shard_count = 2,
+    # Each case creates one or more fresh TestFixture isolates. Eight shards keep each run well
+    # within the 15s medium-test timeout on loaded ARM64 debug executors with all autogates on.
+    shard_count = 8,
     deps = [
         ":bench_capnp",
         ":on-hibernate-event",
