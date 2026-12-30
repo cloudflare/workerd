@@ -1048,11 +1048,14 @@ returning a rejected promise with the cached exception.
    defense-in-depth.
 
 10. **Top-level await handling.** After `Evaluate`, microtasks are drained unless
-    the evaluation is nested inside another module's evaluation (evaluation depth
+    the evaluation is nested inside another module's linking or evaluation (depth
     tracked by `Lock::ModuleEvaluationScope`, queried via
-    `js.isEvaluatingModule()`). Draining while an ancestor module is still
-    `kEvaluating` could fire an async module's fulfillment callback early and trip
-    a fatal V8 CHECK (`status() >= kEvaluatingAsync`). With `import_defer`, V8
+    `js.isEvaluatingModule()`). Draining while an ancestor module is `kPreLinking`
+    or `kLinking` (e.g. from a Wasm source-phase import's `require()` inside
+    `resolveModuleCallback`) can let queued JS re-enter `InstantiateModule()`
+    before `regular_exports` is initialized; draining while `kEvaluating` could
+    fire an async module's fulfillment callback early and trip a fatal V8 CHECK
+    (`status() >= kEvaluatingAsync`). With `import_defer`, V8
     evaluates a deferred module on a namespace property read, outside any
     `ModuleEvaluationScope`, so the depth no longer proves the stack is clear;
     only the main module's evaluation drains, as `tryResolveMainModule()` passes

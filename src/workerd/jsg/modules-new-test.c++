@@ -1188,6 +1188,159 @@ KJ_TEST("Source phase imports work for bundled and fallback Wasm modules") {
 
 // ======================================================================================
 
+KJ_TEST("Source phase import does not drain microtasks during module instantiation") {
+  auto wasm = makeTestWasm();
+  auto badWasm = kj::heapArray<kj::byte>({0x00, 0x61, 0x73, 0x6d});
+
+  ModuleBundle::BundleBuilder bundleBuilder(BASE);
+  bundleBuilder.addWasmModule("mod1.wasm", wasm);
+  bundleBuilder.addWasmModule("mod2.wasm", wasm);
+  bundleBuilder.addWasmModule("mod3.wasm", wasm);
+  bundleBuilder.addWasmModule("bad.wasm", badWasm);
+  bundleBuilder.addEsmModule("inc.js",
+      R"js(
+        import source w from './mod1.wasm';
+        export let a = 1;
+        export let b = 2;
+        export default w;
+      )js"_kjc);
+  bundleBuilder.addEsmModule("inner.js",
+      R"js(
+        import source w from './mod2.wasm';
+        export const innerWasm = w;
+      )js"_kjc);
+  bundleBuilder.addEsmModule("outer.js",
+      R"js(
+        import { innerWasm } from './inner.js';
+        export let x = 42;
+        export default innerWasm;
+      )js"_kjc);
+  bundleBuilder.addEsmModule("req-target.js",
+      R"js(
+        import source w from './mod3.wasm';
+        export let r = 7;
+        export default w;
+      )js"_kjc);
+  bundleBuilder.addEsmModule("bad-inc.js",
+      R"js(
+        import source w from './bad.wasm';
+        export let z = 0;
+        export default w;
+      )js"_kjc);
+  bundleBuilder.addEsmModule("tla-after-failure.js",
+      R"js(
+        export default await Promise.resolve('settled');
+      )js"_kjc);
+  bundleBuilder.addEsmModule("worker.js",
+      R"js(
+        export function triggerDirect() {
+          let microtaskRanDuringImport = false;
+          let done = false;
+          const p1 = Promise.resolve().then(() => {
+            if (!done) microtaskRanDuringImport = true;
+            return import('./inc.js');
+          });
+          const p2 = import('./inc.js');
+          done = true;
+          return Promise.all([p1, p2]).then(([m1, m2]) => ({
+            same: m1 === m2,
+            a: m1.a,
+            b: m1.b,
+            wasm: m1.default instanceof WebAssembly.Module,
+            microtaskRanDuringImport,
+          }));
+        }
+        export function triggerTransitive() {
+          let microtaskRanDuringImport = false;
+          let done = false;
+          const p1 = Promise.resolve().then(() => {
+            if (!done) microtaskRanDuringImport = true;
+            return import('./outer.js');
+          });
+          const p2 = import('./outer.js');
+          done = true;
+          return Promise.all([p1, p2]).then(([m1, m2]) => ({
+            same: m1 === m2,
+            x: m1.x,
+            wasm: m1.default instanceof WebAssembly.Module,
+            microtaskRanDuringImport,
+          }));
+        }
+        export function queueReenterReqTarget() {
+          globalThis.reqMicrotaskRan = false;
+          return Promise.resolve().then(() => {
+            globalThis.reqMicrotaskRan = true;
+            return import('./req-target.js');
+          });
+        }
+      )js"_kjc,
+      Module::Flags::MAIN);
+
+  auto registry = ModuleRegistry::Builder(BASE).add(bundleBuilder.finish()).finish();
+
+  PREAMBLE([&](Lock& js) {
+    CompilationObserver compilationObserver;
+    auto attached = registry->attachToIsolate(js, compilationObserver);
+
+    auto callExport = [&](kj::StringPtr name) -> v8::Local<v8::Promise> {
+      auto fnObj =
+          KJ_ASSERT_NONNULL(ModuleRegistry::resolve(js, "worker.js", name).tryCast<JsObject>());
+      auto fn = v8::Local<v8::Value>(fnObj).As<v8::Function>();
+      return check(fn->Call(js.v8Context(), js.v8Undefined(), 0, nullptr)).As<v8::Promise>();
+    };
+
+    // Direct re-entrant dynamic import of a module with a static Wasm source-phase import.
+    {
+      v8::Local<v8::Promise> promise = callExport("triggerDirect"_kjc);
+      js.runMicrotasks();
+      KJ_ASSERT(promise->State() == v8::Promise::kFulfilled);
+      auto result = JsObject(promise->Result().As<v8::Object>());
+      KJ_ASSERT(kj::str(result.get(js, "same")) == "true");
+      KJ_ASSERT(kj::str(result.get(js, "a")) == "1");
+      KJ_ASSERT(kj::str(result.get(js, "b")) == "2");
+      KJ_ASSERT(kj::str(result.get(js, "wasm")) == "true");
+      KJ_ASSERT(kj::str(result.get(js, "microtaskRanDuringImport")) == "false");
+    }
+
+    // Transitive dependency: outer.js imports inner.js which has a static Wasm source-phase import.
+    {
+      v8::Local<v8::Promise> promise = callExport("triggerTransitive"_kjc);
+      js.runMicrotasks();
+      KJ_ASSERT(promise->State() == v8::Promise::kFulfilled);
+      auto result = JsObject(promise->Result().As<v8::Object>());
+      KJ_ASSERT(kj::str(result.get(js, "same")) == "true");
+      KJ_ASSERT(kj::str(result.get(js, "x")) == "42");
+      KJ_ASSERT(kj::str(result.get(js, "wasm")) == "true");
+      KJ_ASSERT(kj::str(result.get(js, "microtaskRanDuringImport")) == "false");
+    }
+
+    // Synchronous require() path (ensureInstantiated before Evaluate) with a queued microtask
+    // that dynamically imports the same module.
+    {
+      auto microtaskPromise = callExport("queueReenterReqTarget"_kjc);
+      auto ns = KJ_ASSERT_NONNULL(ModuleRegistry::tryResolveModuleNamespace(
+          js, "req-target.js"_kjc, ResolveContext::Type::BUNDLE, ResolveContext::Source::REQUIRE));
+      auto nsObj = KJ_ASSERT_NONNULL(ns.tryCast<JsObject>());
+      KJ_ASSERT(kj::str(nsObj.get(js, "r")) == "7");
+      KJ_ASSERT(nsObj.get(js, "default").isWasmModuleObject());
+      js.runMicrotasks();
+      KJ_ASSERT(microtaskPromise->State() == v8::Promise::kFulfilled);
+    }
+
+    // A failing source-phase Wasm compilation during instantiation must not leak the scope depth.
+    {
+      bool threw = false;
+      js.tryCatch([&] { ModuleRegistry::resolve(js, "bad-inc.js"_kjc); },
+          [&](Value exception) { threw = true; });
+      KJ_ASSERT(threw);
+      KJ_ASSERT(!js.isEvaluatingModule());
+      KJ_ASSERT(kj::str(ModuleRegistry::resolve(js, "tla-after-failure.js"_kjc)) == "settled");
+    }
+  });
+}
+
+// ======================================================================================
+
 KJ_TEST("Lazy Wasm compilation preserves the ambient allow-eval setting") {
   PREAMBLE([&](Lock& js) {
     CompilationObserver compilationObserver;

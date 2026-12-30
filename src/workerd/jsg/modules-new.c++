@@ -2581,6 +2581,13 @@ bool Module::instantiate(
   if (module->GetStatus() != v8::Module::kUninstantiated) {
     return true;
   }
+  // V8 transitions modules to kPreLinking before running resolveModuleCallback and before
+  // initializing regular_exports, while GetStatus() still reports kUninstantiated. A source-phase
+  // import of a Wasm module enters IsolateModuleRegistry::require() from resolveModuleCallback;
+  // holding ModuleEvaluationScope prevents that nested require() from draining microtasks, which
+  // would let queued JavaScript re-enter InstantiateModule() on a kPreLinking module and crash in
+  // Runtime_DeclareModuleExports.
+  Lock::ModuleEvaluationScope moduleEvaluationScope(js);
   // InstantiateModule is one of those methods that returns a Maybe<bool> but
   // never returns Just(false). It either returns Just(true) or an empty Maybe
   // to signal that the instantiation failed. Eventually I would expect V8 to

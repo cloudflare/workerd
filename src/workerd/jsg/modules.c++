@@ -310,13 +310,13 @@ v8::Local<v8::Promise> deferInstantiation(Lock& js, v8::Local<v8::Module> module
   return js.resolvedPromise()
       .then(js, [module = js.v8Ref(module)](Lock& js) mutable -> Value {
     auto handle = module.getHandle(js);
+    // A microtask cannot drain the queue it runs from, so link and evaluate as if nested: a
+    // top-level await hands back its pending promise, which the ongoing drain then settles.
+    Lock::ModuleEvaluationScope nested(js);
     if (handle->GetStatus() == v8::Module::Status::kUninstantiated) {
       jsg::check(handle->InstantiateModule(
           js.v8Context(), resolveModuleCallback<false>, resolveModuleCallback<true>));
     }
-    // A microtask cannot drain the queue it runs from, so evaluate as if nested: a top-level
-    // await hands back its pending promise, which the ongoing drain then settles.
-    Lock::ModuleEvaluationScope nested(js);
     KJ_IF_SOME(pending,
         instantiateModule(js, handle, InstantiateModuleOptions::ALLOW_PENDING_EVALUATION)) {
       return js.v8Ref<v8::Value>(pending);
@@ -375,6 +375,7 @@ kj::Maybe<v8::Local<v8::Promise>> instantiateModule(
         return deferInstantiation(js, module);
       }
     } else {
+      Lock::ModuleEvaluationScope moduleEvaluationScope(js);
       jsg::check(module->InstantiateModule(
           context, resolveModuleCallback<false>, resolveModuleCallback<true>));
     }

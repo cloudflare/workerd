@@ -133,16 +133,19 @@ These rules MUST be followed when writing or modifying JSG code:
     `jsg-visit-for-gc` clang-tidy diagnostic with a `// NOLINT(jsg-visit-for-gc)`
     comment and a brief explanation of _why_ it's safe to skip.
 
-12. **Module evaluation MUST NOT drain the microtask queue while nested.** Draining
-    while an ancestor module is still `kEvaluating` can run an async module's
-    fulfillment callback early and trip a fatal V8 CHECK
-    (`status() >= kEvaluatingAsync`). Evaluation depth is tracked by the RAII
+12. **Module linking and evaluation MUST NOT drain the microtask queue while nested.**
+    Draining while an ancestor module is `kPreLinking` or `kLinking` lets user code
+    re-enter `v8::Module::InstantiateModule()` before `regular_exports` is populated
+    and crash in `Runtime_DeclareModuleExports`; draining while `kEvaluating` can run
+    an async module's fulfillment callback early and trip a fatal V8 CHECK
+    (`status() >= kEvaluatingAsync`). Depth is tracked by the RAII
     `Lock::ModuleEvaluationScope`, queried via `js.isEvaluatingModule()`; both module
-    registries check it before settling a pending top-level await. Any code path that
-    calls `v8::Module::Evaluate()` MUST hold a `ModuleEvaluationScope`, including
-    embedder-supplied evaluation callbacks (`ModuleRegistry::Builder::setEvalCallback`),
-    or the guard is silently bypassed. Callers that can return a promise to their own
-    caller may pass `InstantiateModuleOptions::ALLOW_PENDING_EVALUATION` to receive the
+    registries check it before draining microtasks. Any code path that calls
+    `v8::Module::InstantiateModule()` or `v8::Module::Evaluate()` MUST hold a
+    `ModuleEvaluationScope`, including embedder-supplied evaluation callbacks
+    (`ModuleRegistry::Builder::setEvalCallback`), or the guard is silently bypassed.
+    Callers that can return a promise to their own caller may pass
+    `InstantiateModuleOptions::ALLOW_PENDING_EVALUATION` to receive the
     pending evaluation promise instead of an error. With `import_defer`, V8 evaluates a
     deferred module on a namespace property read, outside any `ModuleEvaluationScope`,
     so the depth no longer proves the stack is clear: the new registry then drains only
