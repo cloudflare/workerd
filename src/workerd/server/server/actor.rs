@@ -2335,9 +2335,12 @@ impl ActorContainer {
                 return Err(kj::failed!("a clustered actor without leadership"));
             };
             if let Err(e) = restore.await {
-                self.abort(Some(e.clone()));
+                self.abort(Some(e));
                 ns.remove_container(self);
-                return Err(e);
+                // Fails with what ended the container. If its handoff released the epoch first,
+                // that failed the restore, and the requests waiting here, which started nothing,
+                // are answered `moved` so that they are sent on.
+                return self.require_not_broken();
             }
             // Released meanwhile: its leadership went before the restore opened the object here.
             // Unless another container serves the object now, what the restore opened goes too.

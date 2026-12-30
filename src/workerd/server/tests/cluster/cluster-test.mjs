@@ -1391,58 +1391,66 @@ test(
       });
       assert.deepStrictEqual(exit0, { code: 0, signal: null });
 
-      // Node 1 takes the DO over; its reads of the DO's log wait, so that it
-      // is still restoring the DO when it drains.
+      // Node 1 takes the DO over; its reads of the DO's log are held, so that
+      // it is still restoring the DO when it drains, and once it let go of it.
       await bucket.setFaults([
         {
           prefix: `${objectPrefix(first.body.id)}/`,
           except: '/leader.json',
           method: 'GET',
-          delayMs: 1500,
-          times: 1000,
+          held: true,
         },
       ]);
-      const request = fetchJson(
-        nodes[1].httpPort,
-        '/increment?name=restoring',
-        {
+      const requests = [];
+      const increment = (node) => {
+        const request = fetchJson(node.httpPort, '/increment?name=restoring', {
           timeoutMs: 20_000,
-        }
-      ).catch((err) => ({ status: null, body: { error: String(err) } }));
-      const deadline = Date.now() + 10_000;
-      while ((await bucket.faultHits())[0] === 0) {
-        assert(Date.now() < deadline, 'node 1 never restored the DO');
-        await sleep(50);
+        });
+        // Awaited below; if it fails before then, it is not unhandled.
+        request.catch(() => {});
+        requests.push(request);
+      };
+      increment(nodes[1]);
+      let exit1;
+      try {
+        await until(
+          async () => (await bucket.faultHits())[0] > 0,
+          10_000,
+          'node 1 never restored the DO'
+        );
+        // Through a peer too, which finds the DO on node 1: it has read the
+        // leader record before node 1 drains.
+        const record = `${objectPrefix(first.body.id)}/leader.json`;
+        const reads = await bucket.requests(record);
+        increment(nodes[2]);
+        await until(
+          async () => (await bucket.requests(record)) > reads,
+          10_000,
+          'node 2 never looked for the DO'
+        );
+        exit1 = nodes[1].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
+        exit1.catch(() => {});
+        await nodes[1].waitForStderr(
+          /epoch 2 handed off/,
+          10_000,
+          'the handoff of the DO'
+        );
+      } finally {
+        await bucket.setFaults([]);
+        await bucket.openFaults();
       }
-      const exit1 = nodes[1].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-      const response = await request;
-      // Node 1 hands the DO off rather than start it, so the request either
-      // fails unsent or is sent on to the node that claims the DO next.
-      assert.notStrictEqual(
-        response.body.nodeId,
-        nodes[1].nodeId,
-        `the DO started on the drained node: ${JSON.stringify(response.body)}`
+      // The restore now finds its epoch released. Node 1 started nothing, so
+      // both requests go on to the node that claims the DO next.
+      const responses = await Promise.all(requests);
+      for (const { status, body } of responses) {
+        assert.strictEqual(status, 200, JSON.stringify(body));
+        assert.strictEqual(body.nodeId, nodes[2].nodeId);
+      }
+      assert.deepStrictEqual(
+        responses.map(({ body }) => body.count).sort((a, b) => a - b),
+        [2, 3]
       );
-      const served = response.status === 200 ? 1 : 0;
-      await bucket.setFaults([]);
       assert.deepStrictEqual(await exit1, { code: 0, signal: null });
-
-      let after = null;
-      const until = Date.now() + 15_000;
-      while (Date.now() < until) {
-        after = await fetchJson(
-          nodes[2].httpPort,
-          '/increment?name=restoring',
-          {
-            timeoutMs: 15_000,
-          }
-        ).catch(() => null);
-        if (after?.status === 200) break;
-        await sleep(200);
-      }
-      assert.strictEqual(after?.status, 200, JSON.stringify(after?.body));
-      assert.strictEqual(after.body.nodeId, nodes[2].nodeId);
-      assert.strictEqual(after.body.count, 2 + served);
     });
   }
 );
