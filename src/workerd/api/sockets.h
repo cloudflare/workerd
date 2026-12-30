@@ -158,6 +158,11 @@ class ConnectAcceptance final {
       : state(Pending{response}),
         headers(table) {}
 
+  // Why a connection fails when its handler finishes without accepting it.
+  static constexpr kj::StringPtr UNACCEPTED_REASON =
+      "The connect() handler finished without accepting a connection that requested "
+      "secureTransport 'on'. Call socket.accept() once the connection is secure."_kj;
+
   // Accepts the connection. Accepting it again does nothing, and accepting a connection that has
   // already failed throws the reason it failed.
   void accept();
@@ -371,10 +376,15 @@ class Socket: public jsg::Object {
   // start, so that the connection waits for accept().
   void setAcceptance(IoOwn<ConnectAcceptance> acceptance);
 
+  // Records the promise that the connect() handler which received this socket returned. Once it
+  // has settled, the handler has finished and its socket no longer answers the peer.
+  void setConnectHandlerPromise(jsg::Lock& js, jsg::JsPromise promise);
+
   // Accepts a connection whose peer asked for TLS from the start, which the handler sees as
   // `secureTransport` 'on'. The handler calls it once it has made the connection secure, after
-  // which the peer's `opened` resolves. Accepting again does nothing.
-  void accept();
+  // which the peer's `opened` resolves. Accepting again does nothing. Throws once the handler has
+  // finished without accepting.
+  void accept(jsg::Lock& js);
 
   // Takes ownership of the underlying connection stream, detaching the readable and writable streams.
   // This is a destructive operation that renders the Socket unusable for further I/O operations.
@@ -384,7 +394,8 @@ class Socket: public jsg::Object {
   //
   // The closure is only performed after the socket connection is properly
   // established through any configured proxy. This method also flushes the writable stream prior to
-  // closing.
+  // closing. The connection is closed even if the flush fails, as it can while a pipe is writing
+  // to the writable; `closed` then rejects with the flush's error.
   jsg::Promise<void> close(jsg::Lock& js);
 
   // Marks this socket as the one passed to a connect() handler, whose connection stays open for a
@@ -503,6 +514,7 @@ class Socket: public jsg::Object {
     tracker.trackField("openedResolver", openedResolver);
     tracker.trackField("openedPromiseCopy", openedPromiseCopy);
     tracker.trackField("openedPromise", openedPromise);
+    tracker.trackField("connectHandlerPromise", connectHandlerPromise);
   }
 
  private:
@@ -569,6 +581,9 @@ class Socket: public jsg::Object {
   // Set on the socket passed to a connect() handler whose peer asked for TLS from the start: the
   // pending answer to the peer, which the handler gives with accept().
   kj::Maybe<IoOwn<ConnectAcceptance>> acceptance;
+  // Set on the socket passed to a connect() handler whose peer asked for TLS from the start, once
+  // the handler has returned: the promise it returned.
+  kj::Maybe<jsg::JsRef<jsg::JsPromise>> connectHandlerPromise;
   // Set on the socket passed to a connect() handler: where proxyTo() hands the handler the relay
   // that its connection stays open for.
   kj::Maybe<IoOwn<ConnectHandlerRelay>> handlerRelay;
@@ -626,6 +641,16 @@ class Socket: public jsg::Object {
   // Closes the socket once its relay has ended, settling `closed` with `error` if it failed.
   void endRelay(jsg::Lock& js, kj::Maybe<jsg::Value> error);
 
+  // Whether the connect() handler that received this socket has finished, which it has once the
+  // promise it returned has settled. The runtime abandons the acceptance only afterwards, from KJ,
+  // once the JavaScript queued in the meantime has run, so until then the socket checks this
+  // before it answers the peer.
+  bool isConnectHandlerFinished(jsg::Lock& js);
+
+  // Answers the peer with a failure because the socket closed before accepting the connection,
+  // unless the handler has finished: then whatever finishes its request answers instead.
+  void failPendingAcceptance(jsg::Lock& js);
+
   void resolveFulfiller(jsg::Lock& js, kj::Maybe<kj::Exception> maybeErr) {
     KJ_IF_SOME(err, maybeErr) {
       closedResolver.reject(js, err.clone());
@@ -641,7 +666,7 @@ class Socket: public jsg::Object {
 
   void visitForGc(jsg::GcVisitor& visitor) {
     visitor.visit(readable, writable, closedResolver, closedPromiseCopy, closedPromise,
-        openedResolver, openedPromiseCopy, openedPromise);
+        openedResolver, openedPromiseCopy, openedPromise, connectHandlerPromise);
   }
 };
 

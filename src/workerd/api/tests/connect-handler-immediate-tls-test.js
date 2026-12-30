@@ -122,6 +122,33 @@ export const immediateTlsRefusedWhenHandlerThrowsSynchronously = {
   },
 };
 
+// JavaScript that runs after the handler has finished can't accept the connection, however the
+// handler finished.
+export const immediateTlsRefusedWhenAcceptRunsAfterHandlerThrows = {
+  async test(ctrl, env) {
+    await expectRefused(env.THROWS_WITH_ACCEPT_QUEUED);
+  },
+};
+
+export const immediateTlsRefusedWhenAcceptRunsAfterHandlerReturns = {
+  async test(ctrl, env) {
+    await expectRefused(env.RETURNS_WITH_ACCEPT_QUEUED);
+  },
+};
+
+export const immediateTlsRefusedWhenAcceptRunsLaterAfterHandlerReturns = {
+  async test(ctrl, env) {
+    await expectRefused(env.RETURNS_WITH_ACCEPT_QUEUED_LATER);
+  },
+};
+
+export const immediateTlsRefusedWhenAcceptRunsAfterHandlerReturnsSynchronously =
+  {
+    async test(ctrl, env) {
+      await expectRefused(env.RETURNS_SYNCHRONOUSLY_WITH_ACCEPT_QUEUED);
+    },
+  };
+
 export const immediateTlsSocketNotTransferableBeforeAccept = {
   async test(ctrl, env) {
     const socket = env.TRANSFERS_BEFORE_ACCEPTING.connect('db.example:5432', {

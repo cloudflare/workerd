@@ -358,7 +358,8 @@ class WritableStreamNativeSink final: public jsg::Object {
 
   // The standard UnderlyingSink abort hook: aborts the sink and releases it. If a write's
   // I/O is somehow still in flight (the TS machinery serializes sink operations, so this
-  // is defensive), the release is deferred to the write's settlement.
+  // is defensive), the release is deferred to the write's settlement. If pipeFrom() has
+  // moved the sink into a pipe, cancels the pipe, which aborts the sink.
   jsg::Promise<void> abort(jsg::Lock& js, jsg::Optional<jsg::JsValue> reason);
 
   // The flush extension hook, called by the TS controller when a flush marker reaches the
@@ -459,6 +460,9 @@ class WritableStreamNativeSink final: public jsg::Object {
   // Set when abort() arrives while a write's I/O is in flight: the sink's release is
   // deferred to the write's settlement.
   bool pendingAbort = false;
+
+  // Wraps the pump of the pipe that pipeFrom() started, so that abort() can cancel it.
+  kj::Maybe<IoOwn<kj::Canceler>> pipeCanceler;
 };
 
 }  // namespace workerd::api

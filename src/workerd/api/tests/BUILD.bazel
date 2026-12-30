@@ -405,6 +405,15 @@ wd_test(
 )
 
 wd_test(
+    src = "socket-close-while-piping-test.wd-test",
+    args = ["--experimental"],
+    # Before internal_writable_stream_abort_clears_queue, aborting a writable waits for a pipe to it
+    # to finish, so close() would wait for the source to end.
+    compat_date = "2025-11-17",
+    data = ["socket-close-while-piping-test.js"],
+)
+
+wd_test(
     src = "sockets-connect-error-test.wd-test",
     args = ["--experimental"],
     data = ["sockets-connect-error-test.js"],

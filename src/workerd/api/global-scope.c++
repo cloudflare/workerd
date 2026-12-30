@@ -393,18 +393,15 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
     } else {
       response.accept(200, "OK", headers);
     }
-    kj::ConstString unacceptedReason =
-        "The connect() handler finished without accepting a connection that requested "
-        "secureTransport 'on'. Call socket.accept() once the connection is secure."_kjc;
     // `response` goes away once this request is over, and the handler's socket can outlive it, so
     // the acceptance must give `response` up however the handler finishes: by returning or
     // throwing, synchronously or asynchronously, or by being canceled. Set up before anything below
     // can throw. On a normal return, it moves into the returned promise's attachments.
-    auto abandonAcceptance = kj::defer(
-        [acceptance = acceptance.map([](kj::Rc<ConnectAcceptance>& a) { return a.addRef(); }),
-            reason = unacceptedReason.clone()]() mutable {
+    auto abandonAcceptance =
+        kj::defer([acceptance = acceptance.map(
+                       [](kj::Rc<ConnectAcceptance>& a) { return a.addRef(); })]() mutable {
       KJ_IF_SOME(a, acceptance) {
-        a->abandon(reason);
+        a->abandon(ConnectAcceptance::UNACCEPTED_REASON);
       }
     });
 
@@ -469,8 +466,12 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
     // even while the connection waits for accept(): the handler needs its socket to make the
     // connection secure, and the peer's `opened` is what waits.
     jsSocket->handleProxyStatus(js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));
+    // The socket passed to a handler whose peer asked for TLS, so that it learns when the handler
+    // has finished. See Socket::isConnectHandlerFinished().
+    kj::Maybe<jsg::Ref<Socket>> acceptingSocket;
     KJ_IF_SOME(a, acceptance) {
       jsSocket->setAcceptance(ioContext.addObject(a.addRef()));
+      acceptingSocket = jsSocket.addRef();
     }
     auto relay = kj::rc<ConnectHandlerRelay>();
     jsSocket->setHandlerRelay(ioContext.addObject(relay.addRef()));
@@ -480,12 +481,20 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
 
     kj::Maybe<SpanBuilder> span = ioContext.makeTraceSpan("connect_handler"_kjc);
     auto promise = handler(js, kj::mv(jsSocket), eh.env.addRef(js), eh.getCtx(js));
+    KJ_IF_SOME(socket, acceptingSocket) {
+      // The abandonment below runs only once the JavaScript queued meanwhile has run, so the
+      // socket checks the promise's state itself. whenResolved() shares the promise's handle, so
+      // the state is the handler's own, not a step behind.
+      socket->setConnectHandlerPromise(
+          js, jsg::JsPromise(promise.whenResolved(js).consumeHandle(js)));
+    }
     auto result = ioContext.awaitJs(js, kj::mv(promise)).attach(kj::mv(span));
     KJ_IF_SOME(a, acceptance) {
       // A handler that returns normally without accepting is an error in the handler: throwing
       // fails the connection and reports it like any other exception the handler throws.
-      result = result.then([a = a.addRef(), reason = kj::mv(unacceptedReason)]() mutable {
-        JSG_REQUIRE(!a->abandon(reason), Error, reason);
+      result = result.then([a = a.addRef()]() mutable {
+        JSG_REQUIRE(!a->abandon(ConnectAcceptance::UNACCEPTED_REASON), Error,
+            ConnectAcceptance::UNACCEPTED_REASON);
       });
     }
     // A relay the handler started with proxyTo() keeps using the connection after the handler

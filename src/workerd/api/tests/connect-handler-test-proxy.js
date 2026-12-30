@@ -275,6 +275,50 @@ export class ImmediateTlsThrowsSynchronously extends WorkerEntrypoint {
   }
 }
 
+// Tries to accept the connection after the handler that received `socket` has finished, which
+// fails: the peer is answered by whatever finishes the handler's request.
+function acceptAfterFinishing(socket) {
+  throws(() => socket.accept(), {
+    message:
+      'The connect() handler finished without accepting a connection that requested ' +
+      "secureTransport 'on'. Call socket.accept() once the connection is secure.",
+  });
+}
+
+// Throws after awaiting, with an accept() queued. The handler's promise rejects, and the queued
+// accept() runs before the runtime has reacted to that.
+export class ImmediateTlsThrowsWithAcceptQueued extends WorkerEntrypoint {
+  async connect(socket) {
+    await socket.opened;
+    queueMicrotask(() => acceptAfterFinishing(socket));
+    throw new Error('connect() handler failed before accepting');
+  }
+}
+
+// Returns without accepting after awaiting, with an accept() queued.
+export class ImmediateTlsReturnsWithAcceptQueued extends WorkerEntrypoint {
+  async connect(socket) {
+    await socket.opened;
+    queueMicrotask(() => acceptAfterFinishing(socket));
+  }
+}
+
+// Returns without accepting, with an accept() queued behind another microtask, so that it runs
+// after reactions to the handler's promise.
+export class ImmediateTlsReturnsWithAcceptQueuedLater extends WorkerEntrypoint {
+  async connect(socket) {
+    await socket.opened;
+    queueMicrotask(() => queueMicrotask(() => acceptAfterFinishing(socket)));
+  }
+}
+
+// Returns synchronously, without a promise, with an accept() queued.
+export class ImmediateTlsReturnsSynchronouslyWithAcceptQueued extends WorkerEntrypoint {
+  connect(socket) {
+    queueMicrotask(() => acceptAfterFinishing(socket));
+  }
+}
+
 // Tries to pass its socket to another entrypoint before accepting the connection, which fails:
 // only this handler can answer the peer. Then accepts and reports the failure to the peer.
 export class ImmediateTlsTransfersBeforeAccepting extends WorkerEntrypoint {

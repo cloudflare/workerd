@@ -83,6 +83,18 @@ const unitTests :Workerd.Config = (
           (name = "THROWS_SYNCHRONOUSLY", service = (
             name = "connect-handler-test-immediate-tls-endpoint",
             entrypoint = "ImmediateTlsThrowsSynchronously")),
+          (name = "THROWS_WITH_ACCEPT_QUEUED", service = (
+            name = "connect-handler-test-immediate-tls-endpoint",
+            entrypoint = "ImmediateTlsThrowsWithAcceptQueued")),
+          (name = "RETURNS_WITH_ACCEPT_QUEUED", service = (
+            name = "connect-handler-test-immediate-tls-endpoint",
+            entrypoint = "ImmediateTlsReturnsWithAcceptQueued")),
+          (name = "RETURNS_WITH_ACCEPT_QUEUED_LATER", service = (
+            name = "connect-handler-test-immediate-tls-endpoint",
+            entrypoint = "ImmediateTlsReturnsWithAcceptQueuedLater")),
+          (name = "RETURNS_SYNCHRONOUSLY_WITH_ACCEPT_QUEUED", service = (
+            name = "connect-handler-test-immediate-tls-endpoint",
+            entrypoint = "ImmediateTlsReturnsSynchronouslyWithAcceptQueued")),
           (name = "TRANSFERS_BEFORE_ACCEPTING", service = (
             name = "connect-handler-test-immediate-tls-endpoint",
             entrypoint = "ImmediateTlsTransfersBeforeAccepting")),

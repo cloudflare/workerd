@@ -861,7 +861,7 @@ jsg::Optional<jsg::Promise<void>> WritableStreamNativeSink::flush(jsg::Lock& js)
 
 jsg::Promise<void> WritableStreamNativeSink::abort(
     jsg::Lock& js, jsg::Optional<jsg::JsValue> reason) {
-  if (state == kj::none || pendingAbort) return js.resolvedPromise();
+  if ((state == kj::none && pipeCanceler == kj::none) || pendingAbort) return js.resolvedPromise();
 
   // Exception conversion reads user properties and may reenter abort(), detach(), or pipeFrom().
   kj::Exception exception = [&]() {
@@ -873,7 +873,7 @@ jsg::Promise<void> WritableStreamNativeSink::abort(
   if (pendingAbort) return js.resolvedPromise();
 
   KJ_IF_SOME(active, state) {
-    active.sink->abort(kj::mv(exception));
+    active.sink->abort(exception.clone());
     if (writeInFlight) {
       // A write's I/O is in flight; releasing the sink now would destroy it out from
       // under its own write. Defer the release to the write's settlement.
@@ -882,7 +882,13 @@ jsg::Promise<void> WritableStreamNativeSink::abort(
       state = kj::none;
     }
   }
-  // Aborting an already-released sink is a no-op.
+  KJ_IF_SOME(canceler, pipeCanceler) {
+    // pipeFrom() moved the sink into a pipe, which this aborts like the legacy controller's
+    // abort does: the pipe's shutdown aborts the sink, cancels the source, and rejects the
+    // pipe with the reason.
+    canceler->cancel(kj::mv(exception));
+  }
+  // Aborting an already-released sink is otherwise a no-op.
   return js.resolvedPromise();
 }
 
@@ -981,6 +987,10 @@ jsg::Promise<void> WritableStreamNativeSink::pipeFrom(
     // performs the option-gated teardown with the signal's exception.
     pump = signal.wrap(js, kj::mv(pump));
   }
+  // abort() cancels the pump the same way, for example when a Socket closes while it is
+  // being piped to.
+  auto& ioContext = IoContext::current();
+  pump = pipeCanceler.emplace(ioContext.addObject(kj::heap<kj::Canceler>()))->wrap(kj::mv(pump));
   pump = pump.catch_([pipeState = kj::mv(pipeState), preventAbort, preventCancel](
                          kj::Exception&& exception) mutable -> kj::Promise<void> {
     // Option-gated shutdown, mirroring the TS pump's error actions: abort the destination
@@ -989,7 +999,6 @@ jsg::Promise<void> WritableStreamNativeSink::pipeFrom(
     if (!preventCancel) pipeState->source->cancel(exception.clone());
     return kj::mv(exception);
   });
-  auto& ioContext = IoContext::current();
   return ioContext.awaitIo(js, kj::mv(pump), [signal = kj::mv(maybeSignal)](jsg::Lock& js) {
     // The signal ref (if any) rides here only to keep its canceler alive for the pump's
     // duration.
