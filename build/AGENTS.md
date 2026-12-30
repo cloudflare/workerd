@@ -73,11 +73,14 @@ that adds workerd-specific static checks:
   member known to be safe with `// NOLINT(jsg-thread-bound-member)` plus the
   reason. Run only this check with `--config=clang-tidy-thread-bound-member`.
   Test: `//tools/clang-tidy:thread-bound-member-test`.
-- `jsg-traced-own`: flags visiting through a `kj::Own` from a function handed
-  the `jsg::GcVisitor`, and moving or swapping a whole container whose elements
-  hold a `jsg::TracedOwn`, or a struct holding one; either leaves visited
-  handles traced with nothing visiting them. Moving a non-reference local isn't
-  flagged. Test: `//tools/clang-tidy:traced-own-test`.
+- `jsg-traced-own`: flags visiting through a `kj::Own` (directly, through
+  `get()`, or through a local reference or pointer to its object) from a
+  function handed the `jsg::GcVisitor`, and moving, swapping or
+  `std::exchange`-ing a whole container whose elements hold a `jsg::TracedOwn`,
+  or a struct holding one, or releasing its storage with `releaseAsArray()` or
+  `ArrayBuilder::finish()`; either leaves visited handles traced with nothing
+  visiting them. Moving a non-reference local isn't flagged. Test:
+  `//tools/clang-tidy:traced-own-test`.
 - `workerd-angled-includes` - requires includes of workers/capnproto code from
     different directories to use angled brackets
 - `workerd-ctor-initializer-this-capture`: flags a lambda in a constructor's

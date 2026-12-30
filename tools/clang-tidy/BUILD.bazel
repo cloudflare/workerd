@@ -30,9 +30,11 @@
     ReadableStream / WritableStream (`js.alloc<ReadableStream>(...)`) outside
     JsReadableStream::create() / JsWritableStream::create(), the dispatch
     points that select the stream implementation by compatibility flag.
-  - `jsg-traced-own`: flags visitForGc() bodies that visit through a kj::Own,
-    and moves of whole containers of jsg::TracedOwn, which leave handles traced
-    with nothing visiting them.
+  - `jsg-traced-own`: flags visitForGc() bodies that visit through a kj::Own
+    (directly, through get(), or through a local reference or pointer to its
+    object), and moves, swaps, std::exchange, releaseAsArray() and finish() of
+    whole containers of jsg::TracedOwn, which leave handles traced with nothing
+    visiting them.
   - `workerd-promise-borrow`: flags escaping `kj::Promise` calls that borrow
     from variant/optional members, weak lookups, or frame-local storage
     without attaching an owner or canceling inside the variant.

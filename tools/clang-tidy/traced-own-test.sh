@@ -69,9 +69,21 @@ expect_diag "auto old = kj::mv(requireActive());" "${MOVE_MESSAGE}" \
 expect_diag "auto all = kj::mv(pending);" "${MOVE_MESSAGE}" "P10: moving through a reference"
 expect_diag "std::swap(requests, other);" "${SWAP_MESSAGE}" "P11: swapping a container"
 expect_diag "auto all = kj::mv(sets);" "${MOVE_MESSAGE}" "P12: moving nested containers"
+expect_diag "visitor.visit(*request.get());" "${VISIT_MESSAGE}" "P13: visit(*own.get())"
+expect_diag "visitor.visit(request.get()->resolver);" "${VISIT_MESSAGE}" \
+  "P14: visit(own.get()->field)"
+expect_diag "visitor.visit(target.resolver);" "${VISIT_MESSAGE}" \
+  "P15: visiting through a reference alias"
+expect_diag "target->visitForGc(visitor);" "${VISIT_MESSAGE}" \
+  "P16: forwarding through a pointer alias"
+expect_diag "auto all = std::exchange(requests, {});" "${MOVE_MESSAGE}" \
+  "P17: std::exchange of a container"
+expect_diag "auto all = requests.releaseAsArray();" "${MOVE_MESSAGE}" \
+  "P18: releaseAsArray() of a container"
+expect_diag "auto all = requests.finish();" "${MOVE_MESSAGE}" "P19: finish() of an ArrayBuilder"
 
 # Exact-count lock: one diagnostic per positive case, no more, no fewer.
-expected_count=12
+expected_count=19
 actual_count=$(grep -c "\[${CHECK}" <<<"${positive_output}" || true)
 if [[ "${actual_count}" -ne "${expected_count}" ]]; then
   printf 'Expected exactly %s %s diagnostics, got %s\n' "${expected_count}" "${CHECK}" \

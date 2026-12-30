@@ -52,9 +52,9 @@ const clang::CXXRecordDecl* unvisitedRecord(
 
 bool isContainer(const clang::ClassTemplateSpecializationDecl* spec) {
   auto name = spec->getQualifiedNameAsString();
-  return name == "kj::Vector" || name == "kj::Array" || name == "kj::Table" ||
-      name == "workerd::RingBuffer" || name == "std::vector" || name == "std::deque" ||
-      name == "std::list";
+  return name == "kj::Vector" || name == "kj::Array" || name == "kj::ArrayBuilder" ||
+      name == "kj::Table" || name == "workerd::RingBuffer" || name == "std::vector" ||
+      name == "std::deque" || name == "std::list";
 }
 
 template <typename Fn>
@@ -105,6 +105,20 @@ AST_MATCHER(clang::QualType, tracedOwnContainerType) {
   return holdsTracedOwnContainer(Node, seen);
 }
 
+// A member access whose object expression, through any further member accesses, is matched by
+// `base`: `base.a`, `base->a.b`. Unlike hasDescendant(), it doesn't look inside calls in the
+// chain, so `pick(base).a` doesn't match.
+AST_MATCHER_P(
+    clang::MemberExpr, memberOf, clang::ast_matchers::internal::Matcher<clang::Expr>, base) {
+  const clang::Expr* object = Node.getBase()->IgnoreParenImpCasts();
+  while (true) {
+    if (base.matches(*object, Finder, Builder)) return true;
+    auto* member = llvm::dyn_cast<clang::MemberExpr>(object);
+    if (member == nullptr) return false;
+    object = member->getBase()->IgnoreParenImpCasts();
+  }
+}
+
 }  // namespace
 
 void TracedOwnCheck::registerMatchers(clang::ast_matchers::MatchFinder* Finder) {
@@ -112,8 +126,12 @@ void TracedOwnCheck::registerMatchers(clang::ast_matchers::MatchFinder* Finder) 
 
   auto own = classTemplateSpecializationDecl(hasName("::kj::Own"));
   auto ownExpr = expr(hasType(hasUnqualifiedDesugaredType(recordType(hasDeclaration(own)))));
-  auto derefOwn = cxxOperatorCallExpr(
-      hasAnyOverloadedOperatorName("*", "->"), hasArgument(0, ignoringParenImpCasts(ownExpr)));
+  auto ownGet = cxxMemberCallExpr(callee(cxxMethodDecl(hasName("get"))), on(ownExpr));
+  // `*own`, `own->field`, `*own.get()`, `own.get()->field`.
+  auto throughOwn = expr(anyOf(cxxOperatorCallExpr(hasAnyOverloadedOperatorName("*", "->"),
+                                   hasArgument(0, ignoringParenImpCasts(ownExpr))),
+      unaryOperator(hasOperatorName("*"), hasUnaryOperand(ignoringParenImpCasts(ownGet))),
+      memberExpr(isArrow(), hasObjectExpression(ignoringParenImpCasts(ownGet)))));
 
   auto gcVisitor = cxxRecordDecl(hasName("::workerd::jsg::GcVisitor"));
   // Any function that is handed the visitor: visitForGc(), jsgVisitForGc(), and helpers they call.
@@ -121,15 +139,26 @@ void TracedOwnCheck::registerMatchers(clang::ast_matchers::MatchFinder* Finder) 
   auto visitForGc = functionDecl(hasAnyParameter(hasType(references(gcVisitor))),
       unless(hasAncestor(namespaceDecl(hasName("::workerd::jsg")))));
 
-  // `visitor.visit(*own)`, `visitor.visit(own->field)`.
+  // A reference or pointer bound to the object behind an Own, or to a member of it, as in
+  // `auto& target = *own`, `auto& field = own->field` or `T* target = own.get()`. A reference
+  // whose initializer only mentions an Own, as in `auto& entry = table.find(own->key)` or
+  // `auto& field = pick(own->key).field`, is left out, as are aliases of aliases.
+  auto alias = declRefExpr(
+      to(varDecl(hasLocalStorage(), hasType(qualType(anyOf(referenceType(), pointerType()))),
+          hasInitializer(ignoringParenImpCasts(
+              expr(anyOf(ownGet, throughOwn, memberExpr(memberOf(throughOwn)))))))));
+  auto reachesOwn = expr(anyOf(throughOwn, alias));
+
+  // `visitor.visit(*own)`, `visitor.visit(own->field)`, `visitor.visit(alias.field)`.
   Finder->addMatcher(
       cxxMemberCallExpr(callee(cxxMethodDecl(hasAnyName("visit", "visitAll"), ofClass(gcVisitor))),
-          hasAnyArgument(expr(anyOf(derefOwn, hasDescendant(derefOwn)))), hasAncestor(visitForGc))
+          hasAnyArgument(expr(anyOf(reachesOwn, hasDescendant(reachesOwn)))),
+          hasAncestor(visitForGc))
           .bind("visit"),
       this);
-  // `own->visitForGc(visitor)`.
+  // `own->visitForGc(visitor)`, `alias->visitForGc(visitor)`.
   Finder->addMatcher(cxxMemberCallExpr(callee(cxxMethodDecl(hasName("visitForGc"))),
-                         on(ignoringParenImpCasts(derefOwn)), hasAncestor(visitForGc))
+                         on(ignoringParenImpCasts(reachesOwn)), hasAncestor(visitForGc))
                          .bind("visit"),
       this);
 
@@ -143,10 +172,20 @@ void TracedOwnCheck::registerMatchers(clang::ast_matchers::MatchFinder* Finder) 
   auto withinOwnStorage =
       hasAncestor(cxxRecordDecl(hasAnyName("::workerd::RingBuffer", "::workerd::StateMachine")));
 
-  // `kj::mv(field)`, `kj::mv(state.requireActiveUnsafe())`, `kj::mv(ref)`.
+  // `kj::mv(field)`, `kj::mv(state.requireActiveUnsafe())`, `kj::mv(ref)`,
+  // `std::exchange(field, {})`.
   Finder->addMatcher(
-      callExpr(callee(functionDecl(hasAnyName("::kj::mv", "::std::move"))), argumentCountIs(1),
+      callExpr(anyOf(allOf(callee(functionDecl(hasAnyName("::kj::mv", "::std::move"))),
+                         argumentCountIs(1)),
+                   callee(functionDecl(hasName("::std::exchange")))),
           hasArgument(0, visitedContainer), unless(withinOwnStorage))
+          .bind("move"),
+      this);
+  // `field.releaseAsArray()` and `builder.finish()`, which hand the container's storage to a new
+  // kj::Array.
+  Finder->addMatcher(
+      cxxMemberCallExpr(callee(cxxMethodDecl(hasAnyName("releaseAsArray", "finish"))),
+          on(visitedContainer), unless(withinOwnStorage))
           .bind("move"),
       this);
   // `std::swap(a, b)`.

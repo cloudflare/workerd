@@ -259,8 +259,11 @@ Moving a `kj::Own<T>` moves only the pointer, so an object moved out of the owne
 visited it keeps traced handles that nothing visits, and the GC can free their targets
 while the object still uses them. A `TracedOwn<T>` makes them strong again when it moves.
 The `jsg-traced-own` clang-tidy check flags a `visitForGc()`, or a helper handed the
-visitor, that visits through a `kj::Own`, and moving or swapping a container whose
-elements hold a `TracedOwn`, or a struct that holds such a container. Moving a
+visitor, that visits through a `kj::Own`, whether as `*own`, `own->field`, through
+`own.get()`, or through a local reference or pointer bound to the object behind it. It
+also flags moving, swapping or `std::exchange`-ing a container whose elements hold a
+`TracedOwn`, or a struct that holds such a container, and handing its storage to a new
+`kj::Array` with `releaseAsArray()` or `ArrayBuilder::finish()`. Moving or releasing a
 non-reference local isn't flagged, since the function that moves it filled it.
 
 **Not GC-visitable** (compile error if visited):

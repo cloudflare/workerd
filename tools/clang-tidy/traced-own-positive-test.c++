@@ -21,6 +21,9 @@ class Own {
   T* operator->() const {
     return ptr;
   }
+  T* get() const {
+    return ptr;
+  }
 
  private:
   T* ptr;
@@ -49,10 +52,20 @@ class OneOf {
 };
 
 template <typename T>
+class Array {};
+
+template <typename T>
 class Vector {
  public:
   T* begin();
   T* end();
+  Array<T> releaseAsArray();
+};
+
+template <typename T>
+class ArrayBuilder {
+ public:
+  Array<T> finish();
 };
 
 }  // namespace kj
@@ -61,6 +74,11 @@ namespace std {
 
 template <typename T>
 void swap(T& a, T& b) {}
+
+template <typename T, typename U = T>
+T exchange(T& obj, U&& newValue) {
+  return static_cast<T&&>(obj);
+}
 
 }  // namespace std
 
@@ -226,5 +244,70 @@ struct MovesNestedContainers {
 
   void drop() {
     auto all = kj::mv(sets);
+  }
+};
+
+// P13: visiting the object behind an Own reached through get().
+struct VisitsThroughGet {
+  kj::Own<Request> request;
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    visitor.visit(*request.get());
+  }
+};
+
+// P14: visiting a field reached through get().
+struct VisitsFieldThroughGet {
+  kj::Own<Request> request;
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    visitor.visit(request.get()->resolver);
+  }
+};
+
+// P15: visiting through a reference bound to the object behind an Own.
+struct VisitsThroughAlias {
+  kj::Own<Request> request;
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    auto& target = *request;
+    visitor.visit(target.resolver);
+  }
+};
+
+// P16: forwarding visitForGc through a pointer taken from an Own.
+struct ForwardsThroughPointerAlias {
+  kj::Own<Request> request;
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    Request* target = request.get();
+    target->visitForGc(visitor);
+  }
+};
+
+// P17: moving a container of TracedOwns out with std::exchange.
+struct ExchangesVector {
+  kj::Vector<jsg::TracedOwn<Request>> requests;
+
+  void drop() {
+    auto all = std::exchange(requests, {});
+  }
+};
+
+// P18: moving a container's storage out with releaseAsArray().
+struct ReleasesVector {
+  kj::Vector<jsg::TracedOwn<Request>> requests;
+
+  void drop() {
+    auto all = requests.releaseAsArray();
+  }
+};
+
+// P19: moving an ArrayBuilder's storage out with finish().
+struct FinishesBuilder {
+  kj::ArrayBuilder<jsg::TracedOwn<Request>> requests;
+
+  void drop() {
+    auto all = requests.finish();
   }
 };

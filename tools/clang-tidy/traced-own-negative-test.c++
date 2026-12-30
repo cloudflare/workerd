@@ -43,16 +43,26 @@ template <typename T>
 class Maybe {};
 
 template <typename T>
+class Array {};
+
+template <typename T>
 class Vector {
  public:
   T* begin();
   T* end();
+  Array<T> releaseAsArray();
 };
 
-template <typename T>
-class Array {};
-
 }  // namespace kj
+
+namespace std {
+
+template <typename T, typename U = T>
+T exchange(T& obj, U&& newValue) {
+  return static_cast<T&&>(obj);
+}
+
+}  // namespace std
 
 namespace workerd {
 
@@ -200,3 +210,55 @@ void movesLocalRingBuffer() {
   workerd::RingBuffer<jsg::TracedOwn<Request>, 8> requests;
   auto moved = kj::mv(requests);
 }
+
+// N12: a reference bound to the object behind a kj::Rc, which other owners keep visiting.
+struct VisitsThroughRcAlias {
+  kj::Rc<Request> request;
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    auto& target = *request;
+    visitor.visit(target.resolver);
+  }
+};
+
+// N13: a reference whose initializer only mentions an Own, bound to an object this one owns.
+struct VisitsThroughLookup {
+  kj::Own<Request> request;
+  Request other;
+
+  Request& pick(jsg::Value& key) {
+    return other;
+  }
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    auto& entry = pick(request->resolver);
+    visitor.visit(entry.resolver);
+    auto& field = pick(request->resolver).resolver;
+    visitor.visit(field);
+  }
+};
+
+// N14: a reference bound to a field of this object, not to the object behind an Own.
+struct VisitsThroughFieldAlias {
+  Request request;
+
+  void visitForGc(jsg::GcVisitor& visitor) {
+    auto& target = request;
+    visitor.visit(target.resolver);
+  }
+};
+
+// N15: releasing a local container, whose elements were moved into it one at a time.
+kj::Array<jsg::TracedOwn<Request>> releasesLocal() {
+  kj::Vector<jsg::TracedOwn<Request>> result;
+  return result.releaseAsArray();
+}
+
+// N16: exchanging one TracedOwn, or a kj::Maybe of one, moves the element itself.
+struct ExchangesOneElement {
+  kj::Maybe<jsg::TracedOwn<Request>> maybeRequest;
+
+  void take() {
+    auto maybe = std::exchange(maybeRequest, {});
+  }
+};
