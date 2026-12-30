@@ -68,6 +68,39 @@ kj::Function<kj::Own<Worker::Actor::WaitUntilTaskTracker>()> makeTaskTrackerFact
   };
 }
 
+// Counts the log messages that contain `substring` and swallows them, passing the others on.
+// Enables INFO logs while installed, since that is the level of a warning logged with the
+// fixture's console mode (INSPECTOR_ONLY).
+class LogCounter final: public kj::ExceptionCallback {
+ public:
+  explicit LogCounter(kj::StringPtr substring)
+      : substring(substring),
+        infoWasLogged(kj::_::Debug::shouldLog(kj::LogSeverity::INFO)) {
+    kj::_::Debug::setLogLevel(kj::LogSeverity::INFO);
+  }
+  ~LogCounter() noexcept(false) {
+    if (!infoWasLogged) kj::_::Debug::setLogLevel(kj::LogSeverity::WARNING);
+  }
+
+  void logMessage(kj::LogSeverity severity,
+      const char* file,
+      int line,
+      int contextDepth,
+      kj::String&& text) override {
+    if (text.contains(substring)) {
+      ++count;
+    } else {
+      next.logMessage(severity, file, line, contextDepth, kj::mv(text));
+    }
+  }
+
+  uint count = 0;
+
+ private:
+  kj::StringPtr substring;
+  bool infoWasLogged;
+};
+
 KJ_TEST("actor wait-until task holds tracker handle") {
   auto state = kj::refcounted<TaskState>();
   TestFixture fixture(TestFixture::SetupParams{
@@ -146,6 +179,75 @@ KJ_TEST("actor wait-until task runs without a tracker") {
   }));
   KJ_EXPECT_LOG(ERROR, "expected base task failure");
   fixture.pollEventLoop();
+
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("logWarningLater doesn't touch V8 when called") {
+  TestFixture fixture(TestFixture::SetupParams{
+    .actorId = Worker::Actor::Id(kj::str("log-warning-later-test")),
+    .useRealTimers = false,
+  });
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  LogCounter warnings("deferred warning");
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    // The GC may run the caller, a destructor, where creating a handle is not allowed. Debug
+    // builds of V8 abort on any handle created under a SealHandleScope.
+    v8::SealHandleScope noHandles(env.isolate);
+    env.context.logWarningLater(kj::str("deferred warning"));
+    KJ_EXPECT(warnings.count == 0);
+  });
+  fixture.pollEventLoop();
+  KJ_EXPECT(warnings.count == 1);
+
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("logWarningLater drops the warning if the request ends first") {
+  TestFixture fixture(TestFixture::SetupParams{
+    .actorId = Worker::Actor::Id(kj::str("log-warning-later-ended-test")),
+    .useRealTimers = false,
+  });
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  LogCounter warnings("dropped warning");
+  LogCounter runsWithoutRequest("without a current IncomingRequest");
+
+  context->logWarningLater(kj::str("dropped warning"));
+  {
+    // End the request before the warning's task runs. A canceled drain drops the request without
+    // waiting for its tasks, which an actor's request doesn't own.
+    struct NoErrors final: public kj::TaskSet::ErrorHandler {
+      void taskFailed(kj::Exception&& e) override {
+        KJ_FAIL_EXPECT(e);
+      }
+    } noErrors;
+    kj::TaskSet drains(noErrors);
+    request->drain(drains, kj::mv(request));
+  }
+  KJ_EXPECT(!context->hasCurrentIncomingRequest());
+  fixture.pollEventLoop();
+
+  KJ_EXPECT(warnings.count == 0);
+  KJ_EXPECT(runsWithoutRequest.count == 0);
+  KJ_EXPECT(context->waitUntilStatus() == EventOutcome::OK);
+}
+
+KJ_TEST("logWarningOnceLater logs a warning once") {
+  TestFixture fixture(TestFixture::SetupParams{
+    .actorId = Worker::Actor::Id(kj::str("log-warning-once-later-test")),
+    .useRealTimers = false,
+  });
+  auto context = fixture.newIoContext();
+  auto request = fixture.newIncomingRequest(*context);
+  LogCounter warnings("repeated warning");
+
+  context->logWarningOnceLater(kj::str("repeated warning"));
+  context->logWarningOnceLater(kj::str("repeated warning"));
+  fixture.pollEventLoop();
+  KJ_EXPECT(warnings.count == 1);
 
   fixture.drainAndDestroy(kj::mv(request));
 }

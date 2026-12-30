@@ -686,13 +686,23 @@ void IoContext::logWarningOnceLater(kj::String description) {
 
 void IoContext::logWarningLaterImpl(kj::String description, WarnOnce once) {
   if (!hasCurrentIncomingRequest()) return;
-  addTask(run([description = kj::mv(description), once](Worker::Lock& lock) {
-    if (once) {
-      lock.logWarningOnce(description);
-    } else {
-      lock.logWarning(description);
-    }
-  }));
+  // Callers are destructors that the GC can run (for example ~JsRpcStub), from a cppgc finalizer
+  // or from the GC epilogue. run() reads the current async context from V8, which code running
+  // inside the GC must not touch, so call it from the event loop. The request may have ended by
+  // then (tasks don't keep an actor's request alive), so check again and drop the warning if it
+  // has. Capturing `this` is safe: addTask() puts the task in a TaskSet that this IoContext owns,
+  // so destroying the IoContext cancels the task and drops the lambda before it can run.
+  auto logLater = [this, description = kj::mv(description), once]() mutable -> kj::Promise<void> {
+    if (!hasCurrentIncomingRequest()) return kj::READY_NOW;
+    return run([description = kj::mv(description), once](Worker::Lock& lock) {
+      if (once) {
+        lock.logWarningOnce(description);
+      } else {
+        lock.logWarning(description);
+      }
+    });
+  };
+  addTask(kj::evalLater(kj::mv(logLater)));
 }
 
 void IoContext::logErrorOnce(kj::StringPtr description) {

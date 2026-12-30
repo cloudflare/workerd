@@ -1866,6 +1866,8 @@ kj::Promise<T> IoContext::lockOutputWhile(kj::Promise<T> promise) {
 template <typename Func>
 kj::PromiseForResult<Func, Worker::Lock&> IoContext::runSingle(
     Func&& func, kj::Maybe<kj::Rc<InputGate::CriticalSection>> criticalSection) {
+  // See the other runSingle().
+  KJ_DASSERT(!jsg::isInGcDestructor(), "IoContext::run() called from a destructor the GC runs");
   KJ_IF_SOME(cs, criticalSection) {
     requireCurrentIncomingRequestForRun(ReportRunWithoutRequest::YES);
     return cs.get()
@@ -1883,6 +1885,9 @@ kj::PromiseForResult<Func, Worker::Lock&> IoContext::runSingle(
 template <typename Func>
 kj::PromiseForResult<Func, Worker::Lock&> IoContext::runSingle(
     Func&& func, kj::Maybe<InputGate::Lock> inputLock, ReportRunWithoutRequest report) {
+  // run() reads the current async context from V8, which code that the GC runs must not touch.
+  // A destructor that the GC may run defers its work instead (see logWarningLater()).
+  KJ_DASSERT(!jsg::isInGcDestructor(), "IoContext::run() called from a destructor the GC runs");
   // Before we try running anything, let's make sure our IoContext hasn't been aborted. If it has
   // been aborted, there's likely not an active request so later operations will fail anyway.
   KJ_IF_SOME(ex, abortException) {
