@@ -65,6 +65,8 @@ let nowAtTopLevel = 0;
 // The span case.
 let span = null;
 let endedSpan = null;
+// The body-init case: the bodies whose conversion ran.
+const convertedBodies = [];
 // The finalization case's registry and what its cleanup callback did. The handler reads this
 // object, which keeps the registry reachable: an unreachable registry never runs its callback.
 const finalization = { registry: null, cleaned: [], headers: null };
@@ -139,6 +141,39 @@ switch (MODE) {
     span.setAttribute('key', 'value');
     endedSpan = tracing.startSpan('ended');
     endedSpan.end();
+    break;
+  case 'body-init':
+    // Bodies whose conversion checks for an iterable, and for an object that overrides how it
+    // converts to a string. Converting one must leave no handle behind.
+    for (const body of [
+      { a: 1 },
+      {
+        toString() {
+          convertedBodies.push('custom');
+          return 'custom';
+        },
+      },
+      ['a', 'b'],
+      new Set(['a', 'b']),
+      {
+        [Symbol.iterator]() {
+          convertedBodies.push('iterable');
+          return ['a', 'b'].values();
+        },
+      },
+      (function* () {
+        yield 'a';
+      })(),
+      (async function* () {
+        yield 'a';
+      })(),
+    ]) {
+      try {
+        new Request('https://example.com/', { method: 'POST', body });
+      } catch {
+        // Some bodies can't be used outside a request. They have been converted by then.
+      }
+    }
     break;
   case 'abort':
     // An AbortController and its signal, both wrapped at the top level: the restored controller
@@ -258,6 +293,17 @@ async function checks() {
       result.midStreamCjkLegacyDecoder =
         kept.decode(new Uint8Array([0xa0])) === 'あ';
       break;
+    case 'body-init': {
+      const encode = (chunks) => chunks.map((chunk) => encoder.encode(chunk));
+      result.bodiesConverted = convertedBodies.join() === 'custom,iterable';
+      result.bodyInitObject =
+        (await new Response({ a: 1 }).text()) === '[object Object]';
+      result.bodyInitCustom =
+        (await new Response({ toString: () => 'custom' }).text()) === 'custom';
+      result.bodyInitIterable =
+        (await new Response(new Set(encode(['a', 'b']))).text()) === 'ab';
+      break;
+    }
     case 'abort':
       result.abortSignalIdentity = controller.signal === kept;
       result.abortNotYet = !kept.aborted;
@@ -403,6 +449,7 @@ async function test(ctrl, env) {
     'state',
     'state-url-standard',
     'abort',
+    'body-init',
     'gc',
     'finalization',
     'bindings',

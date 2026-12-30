@@ -590,25 +590,17 @@ class GeneratorWrapper {
         // these are both rare cases, it's better to err on the side of custom stringification
         // rather than custom iteration.
         if (config.fetchIterableTypeSupportOverrideAdjustment && !object->IsArray()) {
-          if (protoToString == kj::none) {
-            // TODO(cleanup): In several places in the codebase we have this pattern of
-            // lazily grabbing the object prototype. We should probably centralize this
-            // an cache it in the IsolateBase or something.
-            auto obj = js.obj();
-            auto proto = obj.getPrototype(js);
-            protoToString = jsg::JsRef(
-                js, KJ_ASSERT_NONNULL(proto.tryCast<jsg::JsObject>()).get(js, "toString"_kj));
-            toPrimitiveString = jsg::JsRef(js,
-                KJ_ASSERT_NONNULL(proto.tryCast<jsg::JsObject>()).get(js, js.symbolToPrimitive()));
-          }
-
           // We only check that the toString/Symbol.toPrimitive is the same value as
           // Object.prototype.toString/Symbol.toPrimitive. This does not guarantee every
           // possible edge case but should be sufficient for our purposes.
+          //
+          // The prototype is looked up every time rather than cached here: a TypeWrapper lives as
+          // long as its isolate, while Object.prototype belongs to a context, and a handle held
+          // here would keep the isolate from being serialized into a startup snapshot.
+          auto proto = KJ_ASSERT_NONNULL(js.obj().getPrototype(js).tryCast<JsObject>());
           auto jsobj = JsObject(object);
-          if (jsobj.get(js, "toString"_kj) != KJ_ASSERT_NONNULL(protoToString).getHandle(js) ||
-              jsobj.get(js, js.symbolToPrimitive()) !=
-                  KJ_ASSERT_NONNULL(toPrimitiveString).getHandle(js)) {
+          if (jsobj.get(js, "toString"_kj) != proto.get(js, "toString"_kj) ||
+              jsobj.get(js, js.symbolToPrimitive()) != proto.get(js, js.symbolToPrimitive())) {
             return kj::none;
           }
         }
@@ -629,8 +621,6 @@ class GeneratorWrapper {
 
  private:
   const JsgConfig config;
-  kj::Maybe<jsg::JsRef<jsg::JsValue>> protoToString;
-  kj::Maybe<jsg::JsRef<jsg::JsValue>> toPrimitiveString;
 };
 
 // -----------------------------------------------------------------------------

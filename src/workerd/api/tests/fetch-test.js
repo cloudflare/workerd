@@ -143,5 +143,16 @@ export const fetchGen = {
     };
     const resp8 = new Response(asyncIter);
     strictEqual(await resp8.text(), 'Hello Async World!');
+
+    // Replacing Object.prototype.toString is not an override on the object itself.
+    const originalToString = Object.prototype.toString;
+    Object.prototype.toString = () => 'ignored';
+    let resp9;
+    try {
+      resp9 = new Response(objIter);
+    } finally {
+      Object.prototype.toString = originalToString;
+    }
+    strictEqual(await resp9.text(), 'Hello Object Iterator!');
   },
 };

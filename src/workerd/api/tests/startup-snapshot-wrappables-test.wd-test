@@ -51,6 +51,7 @@ const unitTests :Workerd.Config = (
           (name = "state-url-standard", service = "state-url-standard"),
           (name = "fs", service = "fs"),
           (name = "abort", service = "abort"),
+          (name = "body-init", service = "body-init"),
           (name = "gc", service = "gc"),
           (name = "finalization", service = "finalization"),
           (name = "bindings", service = "bindings"),
@@ -143,6 +144,28 @@ const unitTests :Workerd.Config = (
         compatibilityFlags = .compatibilityFlags,
         bindings = [
           (name = "MODE", json = "\"abort\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # Request bodies converted at the top level.
+    ( name = "body-init",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "global_navigator",
+          "typescript_implemented_streams",
+          "experimental",
+          "unsafe_module",
+          "fetch_iterable_type_support",
+          "fetch_iterable_type_support_override_adjustment",
+          "streams_enable_constructors",
+        ],
+        bindings = [
+          (name = "MODE", json = "\"body-init\""),
           (name = "TEXT", text = "hello"),
           (name = "JSON", json = "{\"answer\": 42}"),
           (name = "DATA", data = "abc"),
