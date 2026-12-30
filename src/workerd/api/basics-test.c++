@@ -97,6 +97,10 @@ struct BasicsContext: public jsg::Object, public jsg::ContextGlobal {
     return addAbortAlgorithmForBootstrap(js, signal, algorithm);
   }
 
+  double abortAlgorithmEntries(jsg::Ref<api::AbortSignal> signal) {
+    return signal->getAbortAlgorithmEntryCountForTest();
+  }
+
   JSG_RESOURCE_TYPE(BasicsContext) {
     JSG_METHOD(testAbortAlgorithmsRun);
     JSG_METHOD(testAbortAlgorithmHandleAfterSignalGone);
@@ -106,6 +110,7 @@ struct BasicsContext: public jsg::Object, public jsg::ContextGlobal {
     JSG_METHOD(addAbortAlgorithm);
     JSG_METHOD(newNeverAbortingSignal);
     JSG_METHOD(signalAbort);
+    JSG_METHOD(abortAlgorithmEntries);
   }
 };
 JSG_DECLARE_ISOLATE_TYPE(BasicsIsolate,
@@ -165,6 +170,55 @@ KJ_TEST("Bootstrap signalAbort rejects bad arguments") {
       "signalAbort({}, undefined)", "throws", "TypeError: signalAbort() expects an AbortSignal");
   e.expectEval("signalAbort(newNeverAbortingSignal(), undefined)", "throws",
       "TypeError: signalAbort() expects a signal that can abort");
+}
+
+// A handle the GC collects drops its registration inside GC finalization. Returns the signal's
+// entry count before the GC, after it, and after one more registration, then the algorithms that
+// ran on abort.
+constexpr auto REGISTRATION_DROPPED_IN_GC = R"(
+  const s = newSignal();
+  const calls = [];
+  (() => { addAbortAlgorithm(s, () => calls.push(1)); })();
+  const kept = addAbortAlgorithm(s, () => calls.push(2));
+  const before = abortAlgorithmEntries(s);
+  gc();
+  const afterGc = abortAlgorithmEntries(s);
+  const kept2 = addAbortAlgorithm(s, () => calls.push(3));
+  const afterAdd = abortAlgorithmEntries(s);
+  abortSignal(s);
+  [before, afterGc, afterAdd, calls.join('+')].join(',')
+)"_kj;
+
+KJ_TEST("an abort algorithm registration dropped in GC only marks its entry") {
+  jsg::test::Evaluator<BasicsContext, BasicsIsolate, CompatibilityFlags::Reader> e(v8System);
+  // The GC leaves the entry in place; the next registration sweeps it, and it never runs.
+  e.expectEval(REGISTRATION_DROPPED_IN_GC, "string", "2,2,2,2+3");
+  // Aborting right after the GC, with no registration to sweep the entry, still skips it.
+  e.expectEval("const s = newSignal(); const calls = [];"
+               "(() => { addAbortAlgorithm(s, () => calls.push(1)); })();"
+               "const kept = addAbortAlgorithm(s, () => calls.push(2));"
+               "gc();"
+               "const entries = abortAlgorithmEntries(s);"
+               "abortSignal(s);"
+               "[entries, calls.join('+')].join(',')",
+      "string", "2,2");
+  // Removal from JavaScript releases the entry at once: an entry no GC has traced yet holds strong
+  // handles, so leaving it for a later sweep would keep what it captured alive.
+  e.expectEval("const s = newSignal();"
+               "addAbortAlgorithm(s, () => s);"
+               "const h = addAbortAlgorithm(s, () => s);"
+               "h.remove();"
+               "abortAlgorithmEntries(s)",
+      "number", "1");
+  // Removal from JavaScript works as before.
+  e.expectEval("const s = newSignal(); const calls = [];"
+               "addAbortAlgorithm(s, () => calls.push(1));"
+               "const h = addAbortAlgorithm(s, () => calls.push(2));"
+               "h.remove(); h.remove();"
+               "addAbortAlgorithm(s, () => calls.push(3));"
+               "abortSignal(s);"
+               "calls.join(',')",
+      "string", "1,3");
 }
 
 }  // namespace

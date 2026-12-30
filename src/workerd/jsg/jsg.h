@@ -1003,6 +1003,19 @@ class Data {
   // garbage collection.
   void moveFromTraced(Data& other, v8::TracedReference<v8::Data>& otherTracedRef) noexcept;
 
+  // Makes `handle` strong again and forgets `tracedHandle` without resetting it. A GC that did
+  // not trace this Data may have freed the traced handle (and, if nothing else kept the value
+  // alive, emptied `handle`), so the traced handle must not be touched. A GC frees a traced
+  // handle that nothing traced, so forgetting a live one leaks nothing.
+  void dropTracedHandle() {
+    if (tracedHandle != kj::none) {
+      if (!handle.IsEmpty()) {
+        handle.ClearWeak<void>();
+      }
+      tracedHandle = kj::none;
+    }
+  }
+
   // Stationary heap box for WeakV8Ref's phantom weak handle. Calling SetWeak() makes V8 store the
   // raw C++ address of `handle`'s slot and write nullptr to it during GC, so the v8::Global itself
   // must never move or be read outside the isolate lock. Moving or deferring destruction of a

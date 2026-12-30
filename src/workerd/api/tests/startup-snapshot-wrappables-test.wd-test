@@ -52,6 +52,7 @@ const unitTests :Workerd.Config = (
           (name = "fs", service = "fs"),
           (name = "abort", service = "abort"),
           (name = "body-init", service = "body-init"),
+          (name = "abort-removed-listener", service = "abort-removed-listener"),
           (name = "gc", service = "gc"),
           (name = "finalization", service = "finalization"),
           (name = "bindings", service = "bindings"),
@@ -166,6 +167,19 @@ const unitTests :Workerd.Config = (
         ],
         bindings = [
           (name = "MODE", json = "\"body-init\""),
+          (name = "TEXT", text = "hello"),
+          (name = "JSON", json = "{\"answer\": 42}"),
+          (name = "DATA", data = "abc"),
+        ],
+      )
+    ),
+    # A signal kept at the top level after a {signal} listener on it was added and removed.
+    ( name = "abort-removed-listener",
+      worker = (
+        modules = .modules,
+        compatibilityFlags = .compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"abort-removed-listener\""),
           (name = "TEXT", text = "hello"),
           (name = "JSON", json = "{\"answer\": 42}"),
           (name = "DATA", data = "abc"),

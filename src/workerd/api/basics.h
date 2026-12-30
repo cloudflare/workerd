@@ -658,6 +658,16 @@ class EventTarget: public jsg::Object {
 class AbortSignalHandle;
 class JsAbortSignal;
 
+// A flag an AbortSignal abort algorithm registration sets when dropped: on its own entry, and on
+// the signal's sweep-needed flag.
+struct AbortAlgorithmRemoval final: public kj::Refcounted {
+  bool removed = false;
+  // Set on the signal's sweep-needed flag when the signal is destroyed. The signal's own
+  // listeners are destroyed after ~AbortSignal(), and a registration dropped then must not reach
+  // the signal.
+  bool signalDestroyed = false;
+};
+
 // An implementation of the Web Platform Standard AbortSignal API
 class AbortSignal final: public EventTarget {
  public:
@@ -815,10 +825,12 @@ class AbortSignal final: public EventTarget {
   // Algorithms never run for synthetic dispatchEvent('abort') calls; only a real abort runs
   // them (and then empties the list, per spec).
   //
-  // Dropping the returned handle unregisters the algorithm; the handle holds only a weak
-  // reference to this signal and must be dropped under the isolate lock (it is expected to
-  // be held by JS-heap objects). The caller is expected to have checked getAborted() first:
-  // algorithms are never invoked retroactively.
+  // Dropping the returned handle unregisters the algorithm. Dropped from JavaScript, it releases
+  // the entry at once; dropped during GC finalization, it only marks the entry removed, and the
+  // entry is released at the next addAbortAlgorithm(), at abort, or with the signal. The handle
+  // must be dropped under the isolate lock (it is expected to be held by JS-heap objects). The
+  // caller is expected to have checked getAborted() first: algorithms are never invoked
+  // retroactively.
   kj::Own<void> addAbortAlgorithm(jsg::Lock& js, jsg::Function<void()> algorithm);
 
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const;
@@ -829,6 +841,11 @@ class AbortSignal final: public EventTarget {
   // a sweep) plus RPC registrations currently held by this signal. Lets tests assert that
   // completed registrations are reclaimed rather than accumulating on long-lived signals.
   int getNativeRegistrationCountForTest();
+
+  // Test-only: the number of abort algorithm entries, including removed ones awaiting a sweep.
+  size_t getAbortAlgorithmEntryCountForTest() const {
+    return abortAlgorithms.size();
+  }
 
   // Test-only: drops this signal's RPC registrations, releasing the capabilities that let it
   // abort its clones. Lets tests observe a clone whose trigger is lost without waiting for the
@@ -884,12 +901,25 @@ class AbortSignal final: public EventTarget {
   // before the 'abort' event is dispatched. Unlike the native registration cells, these hold
   // JS-heap references and are therefore GC-visited.
   struct AbortAlgorithm {
-    uint64_t token;
     jsg::Function<void()> fn;
+    // Set by the registration's destructor, which can run inside GC finalization, so it reaches
+    // neither the signal nor its traced entries. A removed entry is not traced and never runs,
+    // and releaseRemovedAbortAlgorithms() releases it.
+    jsg::IsolateRc<AbortAlgorithmRemoval> removal;
+
+    bool isRemoved() const {
+      return removal->removed;
+    }
   };
   kj::Vector<AbortAlgorithm> abortAlgorithms;
-  uint64_t nextAbortAlgorithmToken = 0;
-  void removeAbortAlgorithm(uint64_t token);
+  // Shared with every registration, which sets it when dropped, so that addAbortAlgorithm() only
+  // sweeps when some entry was removed. Null until the first registration.
+  jsg::IsolateRc<AbortAlgorithmRemoval> abortAlgorithmSweepNeeded = nullptr;
+  // Drops the removed entries, keeping the others in order. A removed entry may have gone
+  // untraced through a GC that freed its traced handles, so each is first made strong, which
+  // drops those handles without touching them. Must not run inside GC.
+  void releaseRemovedAbortAlgorithms(v8::Isolate* isolate);
+  bool hasLiveAbortAlgorithms() const;
 
   // Spec: "dependent" — true for signals created by AbortSignal.any().
   bool dependent = false;
@@ -956,7 +986,7 @@ class AbortAlgorithmHandle final: public jsg::Object {
   }
 
  private:
-  // Holds only a weak reference to the signal; no GC visitation needed.
+  // Holds only a weak reference to the signal and the removal flags; no GC visitation needed.
   kj::Own<void> registration;
 };
 

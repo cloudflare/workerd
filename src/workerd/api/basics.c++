@@ -670,7 +670,19 @@ AbortSignal::AbortSignal(kj::Maybe<kj::Exception> exception,
       maybeAbortException(kj::mv(exception)),
       reason(kj::mv(maybeReason)) {}
 
-AbortSignal::~AbortSignal() noexcept(false) {}
+AbortSignal::~AbortSignal() noexcept(false) {
+  if (abortAlgorithmSweepNeeded != nullptr) {
+    abortAlgorithmSweepNeeded->signalDestroyed = true;
+  }
+  // Inside GC the entries' traced handles are never reset, so only a destruction outside GC
+  // needs the removed entries released first.
+  if (abortAlgorithmSweepNeeded != nullptr && abortAlgorithmSweepNeeded->removed &&
+      !jsg::isInGcDestructor()) {
+    if (auto isolate = v8::Isolate::TryGetCurrent(); isolate != nullptr) {
+      releaseRemovedAbortAlgorithms(isolate);
+    }
+  }
+}
 
 AbortSignalHandle& AbortSignal::getOrCreateHandle(jsg::Lock& js) {
   KJ_IF_SOME(h, handle) {
@@ -685,7 +697,7 @@ kj::Maybe<kj::Own<jsg::Wrappable>> AbortSignal::snapshotClone() const {
     handleHoldsNativeState = h->holdsNativeState();
   }
   if (aborting || maybeAbortException != kj::none || reason != kj::none || hasEventListeners() ||
-      !abortAlgorithms.empty() || dependent || !dependentSignals.empty() ||
+      hasLiveAbortAlgorithms() || dependent || !dependentSignals.empty() ||
       !sourceSignals.empty() || handleHoldsNativeState) {
     return kj::none;
   }
@@ -865,6 +877,9 @@ void AbortSignal::visitForGc(jsg::GcVisitor& visitor) {
   visitor.visit(reason);
   visitor.visit(handle);
   for (auto& algorithm: abortAlgorithms) {
+    // A removed entry is never run, so tracing it would only keep what it captured alive until
+    // it is released. releaseRemovedAbortAlgorithms() makes it safe to drop afterwards.
+    if (algorithm.isRemoved()) continue;
     visitor.visit(algorithm.fn);
   }
   for (auto& dep: dependentSignals) {
@@ -883,23 +898,38 @@ kj::Own<void> AbortSignal::addAbortAction(
 }
 
 kj::Own<void> AbortSignal::addAbortAlgorithm(jsg::Lock& js, jsg::Function<void()> algorithm) {
-  // The RAII registration handle. It holds only a weak reference: if the signal is already
-  // gone (or aborted, which empties the algorithm list), unregistration is a no-op.
+  // The RAII registration handle. Dropping it marks its entry removed, and tells the signal a
+  // sweep is due. It can be dropped inside GC finalization (from an AbortAlgorithmHandle or an
+  // EventTarget's handler set), with the signal condemned in the same GC, so there it must reach
+  // neither the signal nor its traced entries. That GC traced the entry, since it was not removed
+  // yet when the GC marked, so later GCs can skip it. Dropped outside GC, it releases the entry
+  // at once: an entry no GC has traced yet still holds strong handles, and skipping it would keep
+  // everything it captured, possibly the signal itself, alive until the next registration or
+  // abort.
   class Registration final {
    public:
-    Registration(jsg::WeakRef<AbortSignal> signal, uint64_t token)
+    Registration(jsg::WeakRef<AbortSignal> signal,
+        jsg::IsolateRc<AbortAlgorithmRemoval> removal,
+        jsg::IsolateRc<AbortAlgorithmRemoval> sweepNeeded)
         : signal(kj::mv(signal)),
-          token(token) {}
+          removal(kj::mv(removal)),
+          sweepNeeded(kj::mv(sweepNeeded)) {}
     ~Registration() noexcept(false) {
-      KJ_IF_SOME(s, signal.tryGet()) {
-        s.removeAbortAlgorithm(token);
+      removal->removed = true;
+      sweepNeeded->removed = true;
+      if (jsg::isInGcDestructor() || sweepNeeded->signalDestroyed) return;
+      if (auto isolate = v8::Isolate::TryGetCurrent(); isolate != nullptr) {
+        KJ_IF_SOME(s, signal.tryAddRef(jsg::Lock::from(isolate))) {
+          s->releaseRemovedAbortAlgorithms(isolate);
+        }
       }
     }
     KJ_DISALLOW_COPY_AND_MOVE(Registration);
 
    private:
     jsg::WeakRef<AbortSignal> signal;
-    uint64_t token;
+    jsg::IsolateRc<AbortAlgorithmRemoval> removal;
+    jsg::IsolateRc<AbortAlgorithmRemoval> sweepNeeded;
   };
 
   if (getNeverAborts()) {
@@ -908,23 +938,43 @@ kj::Own<void> AbortSignal::addAbortAlgorithm(jsg::Lock& js, jsg::Function<void()
 
   subscribeToRpcAbort(js);
 
-  auto token = nextAbortAlgorithmToken++;
-  abortAlgorithms.add(AbortAlgorithm{.token = token, .fn = kj::mv(algorithm)});
-  return kj::heap<Registration>(JSG_THIS_WEAK(js), token);
+  if (abortAlgorithmSweepNeeded == nullptr) {
+    abortAlgorithmSweepNeeded =
+        jsg::IsolateRc<AbortAlgorithmRemoval>(js, kj::rc<AbortAlgorithmRemoval>());
+  } else if (abortAlgorithmSweepNeeded->removed) {
+    releaseRemovedAbortAlgorithms(js.v8Isolate);
+  }
+
+  jsg::IsolateRc<AbortAlgorithmRemoval> removal(js, kj::rc<AbortAlgorithmRemoval>());
+  abortAlgorithms.add(AbortAlgorithm{.fn = kj::mv(algorithm), .removal = removal.addRef(js)});
+  return kj::heap<Registration>(
+      JSG_THIS_WEAK(js), kj::mv(removal), abortAlgorithmSweepNeeded.addRef(js));
 }
 
-void AbortSignal::removeAbortAlgorithm(uint64_t token) {
-  // Linear scan-and-shift: the list is short and the remaining entries' order must be
-  // preserved (algorithms run in registration order).
-  for (size_t i = 0; i < abortAlgorithms.size(); i++) {
-    if (abortAlgorithms[i].token == token) {
-      for (size_t j = i; j + 1 < abortAlgorithms.size(); j++) {
-        abortAlgorithms[j] = kj::mv(abortAlgorithms[j + 1]);
-      }
-      abortAlgorithms.removeLast();
-      return;
+void AbortSignal::releaseRemovedAbortAlgorithms(v8::Isolate* isolate) {
+  // Moving the kept entries' traced functions is safe: this runs from JavaScript, never from GC.
+  size_t kept = 0;
+  for (auto& entry: abortAlgorithms) {
+    if (entry.isRemoved()) {
+      jsg::GcVisitor::makeStrong(isolate, entry.fn);
+      continue;
     }
+    if (&abortAlgorithms[kept] != &entry) {
+      abortAlgorithms[kept] = kj::mv(entry);
+    }
+    ++kept;
   }
+  abortAlgorithms.truncate(kept);
+  if (abortAlgorithmSweepNeeded != nullptr) {
+    abortAlgorithmSweepNeeded->removed = false;
+  }
+}
+
+bool AbortSignal::hasLiveAbortAlgorithms() const {
+  for (auto& entry: abortAlgorithms) {
+    if (!entry.isRemoved()) return true;
+  }
+  return false;
 }
 
 jsg::JsValue addAbortAlgorithmForBootstrap(
@@ -1131,6 +1181,7 @@ void AbortSignal::runAbortSteps(jsg::Lock& js) {
   if (!abortAlgorithms.empty()) {
     kj::Vector<jsg::Function<void()>> algorithms;
     algorithms.reserve(abortAlgorithms.size());
+    releaseRemovedAbortAlgorithms(js.v8Isolate);
     for (auto& algorithm: abortAlgorithms) {
       algorithms.add(algorithm.fn.addRef(js));
     }

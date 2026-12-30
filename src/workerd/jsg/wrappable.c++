@@ -1061,11 +1061,7 @@ void GcVisitor::visit(Data& value) {
       // This is directly reachable by a strong ref, or is being made strong, so mark the handle
       // strong.
       KJ_DASSERT(!isMakingStrong() || v8::Locker::IsLocked(strengtheningIsolate));
-      if (value.tracedHandle != kj::none) {
-        // Convert the handle back to strong and discard the traced reference.
-        value.handle.ClearWeak<void>();
-        value.tracedHandle = kj::none;
-      }
+      value.dropTracedHandle();
     } else {
       // This is only reachable via traced objects, so the handle should be weak, and we should
       // hold a TracedReference alongside it.
@@ -1085,6 +1081,9 @@ void GcVisitor::visit(Data& value) {
         c.Trace(t);
       }
     }
+  } else if (keepsHandlesStrong()) {
+    // The value died, so a GC that did not trace this handle may have freed its traced handle.
+    value.dropTracedHandle();
   }
 }
 

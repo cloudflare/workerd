@@ -943,6 +943,11 @@ wd_test(
 )
 
 wd_test(
+    src = "abort-registration-gc-test.wd-test",
+    data = ["abort-registration-gc-test.js"],
+)
+
+wd_test(
     src = "abortable-fetch-test.wd-test",
     args = [
         "--experimental",

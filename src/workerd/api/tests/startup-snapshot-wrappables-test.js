@@ -181,6 +181,19 @@ switch (MODE) {
     controller = new AbortController();
     kept = controller.signal;
     break;
+  case 'abort-removed-listener': {
+    // Removing the listener leaves its abort algorithm entry marked removed on the signal until
+    // the next registration. A removed entry must not stop the signal from being cloned.
+    // The controller and its signal are kept; the EventTarget is not, as it cannot cross the
+    // snapshot.
+    controller = new AbortController();
+    kept = controller.signal;
+    const target = new EventTarget();
+    const listener = () => {};
+    target.addEventListener('x', listener, { signal: kept });
+    target.removeEventListener('x', listener);
+    break;
+  }
   case 'gc':
     // Wrappers created and dropped before the snapshot: their collection in the zygote must not
     // disturb what is transferred.
@@ -310,6 +323,19 @@ async function checks() {
       controller.abort('now');
       result.abortWorks = kept.aborted && kept.reason === 'now';
       break;
+    case 'abort-removed-listener': {
+      let fired = 0;
+      const target = new EventTarget();
+      target.addEventListener('x', () => fired++, { signal: kept });
+      controller.abort('now');
+      target.dispatchEvent(new Event('x'));
+      result.abortRemovedListener =
+        controller.signal === kept &&
+        kept.aborted &&
+        kept.reason === 'now' &&
+        fired === 0;
+      break;
+    }
     case 'gc':
       collect();
       result.keptAfterGc = kept.get('kept') === 'yes';
@@ -450,6 +476,7 @@ async function test(ctrl, env) {
     'state-url-standard',
     'abort',
     'body-init',
+    'abort-removed-listener',
     'gc',
     'finalization',
     'bindings',
