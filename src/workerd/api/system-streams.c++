@@ -27,11 +27,11 @@ kj::Exception translateEncodedStreamException(kj::Exception&& exception) {
             {"gzip compressed stream ended prematurely"_kj,
               "Gzip compressed stream ended prematurely."_kj},
             {"gzip decompression failed"_kj, "Gzip decompression failed."},
-            {"brotli state allocation failed"_kj, "Brotli state allocation failed."},
+            // "brotli state allocation failed" and "brotli compression failed" are absent on
+            // purpose: they mean memory ran out or a runtime bug, never a fault in the data.
             {"invalid brotli window size"_kj, "Invalid brotli window size."},
             {"invalid brotli compression level"_kj, "Invalid brotli compression level."},
             {"brotli window size too big"_kj, "Brotli window size too big."},
-            {"brotli compression failed"_kj, "Brotli compression failed."},
             {"brotli decompression failed"_kj, "Brotli decompression failed."},
             {"brotli compressed stream ended prematurely"_kj,
               "Brotli compressed stream ended prematurely."},
@@ -452,13 +452,21 @@ kj::Promise<void> EncodedAsyncOutputStream::pumpFromNative(
   // ever issues the read that would observe the input's EOF, and the pump never settles.
   // The explicit read still drains the input through EOF, so the producer observes clean
   // completion rather than a mid-stream drop.
-  KJ_IF_SOME(length, input.tryGetLength()) {
-    co_await input.pumpTo(output, length);
-    kj::byte extra;
-    auto n = co_await input.tryRead(&extra, 1, 1);
-    JSG_REQUIRE(n == 0, TypeError, "Stream produced more data than its advertised length.");
-  } else {
-    co_await input.pumpTo(output);
+  //
+  // `input` bypasses EncodedAsyncInputStream::tryRead()'s error translation, so translate here too:
+  // a body that fails to decompress fails the same way whether it is read or returned.
+  KJ_TRY {
+    KJ_IF_SOME(length, input.tryGetLength()) {
+      co_await input.pumpTo(output, length);
+      kj::byte extra;
+      auto n = co_await input.tryRead(&extra, 1, 1);
+      JSG_REQUIRE(n == 0, TypeError, "Stream produced more data than its advertised length.");
+    } else {
+      co_await input.pumpTo(output);
+    }
+  }
+  KJ_CATCH(exception) {
+    kj::throwException(translateEncodedStreamException(kj::mv(exception)));
   }
   nativeInput.identityLength = uint64_t{0};
 

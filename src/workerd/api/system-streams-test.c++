@@ -387,16 +387,24 @@ KJ_TEST("Native pump that ends its sink leaves nothing for a later end()") {
   }
 }
 
+// Returns `bytes`, then ends, or fails with `error` if one is given.
 class BufferedInput final: public kj::AsyncInputStream {
  public:
-  explicit BufferedInput(kj::ArrayPtr<const kj::byte> bytes): bytes(bytes) {}
+  explicit BufferedInput(
+      kj::ArrayPtr<const kj::byte> bytes, kj::Maybe<kj::Exception> error = kj::none)
+      : bytes(bytes),
+        error(kj::mv(error)) {}
 
   kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
-    return KJ_ASSERT_NONNULL(
-        tryReadSync(kj::arrayPtr(static_cast<kj::byte*>(buffer), maxBytes), minBytes));
+    KJ_IF_SOME(amount,
+        tryReadSync(kj::arrayPtr(static_cast<kj::byte*>(buffer), maxBytes), minBytes)) {
+      return amount;
+    }
+    return KJ_ASSERT_NONNULL(error).clone();
   }
 
   kj::Maybe<size_t> tryReadSync(kj::ArrayPtr<kj::byte> buffer, size_t minBytes) override {
+    if (bytes.size() == 0 && error != kj::none) return kj::none;
     auto amount = kj::min(buffer.size(), bytes.size());
     buffer.write(bytes.first(amount));
     bytes = bytes.slice(amount);
@@ -405,6 +413,7 @@ class BufferedInput final: public kj::AsyncInputStream {
 
  private:
   kj::ArrayPtr<const kj::byte> bytes;
+  kj::Maybe<kj::Exception> error;
 };
 
 kj::Array<kj::byte> encode(kj::ArrayPtr<const kj::byte> bytes, StreamEncoding encoding) {
@@ -419,6 +428,97 @@ kj::Array<kj::byte> encode(kj::ArrayPtr<const kj::byte> bytes, StreamEncoding en
     output.write(bytes);
   }
   return kj::heapArray(output.getArray());
+}
+
+// Plain text, as an origin that labels an uncompressed body as compressed sends.
+constexpr kj::StringPtr NOT_COMPRESSED = "<html><body>not compressed</body></html>"_kj;
+
+// The exception that the application gets when it reads `body` labeled as `encoding`.
+kj::Promise<kj::Exception> readFailing(IoContext& context,
+    kj::ArrayPtr<const kj::byte> body,
+    StreamEncoding encoding,
+    kj::Maybe<kj::Exception> error = kj::none) {
+  auto source = newSystemStream(kj::heap<BufferedInput>(body, kj::mv(error)), encoding, context);
+  kj::byte buffer[256]{};
+  KJ_TRY {
+    while (co_await source->tryRead(buffer, 1, sizeof(buffer)) > 0) {}
+  }
+  KJ_CATCH(exception) {
+    co_return kj::mv(exception);
+  }
+  KJ_FAIL_ASSERT("reading the body should fail");
+}
+
+// The exception that the deferred proxy task fails with when the application returns `body`
+// labeled as `encoding` in a response without that Content-Encoding.
+kj::Promise<kj::Exception> pumpFailing(IoContext& context,
+    kj::ArrayPtr<const kj::byte> body,
+    StreamEncoding encoding,
+    kj::Maybe<kj::Exception> error = kj::none) {
+  kj::Vector<kj::byte> collected;
+  auto source = newSystemStream(kj::heap<BufferedInput>(body, kj::mv(error)), encoding, context);
+  auto sink = newSystemStream(
+      kj::heap<CollectingAsyncOutputStream>(collected), StreamEncoding::IDENTITY, context);
+  auto proxy = co_await source->pumpTo(sink->getPtr(), true);
+  KJ_TRY {
+    co_await proxy.proxyTask;
+  }
+  KJ_CATCH(exception) {
+    co_return kj::mv(exception);
+  }
+  KJ_FAIL_ASSERT("pumping the body should fail");
+}
+
+KJ_TEST("A body that fails to decode fails with the same user error whether read or pumped") {
+  TestFixture fixture;
+  auto brotli = encode(NOT_COMPRESSED.asBytes(), StreamEncoding::BROTLI);
+  auto gzip = encode(NOT_COMPRESSED.asBytes(), StreamEncoding::GZIP);
+  struct Case {
+    StreamEncoding encoding;
+    kj::ArrayPtr<const kj::byte> body;
+    kj::StringPtr expected;
+  };
+  for (auto& c: {
+         Case{StreamEncoding::BROTLI, NOT_COMPRESSED.asBytes(),
+           "jsg.TypeError: Brotli decompression failed."_kj},
+         Case{StreamEncoding::GZIP, NOT_COMPRESSED.asBytes(),
+           "jsg.TypeError: Gzip decompression failed."_kj},
+         // A compressed body that ends cleanly, but early, is a fault in the data too.
+         Case{StreamEncoding::BROTLI, brotli.first(brotli.size() / 2),
+           "jsg.TypeError: Brotli compressed stream ended prematurely."_kj},
+         Case{StreamEncoding::GZIP, gzip.first(gzip.size() / 2),
+           "jsg.TypeError: Gzip compressed stream ended prematurely."_kj},
+       }) {
+    fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      // `env` lives only until the first suspension; the IoContext until runInIoContext() returns.
+      auto& context = env.context;
+      auto read = co_await readFailing(context, c.body, c.encoding);
+      KJ_EXPECT(read.getDescription() == c.expected, read.getDescription());
+
+      auto pumped = co_await pumpFailing(context, c.body, c.encoding);
+      KJ_EXPECT(pumped.getDescription() == c.expected, pumped.getDescription());
+    });
+  }
+}
+
+KJ_TEST("A connection that drops while a body decodes stays a disconnect whether read or pumped") {
+  TestFixture fixture;
+  for (auto encoding: {StreamEncoding::BROTLI, StreamEncoding::GZIP}) {
+    auto body = encode(NOT_COMPRESSED.asBytes(), encoding);
+    auto prefix = body.first(body.size() / 2);
+    auto drop = [] { return KJ_EXCEPTION(DISCONNECTED, "premature EOF in HTTP chunk"); };
+    fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+      // `env` lives only until the first suspension; the IoContext until runInIoContext() returns.
+      auto& context = env.context;
+      auto read = co_await readFailing(context, prefix, encoding, drop());
+      KJ_EXPECT(read.getType() == kj::Exception::Type::DISCONNECTED);
+      KJ_EXPECT(read.getDescription() == "premature EOF in HTTP chunk", read.getDescription());
+
+      auto pumped = co_await pumpFailing(context, prefix, encoding, drop());
+      KJ_EXPECT(pumped.getType() == kj::Exception::Type::DISCONNECTED);
+      KJ_EXPECT(pumped.getDescription() == "premature EOF in HTTP chunk", pumped.getDescription());
+    });
+  }
 }
 
 KJ_TEST("System stream identity length tracks decoded reads and independent tee branches") {

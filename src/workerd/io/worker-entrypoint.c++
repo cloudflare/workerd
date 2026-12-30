@@ -453,6 +453,25 @@ kj::Exception exceptionToPropagate(bool isInternalException, kj::Exception&& exc
   }
 }
 
+// Adds an exception that failed the deferred proxy task to the Worker's trace, if it is a user
+// error. The task can fail after the request is done, when IoContext::logUncaughtExceptionAsync(),
+// which reports the handler's exceptions, can no longer run. An internal error is skipped, as
+// describing it would log it to Sentry a second time, and so is one marked not to be logged.
+void addDeferredProxyExceptionToTrace(BaseTracer& tracer,
+    const tracing::InvocationSpanContext& spanContext,
+    kj::Date timestamp,
+    const kj::Exception& exception) {
+  auto description = exception.getDescription();
+  if (!jsg::isTunneledException(description) || jsg::isDoNotLogException(description)) {
+    return;
+  }
+  auto error = jsg::describeAsJsError(exception, kj::none);
+  auto errorInfo = tracing::ErrorInfo::fromErrorProperties(
+      kj::mv(error.name), kj::mv(error.message), error.stack);
+  tracer.addException(spanContext, timestamp, kj::mv(errorInfo.name), kj::mv(errorInfo.message),
+      kj::mv(errorInfo.stack));
+}
+
 // True for a retry-claim or predecessor rejection, which the runtime raises before the fetch
 // handler runs. The sender classifies it by its details, so it must propagate unchanged.
 bool isActorDispatchRejection(const kj::Exception& exception) {
@@ -641,15 +660,28 @@ kj::Promise<kj::Maybe<WorkerEntrypoint::DeferredProxyState>> WorkerEntrypoint::r
         // Record the proxy task and the tracer return time on the success path.
         TRACE_EVENT("workerd", "WorkerEntrypoint::request() deferred proxy step",
             PERFETTO_FLOW_FROM_POINTER(this));
-        proxyTask = kj::mv(deferredProxy.proxyTask);
+        auto task = kj::mv(deferredProxy.proxyTask);
         KJ_IF_SOME(t, workerTracer) {
+          auto returnTime = context.now();
           auto httpResponseStatus = params.wrappedResponse.getHttpResponseStatus();
           if (httpResponseStatus != 0) {
-            t.setReturn(context.now(), tracing::FetchResponseInfo(httpResponseStatus));
+            t.setReturn(returnTime, tracing::FetchResponseInfo(httpResponseStatus));
           } else {
-            t.setReturn(context.now());
+            t.setReturn(returnTime);
           }
+          // The task may fail after the IoContext and the request's Spectre-safe clock are gone, so
+          // capture what the trace needs now, and report the failure at the time the handler
+          // returned.
+          auto userSpan = incomingRequest->getRootUserTraceSpan();
+          task = task.catch_(
+              [tracer = t.clone(),
+                  spanContext = incomingRequest->getInvocationSpanContextForUserSpan(userSpan),
+                  returnTime](kj::Exception&& e) mutable -> kj::Promise<void> {
+            addDeferredProxyExceptionToTrace(*tracer, spanContext, returnTime, e);
+            return kj::mv(e);
+          });
         }
+        proxyTask = kj::mv(task);
       }
       KJ_CATCH(exception) {
         TRACE_EVENT(
