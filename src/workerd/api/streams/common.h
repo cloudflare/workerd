@@ -605,7 +605,7 @@ class ReadableStreamController {
    public:
     virtual ~PipeController() noexcept(false) {}
     virtual bool isClosed() = 0;
-    virtual kj::Maybe<jsg::JsValue> tryGetErrored(jsg::Lock& js) = 0;
+    JSG_NO_JS virtual kj::Maybe<jsg::JsValue> tryGetErrored(jsg::Lock& js) = 0;
     virtual void close(jsg::Lock& js) = 0;
     virtual void error(jsg::Lock& js, jsg::JsValue reason) = 0;
     virtual kj::Maybe<kj::Promise<void>> tryPumpTo(kj::Ptr<WritableStreamSink> sink, bool end) = 0;
@@ -824,7 +824,7 @@ class WritableStreamController {
 
     void fail(jsg::Lock& js, jsg::JsValue reason);
 
-    inline jsg::Promise<void> whenResolved(jsg::Lock& js) {
+    JSG_NO_JS inline jsg::Promise<void> whenResolved(jsg::Lock& js) {
       return promise.whenResolved(js);
     }
 
@@ -905,7 +905,7 @@ class WritableStreamController {
   // If maybeJs is set, the writer's closed and ready promises will be resolved.
   virtual void releaseWriter(kj::Ptr<Writer> writer, kj::Maybe<jsg::Lock&> maybeJs) = 0;
 
-  virtual kj::Maybe<jsg::JsValue> isErroring(jsg::Lock& js) = 0;
+  JSG_NO_JS virtual kj::Maybe<jsg::JsValue> isErroring(jsg::Lock& js) = 0;
 
   virtual void visitForGc(jsg::GcVisitor& visitor) {};
 
@@ -1037,7 +1037,7 @@ class WriterLocked {
     return readyFulfiller;
   }
 
-  void setReadyFulfiller(jsg::Lock& js, jsg::PromiseResolverPair<void>& pair) {
+  JSG_NO_JS void setReadyFulfiller(jsg::Lock& js, jsg::PromiseResolverPair<void>& pair) {
     KJ_IF_SOME(w, writer) {
       readyFulfiller = kj::mv(pair.resolver);
       w->replaceReadyPromise(js, kj::mv(pair.promise));

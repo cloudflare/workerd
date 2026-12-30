@@ -346,3 +346,28 @@ struct UsesUnlistedReferent {
     unlistedTables.value = 1;
   }
 };
+
+// P12: indeterminately sequenced call arguments may evaluate the use before the rebind.
+struct UnsequencedRebind {
+  kj::Maybe<ReadRequest> request;
+  Queue* queue;
+
+  static void combine(ReadRequest*, int);
+
+  void read(jsg::Lock& js) {
+    ReadRequest* ptr = &KJ_ASSERT_NONNULL(request);
+    queue->push(js);
+    combine(ptr = &KJ_ASSERT_NONNULL(request), ptr->filled);  // P12
+  }
+};
+
+// P13: splitting a multi-declarator statement must not hide a later use across JS.
+struct SplitDeclaration {
+  kj::Maybe<ReadRequest> request;
+  Queue* queue;
+
+  void read(jsg::Lock& js) {
+    auto &beforePush = KJ_ASSERT_NONNULL(request), *alias = (queue->push(js), &beforePush);
+    beforePush.filled += 1;  // P13
+  }
+};

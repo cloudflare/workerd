@@ -619,3 +619,24 @@ int mapEach(jsg::Lock& js, kj::ArrayPtr<T> values, Func fn) {
 int countNames(jsg::Lock& js, kj::ArrayPtr<ReadRequest> names) {
   return mapEach(js, names, [](jsg::Lock&, const ReadRequest& name) { return int(name.filled); });
 }
+
+// N18: a JS-running call before KJ_SWITCH_ONEOF does not invalidate a KJ_CASE_ONEOF binding
+// freshly created after the call (KJ_CASE_ONEOF expands to a multi-declarator DeclStmt whose
+// second declarator takes the address of the first).
+struct SwitchAfterJs {
+  kj::OneOf<Exception, Value> outcome;
+
+  int run(jsg::Lock& js) {
+    runJs(js);
+    KJ_SWITCH_ONEOF(outcome) {
+      KJ_CASE_ONEOF(exception, Exception) {
+        return exception.code;
+      }
+      KJ_CASE_ONEOF(value, Value) {
+        return value.code;
+      }
+    }
+    return 0;
+  }
+  void runJs(jsg::Lock& js);
+};

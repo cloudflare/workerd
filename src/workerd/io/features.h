@@ -19,7 +19,7 @@ struct FeatureFlags {
   // Alternative to get() that returns kj::none if the flags are not available.
   // This is typically only the case in certain tests where we may only partially
   // initialize the JS environment.
-  static kj::Maybe<CompatibilityFlags::Reader> tryGet(jsg::Lock&);
+  JSG_NO_JS static kj::Maybe<CompatibilityFlags::Reader> tryGet(jsg::Lock&);
 };
 
 // Returns whether the new module registry implementation should be used for a

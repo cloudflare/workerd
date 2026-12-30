@@ -682,7 +682,7 @@ class AbortSignal final: public EventTarget {
   // illegal for user code to create an AbortSignal directly.
   static jsg::Ref<AbortSignal> constructor() = delete;
 
-  bool getAborted(jsg::Lock& js);
+  JSG_NO_JS bool getAborted(jsg::Lock& js);
 
   jsg::JsValue getReason(jsg::Lock& js);
 

@@ -193,10 +193,11 @@ jsg::Promise<DrainingReadResult> ValueQueue::Consumer::drainingRead(jsg::Lock& j
           break;
         }
         KJ_CASE_ONEOF(entry, QueueEntry) {
+          auto entrySize = entry.entry->getSize();
           KJ_IF_SOME(bytes, valueToBytes(js, entry.entry->getValue(js))) {
             totalRead += bytes.size();
             chunks.add(kj::mv(bytes));
-            ready.queueTotalSize -= entry.entry->getSize();
+            ready.queueTotalSize -= entrySize;
             ready.buffer.pop_front();
           } else {
             auto error = js.typeError(
@@ -229,7 +230,8 @@ jsg::Promise<DrainingReadResult> ValueQueue::Consumer::drainingRead(jsg::Lock& j
 
       // Drain buffered data that was added by the pull, respecting maxRead.
       KJ_IF_SOME(errorPromise,
-          drainBuffer(js, impl, ready, chunks, totalRead, isClosing, maxRead)) {
+          drainBuffer(
+              js, impl, impl.state.requireActiveUnsafe(), chunks, totalRead, isClosing, maxRead)) {
         return kj::mv(errorPromise);
       }
 
@@ -255,6 +257,10 @@ jsg::Promise<DrainingReadResult> ValueQueue::Consumer::drainingRead(jsg::Lock& j
     });
   }
 
+  // Re-fetch Ready after the pump loop; onConsumerWantsData() can run user JS, and we already
+  // checked impl.state.isActive() above.
+  auto& activeReady = impl.state.requireActiveUnsafe();
+
   // If the controller was canceled during pumping (e.g., pull callback called
   // controller.cancel()), the QueueImpl is destroyed and the consumer's queue
   // reference is detached (set to kj::none). The consumer state is still Active
@@ -264,13 +270,15 @@ jsg::Promise<DrainingReadResult> ValueQueue::Consumer::drainingRead(jsg::Lock& j
   if (impl.queue == nullptr) {
     // Drain remaining buffer up to maxRead. If there's still more, the caller
     // will loop back and we'll drain the rest on subsequent calls.
-    KJ_IF_SOME(errorPromise, drainBuffer(js, impl, ready, chunks, totalRead, isClosing, maxRead)) {
+    KJ_IF_SOME(errorPromise,
+        drainBuffer(js, impl, activeReady, chunks, totalRead, isClosing, maxRead)) {
       return kj::mv(errorPromise);
     }
-    ready.hasPendingDrainingRead = false;
-    bool done = ready.buffer.empty() || isClosing;
+    auto& postDrainReady = impl.state.requireActiveUnsafe();
+    postDrainReady.hasPendingDrainingRead = false;
+    bool done = postDrainReady.buffer.empty() || isClosing;
     // If isClosing, finalize the consumer so onConsumerClose fires promptly.
-    // maybeDrainAndSetState may transition consumer to Closed, making `ready` dangling.
+    // maybeDrainAndSetState may transition consumer to Closed, making `activeReady` dangling.
     if (isClosing) {
       impl.maybeDrainAndSetState(js);
     }
@@ -282,9 +290,9 @@ jsg::Promise<DrainingReadResult> ValueQueue::Consumer::drainingRead(jsg::Lock& j
 
   // If we collected data, return it immediately.
   if (!chunks.empty() || isClosing) {
-    ready.hasPendingDrainingRead = false;
+    activeReady.hasPendingDrainingRead = false;
     // If isClosing, finalize the consumer so onConsumerClose fires promptly.
-    // maybeDrainAndSetState may transition consumer to Closed, making `ready` dangling.
+    // maybeDrainAndSetState may transition consumer to Closed, making `activeReady` dangling.
     if (isClosing) {
       impl.maybeDrainAndSetState(js);
     }
@@ -300,7 +308,7 @@ jsg::Promise<DrainingReadResult> ValueQueue::Consumer::drainingRead(jsg::Lock& j
   auto prp = js.newPromiseAndResolver<ReadResult>();
 
   ReadRequest request{.resolver = kj::mv(prp.resolver)};
-  ready.readRequests.push_back(kj::heap<ReadRequest>(kj::mv(request)));
+  activeReady.readRequests.push_back(kj::heap<ReadRequest>(kj::mv(request)));
 
   KJ_IF_SOME(listener, impl.stateListener) {
     consume(kj::mv(listener))->onConsumerWantsData(js);
@@ -736,7 +744,7 @@ jsg::Promise<DrainingReadResult> ByteQueue::Consumer::drainingRead(jsg::Lock& js
       if (!impl.state.isActive()) break;
 
       // Drain buffered data that was added by the pull, respecting maxRead.
-      drainBuffer(js, ready, chunks, totalRead, isClosing, maxRead);
+      drainBuffer(js, impl.state.requireActiveUnsafe(), chunks, totalRead, isClosing, maxRead);
 
       // If pull is async or no new data was added, stop pumping.
       if (!pullCompletedSync || chunks.size() == prevChunkCount) {
@@ -759,6 +767,10 @@ jsg::Promise<DrainingReadResult> ByteQueue::Consumer::drainingRead(jsg::Lock& js
     });
   }
 
+  // Re-fetch Ready after the pump loop; onConsumerWantsData() can run user JS, and we already
+  // checked impl.state.isActive() above.
+  auto& activeReady = impl.state.requireActiveUnsafe();
+
   // If the controller was canceled during pumping (e.g., pull callback called
   // controller.cancel()), the QueueImpl is destroyed and the consumer's queue
   // reference is detached (set to kj::none). The consumer state is still Active
@@ -768,11 +780,11 @@ jsg::Promise<DrainingReadResult> ByteQueue::Consumer::drainingRead(jsg::Lock& js
   if (impl.queue == nullptr) {
     // Drain remaining buffer up to maxRead. If there's still more, the caller
     // will loop back and we'll drain the rest on subsequent calls.
-    drainBuffer(js, ready, chunks, totalRead, isClosing, maxRead);
-    ready.hasPendingDrainingRead = false;
-    bool done = ready.buffer.empty() || isClosing;
+    drainBuffer(js, activeReady, chunks, totalRead, isClosing, maxRead);
+    activeReady.hasPendingDrainingRead = false;
+    bool done = activeReady.buffer.empty() || isClosing;
     // If isClosing, finalize the consumer so onConsumerClose fires promptly.
-    // maybeDrainAndSetState may transition consumer to Closed, making `ready` dangling.
+    // maybeDrainAndSetState may transition consumer to Closed, making `activeReady` dangling.
     if (isClosing) {
       impl.maybeDrainAndSetState(js);
     }
@@ -784,9 +796,9 @@ jsg::Promise<DrainingReadResult> ByteQueue::Consumer::drainingRead(jsg::Lock& js
 
   // If we collected data, return it immediately.
   if (!chunks.empty() || isClosing) {
-    ready.hasPendingDrainingRead = false;
+    activeReady.hasPendingDrainingRead = false;
     // If isClosing, finalize the consumer so onConsumerClose fires promptly.
-    // maybeDrainAndSetState may transition consumer to Closed, making `ready` dangling.
+    // maybeDrainAndSetState may transition consumer to Closed, making `activeReady` dangling.
     if (isClosing) {
       impl.maybeDrainAndSetState(js);
     }
@@ -812,7 +824,7 @@ jsg::Promise<DrainingReadResult> ByteQueue::Consumer::drainingRead(jsg::Lock& js
       .type = ReadRequest::Type::DEFAULT,
     };
     auto request = kj::heap<ReadRequest>(kj::mv(prp.resolver), kj::mv(pullInto));
-    ready.readRequests.push_back(kj::mv(request));
+    impl.state.requireActiveUnsafe().readRequests.push_back(kj::mv(request));
 
     KJ_IF_SOME(listener, impl.stateListener) {
       consume(kj::mv(listener))->onConsumerWantsData(js);

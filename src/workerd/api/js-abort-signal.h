@@ -68,14 +68,14 @@ class JsAbortSignal final {
   KJ_DISALLOW_COPY(JsAbortSignal);
 
   // Another reference to the same signal.
-  JsAbortSignal addRef(jsg::Lock& js);
+  JSG_NO_JS JsAbortSignal addRef(jsg::Lock& js);
 
   // The signal's JavaScript object.
   jsg::JsValue getHandle(jsg::Lock& js);
 
   // The `aborted` and `reason` properties, and throwIfAborted(). A reason that has arrived over
   // RPC counts even before the receiving request applies it.
-  bool getAborted(jsg::Lock& js);
+  JSG_NO_JS bool getAborted(jsg::Lock& js);
   jsg::JsValue getReason(jsg::Lock& js);
   void throwIfAborted(jsg::Lock& js);
 

@@ -20,6 +20,7 @@ CHECK_PATH_FILTERS = {
     # Runs where it reports nothing today. Elsewhere, run it with --config=clang-tidy-js-reentry,
     # and add a directory here once its reports are fixed or suppressed.
     "jsg-js-reentry": [
+        "src/workerd/api/streams",
         "src/workerd/tools",
         "src/workerd/util",
     ],

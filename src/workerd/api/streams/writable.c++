@@ -45,7 +45,7 @@ jsg::Promise<void> WritableStreamDefaultWriter::abort(
   // reference to be cleared, so let's make sure we keep a reference to
   // the stream at least until the call to abort completes.
   auto ref = attached.stream.addRef();
-  return attached.stream->getController().abort(js, reason);
+  return ref->getController().abort(js, reason);
 }
 
 void WritableStreamDefaultWriter::attach(jsg::Lock& js,
@@ -73,7 +73,7 @@ jsg::Promise<void> WritableStreamDefaultWriter::close(jsg::Lock& js) {
   // reference to be cleared, so let's make sure we keep a reference to
   // the stream at least until the call to close completes.
   auto ref = attached.stream.addRef();
-  return attached.stream->getController().close(js);
+  return ref->getController().close(js);
 }
 
 void WritableStreamDefaultWriter::detach() {
@@ -440,9 +440,10 @@ class WritableStreamJsRpcAdapter final: public capnp::ExplicitEndOutputStream {
     return canceler.wrap(
         context.run([weakRef = weakRef->addRef(), buffer](Worker::Lock& lock) mutable {
       auto& self = KJ_REQUIRE_NONNULL(weakRef->tryGet(), "adapter destroyed before write ran");
-      auto& writer = self.getInner();
+      auto& ioContext = self.context;
+      auto writer = self.getInner();
       auto ab = jsg::JsArrayBuffer::create(lock, buffer);
-      return self.context.awaitJs(lock, writer.write(lock, jsg::JsValue(ab)));
+      return ioContext.awaitJs(lock, writer->write(lock, jsg::JsValue(ab)));
     }));
   }
 
@@ -458,7 +459,8 @@ class WritableStreamJsRpcAdapter final: public capnp::ExplicitEndOutputStream {
     return canceler.wrap(
         context.run([weakRef = weakRef->addRef(), amount, pieces](Worker::Lock& lock) mutable {
       auto& self = KJ_REQUIRE_NONNULL(weakRef->tryGet(), "adapter destroyed before write ran");
-      auto& writer = self.getInner();
+      auto& ioContext = self.context;
+      auto writer = self.getInner();
       // Sadly, we have to allocate and copy here. Our received set of buffers are only
       // guaranteed to live until the returned promise is resolved, but the application code
       // may hold onto the ArrayBuffer for longer. We need to make sure that the backing store
@@ -472,7 +474,7 @@ class WritableStreamJsRpcAdapter final: public capnp::ExplicitEndOutputStream {
         ptr.write(piece);
       }
 
-      return self.context.awaitJs(lock, writer.write(lock, jsg::JsValue(ab)));
+      return ioContext.awaitJs(lock, writer->write(lock, jsg::JsValue(ab)));
     }));
   }
 
@@ -505,7 +507,9 @@ class WritableStreamJsRpcAdapter final: public capnp::ExplicitEndOutputStream {
     ended = true;
     return canceler.wrap(context.run([weakRef = weakRef->addRef()](Worker::Lock& lock) mutable {
       auto& self = KJ_REQUIRE_NONNULL(weakRef->tryGet(), "adapter destroyed before end ran");
-      return self.context.awaitJs(lock, self.getInner().close(lock));
+      auto& ioContext = self.context;
+      auto writer = self.getInner();
+      return ioContext.awaitJs(lock, writer->close(lock));
     }));
   }
 
@@ -519,9 +523,9 @@ class WritableStreamJsRpcAdapter final: public capnp::ExplicitEndOutputStream {
           kj::Badge<WritableStreamJsRpcAdapter>(), *this);
   bool ended = false;
 
-  WritableStreamDefaultWriter& getInner() {
+  jsg::Ref<WritableStreamDefaultWriter> getInner() {
     KJ_IF_SOME(inner, writer) {
-      return *inner;
+      return inner.addRef();
     }
     kj::throwException(cancellationException());
   }

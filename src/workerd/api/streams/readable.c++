@@ -62,7 +62,7 @@ jsg::Promise<void> ReaderImpl::cancel(jsg::Lock& js, jsg::Optional<jsg::JsValue>
   // reference to be cleared, so let's make sure we keep a reference to
   // the stream at least until the call to cancel completes.
   auto ref = attached.stream.addRef();
-  return attached.stream->getController().cancel(js, maybeReason);
+  return ref->getController().cancel(js, maybeReason);
 }
 
 jsg::MemoizedIdentity<jsg::Promise<void>>& ReaderImpl::getClosed() {
@@ -139,7 +139,7 @@ jsg::Promise<ReadResult> ReaderImpl::read(
   // this local ref, GC could collect the ReadableStream (and its controller /
   // ValueReadable / ByteReadable) while the C++ stack is still inside read().
   auto ref = attached.stream.addRef();
-  return KJ_ASSERT_NONNULL(attached.stream->getController().read(js, kj::mv(byobOptions)));
+  return KJ_ASSERT_NONNULL(ref->getController().read(js, kj::mv(byobOptions)));
 }
 
 void ReaderImpl::releaseLock(jsg::Lock& js) {
@@ -344,8 +344,7 @@ jsg::Promise<DrainingReadResult> DrainingReader::read(jsg::Lock& js, size_t maxR
       // Pin the stream on the stack across drainingRead(): a synchronous pull() callback can
       // call releaseLock() (destroying `Attached::stream`) and drop the caller's last ref.
       auto ref = stream.addRef();
-      auto& controller = ref->getController();
-      KJ_IF_SOME(result, controller.drainingRead(js, maxRead)) {
+      KJ_IF_SOME(result, ref->getController().drainingRead(js, maxRead)) {
         return kj::mv(result);
       }
       return js.rejectedPromise<DrainingReadResult>(
@@ -372,7 +371,7 @@ jsg::Promise<void> DrainingReader::cancel(jsg::Lock& js, jsg::Optional<jsg::JsVa
     }
     KJ_CASE_ONEOF(stream, Attached) {
       auto ref = stream.addRef();
-      return stream->getController().cancel(js, maybeReason);
+      return ref->getController().cancel(js, maybeReason);
     }
     KJ_CASE_ONEOF(r, Released) {
       return js.rejectedPromise<void>(
@@ -462,7 +461,8 @@ jsg::Promise<void> ReadableStream::onEof(jsg::Lock& js) {
 }
 
 void ReadableStream::signalEof(jsg::Lock& js) {
-  KJ_IF_SOME(pair, eofResolverPair) {
+  KJ_IF_SOME(pair, kj::mv(eofResolverPair)) {
+    eofResolverPair = kj::none;
     pair.resolver.resolve(js);
   }
 }
@@ -511,8 +511,6 @@ jsg::Ref<ReadableStream::ReadableStreamAsyncIterator> ReadableStream::values(
 
 jsg::Ref<ReadableStream> ReadableStream::pipeThrough(
     jsg::Lock& js, Transform transform, jsg::Optional<PipeToOptions> maybeOptions) {
-  auto& controller = getController();
-
   auto& destination = transform.writable->getController();
   JSG_REQUIRE(!isLocked(), TypeError, "This ReadableStream is currently locked to a reader.");
   JSG_REQUIRE(!destination.isLockedToWriter(), TypeError,
@@ -520,12 +518,15 @@ jsg::Ref<ReadableStream> ReadableStream::pipeThrough(
 
   auto options = kj::mv(maybeOptions).orDefault({});
   options.pipeThrough = true;
-  // The lambda captures self as a visitable reference, ensuring JSG_THIS stays alive until the
-  // pipe promise resolves, while letting the GC collect a pipe nothing else reaches.
-  controller.pipeTo(js, destination, kj::mv(options))
+  // Pin this stream across pipeTo() and capture it as a visitable reference so JSG_THIS stays
+  // alive until the pipe promise resolves, while letting the GC collect a pipe nothing else
+  // reaches.
+  auto self = JSG_THIS;
+  self->getController()
+      .pipeTo(js, destination, kj::mv(options))
       .then(js,
           JSG_VISITABLE_LAMBDA(
-              (self = JSG_THIS), (self), (jsg::Lock& js) { return js.resolvedPromise(); }))
+              (self = kj::mv(self)), (self), (jsg::Lock& js) { return js.resolvedPromise(); }))
       .markAsHandled(js);
   return kj::mv(transform.readable);
 }

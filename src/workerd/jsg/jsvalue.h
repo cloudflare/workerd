@@ -1065,14 +1065,14 @@ class JsRef final {
   // Supported only to allow for an easier transition for code that still
   // requires V8Ref types.
   template <typename U>
-  V8Ref<U> addV8Ref(Lock& js) KJ_WARN_UNUSED_RESULT {
+  JSG_NO_JS V8Ref<U> addV8Ref(Lock& js) KJ_WARN_UNUSED_RESULT {
     return value.addRef(js);
   }
 
   // Supported only to allow for an easier transition for code that still
   // requires V8Ref types.
   template <typename U>
-  operator V8Ref<U>() && {
+  JSG_NO_JS operator V8Ref<U>() && {
     return kj::mv(value).template cast<U>(jsg::Lock::current());
   }
 

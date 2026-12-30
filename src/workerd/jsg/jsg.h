@@ -1337,7 +1337,7 @@ class WeakV8Ref final {
   kj::Maybe<V8Ref<T>> tryAddRef(v8::Isolate* isolate) const {
     return tryGetHandle(isolate).map([&](v8::Local<T> local) { return V8Ref<T>(isolate, local); });
   }
-  kj::Maybe<V8Ref<T>> tryAddRef(Lock& js) const;
+  JSG_NO_JS kj::Maybe<V8Ref<T>> tryAddRef(Lock& js) const;
 
  private:
   kj::Maybe<kj::Own<Data::WeakGlobalSlot>> slot;
@@ -1992,7 +1992,7 @@ class WeakRef {
   // released the target (detected via Wrappable::isCondemned();
   // see the implementation in setup.h). In the latter case the target is condemned and this
   // WeakRef is permanently invalidated.
-  kj::Maybe<Ref<T>> tryAddRef(Lock&) const;
+  JSG_NO_JS kj::Maybe<Ref<T>> tryAddRef(Lock&) const;
 
   // Create another weak ref to the same target.
   JSG_NO_JS WeakRef addRef(jsg::Lock& js) &;

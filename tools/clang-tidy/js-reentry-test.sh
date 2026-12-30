@@ -53,9 +53,11 @@ expect_diag "'reader' ${CALL_ON}" "P8: read() called through an unannotated virt
 expect_diag "'flag' ${USED_AFTER}" "P9: Has() can run a proxy trap"
 expect_diag "'pending' ${USED_AFTER}" "P10: a loop's next pass uses the borrow after the call"
 expect_diag "'unlistedTables' ${USED_AFTER}" "P11: a borrow into a type not in SafeReferents"
+expect_diag "'ptr' ${USED_AFTER}" "P12: indeterminately sequenced call argument may read before rebind"
+expect_diag "'beforePush' ${USED_AFTER}" "P13: JS runs in the second declarator"
 
 # Exact-count lock: one diagnostic per expectation above, no more, no fewer.
-expected_count=11
+expected_count=13
 actual_count=$(grep -c "\[jsg-js-reentry" <<<"${positive_output}" || true)
 if [[ "${actual_count}" -ne "${expected_count}" ]]; then
   printf 'Expected exactly %s jsg-js-reentry diagnostics, got %s\n' \

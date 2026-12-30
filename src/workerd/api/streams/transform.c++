@@ -74,9 +74,12 @@ jsg::Ref<TransformStream> TransformStream::constructor(jsg::Lock& js,
         },
         kj::mv(maybeWritableStrategy));
 
+    // TypeHandler is owned by the isolate, not JSG-managed GC state.
     auto& readableHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<ReadableStream>>());
+    // NOLINTNEXTLINE(jsg-js-reentry)
     auto readableOwner = jsg::JsValue(readableHandler.wrap(js, readable.addRef())).addRef(js);
     auto& writableHandler = KJ_ASSERT_NONNULL(js.tryGetTypeHandler<jsg::Ref<WritableStream>>());
+    // NOLINTNEXTLINE(jsg-js-reentry)
     auto writableOwner = jsg::JsValue(writableHandler.wrap(js, writable.addRef())).addRef(js);
 
     controller->init(

@@ -740,7 +740,7 @@ kj::Maybe<jsg::Promise<ReadResult>> ReadableStreamInternalController::read(
         // pending write on an identity transform).
         kj::Maybe<size_t> maybeSyncAmount;
         KJ_TRY {
-          maybeSyncAmount = readable->tryReadSync(bytes, atLeast);
+          maybeSyncAmount = state.requireActiveUnsafe()->tryReadSync(bytes, atLeast);
         }
         KJ_CATCH(exception) {
           // tryReadSync() may throw when a synchronous read is possible but fails. Handle the
@@ -789,7 +789,7 @@ kj::Maybe<jsg::Promise<ReadResult>> ReadableStreamInternalController::read(
           });
         }
 
-        auto readSource = readable.addRef();
+        auto readSource = state.requireActiveUnsafe().addRef();
         auto promise = kj::evalNow([&]() -> kj::Promise<kj::Array<kj::byte>> {
           return readSource->tryRead(bytes.begin(), atLeast, bytes.size())
               .then([tempBuffer = kj::mv(tempBuffer)](size_t amount) mutable {
@@ -1396,7 +1396,9 @@ jsg::Promise<void> WritableStreamInternalController::write(
             maybeHighWaterMark == kj::none && IoContext::current().getActor() == kj::none) {
           bool syncSuccess = false;
           KJ_TRY {
-            syncSuccess = writable->sink->tryWriteSync(data);
+            KJ_IF_SOME(activeWritable, state.tryGetUnsafe<IoOwn<Writable>>()) {
+              syncSuccess = activeWritable->sink->tryWriteSync(data);
+            }
           }
           KJ_CATCH(exception) {
             // The failed write was never queued, so reject it directly. Exception conversion
@@ -1859,8 +1861,9 @@ bool WritableStreamInternalController::lockWriter(jsg::Lock& js, kj::Ptr<Writer>
       maybeResolvePromise(js, lock.getReadyFulfiller());
     }
     KJ_CASE_ONEOF(errored, StreamStates::Errored) {
-      maybeRejectPromise<void>(js, lock.getClosedFulfiller(), errored.getHandle(js));
-      maybeRejectPromise<void>(js, lock.getReadyFulfiller(), errored.getHandle(js));
+      auto reason = errored.getHandle(js);
+      maybeRejectPromise<void>(js, lock.getClosedFulfiller(), reason);
+      maybeRejectPromise<void>(js, lock.getReadyFulfiller(), reason);
     }
     KJ_CASE_ONEOF(writable, IoOwn<Writable>) {
       maybeResolvePromise(js, lock.getReadyFulfiller());
@@ -2215,23 +2218,27 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
       }));
     }
     KJ_CASE_ONEOF(request, jsg::TracedOwn<Pipe>) {
-      if (request->checkSignal(js)) {
+      auto pipeState = request->getState();
+      if (pipeState->checkSignal(js)) {
         // If the signal is triggered, checkSignal will handle erroring the source and destination.
         return js.resolvedPromise();
       }
 
+      // Re-fetch after checkSignal() so `request` is not borrowed across it.
+      auto& pipeRequest = queue.front().event.get<jsg::TracedOwn<Pipe>>();
+
       // The readable side should still be readable here but let's double check, just
       // to be safe, both for closed state and errored states. We just constructed the Pipe
       // and haven't yet entered pipeLoop, so source is guaranteed non-null.
-      auto& sourceRef = KJ_ASSERT_NONNULL(request->source);
-      auto preventClose = request->flags.preventClose;
-      auto preventAbort = request->flags.preventAbort;
+      auto& sourceRef = KJ_ASSERT_NONNULL(pipeRequest->source);
+      auto preventClose = pipeRequest->flags.preventClose;
+      auto preventAbort = pipeRequest->flags.preventAbort;
 
       if (sourceRef->isClosed()) {
         // Pop the Pipe and unlock writeState before settling the pipe promise or calling
         // close(): settlement may synchronously re-enter JS.
-        auto promise = request->takePromise();
-        request->releaseSource(js);
+        auto promise = pipeRequest->takePromise();
+        pipeState->releaseSource(js);
         queue.pop_front();
         writeState.transitionTo<Unlocked>();
         writeLoopRunning = false;
@@ -2248,8 +2255,8 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
       }
 
       KJ_IF_SOME(errored, sourceRef->tryGetErrored(js)) {
-        auto promise = request->takePromise();
-        request->releaseSource(js);
+        auto promise = pipeRequest->takePromise();
+        pipeState->releaseSource(js);
         queue.pop_front();
         writeLoopRunning = false;
         // If the source is errored, the spec requires us to error the destination unless the
@@ -2272,13 +2279,13 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
       // ReadableStream is JavaScript-backed and we need to setup a JavaScript-promise read/write
       // loop to pass the data into the destination.
 
-      // Capturing `this` and `request` in the handlePromise lambda is safe. Handle
-      // promise is only invoked synchronously and neither is propagated into the
-      // promise continuations.
-      const auto handlePromise = [this, &ioContext, &request, check = makeChecker(*this),
-                                     preventAbort, preventClose](jsg::Lock& js, auto promise) {
+      // Capturing `this` in the handlePromise lambda is safe. Handle promise is only invoked
+      // synchronously and `this` is not propagated into the promise continuations.
+      auto handlePromise = [this, &ioContext, pipeState = pipeState.addRef(),
+                               check = makeChecker(*this), preventAbort,
+                               preventClose](jsg::Lock& js, auto promise) mutable {
         return promise.then(js,
-            ioContext.addFunctor([self = addRef(), pipeState = request->getState(), check,
+            ioContext.addFunctor([self = addRef(), pipeState = pipeState.addRef(), check,
                                      preventAbort, preventClose](jsg::Lock& js) mutable {
           auto& controller = static_cast<WritableStreamInternalController&>(self->getController());
           // If the Pipe has already been torn down, there is nothing left to do. This
@@ -2343,7 +2350,7 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
           }
           return js.resolvedPromise();
         }),
-            ioContext.addFunctor([self = addRef(), pipeState = request->getState(), check,
+            ioContext.addFunctor([self = addRef(), pipeState = pipeState.addRef(), check,
                                      preventAbort](jsg::Lock& js, jsg::Value reason) mutable {
           auto& controller = static_cast<WritableStreamInternalController&>(self->getController());
           // If the Pipe has already been torn down, there is nothing left to do — see
@@ -2384,23 +2391,24 @@ jsg::Promise<void> WritableStreamInternalController::writeLoopAfterFrontOutputLo
       // The destination should still be Writable, because the only way to transition to an
       // errored state would have been if a write request in the queue ahead of us encountered an
       // error. But in that case, the queue would already have been drained and we wouldn't be here.
-      return KJ_ASSERT_NONNULL(
-          state.whenActive([&](IoOwn<Writable>& writable) mutable -> jsg::Promise<void> {
-        KJ_IF_SOME(promise, sourceRef->tryPumpTo(writable->sink->getPtr(), !preventClose)) {
-          IoContext::AwaitIoOperation traceOperation(ioContext, "stream_pipe"_kj);
-          return handlePromise(js,
-              ioContext.awaitIo(js,
-                  writable->canceler.wrap(
-                      JsAbortSignal::maybeCancelWrap(js, request->maybeSignal, kj::mv(promise)))));
-        } else {
-          // The ReadableStream is JavaScript-backed. We can still pipe the data but it's going to be
-          // a bit slower because we will be relying on JavaScript promises when reading the data
-          // from the ReadableStream, then waiting on kj::Promises to write the data. We will keep
-          // reading until either the source or destination errors or until the source signals that
-          // it is done.
-          return handlePromise(js, request->pipeLoop(js));
-        }
-      }));
+      auto transitionLock = state.acquireTransitionLock();
+      auto& writable = state.requireActiveUnsafe();
+      KJ_IF_SOME(promise,
+          KJ_ASSERT_NONNULL(pipeRequest->source)
+              ->tryPumpTo(writable->sink->getPtr(), !preventClose)) {
+        IoContext::AwaitIoOperation traceOperation(ioContext, "stream_pipe"_kj);
+        return handlePromise(js,
+            ioContext.awaitIo(js,
+                writable->canceler.wrap(JsAbortSignal::maybeCancelWrap(
+                    js, pipeRequest->maybeSignal, kj::mv(promise)))));
+      } else {
+        // The ReadableStream is JavaScript-backed. We can still pipe the data but it's going to be
+        // a bit slower because we will be relying on JavaScript promises when reading the data
+        // from the ReadableStream, then waiting on kj::Promises to write the data. We will keep
+        // reading until either the source or destination errors or until the source signals that
+        // it is done.
+        return handlePromise(js, pipeState->pipeLoop(js));
+      }
     }
     KJ_CASE_ONEOF(request, Close) {
       return KJ_ASSERT_NONNULL(state.whenActive([&](IoOwn<Writable>& writable) {
@@ -2458,7 +2466,7 @@ bool WritableStreamInternalController::Pipe::State::checkSignal(jsg::Lock& js) {
   KJ_IF_SOME(pipe, weakRef.tryGet()) {
     // checkSignal() may destroy the Pipe (see the State declaration for why this is a
     // plain reference); it must be the last use of `pipe`.
-    answer = pipe.checkSignal(js);
+    answer = pipe.checkSignal(js);  // NOLINT(jsg-js-reentry)
   }
   return answer;
 }
@@ -2468,10 +2476,12 @@ bool WritableStreamInternalController::Pipe::checkSignal(jsg::Lock& js) {
   // The caller should return a resolved promise and not continue the pipe loop.
   KJ_IF_SOME(signal, maybeSignal) {
     if (signal.getAborted(js)) {
-      auto reason = signal.getReason(js);
+      auto signalRef = signal.addRef(js);
+      auto reason = signalRef.getReason(js);
 
       // abort process might call parent.drain which will delete this,
       // move/copy everything we need after into temps.
+      auto ownerRef = parent.addRef();
       auto& parentRef = parent;
       auto preventCancel = flags.preventCancel;
       auto preventAbort = flags.preventAbort;
@@ -2506,7 +2516,8 @@ bool WritableStreamInternalController::Pipe::checkSignal(jsg::Lock& js) {
       }
 
       if (!preventAbort && parentRef.state.isActive()) {
-        parentRef.abortActiveWritable(js, reason);
+        // ownerRef above keeps parent alive across abortActiveWritable().
+        parentRef.abortActiveWritable(js, reason);  // NOLINT(jsg-js-reentry)
         if (weakSelf == nullptr) {
           maybeRejectPromise<void>(js, promiseCopy, reason);
           return true;
@@ -2531,7 +2542,8 @@ jsg::Promise<void> WritableStreamInternalController::Pipe::State::write(
     jsg::Lock& js, jsg::JsValue handle) {
   kj::Maybe<jsg::Promise<void>> promise;
   KJ_IF_SOME(pipe, weakRef.tryGet()) {
-    promise = pipe.write(js, handle);
+    // Last use of pipe; Pipe::State holds owner.
+    promise = pipe.write(js, handle);  // NOLINT(jsg-js-reentry)
   }
   KJ_IF_SOME(p, promise) {
     return kj::mv(p);
@@ -2595,7 +2607,8 @@ bool WritableStreamInternalController::Pipe::State::isSourceReleased() {
 void WritableStreamInternalController::Pipe::State::tryErrorParent(
     jsg::Lock& js, jsg::JsValue reason) {
   KJ_IF_SOME(pipe, weakRef.tryGet()) {
-    pipe.errorParent(js, reason);
+    // Last use of pipe; Pipe::State holds owner.
+    pipe.errorParent(js, reason);  // NOLINT(jsg-js-reentry)
   }
 }
 
@@ -2605,14 +2618,16 @@ void WritableStreamInternalController::Pipe::errorParent(jsg::Lock& js, jsg::JsV
 
 void WritableStreamInternalController::Pipe::State::tryFinishCloseParent(jsg::Lock& js) {
   KJ_IF_SOME(pipe, weakRef.tryGet()) {
-    pipe.finishCloseParent(js);
+    // Last use of pipe; Pipe::State holds owner.
+    pipe.finishCloseParent(js);  // NOLINT(jsg-js-reentry)
   }
 }
 
 void WritableStreamInternalController::Pipe::State::tryFinishErrorParent(
     jsg::Lock& js, jsg::JsValue reason) {
   KJ_IF_SOME(pipe, weakRef.tryGet()) {
-    pipe.finishErrorParent(js, reason);
+    // Last use of pipe; Pipe::State holds owner.
+    pipe.finishErrorParent(js, reason);  // NOLINT(jsg-js-reentry)
   }
 }
 
@@ -2626,15 +2641,18 @@ void WritableStreamInternalController::Pipe::finishErrorParent(jsg::Lock& js, js
 
 void WritableStreamInternalController::Pipe::State::tryNoBytesError(jsg::Lock& js) {
   KJ_IF_SOME(pipe, weakRef.tryGet()) {
-    pipe.noBytesError(js);
+    // Last use of pipe; Pipe::State holds owner.
+    pipe.noBytesError(js);  // NOLINT(jsg-js-reentry)
   }
 }
 
 void WritableStreamInternalController::Pipe::noBytesError(jsg::Lock& js) {
+  auto ownerRef = parent.addRef();
   auto& parentRef = parent;
   if (!parentRef.state.isActive()) return;
   auto error = js.typeError("This WritableStream only supports writing byte types."_kj);
-  parentRef.abortActiveWritable(js, error);
+  // ownerRef above keeps parent alive across abortActiveWritable().
+  parentRef.abortActiveWritable(js, error);  // NOLINT(jsg-js-reentry)
 }
 
 jsg::Promise<void> WritableStreamInternalController::Pipe::State::pipeLoop(jsg::Lock& js) {
@@ -2642,7 +2660,7 @@ jsg::Promise<void> WritableStreamInternalController::Pipe::State::pipeLoop(jsg::
   KJ_IF_SOME(pipe, weakRef.tryGet()) {
     // pipeLoop() may destroy the Pipe via reentrant user JS (see the State
     // declaration); it must be the last use of `pipe`.
-    promise = pipe.pipeLoop(js);
+    promise = pipe.pipeLoop(js);  // NOLINT(jsg-js-reentry)
   }
   KJ_IF_SOME(p, promise) {
     return kj::mv(p);
@@ -2698,10 +2716,12 @@ jsg::Promise<void> WritableStreamInternalController::Pipe::pipeLoop(jsg::Lock& j
   // success continuation can settle the pipe promise with the right reason.
 
   KJ_IF_SOME(errored, source->tryGetErrored(js)) {
+    auto ownerRef = parentRef.addRef();
     capturedSourceError = errored.addRef(js);
     releaseSource(js);
     if (!preventAbort && parentRef.state.isActive()) {
-      parentRef.abortActiveWritable(js, errored);
+      // ownerRef above keeps parent alive across abortActiveWritable().
+      parentRef.abortActiveWritable(js, errored);  // NOLINT(jsg-js-reentry)
       return rejectedPipeStep(js, errored);
     }
 
@@ -2780,7 +2800,8 @@ jsg::Promise<void> WritableStreamInternalController::Pipe::pipeLoop(jsg::Lock& j
   auto readableRef = readable.addRef();
   auto state = getState();
   auto errorState = state.addRef();
-  return source->read(js).then(js,
+  // readableRef above keeps the source alive across read().
+  return source->read(js).then(js,  // NOLINT(jsg-js-reentry)
       ioContext.addFunctor(
           [state = kj::mv(state)](jsg::Lock& js, ReadResult result) mutable -> jsg::Promise<void> {
     if (state->isAborted() || state->checkSignal(js) || result.done) {
@@ -2838,7 +2859,7 @@ void WritableStreamInternalController::Pipe::State::releaseSource(
   KJ_IF_SOME(pipe, weakRef.tryGet()) {
     // releaseSource() with a cancel reason may destroy the Pipe via reentrant user JS
     // (see the State declaration); it must be the last use of `pipe`.
-    pipe.releaseSource(js, kj::mv(maybeError));
+    pipe.releaseSource(js, kj::mv(maybeError));  // NOLINT(jsg-js-reentry)
   }
 }
 
@@ -2880,7 +2901,8 @@ void WritableStreamInternalController::Pipe::DetachedSource::release(
 
 void WritableStreamInternalController::Pipe::DetachedSource::closeAndRelease(jsg::Lock& js) {
   KJ_IF_SOME(s, source) {
-    s->close(js);
+    // DetachedSource holds a strong ref to `readable` for the duration of this call.
+    s->close(js);  // NOLINT(jsg-js-reentry)
   }
   release(js);
 }
@@ -2888,7 +2910,8 @@ void WritableStreamInternalController::Pipe::DetachedSource::closeAndRelease(jsg
 void WritableStreamInternalController::Pipe::DetachedSource::errorAndRelease(
     jsg::Lock& js, jsg::JsValue reason) {
   KJ_IF_SOME(s, source) {
-    s->error(js, reason);
+    // DetachedSource holds a strong ref to `readable` for the duration of this call.
+    s->error(js, reason);  // NOLINT(jsg-js-reentry)
   }
   release(js);
 }

@@ -572,7 +572,7 @@ class ReadableStreamBYOBRequest: public jsg::Object {
         kj::Own<ByteQueue::ByobRequest> readRequest,
         jsg::IsolateRc<WeakRef<ReadableByteStreamController>> controller);
 
-    void updateView(jsg::Lock& js);
+    JSG_NO_JS void updateView(jsg::Lock& js);
   };
 
   kj::Maybe<Impl> maybeImpl;
@@ -675,7 +675,7 @@ class WritableStreamDefaultController: public jsg::Object {
 
   JsAbortSignal getSignal(jsg::Lock& js);
 
-  kj::Maybe<jsg::JsValue> isErroring(jsg::Lock& js);
+  JSG_NO_JS kj::Maybe<jsg::JsValue> isErroring(jsg::Lock& js);
 
   // Returns true if the stream is in the erroring state. Unlike the overload
   // that takes a lock, this method does not require a lock since it doesn't

@@ -442,25 +442,43 @@ class UseFinder {
     if (visited.contains(block)) return nullptr;
     if (effect == nullptr) visited.insert(block);
 
-    llvm::SmallVector<const DeclRefExpr*, 4> uses;
-    llvm::SmallVector<const Stmt*, 2> rebinds;
+    llvm::SmallVector<std::pair<const DeclRefExpr*, size_t>, 4> uses;
+    llvm::SmallVector<std::pair<const Stmt*, size_t>, 2> rebinds;
+    size_t idx = 0;
+    size_t effectIdx = 0;
     for (const auto& element: *block) {
       auto stmt = element.getAs<CFGStmt>();
-      if (!stmt) continue;
-      collect(stmt->getStmt(), var, uses, rebinds);
+      if (stmt) {
+        if (stmt->getStmt() == effect) effectIdx = idx;
+        collect(stmt->getStmt(), var, idx, uses, rebinds);
+      }
+      ++idx;
     }
 
     // Bindings that come after the effect end the borrow's life on this path.
-    llvm::SmallVector<const Stmt*, 2> live;
-    for (const Stmt* rebind: rebinds) {
-      if (effect == nullptr || sequence.potentiallyAfter(rebind, effect)) live.push_back(rebind);
+    llvm::SmallVector<std::pair<const Stmt*, size_t>, 2> live;
+    for (auto [rebind, rebindIdx]: rebinds) {
+      // A later declarator can run JS after an earlier one bound the borrow. ExprSequence
+      // maps both synthetic declarations to the same statement, so check CFG order too.
+      if (llvm::isa<DeclStmt>(rebind) && rebindIdx < effectIdx) continue;
+      if (effect == nullptr || sequence.potentiallyAfter(rebind, effect)) {
+        live.push_back({rebind, rebindIdx});
+      }
     }
 
-    for (const DeclRefExpr* use: uses) {
+    for (auto [use, useIdx]: uses) {
       if (effect != nullptr && !sequence.potentiallyAfter(use, effect)) continue;
       bool rebound = false;
-      for (const Stmt* rebind: live) {
-        if (!sequence.potentiallyAfter(rebind, use)) rebound = true;
+      for (auto [rebind, rebindIdx]: live) {
+        // A DeclStmt rebind in an earlier CFG element of the same basic block always executes
+        // before `use`. Restrict this to DeclStmts (such as CFGBuilder's split synthetic
+        // DeclStmts for KJ_CASE_ONEOF's `for (auto& name = ..., *_kj_switch_done = &name; ...)`)
+        // so indeterminately sequenced assignment rebinds in call arguments still rely on
+        // ExprSequence.
+        if ((llvm::isa<DeclStmt>(rebind) && rebindIdx < useIdx) ||
+            !sequence.potentiallyAfter(rebind, use)) {
+          rebound = true;
+        }
       }
       if (!rebound) return use;
     }
@@ -483,20 +501,31 @@ class UseFinder {
 
   static void collect(const Stmt* stmt,
       const VarDecl* var,
-      llvm::SmallVectorImpl<const DeclRefExpr*>& uses,
-      llvm::SmallVectorImpl<const Stmt*>& rebinds) {
+      size_t idx,
+      llvm::SmallVectorImpl<std::pair<const DeclRefExpr*, size_t>>& uses,
+      llvm::SmallVectorImpl<std::pair<const Stmt*, size_t>>& rebinds) {
     struct Collector: BodyVisitor<Collector> {
       const VarDecl* var;
-      llvm::SmallVectorImpl<const DeclRefExpr*>* uses;
-      llvm::SmallVectorImpl<const Stmt*>* rebinds;
+      size_t idx;
+      llvm::SmallVectorImpl<std::pair<const DeclRefExpr*, size_t>>* uses;
+      llvm::SmallVectorImpl<std::pair<const Stmt*, size_t>>* rebinds;
       llvm::SmallPtrSet<const DeclRefExpr*, 2> assigned;
       bool VisitDeclRefExpr(DeclRefExpr* ref) {
-        if (ref->getDecl() == var && !assigned.contains(ref)) uses->push_back(ref);
+        if (ref->getDecl() == var && !assigned.contains(ref)) uses->push_back({ref, idx});
         return true;
       }
-      bool VisitDeclStmt(DeclStmt* decl) {
-        for (const auto* d: decl->decls()) {
-          if (d == var) rebinds->push_back(decl);
+      bool TraverseDeclStmt(DeclStmt* decl) {
+        for (auto* d: decl->decls()) {
+          if (d == var) {
+            if (auto* vd = llvm::dyn_cast<VarDecl>(d); vd != nullptr && vd->hasInit()) {
+              TraverseStmt(vd->getInit());
+            }
+            rebinds->push_back({decl, idx});
+            // Subsequent declarators in the same DeclStmt (e.g. `*_kj_switch_done = &name`)
+            // read the new binding rather than any pre-effect binding.
+            return true;
+          }
+          TraverseDecl(d);
         }
         return true;
       }
@@ -506,13 +535,14 @@ class UseFinder {
               lhs != nullptr && lhs->getDecl() == var) {
             // Assigning to the borrow binds it again rather than using it.
             assigned.insert(lhs);
-            rebinds->push_back(op);
+            rebinds->push_back({op, idx});
           }
         }
         return true;
       }
     } collector;
     collector.var = var;
+    collector.idx = idx;
     collector.uses = &uses;
     collector.rebinds = &rebinds;
     collector.TraverseStmt(const_cast<Stmt*>(stmt));

@@ -820,7 +820,7 @@ class ValueQueue final {
     explicit Entry(jsg::JsRef<jsg::JsValue> value, size_t size);
     KJ_DISALLOW_COPY_AND_MOVE(Entry);
 
-    jsg::JsRef<jsg::JsValue> getValue(jsg::Lock& js);
+    JSG_NO_JS jsg::JsRef<jsg::JsValue> getValue(jsg::Lock& js);
 
     size_t getSize() const;
 
@@ -837,7 +837,7 @@ class ValueQueue final {
 
   struct QueueEntry {
     jsg::IsolateRc<Entry> entry;
-    QueueEntry clone(jsg::Lock& js);
+    JSG_NO_JS QueueEntry clone(jsg::Lock& js);
 
     JSG_MEMORY_INFO(ValueQueue::QueueEntry) {
       tracker.trackFieldWithSize("entry", entry->getSize());
@@ -1087,7 +1087,7 @@ class ByteQueue final {
    public:
     explicit Entry(jsg::Lock& js, jsg::JsBufferSource store);
 
-    kj::ArrayPtr<kj::byte> toArrayPtr(jsg::Lock& js);
+    JSG_NO_JS kj::ArrayPtr<kj::byte> toArrayPtr(jsg::Lock& js);
 
     size_t getSize() const;
 
@@ -1113,7 +1113,7 @@ class ByteQueue final {
     jsg::IsolateRc<Entry> entry;
     size_t offset;
 
-    QueueEntry clone(jsg::Lock& js);
+    JSG_NO_JS QueueEntry clone(jsg::Lock& js);
 
     JSG_MEMORY_INFO(ByteQueue::QueueEntry) {
       tracker.trackFieldWithSize("entry", entry->getSize());
