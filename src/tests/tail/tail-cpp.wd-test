@@ -1,0 +1,50 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Tail = import "tail-modules.capnp";
+
+# Runs the tail suite against the C++ implementation (api/trace.h and
+# ServiceWorkerGlobalScope::sendTraces()). See AGENTS.md.
+#
+# No compatibilityDate: the wd_test variants supply the oldest and newest
+# dates, and the tests branch on the flags that change what they observe.
+# The suite's flags:
+# - nodejs_compat: node:assert.
+# - rpc: the Recorder's and the Named entrypoint's methods, at the oldest
+#   date.
+# - service_binding_extra_handlers, experimental: scheduled() and queue()
+#   through service bindings.
+# - unsafe_module, experimental: evicting the producer's Hibernator.
+
+const unitTests :Workerd.Config = (
+  services = [
+    (name = "producer", worker = Tail.producer),
+    (name = "sw-collector", worker = Tail.swCollector),
+    (name = "chain", worker = Tail.chain),
+    (name = "relays", worker = Tail.relays),
+    (name = "sw-relay-throws", worker = Tail.swRelayThrows),
+    (name = "sw-relay-none", worker = Tail.swRelayNone),
+    ( name = "suite",
+      worker = (
+        modules = Tail.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "rpc",
+          "service_binding_extra_handlers",
+          "unsafe_module",
+        ],
+        bindings = [
+          (name = "PRODUCER", service = "producer"),
+          (name = "NAMED", service = (name = "producer", entrypoint = "Named")),
+          (name = "CHAIN", service = "chain"),
+          (name = "ACTOR", durableObjectNamespace = (className = "Actor", serviceName = "producer")),
+          (name = "HIBERNATOR", durableObjectNamespace = (className = "Hibernator", serviceName = "producer")),
+          (name = "TAIL_ACTOR", durableObjectNamespace = (className = "TailActor", serviceName = "relays")),
+          (name = "LOADER", workerLoader = ()),
+          (name = "RECORDER", durableObjectNamespace = "Recorder"),
+          (name = "USING_TS_IMPL", json = "false"),
+        ],
+        durableObjectNamespaces = [(className = "Recorder", uniqueKey = "tail-suite-recorder")],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+  ],
+);

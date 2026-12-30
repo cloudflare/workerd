@@ -10,5 +10,7 @@
 mod harness;
 #[path = "server-test/http.rs"]
 mod http;
+#[path = "server-test/tail.rs"]
+mod tail;
 
-wd_test_main::main!(setup = harness::start_process; harness::tests, http);
+wd_test_main::main!(setup = harness::start_process; harness::tests, http, tail);

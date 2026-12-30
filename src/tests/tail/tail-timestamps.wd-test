@@ -1,0 +1,32 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# The timestamps of a trace, without --predictable, which sets them to 0
+# in tail-cpp.wd-test. See timestamps.js.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "producer",
+      worker = (
+        modules = [(name = "producer", esModule = embed "producer.js")],
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+        tails = ["suite"],
+      )
+    ),
+    ( name = "suite",
+      worker = (
+        modules = [
+          (name = "timestamps", esModule = embed "timestamps.js"),
+          (name = "describe", esModule = embed "describe.js"),
+          (name = "harness", esModule = embed "harness.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "rpc", "unsafe_module"],
+        bindings = [
+          (name = "PRODUCER", service = "producer"),
+          (name = "RECORDER", durableObjectNamespace = "Recorder"),
+        ],
+        durableObjectNamespaces = [(className = "Recorder", uniqueKey = "tail-timestamps-recorder")],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+  ],
+);

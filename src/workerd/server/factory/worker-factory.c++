@@ -461,6 +461,12 @@ class RequestObserverWithTracer final: public RequestObserver, public WorkerInte
       const kj::HttpHeaders& headers,
       kj::AsyncInputStream& requestBody,
       kj::HttpService::Response& response) override {
+    // A request whose caller drops it before it completes, as when the client disconnects, is
+    // reported as canceled. Only requests are: workerd drops the promises of some other events
+    // after their handlers finished, such as an alarm's, whose runner is destroyed once the
+    // handler has finished, and a connection's, once its client has closed it.
+    auto invocation = KJ_CO_MAGIC kj::CURRENT_INVOCATION;
+    KJ_DEFER(if (invocation.isCanceling()) reportCanceled());
     co_return co_await observe(
         KJ_ASSERT_NONNULL(inner).request(method, url, headers, requestBody, response));
   }

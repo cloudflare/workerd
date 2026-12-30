@@ -1,0 +1,19 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The tail suite: what a buffered tail Worker observes. See AGENTS.md,
+# whose Timing section says how close each cell is to its timeout.
+# --experimental is for service_binding_extra_handlers and unsafe_module.
+
+wd_test(
+    src = "tail-cpp.wd-test",
+    args = ["--experimental"],
+    data = glob(["*.js"]) + ["tail-modules.capnp"],
+)
+
+# The timestamps, which --predictable would set to 0.
+wd_test(
+    src = "tail-timestamps.wd-test",
+    args = ["--experimental"],
+    data = glob(["*.js"]),
+    predictable = False,
+)
