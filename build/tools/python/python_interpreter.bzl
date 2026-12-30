@@ -12,6 +12,11 @@ with the rest of the runtime in its runfiles, so `$(execpath)` names it.
 
 def _python_interpreter_impl(ctx):
     runtime = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+    if runtime.interpreter_path:
+        # Platform runtimes provide an absolute path instead of a runfile.
+        interpreter = ctx.actions.declare_symlink(ctx.label.name)
+        ctx.actions.symlink(output = interpreter, target_path = runtime.interpreter_path)
+        return [DefaultInfo(files = depset([interpreter]))]
     return [DefaultInfo(
         files = depset([runtime.interpreter]),
         runfiles = ctx.runfiles(transitive_files = runtime.files),

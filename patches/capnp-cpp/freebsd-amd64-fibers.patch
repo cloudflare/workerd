@@ -1,0 +1,11 @@
+--- a/src/kj/async.h
++++ b/src/kj/async.h
+@@ -28,7 +28,7 @@
+ KJ_BEGIN_HEADER
+ 
+ #ifndef KJ_USE_FIBERS
+-  #if __BIONIC__ || __FreeBSD__ || __OpenBSD__
++  #if __BIONIC__ || (defined(__FreeBSD__) && !defined(__x86_64__)) || __OpenBSD__
+     // These platforms don't support fibers.
+     #define KJ_USE_FIBERS 0
+   #else

@@ -3,6 +3,9 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 #pragma once
+#ifdef __FreeBSD__
+#include <sys/endian.h>
+#else
 #include <stdint.h>
 
 // This file provides cross platform support for endianness conversions.
@@ -23,3 +26,4 @@ uint64_t htobe64(uint64_t x);
 uint64_t htole64(uint64_t x);
 uint64_t be64toh(uint64_t x);
 uint64_t le64toh(uint64_t x);
+#endif

@@ -1,5 +1,5 @@
 {
-  "checksum": "e2373ab1bf6ee941126d5c6440c26582f3931caf52e0b30214f8553e2ec40ef3",
+  "checksum": "271d67ad26ee1cb9a1b962f085e6177a46499287729df6c4fa302d54f6b89c6a",
   "crates": {
     "ada-url 4.0.0": {
       "build_script_attrs": {
@@ -456,6 +456,9 @@
               {"id": "libc 0.2.192", "target": "libc"}
             ],
             "x86_64-apple-darwin": [
+              {"id": "libc 0.2.192", "target": "libc"}
+            ],
+            "x86_64-unknown-freebsd": [
               {"id": "libc 0.2.192", "target": "libc"}
             ],
             "x86_64-unknown-linux-gnu": [
@@ -3014,6 +3017,7 @@
           "common": ["net", "os-ext", "os-poll"],
           "selects": {
             "aarch64-unknown-linux-gnu": ["default", "log"],
+            "x86_64-unknown-freebsd": ["default", "log"],
             "x86_64-unknown-linux-gnu": ["default", "log"]
           }
         },
@@ -3031,6 +3035,9 @@
             ],
             "cfg(windows)": [
               {"id": "windows-sys 0.61.2", "target": "windows_sys"}
+            ],
+            "x86_64-unknown-freebsd": [
+              {"id": "log 0.4.35", "target": "log"}
             ],
             "x86_64-unknown-linux-gnu": [
               {"id": "log 0.4.35", "target": "log"}
@@ -5026,6 +5033,10 @@
             "x86_64-pc-windows-msvc": [
               {"id": "windows-link 0.101.0", "target": "windows_link"}
             ],
+            "x86_64-unknown-freebsd": [
+              {"id": "libc 0.2.192", "target": "libc"},
+              {"id": "signal-hook-registry 1.4.9", "target": "signal_hook_registry"}
+            ],
             "x86_64-unknown-linux-gnu": [
               {"id": "libc 0.2.192", "target": "libc"},
               {"id": "signal-hook-registry 1.4.9", "target": "signal_hook_registry"}
@@ -6176,11 +6187,11 @@
     "cargo_lock": "sha256:efc9448253347dac03eab19bb203a7c79c5c08a4b468d635cf333b593e9da90e",
     "direct_packages": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "manifests": "sha256:a238c597bb3f6a74282413474dbb869acd5c66496e70af0a6288ee8cb717113e",
-    "resolution": "sha256:1110db7dd64d3c2b0dec026547cdf92d9625f916bcdcf3932e32fc3a7242acfb",
+    "resolution": "sha256:72fe7b39b4edec20b2820b056a9ae81435d893bc901e61ffc0bdeb067b5a5a9a",
     "resolver_version": "2",
-    "rustc_cfgs": "sha256:475e5f88a44b469dc6b0a2371f7c3138c785cff26452d340ddd9a0caf37d0223",
+    "rustc_cfgs": "sha256:8cb017d9474836c9d9e5c2a5be1b518b1cf74deab2f1777ce37ce880348b4806",
     "rustc_release": "1.100.1",
-    "supported_platform_triples": "sha256:de8fd1ebcbd2e3537fbe7c7564962aa32d787f6b0bfe2225c10a37cf8189fe42"
+    "supported_platform_triples": "sha256:c4f71f22cb70c22ff7d46d23c6388fc15da148a632275da3ec28e50c4a2d40bd"
   },
   "workspace_members": {"direct-cargo-bazel-deps 0.0.1": "deps/rust"}
 }

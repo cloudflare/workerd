@@ -1,0 +1,106 @@
+diff --git a/npm/private/utils.bzl b/npm/private/utils.bzl
+--- a/npm/private/utils.bzl
++++ b/npm/private/utils.bzl
+@@ -228,19 +228,23 @@
+             return False
+     return True
+ 
++def _coreutils_command(rctx, command):
++    if rctx.os.name == "freebsd":
++        return ["/bin/" + command]
++    is_windows = repo_utils.is_windows(rctx)
++    coreutils = rctx.path(Label("@coreutils_{}//:coreutils{}".format(repo_utils.platform(rctx), ".exe" if is_windows else "")))
++    return [coreutils, command]
++
+ # Copies a file from the external repository to the same relative location in the source tree
+ def _reverse_force_copy(rctx, label, dst = None):
+     if type(label) != "Label":
+         fail(INTERNAL_ERROR_MSG)
+     dst = dst if dst else str(rctx.path(label))
+     src = str(rctx.path(paths.join(label.package, label.name)))
+-    is_windows = repo_utils.is_windows(rctx)
+-    coreutils = rctx.path(Label("@coreutils_{}//:coreutils{}".format(repo_utils.platform(rctx), ".exe" if is_windows else "")))
+-
+     # ensure the destination directory exists
+     dst_dirname = paths.dirname(dst)
+     if dst_dirname:
+-        mkdir_args = [coreutils, "mkdir", "-p", dst_dirname]
++        mkdir_args = _coreutils_command(rctx, "mkdir") + ["-p", dst_dirname]
+         result = rctx.execute(mkdir_args)
+         if result.return_code != 0:
+             msg = """
+@@ -257,7 +261,7 @@
+             )
+             fail(msg)
+ 
+-    cp_args = [coreutils, "cp", src, dst]
++    cp_args = _coreutils_command(rctx, "cp") + [src, dst]
+     result = rctx.execute(cp_args)
+     if result.return_code != 0:
+         msg = """
+@@ -395,6 +399,7 @@
+     return prefix
+ 
+ utils = struct(
++    coreutils_command = _coreutils_command,
+     sorted_map = _sorted_map,
+     friendly_name = _friendly_name,
+     link_to_importer = _link_to_importer,
+diff --git a/npm/private/npm_translate_lock_state.bzl b/npm/private/npm_translate_lock_state.bzl
+--- a/npm/private/npm_translate_lock_state.bzl
++++ b/npm/private/npm_translate_lock_state.bzl
+@@ -347,14 +347,11 @@
+     # as this does not copy over binary files properly. Also do not use the rctx.download with
+     # `file:` url trick since that messes with the experimental_remote_downloader option.
+     # rctx.read followed by rctx.file also does not work since it can't handle binary files.
+-    is_windows = repo_utils.is_windows(rctx)
+-    coreutils = rctx.path(Label("@coreutils_{}//:coreutils{}".format(repo_utils.platform(rctx), ".exe" if is_windows else "")))
+-
+     # ensure the destination directory exists
+     dst_segments = repository_path.split("/")
+     if len(dst_segments) > 1:
+         dirname = "/".join(dst_segments[:-1])
+-        mkdir_args = [coreutils, "mkdir", "-p", dirname]
++        mkdir_args = utils.coreutils_command(rctx, "mkdir") + ["-p", dirname]
+         result = rctx.execute(
+             mkdir_args,
+             quiet = attr.quiet,
+@@ -363,7 +360,7 @@
+             msg = "Failed to create directory for copy. '{}' exited with {}: \nSTDOUT:\n{}\nSTDERR:\n{}".format(" ".join([str(a) for a in mkdir_args]), result.return_code, result.stdout, result.stderr)
+             fail(msg)
+ 
+-    cp_args = [coreutils, "cp", path, repository_path]
++    cp_args = utils.coreutils_command(rctx, "cp") + [path, repository_path]
+     result = rctx.execute(
+         cp_args,
+         quiet = attr.quiet,
+diff --git a/npm/private/npm_import.bzl b/npm/private/npm_import.bzl
+--- a/npm/private/npm_import.bzl
++++ b/npm/private/npm_import.bzl
+@@ -535,8 +535,6 @@
+ 
+     is_windows = repo_utils.is_windows(rctx)
+ 
+-    coreutils = rctx.path(Label("@coreutils_{}//:coreutils{}".format(repo_utils.platform(rctx), ".exe" if is_windows else "")))
+-
+     # Create the extract directory using rctx.file() which creates parent dirs automatically
+     _mkdir_marker = _EXTRACT_TO_DIRNAME + "/.aspect_rules_js_mkdir_marker"
+     rctx.file(_mkdir_marker, "")
+@@ -554,7 +552,7 @@
+         exclude_pattern_args.append("--exclude")
+         exclude_pattern_args.append(pattern)
+ 
+-    tar = Label("@bsd_tar_toolchains_{}//:tar{}".format(repo_utils.platform(rctx), ".exe" if is_windows else ""))
++    tar = "/usr/bin/tar" if rctx.os.name == "freebsd" else Label("@bsd_tar_toolchains_{}//:tar{}".format(repo_utils.platform(rctx), ".exe" if is_windows else ""))
+ 
+     # npm packages are always published with one top-level directory inside the tarball, tho the name is not predictable
+     # so we use tar here which takes a --strip-components N argument instead of rctx.download_and_extract
+@@ -580,7 +578,7 @@
+         # Some packages have directory permissions missing executable which
+         # make the directories not listable. Fix these cases in order to be able
+         # to execute the copy action. https://stackoverflow.com/a/14634721
+-        chmod_args = [coreutils, "chmod", "-R", "a+X", _EXTRACT_TO_DIRNAME]
++        chmod_args = utils.coreutils_command(rctx, "chmod") + ["-R", "a+X", _EXTRACT_TO_DIRNAME]
+         result = rctx.execute(chmod_args)
+         if result.return_code:
+             msg = "Failed to set directory listing permissions. '{}' exited with {}: \nSTDOUT:\n{}\nSTDERR:\n{}".format(" ".join([str(a) for a in chmod_args]), result.return_code, result.stdout, result.stderr)

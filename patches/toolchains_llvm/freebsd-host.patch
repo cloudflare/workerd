@@ -1,0 +1,11 @@
+--- a/toolchain/internal/common.bzl
++++ b/toolchain/internal/common.bzl
+@@ -149,6 +149,8 @@ def os_from_rctx(rctx):
+     name = rctx.os.name
+     if name == "linux":
+         return "linux"
++    elif name == "freebsd":
++        return "freebsd"
+     elif name == "mac os x":
+         return "darwin"
+     elif name.startswith("windows"):

@@ -1,0 +1,21 @@
+--- a/rust/platform/triple.bzl
++++ b/rust/platform/triple.bzl
+@@ -136,6 +136,7 @@
+     # Detect the host's cpu architecture
+ 
+     supported_architectures = {
++        "freebsd": ["x86_64"],
+         "linux": ["aarch64", "x86_64", "s390x", "powerpc64le", "riscv64", "loongarch64"],
+         "macos": ["aarch64", "x86_64"],
+         "windows": ["aarch64", "x86_64"],
+@@ -153,6 +154,10 @@
+     if arch == "riscv64":
+         arch = "riscv64gc"
+ 
++    if repository_ctx.os.name == "freebsd":
++        _validate_cpu_architecture(arch, supported_architectures["freebsd"])
++        return triple("{}-unknown-freebsd".format(arch))
++
+     if "linux" in repository_ctx.os.name:
+         _validate_cpu_architecture(arch, supported_architectures["linux"])
+         prefix = "{}-unknown-linux".format(arch)

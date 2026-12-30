@@ -74,7 +74,7 @@ impl Histogram {
     fn from_hdr(hdr: Hdr, options: &Options) -> Self {
         // alpha = 1 - 2^(-1/halfLife). With halfLife <= 0, the EWMA is disabled.
         let ewma_alpha = if options.half_life > 0.0 {
-            1.0 - (-(2.0_f64.ln()) / options.half_life).exp()
+            1.0 - (-1.0 / options.half_life).exp2()
         } else {
             0.0
         };

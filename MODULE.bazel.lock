@@ -408,7 +408,7 @@
     "//:build/exts/http.bzl%http": {
       "general": {
         "bzlTransitiveDigest": "lksDakQ95oEFORvJNz9h3HIeEU0Yq5LQHwzwcBqToDg=",
-        "usagesDigest": "Z97bT5DvpY7SLnFMn0GdPHeDTB/hf8KAxBXKRx+alN8=",
+        "usagesDigest": "btyQDCk6f/1LdgKK3S+uuO6yR3GETN1K+fR1PbkrRrc=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
           "REPO_MAPPING:,workerd "
@@ -427,9 +427,12 @@
               "patch_args": [],
               "patch_cmds": [],
               "patch_cmds_win": [],
-              "patch_strip": 0,
+              "patch_strip": 1,
               "patch_tool": "",
-              "patches": [],
+              "patches": [
+                "@@//:patches/capnp-cpp/include-stdio-for-fdopen.patch",
+                "@@//:patches/capnp-cpp/freebsd-amd64-fibers.patch"
+              ],
               "remote_file_integrity": {},
               "remote_file_urls": {},
               "remote_module_file_integrity": "",
@@ -1821,8 +1824,8 @@
     },
     "@@aspect_rules_esbuild+//esbuild:extensions.bzl%esbuild": {
       "general": {
-        "bzlTransitiveDigest": "NMN4n2WvMI0CwPhepToK13RGjqQVeHle/4Hw8SAEvRU=",
-        "usagesDigest": "ZqBbSnzAi8ZyBL3PXnAGtDMIdC2pcuieJWMY3/94lvA=",
+        "bzlTransitiveDigest": "MpvIt3imel3xxykNrvfx+IJPHk6uWeOEATNhED4Pvns=",
+        "usagesDigest": "zYVkxjZ6RGCGtedF8iO9ENE/bmsKja87d6l9eEUx2XE=",
         "recordedInputs": [
           "REPO_MAPPING:aspect_rules_esbuild+,aspect_rules_js aspect_rules_js+",
           "REPO_MAPPING:aspect_rules_esbuild+,aspect_tools_telemetry_report aspect_tools_telemetry++telemetry+aspect_tools_telemetry_report",
@@ -2041,7 +2044,7 @@
     },
     "@@rules_rust+//crate_universe/private:internal_extensions.bzl%cu_nr": {
       "general": {
-        "bzlTransitiveDigest": "ZQRhmGiltIRbe2TQSStMFqk31cNY5PAcHNAs3G9hGsw=",
+        "bzlTransitiveDigest": "d/IFh2CGZU3ikXkly08A1rwy8sVFGAxKdLaeUhc/mlw=",
         "usagesDigest": "UqrJmbzeN3T1/yshfeyxBTF/bdRs2MEaekx9FDQjQj0=",
         "recordedInputs": [
           "REPO_MAPPING:bazel_features+,bazel_features_globals bazel_features++version_extension+bazel_features_globals",
@@ -3129,7 +3132,7 @@
       }
     },
     "@@rules_rust+//crate_universe:extensions.bzl%crate": {
-      "crates_vendor lockfile checksum": "e2373ab1bf6ee941126d5c6440c26582f3931caf52e0b30214f8553e2ec40ef3"
+      "crates_vendor lockfile checksum": "271d67ad26ee1cb9a1b962f085e6177a46499287729df6c4fa302d54f6b89c6a"
     },
     "@@rules_rust+//rust:extensions.bzl%rust": {
       "channel_manifests": {}
