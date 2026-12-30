@@ -145,6 +145,9 @@ CheckOptions:
   # Ignore KJ headers (too many to clean up for now) and some JSG headers where misc-include-cleaner reports false positives
   - key: misc-include-cleaner.IgnoreHeaders
     value: "jsg.h|function.h|kj/.*"
+  # Types that live as long as the isolate, so a borrow into one survives any JavaScript.
+  - key: jsg-js-reentry.SafeReferents
+    value: "workerd::jsg::TypeHandler"
 
 ####
 # Custom checks.

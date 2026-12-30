@@ -7,6 +7,7 @@
 #include "clang-tidy/ClangTidyCheck.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringSet.h"
 
 namespace clang {
 class FunctionDecl;
@@ -37,13 +38,19 @@ namespace workerd::clang_tidy {
 // and a `kj::Function` is held in C++ state. A loop that ends after its first pass, as
 // KJ_CASE_ONEOF's does, does not carry a borrow into a second pass.
 //
+// Functions that can't carry the annotation (declared in a header the check can't change, or
+// generated) are listed in the `NoJsFunctions` option instead: qualified names separated by
+// semicolons, each meaning the same as JSG_NO_JS on that function. Types that live as long as the
+// isolate, so that a borrow into one is never freed by JavaScript, are listed in the
+// `SafeReferents` option (qualified names of records, without template arguments).
+//
 // Sites that are known to be safe carry `// NOLINT(jsg-js-reentry)` with the reason.
 class JsReentryCheck: public clang::tidy::ClangTidyCheck {
  public:
-  JsReentryCheck(clang::StringRef Name, clang::tidy::ClangTidyContext* Context)
-      : ClangTidyCheck(Name, Context) {}
+  JsReentryCheck(clang::StringRef Name, clang::tidy::ClangTidyContext* Context);
 
   void registerMatchers(clang::ast_matchers::MatchFinder* Finder) override;
+  void storeOptions(clang::tidy::ClangTidyOptions::OptionMap& Opts) override;
   void onStartOfTranslationUnit() override;
   void check(const clang::ast_matchers::MatchFinder::MatchResult& Result) override;
   std::optional<clang::TraversalKind> getCheckTraversalKind() const override {
@@ -60,6 +67,14 @@ class JsReentryCheck: public clang::tidy::ClangTidyCheck {
   // decided, and the depth of the shallowest such caller for each.
   llvm::SmallVector<const clang::FunctionDecl*, 8> provisionalFalse;
   llvm::DenseMap<const clang::FunctionDecl*, unsigned> provisionalDependency;
+
+  // The `NoJsFunctions` option, verbatim and parsed.
+  std::string noJsFunctionsOption;
+  llvm::StringSet<> noJsFunctions;
+  // The `SafeReferents` option, verbatim and parsed.
+  std::string safeReferentsOption;
+  llvm::StringSet<> safeReferents;
+  bool isListedNoJs(const clang::FunctionDecl* function) const;
 
   bool mayRunJs(const clang::FunctionDecl* function);
   void checkBody(

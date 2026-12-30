@@ -757,7 +757,7 @@ JsObject createMutableModuleExports(Lock& js, JsObject moduleNamespace);
 
 kj::Maybe<kj::String> checkNodeSpecifier(kj::StringPtr specifier);
 bool isNodeJsCompatEnabled(jsg::Lock& js);
-bool isNodeJsProcessV2Enabled(jsg::Lock& js);
+JSG_NO_JS bool isNodeJsProcessV2Enabled(jsg::Lock& js);
 bool isRequireReturnsDefaultExportEnabled(jsg::Lock& js);
 
 // The following counter is used to track the number of times a method is called.

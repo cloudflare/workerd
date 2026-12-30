@@ -344,6 +344,51 @@ struct Handles {
   }
 };
 
+// N12b: callees listed in the NoJsFunctions option (js-reentry-test.sh passes it): a free
+// function, and an override of a listed virtual method.
+namespace allowlisted {
+int listedCount(jsg::Lock& js);
+}  // namespace allowlisted
+
+struct ListedBase {
+  virtual int listedVirtual(jsg::Lock& js);
+};
+
+struct ListedDerived: ListedBase {
+  int listedVirtual(jsg::Lock& js) override;
+};
+
+struct ListedHandles {
+  kj::Maybe<ReadRequest> request;
+  ListedDerived derived;
+
+  void count(jsg::Lock& js) {
+    auto& req = KJ_ASSERT_NONNULL(request);
+    req.filled = allowlisted::listedCount(js);
+    req.filled += derived.listedVirtual(js);
+    req.filled += 1;
+  }
+};
+
+// N12c: a borrow into a type listed in the SafeReferents option, which lives as long as the
+// isolate.
+namespace safe {
+struct IsolateTables {
+  int value;
+};
+}  // namespace safe
+
+struct UsesSafeReferent {
+  safe::IsolateTables* tables;
+  Queue queue;
+
+  void update(jsg::Lock& js) {
+    auto& t = *tables;
+    queue.push(js);
+    t.value = 1;
+  }
+};
+
 // N13: a call graph where every function calls the next two and the last calls the first, none of
 // them running JavaScript. Deciding it must not walk every path through the cycle.
 void c0();

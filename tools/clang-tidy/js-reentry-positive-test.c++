@@ -328,3 +328,21 @@ struct Batch {
     }
   }
 };
+
+// P11: the same borrow as the negative fixture N12c, into a type not in SafeReferents.
+namespace unsafe {
+struct Tables {
+  int value;
+};
+}  // namespace unsafe
+
+struct UsesUnlistedReferent {
+  unsafe::Tables* tables;
+  Queue queue;
+
+  void update(jsg::Lock& js) {
+    auto& unlistedTables = *tables;
+    queue.push(js);
+    unlistedTables.value = 1;
+  }
+};

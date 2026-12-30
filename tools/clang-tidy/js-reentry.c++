@@ -5,6 +5,7 @@
 #include "js-reentry.h"
 
 #include "clang-tidy/utils/ExprSequence.h"
+#include "clang-tidy/utils/OptionsUtils.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DeclCXX.h"
@@ -86,6 +87,10 @@ const llvm::StringSet<>& ignoredReferents() {
   return names;
 }
 
+// The check's `SafeReferents` option, which adds to ignoredReferents(). Set at the start of each
+// translation unit.
+thread_local const llvm::StringSet<>* configuredSafeReferents = nullptr;
+
 bool isAnnotated(const FunctionDecl* function, llvm::StringRef annotation) {
   for (const auto* redecl: function->redecls()) {
     for (const auto* attr: redecl->specific_attrs<AnnotateAttr>()) {
@@ -146,7 +151,9 @@ bool isBorrowType(QualType type) {
   if (type->isReferenceType() || type->isPointerType()) {
     referent = type->getPointeeType();
     if (referent->isFunctionType()) return false;
-    return !ignoredReferents().contains(recordName(referent));
+    auto name = recordName(referent);
+    return !ignoredReferents().contains(name) &&
+        (configuredSafeReferents == nullptr || !configuredSafeReferents->contains(name));
   }
   const auto* record = type.getCanonicalType()->getAsCXXRecordDecl();
   if (record == nullptr) return false;
@@ -527,6 +534,43 @@ void JsReentryCheck::onStartOfTranslationUnit() {
   provisionalFalse.clear();
   provisionalDependency.clear();
   lowestActiveDependency = UINT_MAX;
+  configuredSafeReferents = &safeReferents;
+}
+
+JsReentryCheck::JsReentryCheck(StringRef Name, tidy::ClangTidyContext* Context)
+    : ClangTidyCheck(Name, Context),
+      noJsFunctionsOption(Options.get("NoJsFunctions", "").str()),
+      safeReferentsOption(Options.get("SafeReferents", "").str()) {
+  auto parse = [](llvm::StringRef option, llvm::StringSet<>& into) {
+    for (auto name: tidy::utils::options::parseStringList(option)) {
+      name = name.trim();
+      name.consume_front("::");
+      if (!name.empty()) into.insert(name);
+    }
+  };
+  parse(noJsFunctionsOption, noJsFunctions);
+  parse(safeReferentsOption, safeReferents);
+}
+
+void JsReentryCheck::storeOptions(tidy::ClangTidyOptions::OptionMap& Opts) {
+  Options.store(Opts, "NoJsFunctions", noJsFunctionsOption);
+  Options.store(Opts, "SafeReferents", safeReferentsOption);
+}
+
+// Whether `function`, or a function it overrides, is listed in the `NoJsFunctions` option.
+bool JsReentryCheck::isListedNoJs(const FunctionDecl* function) const {
+  if (noJsFunctions.empty()) return false;
+  if (noJsFunctions.contains(function->getQualifiedNameAsString())) return true;
+  if (const auto* pattern = function->getTemplateInstantiationPattern();
+      pattern != nullptr && pattern != function && isListedNoJs(pattern)) {
+    return true;
+  }
+  if (const auto* method = llvm::dyn_cast<CXXMethodDecl>(function)) {
+    for (const auto* base: method->overridden_methods()) {
+      if (isListedNoJs(base)) return true;
+    }
+  }
+  return false;
 }
 
 bool JsReentryCheck::mayRunJs(const FunctionDecl* function) {
@@ -550,7 +594,7 @@ bool JsReentryCheck::mayRunJs(const FunctionDecl* function) {
     return false;
   }
 
-  if (isAnnotated(function, NO_JS)) {
+  if (isAnnotated(function, NO_JS) || isListedNoJs(function)) {
     mayRunJsCache[key] = false;
     return false;
   }

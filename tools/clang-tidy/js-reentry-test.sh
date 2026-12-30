@@ -12,9 +12,12 @@ readonly PLUGIN="${ROOT}/tools/clang-tidy/libworkerd-lint.so"
 readonly POSITIVE="${ROOT}/tools/clang-tidy/js-reentry-positive-test.c++"
 readonly NEGATIVE="${ROOT}/tools/clang-tidy/js-reentry-negative-test.c++"
 readonly CHECKS="-*,jsg-js-reentry"
+readonly CONFIG="{CheckOptions: {\
+jsg-js-reentry.NoJsFunctions: '::allowlisted::listedCount;ListedBase::listedVirtual', \
+jsg-js-reentry.SafeReferents: 'safe::IsolateTables'}}"
 
 set +e
-positive_output=$("${CLANG_TIDY}" "--load=${PLUGIN}" --checks="${CHECKS}" \
+positive_output=$("${CLANG_TIDY}" "--load=${PLUGIN}" --checks="${CHECKS}" --config="${CONFIG}" \
   --warnings-as-errors='*' "${POSITIVE}" -- -std=c++23 2>&1)
 positive_status=$?
 set -e
@@ -49,9 +52,10 @@ expect_diag "'first' ${USED_AFTER}" "P7: JS reached through a call cycle"
 expect_diag "'reader' ${CALL_ON}" "P8: read() called through an unannotated virtual taking the lock"
 expect_diag "'flag' ${USED_AFTER}" "P9: Has() can run a proxy trap"
 expect_diag "'pending' ${USED_AFTER}" "P10: a loop's next pass uses the borrow after the call"
+expect_diag "'unlistedTables' ${USED_AFTER}" "P11: a borrow into a type not in SafeReferents"
 
 # Exact-count lock: one diagnostic per expectation above, no more, no fewer.
-expected_count=10
+expected_count=11
 actual_count=$(grep -c "\[jsg-js-reentry" <<<"${positive_output}" || true)
 if [[ "${actual_count}" -ne "${expected_count}" ]]; then
   printf 'Expected exactly %s jsg-js-reentry diagnostics, got %s\n' \
@@ -60,10 +64,14 @@ if [[ "${actual_count}" -ne "${expected_count}" ]]; then
   exit 1
 fi
 
-negative_output=$("${CLANG_TIDY}" "--load=${PLUGIN}" --checks="${CHECKS}" \
+# Without set +e, a negative run that reports a diagnostic would exit here without printing it.
+set +e
+negative_output=$("${CLANG_TIDY}" "--load=${PLUGIN}" --checks="${CHECKS}" --config="${CONFIG}" \
   --warnings-as-errors='*' "${NEGATIVE}" -- -std=c++23 2>&1)
+negative_status=$?
+set -e
 
-if [[ "${negative_output}" == *"jsg-js-reentry"* ]]; then
+if [[ "${negative_status}" -ne 0 || "${negative_output}" == *"jsg-js-reentry"* ]]; then
   printf '%s\n' "Expected the negative fixtures to be accepted." >&2
   printf '%s\n' "${negative_output}" >&2
   exit 1
