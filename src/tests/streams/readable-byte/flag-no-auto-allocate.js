@@ -5,10 +5,9 @@
 // The streams_no_default_auto_allocate_chunk_size flag cells. With the
 // flag, pull() for a default read sees byobRequest null unless
 // autoAllocateChunkSize is set, and C++ serves the read through a 16 KiB
-// buffer. The TypeScript implementation never gives such a read a
-// byobRequest (see controller.js byobRequestOnDefaultRead); without
-// spec_compliant_streams, it consults the flag for the buffer's size, as
-// C++ does. Migrated from streams-no-auto-allocate-test.js.
+// buffer. The TypeScript implementation consults the flag without
+// spec_compliant_streams, for both, as C++ does; with it, such a read never
+// has a byobRequest (see controller.js byobRequestOnDefaultRead). Migrated from streams-no-auto-allocate-test.js.
 
 import { strictEqual, ok, deepStrictEqual } from 'node:assert';
 
@@ -187,5 +186,27 @@ export const pipeToWorksWithoutAutoAllocate = {
 
     // Verify all bytes were received (chunks may be combined)
     deepStrictEqual(allBytes, [1, 2, 3, 4]);
+  },
+};
+
+// Tee branches: the flag leaves a default read without a byobRequest there
+// too, and a read(view) with one.
+export const branchReadsWithoutAutoAllocate = {
+  async test() {
+    const seen = [];
+    const [a, b] = new ReadableStream({
+      type: 'bytes',
+      pull(controller) {
+        seen.push(controller.byobRequest?.view.byteLength ?? null);
+        controller.enqueue(new Uint8Array([1, 2]));
+      },
+    }).tee();
+    const readerB = b.getReader();
+    deepStrictEqual([...(await a.getReader().read()).value], [1, 2]);
+    deepStrictEqual([...(await readerB.read()).value], [1, 2]);
+    readerB.releaseLock();
+    const byob = b.getReader({ mode: 'byob' });
+    deepStrictEqual([...(await byob.read(new Uint8Array(3))).value], [1, 2]);
+    deepStrictEqual(seen, [null, 3]);
   },
 };

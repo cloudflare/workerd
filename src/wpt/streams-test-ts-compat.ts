@@ -193,6 +193,11 @@ export default {
       'ReadableStream with byte source: A stream must be errored if close()-d before fulfilling read(view) with Uint16Array',
       // TODO: investigate this
       // TODO: investigate this
+      // Flag-off TypeScript (RB-5): as in C++, a default read of a source
+      // without autoAllocateChunkSize gives it a byobRequest.
+      'ReadableStream with byte source: Respond to pull() by enqueue() asynchronously',
+      'ReadableStream with byte source: Throwing in pull in response to read() must be ignored if the stream is errored in it',
+      'ReadableStream with byte source: Throwing in pull function must error the stream',
     ],
   },
   'readable-byte-streams/non-transferable-buffers.any.js': {},
@@ -233,9 +238,6 @@ export default {
       // dropped, so neither close() nor the read fails.
       'ReadableStream with byte source: 3 byte enqueue(), then close(), then read({ min }) with 2-element Uint16Array must fail',
       'ReadableStream with byte source: read({ min }) with 2-element Uint16Array, then 3 byte enqueue(), then close() must fail',
-      // Flag-off TypeScript (RB-47): no byobRequest covers a tee branch's
-      // read(view), as with spec_compliant_streams (streams-test-ts.ts).
-      'ReadableStream with byte source: tee() with read({ min }) from branch1 and read() from branch2',
     ],
   },
   'readable-byte-streams/respond-after-enqueue.any.js': {
@@ -266,11 +268,6 @@ export default {
       'ReadableStream teeing with byte source: read from branch1 and branch2, cancel branch1, respond to branch2',
       'ReadableStream teeing with byte source: read from branch1 with default reader, then close while branch2 has pending BYOB read',
       'ReadableStream teeing with byte source: read from branch2 with default reader, then close while branch1 has pending BYOB read',
-      // Flag-off TypeScript (RB-47): no byobRequest covers a tee branch's
-      // read(view), as with spec_compliant_streams (streams-test-ts.ts).
-      'ReadableStream teeing with byte source: read from branch2, then read from branch1',
-      'ReadableStream teeing with byte source: close when both branches have pending BYOB reads',
-      'ReadableStream teeing with byte source: respond() and close() while both branches are pulling',
     ],
   },
   'readable-byte-streams/templated.any.js': {},

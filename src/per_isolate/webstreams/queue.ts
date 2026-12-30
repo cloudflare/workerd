@@ -199,6 +199,10 @@ export interface PendingRead<V> {
   // reachable, which is what guarantees a cursor with pending reads is
   // never orphaned.
   reader: object;
+  // cpp-compat (RB-5): the wait of C++'s draining read, for which C++ makes
+  // no byobRequest where it makes one for other default reads (see the byte
+  // controller's #sharedRequest).
+  forPump: boolean;
 }
 
 // A read that a lock release took from its consumer and has yet to reject
@@ -224,8 +228,10 @@ type ArrayBufferViewCtor = new (
 // Spec-shaped pull-into descriptor ([[pendingPullIntos]] item). We never
 // hold the caller's live view: its backing buffer is transferred at
 // read(view) time (and re-transferred on every respond()), so the result
-// view is reconstructed from these primitives only at fulfillment.
-export interface PullIntoDescriptor {
+// view is reconstructed from these primitives only at fulfillment. This
+// part is the buffer a source fills through a byobRequest: a read's, or the
+// byte controller's own (see its #sharedPullInto).
+export interface PullIntoBuffer {
   // CURRENT backing buffer - re-pointed by the controller after each
   // transfer (read(view), respond(), respondWithNewView()).
   buffer: ArrayBuffer;
@@ -241,6 +247,22 @@ export interface PullIntoDescriptor {
   // Captured via safe view-type detection - NEVER view.constructor, which
   // is user-controllable via an own property.
   viewCtor: ArrayBufferViewCtor;
+  // Set when the deferred end-of-data settlement resolved this read: the
+  // result view was built over `buffer` (transferred once, at settlement),
+  // so the reader owns those bytes. The descriptor stays listed so a later
+  // closed-state respond(0)/respondWithNewView(empty) remains legal, but
+  // those paths MUST NOT re-transfer `buffer` - it would detach the
+  // delivered result. Independent of a read's readerType: a releaseLock after
+  // settlement rewrites readerType to 'none' and must not lose this.
+  settledAtEndOfData: boolean;
+  // cpp-compat (RB-21): set when an enqueue() fills part of this read.
+  // C++ offers one byobRequest per read, which that spends, so the
+  // controller offers none for it again.
+  byobRequestSpent: boolean;
+}
+
+// A read's pull-into.
+export interface PullIntoDescriptor extends PullIntoBuffer {
   // 'default' = synthetic descriptor for a default read on a byte stream
   // with autoAllocateChunkSize set.
   // 'none' = descriptor whose read has been answered: its reader was
@@ -249,18 +271,6 @@ export interface PullIntoDescriptor {
   // In readable state, respond() enqueues the data rather than resolving a
   // read promise.
   readerType: 'byob' | 'default' | 'none';
-  // Set when the deferred end-of-data settlement resolved this read: the
-  // result view was built over `buffer` (transferred once, at settlement),
-  // so the reader owns those bytes. The descriptor stays listed so a later
-  // closed-state respond(0)/respondWithNewView(empty) remains legal, but
-  // those paths MUST NOT re-transfer `buffer` - it would detach the
-  // delivered result. Independent of readerType: a releaseLock after
-  // settlement rewrites readerType to 'none' and must not lose this.
-  settledAtEndOfData: boolean;
-  // cpp-compat (RB-21): set when an enqueue() fills part of this read.
-  // C++ offers one byobRequest per read, which that spends, so the
-  // controller offers none for it again.
-  byobRequestSpent: boolean;
   promise: Promise<ReadableStreamReadResult<ArrayBufferView>>;
   resolve: (result: ReadableStreamReadResult<ArrayBufferView>) => void;
   reject: (reason: unknown) => void;
@@ -298,7 +308,7 @@ function transferPullIntoBuffer(buffer: ArrayBuffer): ArrayBuffer {
 // uses the buffer, this first gives it that length back, and no fill,
 // copy or view reaches past its end. A descriptor settled at end-of-data
 // has handed its buffer to the reader, so that buffer is left alone.
-function restorePullIntoBuffer(desc: PullIntoDescriptor): void {
+function restorePullIntoBuffer(desc: PullIntoBuffer): void {
   if (!cppCompat || desc.settledAtEndOfData) return;
   const buffer = desc.buffer;
   if (
@@ -313,7 +323,7 @@ function restorePullIntoBuffer(desc: PullIntoDescriptor): void {
 // Whether a pull-into's buffer still holds all of the pull-into's bytes:
 // false once the buffer is detached, or, for a resizable one (RB-30),
 // shrunk below them.
-function pullIntoBufferCovers(desc: PullIntoDescriptor): boolean {
+function pullIntoBufferCovers(desc: PullIntoBuffer): boolean {
   return (
     ArrayBufferPrototypeByteLengthGet(desc.buffer) >=
     desc.byteOffset + desc.byteLength
@@ -349,7 +359,7 @@ function wholeElementsView(desc: PullIntoDescriptor): ArrayBufferView {
 
 // The rest of a pull-into's buffer, still to be filled: the view a
 // byobRequest exposes to the source.
-function unfilledView(desc: PullIntoDescriptor): Uint8Array {
+function unfilledView(desc: PullIntoBuffer): Uint8Array {
   restorePullIntoBuffer(desc); // cpp-compat (RB-30)
   return new Uint8Array(
     desc.buffer,
@@ -370,7 +380,8 @@ function unfilledView(desc: PullIntoDescriptor): Uint8Array {
 export interface StreamConsumer<V> {
   // Submit a default read. Per-reader FIFO; reader identity enables
   // selective rejection on lock release.
-  read(reader: object): Promise<ReadableStreamReadResult<V>>;
+  // `forPump` marks the read of C++'s pump: see PendingRead.
+  read(reader: object, forPump?: boolean): Promise<ReadableStreamReadResult<V>>;
   // Submit a default read as a read request (spec) that tryReadSync, called
   // just before, could not answer: the consumer does not look for buffered
   // data again. It settles the request by calling its resolve or reject
@@ -468,6 +479,7 @@ class StreamQueue<T, V = T> {
   // event - every path that can remove the last cursor funnels here.
   #onAllCursorsGone: () => void;
   #hadCursors: boolean = false;
+  #lastWaitNumber: number = 0;
   // An internal source's notification that consumption progressed: called
   // at the end of every reclaim walk (a cursor advanced or left), so the
   // slowest cursor's backlog may have shrunk. It must run no user code
@@ -561,6 +573,12 @@ class StreamQueue<T, V = T> {
   #desiredSizeWith(max: number): number {
     const desiredSize = this.#highWaterMark - max;
     return cppCompat ? desiredSize | 0 : desiredSize;
+  }
+
+  // A number for a read that starts to wait, higher than any before it (see
+  // QueueCursor.waitingSince).
+  nextWaitNumber(): number {
+    return ++this.#lastWaitNumber;
   }
 
   get length(): number {
@@ -892,6 +910,10 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
   // the spec's double arithmetic leaves residues that WPTs verify. A
   // whole-entry consume clamps a negative total to 0 (advancePastEntry).
   #queueTotalSize: number = 0;
+  // Orders the queue's cursors by when they last went from no read waiting
+  // to one: the byte controller's byobRequest is for the longest-waiting.
+  // Meaningless while no read waits.
+  protected waitNumber: number = 0;
 
   // Without `from`, the controller's own cursor, starting at the end of
   // the queue; with it, a cursor forked from `from` (tee, detach), resuming
@@ -934,6 +956,11 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
     return this.#pendingReads.length > 0;
   }
 
+  // See waitNumber.
+  get waitingSince(): number {
+    return this.waitNumber;
+  }
+
   // A pending read holds part of an element, which the close errors (see
   // ByteStreamCursor). A default read takes whole chunks.
   get hasFractionalFill(): boolean {
@@ -944,6 +971,11 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
   // closes (see ByteStreamCursor).
   get settlesCloseLate(): boolean {
     return false;
+  }
+
+  // The read this cursor's #pendingReads answer next, if any waits.
+  get nextPendingRead(): PendingRead<V> | undefined {
+    return this.#pendingReads.peek();
   }
 
   // Fulfill the first pending read directly with a value, skipping the queue.
@@ -1074,7 +1106,10 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
     return undefined;
   }
 
-  read(reader: object): Promise<ReadableStreamReadResult<V>> {
+  read(
+    reader: object,
+    forPump: boolean = false
+  ): Promise<ReadableStreamReadResult<V>> {
     // Fast path: try the synchronous read first to avoid wrapping in a
     // promise when data is already buffered.
     const sync = this.tryReadSync(reader);
@@ -1084,7 +1119,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
       PromiseWithResolvers() as PromiseWithResolversType<
         ReadableStreamReadResult<V>
       >;
-    this.submitRead({ resolve, reject, reader });
+    this.submitRead({ resolve, reject, reader, forPump });
     return promise;
   }
 
@@ -1092,6 +1127,7 @@ class QueueCursor<T, V = T> implements StreamConsumer<V> {
   // contract), and nothing can have reached this cursor since: the request
   // waits for the enqueue or close that answers it (notify()).
   submitRead(request: PendingRead<V>): void {
+    if (!this.hasPendingRead) this.waitNumber = this.#queue.nextWaitNumber();
     this.#pendingReads.push(request);
   }
 
@@ -1356,10 +1392,19 @@ class ByteStreamCursor
     return undefined;
   }
 
+  // The first pull-into whose read still waits, if any.
+  get nextPullInto(): PullIntoDescriptor | undefined {
+    return this.#waitingPullIntoFrom(0);
+  }
+
   // The first pull-into after the head whose read still waits, if any.
   get nextWaitingPullInto(): PullIntoDescriptor | undefined {
+    return this.#waitingPullIntoFrom(1);
+  }
+
+  #waitingPullIntoFrom(first: number): PullIntoDescriptor | undefined {
     const pending = this.#pendingPullIntos;
-    for (let i = 1; i < pending.length; i++) {
+    for (let i = first; i < pending.length; i++) {
       const desc = pending.get(i) as PullIntoDescriptor;
       if (desc.readerType !== 'none') return desc;
     }
@@ -1651,6 +1696,7 @@ class ByteStreamCursor
         this.#scheduleEndOfDataSettlement();
       }
     }
+    if (!this.hasPendingRead) this.waitNumber = this.queue.nextWaitNumber();
     this.#pendingPullIntos.push(desc);
     return desc.promise;
   }

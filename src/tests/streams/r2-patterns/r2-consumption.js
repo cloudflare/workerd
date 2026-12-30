@@ -24,10 +24,11 @@ const outcomeOf = (p, ms = 250) =>
 
 // Close-below-min follows the readAtLeast tail contract on both
 // implementations: the available bytes are folded into a done=false
-// result, and a follow-up read resolves done. Tee-driven pulls under
-// TypeScript present a NULL byobRequest (readable-byte ledger #5/#6),
-// so sources that touch c.byobRequest unconditionally throw TypeError
-// into the stream — the dual-path source below is the supported shape.
+// result, and a follow-up read resolves done. Tee-driven pulls of a source
+// without autoAllocateChunkSize present a NULL byobRequest under TypeScript
+// with spec_compliant_streams (readable-byte ledger #47), so sources that
+// touch c.byobRequest unconditionally throw TypeError into the stream — the
+// dual-path source below is the supported shape.
 
 // Test BYOB readAtLeast with automatic atLeast handling
 export const byobReadAtLeastAutomatic = {
@@ -280,11 +281,12 @@ export const partiallyFilledByobAtLeast = {
   },
 };
 
-// The SUPPORTED tee source pattern: tee-driven
-// pulls under the TypeScript shared-queue model present a NULL
-// byobRequest, so sources must be null-tolerant — fill the request when
+// The SUPPORTED tee source pattern without autoAllocateChunkSize:
+// tee-driven pulls under TypeScript with spec_compliant_streams present a
+// NULL byobRequest, so sources must be null-tolerant — fill the request when
 // present (the C++ path), enqueue() otherwise. Sources that touch
-// c.byobRequest unconditionally are INCORRECT under tee.
+// c.byobRequest unconditionally are INCORRECT under tee, unless they set
+// autoAllocateChunkSize (the readable-byte suite's shared-request.js).
 function dualPathTeeSource(chunks, onByobRequest) {
   const pending = [...chunks];
   return new ReadableStream({
@@ -308,8 +310,8 @@ function dualPathTeeSource(chunks, onByobRequest) {
 }
 
 // Test BYOB readAtLeast with tee, using the supported null-tolerant
-// source pattern. C++ tee pulls carry a byobRequest (atLeast asserted);
-// TypeScript tee pulls enqueue.
+// source pattern. C++ tee pulls carry a byobRequest (atLeast asserted), as
+// TypeScript's do without spec_compliant_streams; with it, they enqueue.
 export const byobReadAtLeastTee = {
   async test() {
     const dec = new TextDecoder();

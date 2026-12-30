@@ -8,6 +8,7 @@ export {
   byobRequestIsNullWithoutAutoAllocate,
   byobRequestAvailableWithAutoAllocate,
   byobReadStillWorks,
+  branchReadsWithoutAutoAllocate,
   defaultReadFillsSixteenKiBBuffer,
   multipleReadsWithEnqueue,
   pipeToWorksWithoutAutoAllocate,

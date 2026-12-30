@@ -7,14 +7,14 @@
 // partially-filled BYOB reads.
 
 import { strictEqual, ok, throws, deepStrictEqual } from 'node:assert';
-import { tsSpec, usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { assertFractionalFillError, drainBytes, rejectionOf } from 'helpers';
 
 // DIVERGENCE (the subject of the streams_no_default_auto_allocate_
 // chunk_size flag): with a DEFAULT reader and no autoAllocateChunkSize,
 // C++ auto-allocates anyway — pull() sees a byobRequest with a real
-// view; TypeScript follows the spec and reports byobRequest null. The
-// C++ default allocation is 4096 bytes.
+// view of 4096 bytes, as does TypeScript without spec_compliant_streams;
+// with it, TypeScript follows the spec and reports byobRequest null.
 export const byobRequestOnDefaultRead = {
   async test() {
     let seen = 'not-pulled';
@@ -29,18 +29,13 @@ export const byobRequestOnDefaultRead = {
       },
     });
     strictEqual((await rs.getReader().read()).value[0], 1);
-    if (usingTsImpl) {
-      strictEqual(seen, 'null');
-    } else {
-      ok(seen === 'view(4096)', `unexpected allocation: ${seen}`);
-    }
+    strictEqual(seen, tsSpec ? 'null' : 'view(4096)');
   },
 };
 
 // enqueue() discards the outstanding (auto-allocated) byobRequest: it is
-// null right after the enqueue (pinned per implementation; under
-// TypeScript there was no request to begin with — see
-// byobRequestOnDefaultRead).
+// null right after the enqueue (with spec_compliant_streams there was no
+// request to begin with — see byobRequestOnDefaultRead).
 export const enqueueDiscardsByobRequest = {
   async test() {
     let states;
@@ -54,7 +49,7 @@ export const enqueueDiscardsByobRequest = {
       },
     });
     strictEqual((await rs.getReader().read()).value[0], 7);
-    strictEqual(states, usingTsImpl ? 'null,null' : 'req,null');
+    strictEqual(states, tsSpec ? 'null,null' : 'req,null');
   },
 };
 

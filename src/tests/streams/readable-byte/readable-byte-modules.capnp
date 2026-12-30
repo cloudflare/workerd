@@ -15,6 +15,7 @@ const modules :List(Workerd.Worker.Module) = [
   (name = "release-relock", esModule = embed "release-relock.js"),
   (name = "read-min", esModule = embed "read-min.js"),
   (name = "tee", esModule = embed "tee.js"),
+  (name = "shared-request", esModule = embed "shared-request.js"),
   (name = "buffer-lifecycle", esModule = embed "buffer-lifecycle.js"),
   (name = "gc", esModule = embed "gc.js"),
   (name = "integration", esModule = embed "integration.js"),

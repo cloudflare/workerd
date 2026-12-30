@@ -167,7 +167,8 @@ export const teeHeldByobRequestBranchesCollected = {
     (() => {
       rs.tee();
     })();
-    strictEqual(controller.byobRequest, request);
+    // Ledger #47: null with spec_compliant_streams, though still held.
+    strictEqual(controller.byobRequest, tsSpec ? null : request);
     await collectGarbage();
     strictEqual(controller.desiredSize, 0);
     if (usingTsImpl) {

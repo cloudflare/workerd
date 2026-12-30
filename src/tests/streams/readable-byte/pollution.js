@@ -538,3 +538,104 @@ export const byobReadThenLookupFollowsItsPull = {
     }
   },
 };
+
+// A then getter that re-enters the controller while an enqueue() notifies
+// the branches: the first branch's first result closes the source, and its
+// second, done, answers the byobRequest with respond(0). The second branch
+// has yet to be notified of the chunk, so that response does not end its
+// read(view), which gets the chunk.
+export const thenGetterRespondsAtCloseBeforeBranchIsNotified = {
+  async test() {
+    let controller;
+    const [a, b] = new ReadableStream({
+      type: 'bytes',
+      autoAllocateChunkSize: 8,
+      start(c) {
+        controller = c;
+      },
+    }).tee();
+    const readerA = a.getReader();
+    const readerB = b.getReader({ mode: 'byob' });
+    const readsA = [readerA.read(), readerA.read()];
+    const readB = readerB.read(new Uint8Array(4));
+    let request;
+    let fired = 0;
+    let responded = false;
+    Object.defineProperty(Object.prototype, 'then', {
+      get() {
+        if (!Object.hasOwn(this, 'done')) return undefined;
+        fired++;
+        if (fired === 1) {
+          request = controller.byobRequest;
+          controller.close();
+        } else if (fired === 2) {
+          request.respond(0);
+          responded = true;
+        }
+        return undefined;
+      },
+      configurable: true,
+    });
+    try {
+      controller.enqueue(new Uint8Array([1, 2, 3]));
+      const result = await readB;
+      strictEqual(responded, true);
+      strictEqual(result.done, false);
+      deepStrictEqual([...result.value], [1, 2, 3]);
+    } finally {
+      delete Object.prototype.then;
+    }
+    deepStrictEqual([...(await readsA[0]).value], [1, 2, 3]);
+    strictEqual((await readsA[1]).done, true);
+    strictEqual((await readerB.read(new Uint8Array(4))).done, true);
+  },
+};
+
+// A respond(0) after close() ends the partly filled reads of two branches,
+// while a third still has the chunk to read. A then getter cancels that one
+// from the first read's result: the second read ends with the response too,
+// done and with its bytes, not as a read that the source never answered.
+export const thenGetterCancelsBranchWhileResponseEndsReads = {
+  async test() {
+    if (!tsSpec) return; // The others end the reads in close().
+    let controller;
+    const [unread, rest] = new ReadableStream({
+      type: 'bytes',
+      autoAllocateChunkSize: 8,
+      start(c) {
+        controller = c;
+      },
+    }).tee();
+    const reads = rest
+      .tee()
+      .map((branch) =>
+        branch.getReader({ mode: 'byob' }).readAtLeast(4, new Uint8Array(4))
+      );
+    controller.enqueue(new Uint8Array([1, 2]));
+    const request = controller.byobRequest;
+    controller.close();
+    let fired = 0;
+    let cancelled;
+    Object.defineProperty(Object.prototype, 'then', {
+      get() {
+        if (Object.hasOwn(this, 'done') && fired++ === 0) {
+          cancelled = unread.cancel();
+        }
+        return undefined;
+      },
+      configurable: true,
+    });
+    try {
+      request.respond(0);
+    } finally {
+      delete Object.prototype.then;
+    }
+    for (const read of reads) {
+      const result = await read;
+      strictEqual(result.done, true);
+      deepStrictEqual([...result.value], [1, 2]);
+    }
+    strictEqual(fired, 2);
+    await cancelled;
+  },
+};

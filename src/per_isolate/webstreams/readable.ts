@@ -25,6 +25,7 @@ import type {
   ByteStreamConsumer as ByteStreamConsumerType,
   ByteStreamCursor as ByteStreamCursorType,
   ErrorStreamCallback,
+  PullIntoBuffer,
   PullIntoDescriptor,
   QueueCursor as QueueCursorType,
   StreamConsumer as StreamConsumerType,
@@ -1250,7 +1251,7 @@ function defaultReaderReadSteps<R>(
       }
     );
   } else {
-    consumer.submitRead({ resolve, reject, reader });
+    consumer.submitRead({ resolve, reject, reader, forPump: false });
   }
   // A read request is a pull trigger (spec PullSteps ordering: the pull's
   // synchronous side-effects run before the read result is delivered).
@@ -2189,6 +2190,9 @@ class QueuedControllerCore<T, R> {
   #started: boolean = false;
   #pulling: boolean = false;
   #pullAgain: boolean = false;
+  // See readUnanswered.
+  #tracksUnansweredReads: boolean = false;
+  #readUnanswered: boolean = false;
   #closeRequested: boolean = false;
   #cancelPromise: Promise<void> | undefined;
   // The source has reached its end: errored, cancelled, or closed with
@@ -2573,6 +2577,12 @@ class QueuedControllerCore<T, R> {
   }
 
   #pull(): void {
+    if (
+      this.#tracksUnansweredReads &&
+      this.#queue.someLiveCursor((cursor) => cursor.hasPendingRead)
+    ) {
+      this.#readUnanswered = true;
+    }
     if (this.#pulling) {
       this.#pullAgain = true;
       return;
@@ -2593,6 +2603,25 @@ class QueuedControllerCore<T, R> {
         this.error(e);
       }
     );
+  }
+
+  // With spec_compliant_streams, whether the source has been pulled for a
+  // read and has delivered nothing since. The byte controller offers a
+  // byobRequest until then, even if the read has gone: in the spec, the
+  // read a tee makes of its source stays pending when the branch it was for
+  // is released or cancelled. The controller says when it is answered
+  // (markReadAnswered): by a delivery, or by the source's end. Always false
+  // unless the controller asked for it with trackUnansweredReads.
+  get readUnanswered(): boolean {
+    return this.#readUnanswered;
+  }
+
+  trackUnansweredReads(): void {
+    this.#tracksUnansweredReads = true;
+  }
+
+  markReadAnswered(): void {
+    this.#readUnanswered = false;
   }
 
   // The pull in flight has completed.
@@ -3054,6 +3083,15 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
   // Taken from a tee branch's cursor, it is that branch's read: the forked
   // cursors' copies of it error their branches alone.
   #releasedHeadErrorsStream: boolean = false;
+  // The buffer under a byobRequest that belongs to no single read: made when
+  // the source looks at byobRequest and #sharedRequest finds one is due,
+  // which it is for the reads of tee branches. It holds no bytes: any
+  // response is enqueued for every cursor, so it outlives the read it was
+  // made for. enqueue(), error(), cancel and a closed-state respond(0)
+  // discard it. Never set together with #releasedHead.
+  #sharedPullInto: PullIntoBuffer | undefined;
+  // The read(view) that #sharedPullInto was made for, if any.
+  #sharedPullIntoRead: PullIntoDescriptor | undefined;
 
   static {
     isByteStreamController = (value: unknown) => {
@@ -3160,6 +3198,9 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     };
 
     byteControllerOnFork = (controller, from, wasSole) => {
+      // The controller's own buffer serves the forked cursors as it did
+      // `from`.
+      if (controller.#sharedPullInto !== undefined) return;
       // Fork needs an unlocked stream, so a head here is a released one.
       const head = from.headPullInto;
       if (
@@ -3238,9 +3279,15 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
         // takes only respond(0) (see #respondKeptAfterError).
         if (!(cppCompat && errored)) this.#invalidateByobRequest();
         this.#releasedHead = undefined;
+        this.#dropSharedPullInto();
+        this.#core.markReadAnswered();
       }
     );
     this.#core = core;
+    // Only #sharedRequest asks, and only for such a source.
+    if (!cppCompat && autoAllocateChunkSize !== undefined) {
+      core.trackUnansweredReads();
+    }
 
     // --- The stream's own (byte) cursor ---
     const cursor = new ByteStreamCursor(core.queue, stream);
@@ -3254,9 +3301,9 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     // stream reads as C++'s standard byte streams do (C++'s internal
     // streams, marked later, keep the spec's reads). A default read fills
     // a buffer of C++'s allocation: autoAllocateChunkSize, else 4096 bytes,
-    // or 16 KiB with streams_no_default_auto_allocate_chunk_size. Without
-    // autoAllocateChunkSize, the source gets no byobRequest for the read,
-    // where C++ gives it one over the 4096 bytes.
+    // or 16 KiB with streams_no_default_auto_allocate_chunk_size. The
+    // source gets a byobRequest for the read except in that last case (see
+    // #sharedRequest).
     if (cppCompat) {
       cursor.reproduceCppReads(
         autoAllocateChunkSize ??
@@ -3279,6 +3326,20 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
 
   get byobRequest(): ReadableStreamBYOBRequestType | null {
     assertIsReadableByteStreamController(this);
+    // With spec_compliant_streams, a source that sets no
+    // autoAllocateChunkSize never finds a request once its stream is teed,
+    // whatever reads the branches and however many are left: it sees every
+    // read of a branch as a default read, and must enqueue(). This is
+    // deliberate. The spec offers a request for a branch's read(view), over
+    // that read's own buffer, which the shared queue cannot do. A request
+    // the source took before the tee can still be answered.
+    if (
+      !cppCompat &&
+      this.#autoAllocateChunkSize === undefined &&
+      this.#core.teed
+    ) {
+      return null;
+    }
     if (this.#byobRequest === null) {
       // cpp-compat (RB-U5): after close(), C++ keeps only a request
       // already made. Under pedantic_wpt, C++'s close() makes the request
@@ -3301,14 +3362,16 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       // Zero-copy is only unambiguous with exactly one consumer, and only
       // when it has a head pull-into descriptor (from a BYOB read, or
       // auto-allocated for a default read when autoAllocateChunkSize is
-      // set). Otherwise the source must fall back to enqueue(). The
-      // request object is cached for identity until invalidated.
+      // set). Otherwise the request, if one is due, is over a buffer of the
+      // controller's own. The request object is cached for identity until
+      // invalidated.
       const cursor = this.#core.queue.singleCursor as
         ByteStreamCursorType | undefined;
-      if (cursor === undefined) return null;
-      const view = cursor.pendingPullIntoView;
-      const head = cursor.headPullInto;
-      if (view === undefined || head === undefined) return null;
+      const view = cursor?.pendingPullIntoView;
+      const head = cursor?.headPullInto;
+      if (view === undefined || head === undefined) {
+        return this.#sharedRequest();
+      }
       if (head.byobRequestSpent) return null; // cpp-compat (RB-21)
       const request = new ReadableStreamBYOBRequest(kPrivateSymbol);
       // atLeast = the head descriptor's remaining minimum, in bytes. The
@@ -3325,18 +3388,109 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     return this.#byobRequest;
   }
 
+  // The size of the buffer that a default read's byobRequest is over, or
+  // undefined if it gets none.
+  get #allocatedRequestSize(): number | undefined {
+    // cpp-compat (RB-5): C++ allocates 4096 bytes for a source that sets no
+    // autoAllocateChunkSize, unless
+    // streams_no_default_auto_allocate_chunk_size.
+    return (
+      this.#autoAllocateChunkSize ??
+      (cppCompat && !noAutoAllocateChunkSize
+        ? kCppDefaultAutoAllocateChunkSize
+        : undefined)
+    );
+  }
+
+  // The cursor whose read has waited the longest, of those whose read
+  // #sharedRequest can be for.
+  #cursorAwaitingRequest(): ByteStreamCursorType | undefined {
+    let first: ByteStreamCursorType | undefined;
+    this.#core.queue.forEachLiveCursor((c) => {
+      const cursor = c as unknown as ByteStreamCursorType;
+      if (!cursor.hasPendingRead) return;
+      if (cppCompat) {
+        const read: PullIntoDescriptor | undefined = cursor.nextPullInto;
+        const none =
+          read === undefined
+            ? // cpp-compat (RB-5): C++'s pump's reads get no request.
+              this.#allocatedRequestSize === undefined ||
+              cursor.nextPendingRead?.forPump === true
+            : read.byobRequestSpent; // cpp-compat (RB-21)
+        if (none) return;
+      }
+      if (first === undefined || cursor.waitingSince < first.waitingSince) {
+        first = cursor;
+      }
+    });
+    return first;
+  }
+
+  // A request over a buffer of the controller's own (#sharedPullInto), or
+  // null if none is due. One is due for a waiting read: over a default
+  // read's buffer, or a read(view)'s unfilled bytes, which the buffer here
+  // is a copy of. With spec_compliant_streams, only a source that sets
+  // autoAllocateChunkSize gets one here (see byobRequest), and it stays due
+  // until the source answers, if the read has gone or the source has closed
+  // (for its respond(0)). cpp-compat (RB-5, RB-47): any source gets one, as
+  // in C++, while the read waits.
+  #sharedRequest(): ReadableStreamBYOBRequest | null {
+    // Internal sources take the reads of tee branches as they come (see
+    // byteControllerPullingByobRead).
+    if (this.#core.cppInternal) return null;
+    let size = this.#allocatedRequestSize;
+    if (!cppCompat && size === undefined) return null;
+    const cursor = this.#cursorAwaitingRequest();
+    if (cursor === undefined && !this.#core.readUnanswered) return null;
+    const read: PullIntoDescriptor | undefined = cursor?.nextPullInto;
+    let buffer: ArrayBuffer | undefined;
+    if (read !== undefined) {
+      size = read.byteLength - read.bytesFilled;
+      if (read.readerType === 'byob') {
+        buffer = cloneArrayBuffer(
+          read.buffer,
+          read.byteOffset + read.bytesFilled,
+          size
+        );
+      }
+    }
+    if (size === undefined) return null;
+    const atLeast =
+      read === undefined ? 1 : read.minimumFill - read.bytesFilled;
+    const shared: PullIntoBuffer = {
+      buffer: buffer ?? new ArrayBuffer(size),
+      bufferByteLength: size,
+      byteOffset: 0,
+      byteLength: size,
+      bytesFilled: 0,
+      minimumFill: 1,
+      elementSize: 1,
+      viewCtor: Uint8Array,
+      settledAtEndOfData: false,
+      byobRequestSpent: false,
+    };
+    const request = new ReadableStreamBYOBRequest(kPrivateSymbol);
+    initializeByobRequest(request, this, unfilledView(shared), atLeast);
+    this.#sharedPullInto = shared;
+    this.#sharedPullIntoRead = read?.readerType === 'byob' ? read : undefined;
+    this.#byobRequest = request;
+    return request;
+  }
+
+  #dropSharedPullInto(): void {
+    this.#sharedPullInto = undefined;
+    this.#sharedPullIntoRead = undefined;
+  }
+
   enqueue(chunk: ArrayBufferView): void {
     assertIsReadableByteStreamController(this);
     // cpp-compat (RB-41): C++ takes a BufferSource, and an ArrayBuffer as
     // a view over the whole buffer.
     if (cppCompat && isArrayBuffer(chunk)) chunk = new Uint8Array(chunk);
-    this.#enqueueChunk(chunk, true);
+    this.#enqueueChunk(chunk);
   }
 
-  // enqueue()'s steps. With `notify` false the consumers are not notified
-  // and pull is not called (byteControllerEnqueueBatch does both with its
-  // last chunk).
-  #enqueueChunk(chunk: ArrayBufferView, notify: boolean): void {
+  #enqueueChunk(chunk: ArrayBufferView): void {
     // Trust boundary: snapshot metadata via captured getters and validate:
     // WebIDL's conversion and spec steps 1-2 come before the state checks.
     const info = getNonEmptyUnsharedViewInfo(
@@ -3355,22 +3509,63 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     // byteLength} triple; queue internals never touch the user's view,
     // which is now detached. The transfer is to fixed length (spec
     // TransferArrayBuffer), so a source cannot shrink a buffer we hold.
-    this.#enqueueEntry(
-      {
-        buffer: transferBuffer(
-          info.buffer,
-          enqueueChunkNotDetachable,
-          ArrayBufferPrototypeTransferToFixedLength
-        ),
-        byteOffset: info.byteOffset,
-        byteLength: info.byteLength,
-      },
-      notify
+    const entry: ByteQueueEntry = {
+      buffer: transferBuffer(
+        info.buffer,
+        enqueueChunkNotDetachable,
+        ArrayBufferPrototypeTransferToFixedLength
+      ),
+      byteOffset: info.byteOffset,
+      byteLength: info.byteLength,
+    };
+    // cpp-compat (RB-21): a read(view) that the chunk fills only in part
+    // has spent its byobRequest.
+    if (cppCompat && !this.#core.cppInternal) this.#spendByobRequest();
+    if (cppCompat) this.#replaceEnqueuedPullInto(info.buffer, entry.buffer);
+    this.#enqueueEntry(entry, true);
+  }
+
+  // cpp-compat (RB-51): C++ does not refuse a chunk over the byobRequest's
+  // own buffer, from a source that filled the request's view and then
+  // enqueue()d it rather than respond(), but it loses the bytes. They are
+  // delivered here. That buffer, `enqueued`, is now `transferred`, so the
+  // pull-into it backed gets a copy, which keeps the bytes the read already
+  // holds. In the spec, enqueue() throws.
+  #replaceEnqueuedPullInto(
+    enqueued: ArrayBufferLike,
+    transferred: ArrayBuffer
+  ): void {
+    if (this.#sharedPullInto?.buffer === enqueued) {
+      // It holds no bytes, and the enqueue() retires it anyway.
+      this.#dropSharedPullInto();
+      return;
+    }
+    const cursor = this.#core.queue.singleCursor as
+      ByteStreamCursorType | undefined;
+    const pullInto: PullIntoDescriptor | undefined =
+      this.#releasedHead ?? cursor?.headPullInto;
+    if (pullInto?.buffer !== enqueued) return;
+    pullInto.buffer = cloneArrayBuffer(
+      transferred,
+      0,
+      ArrayBufferPrototypeByteLengthGet(transferred) as number
     );
   }
 
+  // The read(view) that byobRequest is over, or would be, gets no other.
+  #spendByobRequest(): void {
+    const cursor = this.#core.queue.singleCursor as
+      ByteStreamCursorType | undefined;
+    const head: PullIntoDescriptor | undefined = cursor?.headPullInto;
+    if (head?.readerType === 'byob') head.byobRequestSpent = true;
+    const read = this.#sharedPullIntoRead;
+    if (read !== undefined) read.byobRequestSpent = true;
+  }
+
   // enqueue()'s steps from the queue entry on: the chunk is validated and
-  // the entry holds a buffer no other code can reach.
+  // the entry holds a buffer no other code can reach. With `notify` false
+  // the consumers are not notified and pull is not called
+  // (byteControllerEnqueueBatch does both with its last chunk).
   #enqueueEntry(entry: ByteQueueEntry, notify: boolean): void {
     // Spec step 8.2, before anything below changes state: the refused
     // chunk counts toward no expectedLength, and the byobRequest stays.
@@ -3383,6 +3578,13 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     // Per spec, enqueue invalidates the outstanding byobRequest (a fresh
     // one over the updated remainder is minted on next access).
     this.#invalidateByobRequest();
+    this.#core.markReadAnswered();
+    const shared = this.#sharedPullInto;
+    if (shared !== undefined) {
+      // As for a head descriptor below: the view the source holds detaches.
+      this.#dropSharedPullInto();
+      transferPullIntoBuffer(shared.buffer);
+    }
     const released = this.#releasedHead;
     if (released !== undefined) {
       // Spec steps 8.4-8.5 for the controller's released head: its buffer
@@ -3395,14 +3597,12 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     }
     const queue = this.#core.queue;
     const drainCursor = queue.singleCursor as ByteStreamCursorType | undefined;
-    let byobHead: PullIntoDescriptor | undefined;
     if (drainCursor !== undefined) {
       const head = drainCursor.headPullInto;
       if (head !== undefined) {
         // Spec step 8.4: transfer the head descriptor's buffer so that
         // old captured views are detached.
         head.buffer = transferPullIntoBuffer(head.buffer);
-        if (head.readerType === 'byob') byobHead = head;
       }
       // Spec step 8.5: a released head's bytes go ahead of the chunk.
       drainCursor.flushReleasedHead();
@@ -3428,17 +3628,6 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       });
     }
     queue.enqueue({ value: entry, size: entry.byteLength }, notify);
-    // cpp-compat (RB-21): a read the chunk filled only in part, still at
-    // the head, has spent its byobRequest.
-    if (
-      cppCompat &&
-      notify &&
-      !this.#core.cppInternal &&
-      byobHead !== undefined &&
-      byobHead === drainCursor?.headPullInto
-    ) {
-      byobHead.byobRequestSpent = true;
-    }
     // The cursors' notify() (run by queue.enqueue) services pending
     // pull-intos and default reads alike.
     if (notify) this.#core.callPullIfNeeded();
@@ -3454,11 +3643,13 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       released !== undefined &&
       !released.settledAtEndOfData &&
       !pullIntoBufferCovers(released);
+    const shared = this.#sharedPullInto;
     const cursor = this.#core.queue.singleCursor as
       ByteStreamCursorType | undefined;
     const head: PullIntoDescriptor | undefined = cursor?.headPullInto;
     if (
       releasedDetached ||
+      (shared !== undefined && !pullIntoBufferCovers(shared)) ||
       (head !== undefined && !pullIntoBufferCovers(head))
     ) {
       throw new TypeError(pullIntoBufferDetached);
@@ -3536,12 +3727,12 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     if (this.#respondKeptAfterError(bytesWritten, respondNonZeroAfterClose)) {
       return;
     }
-    const released = this.#releasedHead;
+    const own = this.#sharedPullInto ?? this.#releasedHead;
     const cursor =
-      released === undefined
+      own === undefined
         ? (this.#core.queue.singleCursor as ByteStreamCursorType | undefined)
         : undefined;
-    const head = released ?? cursor?.headPullInto;
+    const head: PullIntoBuffer | undefined = own ?? cursor?.headPullInto;
     if (head === undefined) {
       throw new TypeError('No pending BYOB request');
     }
@@ -3551,7 +3742,7 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       // bounds of a buffer the source shrank. The read stays pending.
       throw new TypeError('Cannot respond with a zero-length or detached view');
     }
-    const state = getReadableStreamGetState(this.#stream);
+    const state = this.#responseState();
     if (state === 'closed') {
       if (bytesWritten !== 0) {
         throw new TypeError(respondNonZeroAfterClose);
@@ -3562,10 +3753,14 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
           'bytesWritten must be non-zero while the stream is readable'
         );
       }
-      if (cppCompat && head.readerType === 'none' && head.bytesFilled === 0) {
+      if (
+        cppCompat &&
+        cursor?.headPullInto?.readerType === 'none' &&
+        head.bytesFilled === 0
+      ) {
         // cpp-compat (RB-10): C++ drops a released read that holds no
         // byte, so the response goes to the next read, and must fit it.
-        const next = cursor?.nextWaitingPullInto;
+        const next = cursor.nextWaitingPullInto;
         if (
           next !== undefined &&
           bytesWritten > next.byteLength - next.bytesFilled
@@ -3594,8 +3789,19 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     const keepView =
       cppCompat &&
       state !== 'closed' &&
+      this.#sharedPullInto === undefined &&
       (cursor === undefined || cursor.headPullInto?.readerType === 'none');
     this.#respondInternal(cursor, bytesWritten, state, keepView);
+  }
+
+  // The state a response is checked against. One to #sharedPullInto goes
+  // through the queue, which takes nothing once close is requested, while
+  // the stream may still have chunks to drain.
+  #responseState(): ReadableStreamState {
+    if (this.#sharedPullInto !== undefined) {
+      return this.#core.canCloseOrEnqueue() ? 'readable' : 'closed';
+    }
+    return getReadableStreamGetState(this.#stream);
   }
 
   // The #expectedLength that deliveries and close() are held to, if any.
@@ -3637,16 +3843,16 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     ) {
       return;
     }
-    const released = this.#releasedHead;
+    const own = this.#sharedPullInto ?? this.#releasedHead;
     const cursor =
-      released === undefined
+      own === undefined
         ? (this.#core.queue.singleCursor as ByteStreamCursorType | undefined)
         : undefined;
-    const head = released ?? cursor?.headPullInto;
+    const head: PullIntoBuffer | undefined = own ?? cursor?.headPullInto;
     if (head === undefined) {
       throw new TypeError('No pending BYOB request');
     }
-    const state = getReadableStreamGetState(this.#stream);
+    const state = this.#responseState();
     if (state === 'closed') {
       if (info.byteLength !== 0) {
         throw new TypeError(
@@ -3703,7 +3909,8 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
   // Spec ReadableByteStreamControllerRespondInternal: respond() and
   // respondWithNewView() once they have validated the response and
   // transferred the head pull-into's buffer. `cursor` is the sole cursor
-  // whose head was answered, or undefined for #releasedHead.
+  // whose head was answered, or undefined for #sharedPullInto and
+  // #releasedHead.
   #respondInternal(
     cursor: ByteStreamCursorType | undefined,
     bytesWritten: number,
@@ -3711,7 +3918,12 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
     keepRequestView: boolean
   ): void {
     this.#invalidateByobRequest(keepRequestView);
-    if (cursor === undefined) {
+    this.#core.markReadAnswered();
+    const shared = this.#sharedPullInto;
+    if (shared !== undefined) {
+      this.#dropSharedPullInto();
+      this.#respondToSharedPullInto(shared, bytesWritten, state);
+    } else if (cursor === undefined) {
       this.#respondToReleasedHead(bytesWritten, state);
     } else if (state === 'closed') {
       // A closed-state response (respond(0), or a zero-length view):
@@ -3727,6 +3939,50 @@ class ReadableByteStreamController implements ReadableByteStreamControllerType {
       this.#core.maybeCloseStream();
       this.#core.callPullIfNeeded();
     }
+  }
+
+  // respond()/respondWithNewView() on #sharedPullInto, validated and
+  // dropped, its buffer re-transferred and the request invalidated: the
+  // bytes are delivered as an enqueued chunk of just those bytes is, or, once
+  // closed, every drained consumer's pending pull-intos commit.
+  #respondToSharedPullInto(
+    shared: PullIntoBuffer,
+    bytesWritten: number,
+    state: ReadableStreamState
+  ): void {
+    if (state === 'closed') {
+      // Only a consumer that has drained is at its end: one that a
+      // re-entrant close() and respond(0) reach before the queue has
+      // notified it still has chunks to read. A commit runs user code (the
+      // `then` lookup on its result), which can remove a cursor, so the
+      // drained ones are collected first.
+      const queue = this.#core.queue;
+      const drained: ByteStreamCursorType[] = [];
+      queue.forEachLiveCursor((cursor) => {
+        if (queue.getEntry(cursor.position) === CLOSE_SENTINEL) {
+          ArrayPrototypePush(
+            drained,
+            cursor as unknown as ByteStreamCursorType
+          );
+        }
+      });
+      for (let i = 0; i < drained.length; i++) {
+        (drained[i] as ByteStreamCursorType).commitPullIntosOnClose();
+      }
+      return;
+    }
+    this.#enqueueEntry(
+      {
+        // No other code can reach the buffer, so its bytes need no copy.
+        buffer: ArrayBufferPrototypeTransferToFixedLength(
+          shared.buffer,
+          bytesWritten
+        ),
+        byteOffset: 0,
+        byteLength: bytesWritten,
+      },
+      true
+    );
   }
 
   // respond()/respondWithNewView() on #releasedHead, validated, its buffer
@@ -3829,11 +4085,13 @@ function createDrainResult<R>(
 // The read that waits for one chunk when nothing is buffered: with
 // autoAllocateChunkSize set, it goes through the BYOB machinery, so the
 // source's pull observes a byobRequest over the auto-allocated buffer, as
-// with C++'s BYOB pump.
+// with C++'s BYOB pump. `forPump` marks the read of C++'s draining read,
+// which offers the source no byobRequest otherwise (see PendingRead).
 function drainingWaitRead(
   reader: object,
   consumer: StreamConsumerType<unknown>,
-  controller: AnyReadableController | undefined
+  controller: AnyReadableController | undefined,
+  forPump: boolean
 ): Promise<ReadableStreamReadResult<unknown>> {
   const autoAllocateChunkSize =
     controller !== undefined
@@ -3845,7 +4103,7 @@ function drainingWaitRead(
         autoAllocateChunkSize,
         reader
       )
-    : consumer.read(reader);
+    : consumer.read(reader, forPump);
 }
 
 // cpp-compat (HR-1): the draining read of the C++ streams' pump of a
@@ -3883,7 +4141,7 @@ async function cppDrainingRead<R>(
   if (getReadableStreamGetState(stream) === 'errored') {
     throw getReadableStreamStoredError(stream);
   }
-  const promise = drainingWaitRead(reader, consumer, controller);
+  const promise = drainingWaitRead(reader, consumer, controller, true);
   controllerForcePull(controller);
   const single = await promise;
   return single.done
@@ -3935,7 +4193,7 @@ async function drainingReaderReadInternal<R>(
     //
     // QUEUED-BYTE-SPECIFIC (sanctioned, mirrors defaultReaderReadSteps):
     // see drainingWaitRead.
-    const promise = drainingWaitRead(reader, consumer, controller);
+    const promise = drainingWaitRead(reader, consumer, controller, false);
     if (controller !== undefined) controllerPullIfNeeded(controller);
     const single = await promise;
     if (single.done) {

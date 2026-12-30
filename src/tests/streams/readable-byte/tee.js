@@ -496,6 +496,12 @@ async function teeWithHeldByobRequest(filled = []) {
   return { a, b, controller, request };
 }
 
+// What controller.byobRequest is after tee() while the source holds
+// `request`, taken before it: with spec_compliant_streams, null for a source
+// that sets no autoAllocateChunkSize (ledger #47), though `request` can still
+// be answered.
+const afterTee = (request) => (tsSpec ? null : request);
+
 const INVALIDATED = {
   name: 'TypeError',
   message: tsSpec
@@ -512,7 +518,7 @@ const INVALIDATED = {
 export const teeKeepsHeldByobRequest = {
   async test() {
     const { a, b, controller, request } = await teeWithHeldByobRequest();
-    strictEqual(controller.byobRequest, request);
+    strictEqual(controller.byobRequest, afterTee(request));
     request.view[0] = 7;
     request.respond(1);
     if (tsSpec) {
@@ -549,7 +555,7 @@ export const teeSoleBranchUsesHeldByobRequest = {
     await scheduler.wait(5);
     const reader = a.getReader({ mode: 'byob' });
     const read = reader.read(new Uint8Array(8));
-    strictEqual(controller.byobRequest, request);
+    strictEqual(controller.byobRequest, afterTee(request));
     request.view[0] = 7;
     request.respond(1);
     deepStrictEqual([...(await read).value], [7]);
@@ -757,16 +763,17 @@ export const teeBranchesFractionalCloseErrorEach = {
   },
 };
 
-// Ledger #25: bytes the released read already held. The request, first
-// taken after tee(), is over the rest of the read's buffer; responding
+// Ledger #25: bytes the released read already held. The request is over the
+// rest of the read's buffer; responding
 // delivers the held bytes and the new one together to both branches, and
 // enqueue() instead discards the request and delivers the held bytes
 // ahead of the chunk (spec). C++ drops the held bytes in both cases.
 export const teeHeldByobRequestWithReleasedBytes = {
   async test() {
     {
-      const { a, b, controller } = await teeWithHeldByobRequest([1, 2]);
-      const request = controller.byobRequest;
+      const { a, b, controller, request } = await teeWithHeldByobRequest([
+        1, 2,
+      ]);
       strictEqual(request.view.byteLength, 2);
       request.view[0] = 7;
       request.respond(1);
@@ -808,6 +815,7 @@ export const teeByobRequestFirstTakenAfterTee = {
     let controller;
     const rs = new ReadableStream({
       type: 'bytes',
+      autoAllocateChunkSize: 8, // for a request after tee() (ledger #47)
       start(c) {
         controller = c;
       },
@@ -872,7 +880,7 @@ export const teeHeldByobRequestAcrossNestedTee = {
     b.cancel('bye');
     await scheduler.wait(5);
     const [a1, a2] = a.tee();
-    strictEqual(controller.byobRequest, request);
+    strictEqual(controller.byobRequest, afterTee(request));
     const read = a1.getReader({ mode: 'byob' }).read(new Uint8Array(8));
     await scheduler.wait(5);
     request.view[0] = 7;
@@ -932,7 +940,7 @@ export const teeHeldByobRequestAfterCloseOrError = {
     {
       const { a, controller, request } = await teeWithHeldByobRequest();
       controller.close();
-      strictEqual(controller.byobRequest, request);
+      strictEqual(controller.byobRequest, afterTee(request));
       throws(() => request.respond(1), {
         name: 'TypeError',
         message: tsSpec
@@ -996,7 +1004,7 @@ export const teeHeldByobRequestFractionalAtClose = {
       const [a, b] = rs.tee();
       const siblingCancel = cancelSibling ? b.cancel('sibling') : undefined;
       await scheduler.wait(5);
-      strictEqual(controller.byobRequest, request);
+      strictEqual(controller.byobRequest, afterTee(request));
       const live = cancelSibling ? [a] : [a, b];
       if (tsSpec) {
         throws(() => controller.close(), {
@@ -1040,6 +1048,7 @@ export const teeHeldByobRequestFromBranchFractionalAtClose = {
     let cancelled = false;
     const rs = new ReadableStream({
       type: 'bytes',
+      autoAllocateChunkSize: 8, // for a request after tee() (ledger #47)
       start(c) {
         controller = c;
       },
@@ -1142,20 +1151,20 @@ async function byobRequestForBranchRead(cancelSibling) {
 }
 
 // DIVERGENCE (ledger #47): a BYOB read on a tee branch pulls the source.
-// C++ hands pull() a byobRequest over the read's view. TypeScript hands it
-// none while both branches share the queue (the queued tee model), so the
-// source enqueue()s; once the sibling has cancelled, it hands pull() the
-// request as C++ does (parity). Both branches receive the bytes either way.
+// C++ hands pull() a byobRequest for the read, as does TypeScript without
+// spec_compliant_streams. With it, a source that does not set
+// autoAllocateChunkSize gets none once teed, even with the sibling
+// cancelled, so it enqueue()s. The branches receive the bytes either way.
 export const teeBranchByobReadByobRequest = {
   async test() {
-    const request = [0, 4, 4];
+    const seen = [tsSpec ? null : [0, 4, 4]];
     deepStrictEqual(await byobRequestForBranchRead(false), {
-      seen: [usingTsImpl ? null : request],
+      seen,
       a: [1, 2],
       b: [1, 2],
     });
     deepStrictEqual(await byobRequestForBranchRead(true), {
-      seen: [request],
+      seen,
       a: [1, 2],
     });
   },

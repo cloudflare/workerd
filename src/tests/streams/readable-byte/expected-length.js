@@ -134,11 +134,13 @@ export const byteSourceExpectedLengthRange = {
 };
 
 // A byte source declaring expectedLength, with a read(view) of 8 bytes
-// pending, so that its controller holds a byobRequest.
+// pending, so that its controller holds a byobRequest. It sets
+// autoAllocateChunkSize to find that request after a tee() too (ledger #47).
 async function pendingByobRead(expectedLength) {
   let controller;
   const rs = new ReadableStream({
     type: 'bytes',
+    autoAllocateChunkSize: 8,
     expectedLength,
     start(c) {
       controller = c;

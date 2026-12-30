@@ -550,7 +550,7 @@ class NativePullConduit implements ByteStreamConsumerType {
       >;
     // The pull prompt arrives via controllerPullIfNeeded from the reader
     // layer (spec PullSteps ordering), not here.
-    this.submitRead({ resolve, reject, reader });
+    this.submitRead({ resolve, reject, reader, forPump: false });
     return promise;
   }
 

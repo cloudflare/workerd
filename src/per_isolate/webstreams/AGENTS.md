@@ -98,10 +98,25 @@ aunt. Consequences, all handled by the controller (`readable.ts`,
   that itself gates on `desiredSize` stalls the same way). C++ behaves the
   same. Suite:
   `teeBackpressureFollowsSlowestBranch` in the readable suite.
-- The controller's `byobRequest` covers a cursor's reads only while that
-  cursor is the queue's only one. The exception is a released reader's
-  head pull-into on the sole cursor at `tee()`/detach: the controller takes
-  it over (`#releasedHead`), so a request the source holds across the fork
+- The controller's `byobRequest` is over a cursor's own pull-into only while
+  that cursor is the queue's only one. Otherwise it is over a buffer of the
+  controller's own (`#sharedPullInto`), allocated when the source looks at
+  `byobRequest`; a response is copied into the queue as `enqueue()` would
+  have put it there, for every cursor, so the request outlives the read or
+  the branch it was made for, and nothing is delivered without a copy. With
+  `spec_compliant_streams` only a source that sets `autoAllocateChunkSize`
+  gets one, for a waiting read and until the source answers, as in the spec.
+  Any other finds `byobRequest` null once its stream is teed, however many
+  branches are left, and must `enqueue()`: it sees a branch's `read(view)` as
+  a default read. That is deliberate, where the spec offers a request over
+  the read's own buffer. Without the flag it follows C++: for any source,
+  while a read waits (readable-byte ledgers #5 and #47). Internal sources
+  never get one: the identity streams ask for the waiting read instead
+  (`pullingByobRead`). Suite:
+  `shared-request.js` in the readable-byte suite.
+- A released reader's head pull-into is the exception: one on the sole
+  cursor at `tee()`/detach is taken over by the controller
+  (`#releasedHead`), so a request the source holds across the fork
   keeps working, as in the spec. Responding to it enqueues the head's
   bytes, old and new, for every cursor (each drops its own copy of the old
   ones, from `adoptReleasedBytes`). `enqueue()`, `error()`, cancel and a

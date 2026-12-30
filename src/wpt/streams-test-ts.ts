@@ -41,8 +41,8 @@ export default {
   },
   'readable-byte-streams/read-min.any.js': {
     comment:
-      'tee+min byobRequest null due to shared-queue multi-cursor model ' +
-      '(byobRequest requires singleCursor). Intentional divergence.',
+      'tee+min byobRequest null without autoAllocateChunkSize ' +
+      '(shared-queue multi-cursor model). Intentional divergence.',
     expectedFailures: [
       'ReadableStream with byte source: tee() with read({ min }) from branch1 and read() from branch2',
     ],
@@ -51,7 +51,8 @@ export default {
   'readable-byte-streams/tee.any.js': {
     comment:
       'AggregateError cancel reason (intentional divergence, tests hang). ' +
-      'byobRequest null during tee (shared-queue multi-cursor model).',
+      'byobRequest null during tee without autoAllocateChunkSize ' +
+      '(shared-queue multi-cursor model).',
     disabledTests: [
       // HANG: AggregateError cancel reason instead of spec [r1, r2] array.
       // Tests create an unresolved Promise on assertion failure and the
@@ -67,8 +68,8 @@ export default {
       // differs from spec's per-branch transfer.
       'ReadableStream teeing with byte source: reading an array with a byte offset should clone correctly',
       // byobRequest null during tee: shared-queue multi-cursor model
-      // makes byobRequest unavailable. These fail fast (TypeError or
-      // assertion), no hang risk.
+      // makes byobRequest unavailable without autoAllocateChunkSize. These
+      // fail fast (TypeError or assertion), no hang risk.
       'ReadableStream teeing with byte source: chunks for BYOB requests from branch 1 should be cloned to branch 2',
       'ReadableStream teeing with byte source: read from branch1 and branch2, cancel branch1, cancel branch2',
       'ReadableStream teeing with byte source: read from branch1 and branch2, cancel branch2, cancel branch1',

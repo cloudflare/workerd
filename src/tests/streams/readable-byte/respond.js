@@ -841,13 +841,10 @@ export const jsByteSourceLargeDataEnqueue = {
   },
 };
 
-// DIVERGENCE (why several sources above need dual paths): consuming a
-// byte stream through the Body machinery drives pull() with a FILLED
-// byobRequest under C++ (its pump reads BYOB), but with byobRequest
-// null under TypeScript even when autoAllocateChunkSize is set — the TS
-// pump issues plain default reads (a DIRECT default read on the same
-// stream DOES synthesize the request; see byobRequestOnDefaultRead for
-// the no-autoAllocate case).
+// Consuming a byte stream through the Body machinery drives pull() with a
+// byobRequest under both implementations when autoAllocateChunkSize is set.
+// Without it, see byobRequestOnDefaultRead: why several sources above need
+// dual paths.
 export const bodyPumpByobRequestPresence = {
   async test() {
     let seen = 'not-pulled';

@@ -221,12 +221,10 @@ Enabling the gate accepts the behaviors it does not reproduce:
 - **What only garbage collection shows:** `readable/` #19, `transform/`
   #18.
 - **C++ defects:** `readable/` #9, #10 and #28 in part, #20, #36 and #37;
-  `readable-byte/` #24, #25 in part, #26, #45 and #46; `transform/` #20 in
+  `readable-byte/` #24, #25 in part, #26, #45, #46 and #51; `transform/` #20 in
   part; `piping/` #12 and #15.
-- **`byobRequest` and the queued tee model:** there is no request over a
-  tee branch's read (`readable-byte/` #47, `r2-patterns/` #2), nor for a
-  default read of a byte source without `autoAllocateChunkSize`
-  (`readable-byte/` #5), whose read is otherwise served as C++ serves it.
+- **A `byobRequest` for a tee branch's `read(view)`** is over a copy of the
+  view, so its offset is 0 (`readable-byte/` #47).
 - **Default read buffers.** A default read of an identity stream, a
   FixedLengthStream or a native body returns a view over a buffer of the
   chunk's size, where C++'s view is over a 4096-byte buffer

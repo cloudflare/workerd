@@ -7,6 +7,7 @@
 // integration tests (echo).
 
 import { compressedByteResponse } from 'expected-length';
+import { unguardedSource } from 'shared-request';
 
 // Cross-request gate for SELF test endpoints. Each open() starts a new
 // generation; waitFor() polls until advance() reaches the target step,
@@ -79,6 +80,20 @@ export default {
             await scheduler.wait(1);
           }
           controller.close();
+        },
+      });
+      return new Response(rs);
+    }
+    // A respond()-only byte source, for unguardedSourceServesBodies.
+    if (url.pathname === '/unguarded') return new Response(unguardedSource());
+    if (url.pathname === '/pump-request') {
+      const rs = new ReadableStream({
+        type: 'bytes',
+        autoAllocateChunkSize: 8,
+        pull(c) {
+          const found = c.byobRequest === null ? 'null' : 'request';
+          c.enqueue(new TextEncoder().encode(found));
+          c.close();
         },
       });
       return new Response(rs);
@@ -345,6 +360,27 @@ export {
 } from 'tee';
 
 export {
+  unguardedSourceServesEveryReader,
+  unguardedSourceServesNestedTees,
+  unguardedSourceServesBodies,
+  requestWithNoReadWaiting,
+  requestFirstTakenAfterReadLeft,
+  requestSizedToBranchRead,
+  heldRequestOutlivesItsRead,
+  respondCopiesForEachBranch,
+  enqueueRetiresHeldRequest,
+  errorAndCancelRetireHeldRequest,
+  closeLeavesHeldRequestForEmptyResponse,
+  heldRequestValidatesResponses,
+  minimumOnBranchKeepsRequesting,
+  implicitRequestForDefaultReads,
+  branchRequestFollowsReadOrder,
+  byobRequestPresence,
+  enqueueOfRequestBuffer,
+  enqueueOfPartlyFilledRequestBuffer,
+} from 'shared-request';
+
+export {
   enqueueDetachedBuffer,
   readDetachedView,
   respondAfterViewDetached,
@@ -415,7 +451,9 @@ export {
   thenGetterFiresOncePerByteRead,
   thenGetterReleasesReaderWhileByteReadsSettle,
   thenGetterErrorsSourceWhileBranchByteReadsSettle,
+  thenGetterCancelsBranchWhileResponseEndsReads,
   thenGetterClosesSourceWhileBranchByteReadsFill,
+  thenGetterRespondsAtCloseBeforeBranchIsNotified,
   byobReadThenLookupFollowsItsPull,
 } from 'pollution';
 
