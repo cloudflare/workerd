@@ -78,6 +78,9 @@ class ActorSqliteBase: public ActorCacheInterface {
   void requireNotBroken();
   ActorCommitter& getCommitter();
 
+  // Tells the committer which alarm a local commit has. To be called right after the commit.
+  void recordCommittedAlarm();
+
   // None if the database hasn't been opened.
   virtual kj::Maybe<ActorCommitter&> tryGetCommitter() = 0;
   // The alarm that the database has, including one that isn't committed.
@@ -97,6 +100,11 @@ class ActorSqliteBase: public ActorCacheInterface {
   // Trace span for the deferred alarm deletion, captured from armAlarmHandler and used when the
   // alarm is actually deleted, which is an internal write that has no span of its own.
   SpanParent deferredAlarmSpan = nullptr;
+
+  // Whether the next local commit that has an alarm has a new one, even if its time is that of the
+  // last commit's. That is so if the last commit's alarm is the one whose handler runs, or if the
+  // actor had already changed it, without committing that, when the scheduler ran an outdated one.
+  bool committedAlarmIsOver = false;
 
   // Some state only used for tracking calling invariants.
   bool inAlarmHandler = false;

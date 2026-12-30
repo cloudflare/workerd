@@ -10,11 +10,6 @@
 // actor-sqlite-test.c++ has a test for each order that went wrong once. This one is for those that
 // nobody has thought of. After a change to how alarms are committed or requested, run it once with
 // many more HISTORIES.
-//
-// About one history in 10,000 then loses its alarm in a way that isn't fixed, and that the check
-// doesn't allow. The scheduler drops an alarm, and the actor sets a new one. Before it hears that
-// this commit is durable, it sets an earlier one, and the request for that one fails. This breaks
-// the actor, so it never requests the first one.
 
 #include "actor-sqlite.h"
 #include "io-gate.h"
@@ -68,7 +63,10 @@ class AlarmHistory final: private ActorSqlite::Hooks {
         restartedDb(vfs, kj::Path({"db"})),
         actor(kj::attachRef(db), gate, KJ_BIND_METHOD(*this, commitCallback), *this),
         gateBroken(gate.onBroken()
-                       .catch_([this](kj::Exception&&) { isBroken = true; })
+                       .catch_([this](kj::Exception&& e) {
+                         isBroken = true;
+                         brokenBy = kj::str(e.getDescription());
+                       })
                        .eagerlyEvaluate(nullptr)) {}
 
   ~AlarmHistory() noexcept(false) {
@@ -103,7 +101,7 @@ class AlarmHistory final: private ActorSqlite::Hooks {
       check();
     })) {
       // An actor whose request failed before a commit is broken, and refuses to go on.
-      if (e.getDescription() != REQUEST_FAILURE) kj::throwFatalException(kj::mv(e));
+      if (!e.getDescription().startsWith(REQUEST_FAILURE)) kj::throwFatalException(kj::mv(e));
       refusesToGoOn = true;
     }
   }
@@ -130,8 +128,20 @@ class AlarmHistory final: private ActorSqlite::Hooks {
     // The version of the alarm, if its commit was durable when the actor made the request.
     kj::Maybe<uint> version;
     kj::Own<kj::PromiseFulfiller<void>> fulfiller;
+    // The alarms that had been committed when the actor made the request, but weren't known to be
+    // durable, have versions from the first of these up to, but not including, the second. The
+    // alarm that the request is for isn't among them.
+    uint firstUnconfirmed;
+    uint endOfUnconfirmed;
     // Whether the scheduler has handled it. The actor only knows once it gets the reply.
     bool isHandled = false;
+  };
+  struct FailedRequest {
+    // How the actor sees the failure. No two are the same.
+    kj::String description;
+    // See Request.
+    uint firstUnconfirmed;
+    uint endOfUnconfirmed;
   };
   struct Commit {
     // The alarm that the actor has if it restarts with this as its last commit.
@@ -154,6 +164,7 @@ class AlarmHistory final: private ActorSqlite::Hooks {
   // What the actor waits for. These outlive it, so that it doesn't see their fulfillers go away.
   kj::Vector<Request> requests;
   kj::Vector<Commit> commits;
+  kj::Vector<FailedRequest> failedRequests;
 
   // The actor.
   kj::EventLoop loop;
@@ -166,13 +177,13 @@ class AlarmHistory final: private ActorSqlite::Hooks {
   SqliteDatabase restartedDb;
   ActorSqlite actor;
   bool isBroken = false;
+  // The description of the failure that broke it.
+  kj::String brokenBy;
   kj::Promise<void> gateBroken;
   // The alarm in the last commit.
   CommittedAlarm committedAlarm;
   // The alarm in the last commit that is known to be durable.
   CommittedAlarm durableAlarm;
-  // The alarm in the last commit when a handler started, until a commit changes it.
-  kj::Maybe<kj::Date> alarmBeforeHandler;
 
   // The scheduler. It has one alarm for the actor, runs it once it is due, and then drops it,
   // unless the actor has requested another one in the meantime. It runs an alarm again whose
@@ -215,10 +226,17 @@ class AlarmHistory final: private ActorSqlite::Hooks {
 
   kj::Promise<void> scheduleRun(
       kj::Maybe<kj::Date> newAlarmTime, kj::Promise<void> priorTask) override {
-    return priorTask.then([this, newAlarmTime]() {
+    auto firstUnconfirmed = durableAlarm.version + 1;
+    auto endOfUnconfirmed = committedAlarm.version + (newAlarmTime == committedAlarm.time ? 0 : 1);
+    return priorTask.then([this, newAlarmTime, firstUnconfirmed, endOfUnconfirmed]() {
       auto [promise, fulfiller] = kj::newPromiseAndFulfiller<void>();
       record("  request for ", show(newAlarmTime));
-      Request request{.time = newAlarmTime, .fulfiller = kj::mv(fulfiller)};
+      Request request{
+        .time = newAlarmTime,
+        .fulfiller = kj::mv(fulfiller),
+        .firstUnconfirmed = firstUnconfirmed,
+        .endOfUnconfirmed = endOfUnconfirmed,
+      };
       if (newAlarmTime == durableAlarm.time) request.version = durableAlarm.version;
       requests.add(kj::mv(request));
       return kj::mv(promise);
@@ -227,7 +245,6 @@ class AlarmHistory final: private ActorSqlite::Hooks {
 
   kj::Promise<void> commitCallback(SpanParent) {
     auto alarm = SqliteMetadata(restartedDb).getAlarm();
-    if (alarmBeforeHandler != alarm) alarmBeforeHandler = kj::none;
     auto [promise, fulfiller] = kj::newPromiseAndFulfiller<void>();
     record("  commit with ", show(alarm));
     if (alarm != committedAlarm.time) {
@@ -301,17 +318,9 @@ class AlarmHistory final: private ActorSqlite::Hooks {
 
   bool setAlarm() {
     // A little earlier than the last time, or anything.
-    auto ms = lastSetMs > 0 && pick(2) == 0 ? lastSetMs - 1 : pick(latestTime + 1);
+    lastSetMs = lastSetMs > 0 && pick(2) == 0 ? lastSetMs - 1 : pick(latestTime + 1);
     kj::Maybe<kj::Date> alarm;
-    if (ms > 0) alarm = atMs(ms);
-    // If a handler sets the alarm again that the actor had when the handler started, nothing
-    // changes in the database, so the actor doesn't request it. But the scheduler drops it after
-    // the run.
-    // TODO(soon): Fix this, and allow it here.
-    KJ_IF_SOME(before, alarmBeforeHandler) {
-      if (ms > 0 && alarm == before) return false;
-    }
-    lastSetMs = ms;
+    if (lastSetMs > 0) alarm = atMs(lastSetMs);
     record("the actor sets ", show(alarm), deferredDelete == kj::none ? "" : " in the handler");
     actor.setAlarm(alarm, {}, nullptr);
     return true;
@@ -353,9 +362,14 @@ class AlarmHistory final: private ActorSqlite::Hooks {
           (scheduled == kj::none || isDropping)) {
         failedReplacement = request.version;
       }
+      auto& failed = failedRequests.add(FailedRequest{
+        .description = kj::str(REQUEST_FAILURE, ", failure ", failedRequests.size()),
+        .firstUnconfirmed = request.firstUnconfirmed,
+        .endOfUnconfirmed = request.endOfUnconfirmed,
+      });
       removeAt(requests, index)
           .fulfiller->reject(kj::Exception(
-              kj::Exception::Type::DISCONNECTED, __FILE__, __LINE__, kj::str(REQUEST_FAILURE)));
+              kj::Exception::Type::DISCONNECTED, __FILE__, __LINE__, kj::str(failed.description)));
     } else {
       record("the scheduler gets ", show(request.time));
       request.isHandled = true;
@@ -389,7 +403,6 @@ class AlarmHistory final: private ActorSqlite::Hooks {
       KJ_CASE_ONEOF(run, ActorSqlite::RunAlarmHandler) {
         record("the handler for ", time, " starts");
         deferredDelete = kj::mv(run.deferredDelete);
-        alarmBeforeHandler = SqliteMetadata(restartedDb).getAlarm();
       }
       KJ_CASE_ONEOF(cancel, ActorSqlite::CancelAlarmHandler) {
         record("the actor refuses to run ", time);
@@ -405,7 +418,6 @@ class AlarmHistory final: private ActorSqlite::Hooks {
       record("the handler fails");
       actor.cancelDeferredAlarmDeletion();
       deferredDelete = kj::none;
-      alarmBeforeHandler = kj::none;
       endRun(false);
     } else {
       record("the handler succeeds");
@@ -462,17 +474,41 @@ class AlarmHistory final: private ActorSqlite::Hooks {
           time <= kj::max(storedTime, now), "the scheduler runs the alarm too late", storedTime);
       return;
     }
-    // The actor would lose its alarm. That happens in two known cases, both because the scheduler
-    // drops an alarm once it has run, and the actor requests a later one only after its commit: the
-    // actor dies before the scheduler gets that request, or that request fails.
+    // The actor would lose its alarm. That happens in three known cases, all because the scheduler
+    // drops an alarm once it has run, and the actor requests a later one only after its commit. In
+    // the first two, the actor dies before the scheduler gets that request, or that request fails.
     if (failedReplacement == stored.version) {
       losesAlarmAfterFailedRequest = true;
       return;
     }
     auto isRequestComing =
         !isSettled || actor.isCommitScheduled() || !commits.empty() || !requests.empty();
+    // In the third, a request for another alarm breaks the actor before it can make that request:
+    //
+    // 1. The scheduler runs an alarm, and drops it at some point from here on.
+    // 2. The actor sets a new one, and commits it.
+    // 3. Before it hears that this commit is durable, it sets an earlier one, which it requests
+    //    before the commit.
+    // 4. That request fails, so the actor breaks. The alarm from step 2 is or becomes durable, but
+    //    the actor never requests it. If it hears of that before the request fails, it doesn't
+    //    either, because it has a newer alarm by then.
+    //
+    // Only about one history in 10,000 gets here, so the test doesn't check that any does.
+    if (hasDropped && !isRequestComing && isLeftBehind(stored)) return;
     KJ_ASSERT(hasDropped && isRequestComing, "the scheduler doesn't have the alarm", storedTime);
     losesAlarmBeforeRequest = true;
+  }
+
+  // Whether the actor broke because a request for another alarm failed that it had made before it
+  // heard that this one is durable.
+  bool isLeftBehind(const CommittedAlarm& alarm) const {
+    for (auto& request: failedRequests) {
+      if (request.description == brokenBy) {
+        return alarm.version >= request.firstUnconfirmed &&
+            alarm.version < request.endOfUnconfirmed;
+      }
+    }
+    return false;
   }
 
   bool isIdle() const {
@@ -514,8 +550,8 @@ KJ_TEST("an actor can die after any event without losing its alarm") {
   }
   KJ_EXPECT(failures == 0, failures, HISTORIES);
 
-  // The known ways to lose an alarm. If a change closes one of them, checkDeath() must no longer
-  // allow it.
+  // The known ways to lose an alarm, except for the third, which is too rare. If a change closes
+  // one of them, checkDeath() must no longer allow it.
   KJ_EXPECT(lostBeforeRequest > 0);
   KJ_EXPECT(lostAfterFailedRequest > 0);
   // Some actors break, too.

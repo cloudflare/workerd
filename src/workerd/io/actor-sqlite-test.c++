@@ -979,6 +979,281 @@ KJ_TEST(
   test.pollAndExpectCalls({});
 }
 
+KJ_TEST("requests an alarm again that its handler sets to the same time") {
+  // Within one transaction, the handler may also set another time first.
+  kj::Function<void(ActorSqliteTest&)> setAgain[] = {
+    [](ActorSqliteTest& test) { test.setAlarm(oneMs); },
+    [](ActorSqliteTest& test) {
+    test.setAlarm(twoMs);
+    test.setAlarm(oneMs);
+  },
+    [](ActorSqliteTest& test) {
+    auto txn = test.startTransaction();
+    txn->setAlarm(oneMs, {}, nullptr);
+    txn->commit();
+  },
+  };
+  for (auto& set: setAgain) {
+    ActorSqliteTest test;
+
+    // Initialize alarm state to 1ms.
+    test.setAlarm(oneMs);
+    test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+    test.pollAndExpectCalls({"commit"})[0]->fulfill();
+    test.pollAndExpectCalls({});
+
+    // The scheduler runs the alarm, and drops it once the handler has succeeded. To the actor, it
+    // is gone already.
+    {
+      auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+      KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+      KJ_ASSERT(expectSync(test.getAlarm()) == kj::none);
+      set(test);
+      KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
+    }
+
+    test.pollAndExpectCalls({"commit"})[0]->fulfill();
+    test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+    test.pollAndExpectCalls({});
+    KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
+  }
+}
+
+KJ_TEST("requests an alarm again that its handler moves back to the same time") {
+  ActorSqliteTest test;
+
+  // Initialize alarm state to 1ms.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // The actor moves the alarm, but the scheduler runs it before that is committed.
+  test.setAlarm(twoMs);
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    test.setAlarm(oneMs);
+  }
+
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+  KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
+}
+
+KJ_TEST("requests an alarm again that its actor moves and sets back around an outdated run") {
+  ActorSqliteTest test;
+
+  // Move the alarm from 1ms to 5ms, but let the request for that fail, so the scheduler keeps 1ms.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.setAlarm(fiveMs);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(5ms)"})[0]->reject(
+      KJ_EXCEPTION(DISCONNECTED, "scheduler unreachable"));
+  test.pollAndExpectCalls({});
+
+  // The actor moves the alarm again. Before that is committed, the scheduler runs the alarm at 1ms,
+  // and drops it once the handler has succeeded. The handler undoes the change.
+  test.setAlarm(sixMs);
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    test.setAlarm(fiveMs);
+  }
+
+  // The commit has the same alarm as the last one, but the scheduler has none any more.
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(5ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+  KJ_ASSERT(expectSync(test.getAlarm()) == fiveMs);
+}
+
+// Does what transactionSync() does for a callback that sets the alarm and then throws.
+void setAlarmAndRollBack(ActorSqliteTest& test, kj::Date time) {
+  test.db.notifyWrite();
+  test.db.run("SAVEPOINT _cf_sync_savepoint");
+  test.setAlarm(time);
+  test.db.run("ROLLBACK TO _cf_sync_savepoint");
+  test.db.run("RELEASE _cf_sync_savepoint");
+}
+
+KJ_TEST("an alarm that transactionSync() rolls back doesn't count as set by the handler") {
+  for (bool handlerFails: {false, true}) {
+    KJ_CONTEXT(handlerFails);
+    ActorSqliteTest test;
+    test.setAlarm(oneMs);
+    test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+    test.pollAndExpectCalls({"commit"})[0]->fulfill();
+    test.pollAndExpectCalls({});
+
+    {
+      auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+      KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+      setAlarmAndRollBack(test, fiveMs);
+      test.pollAndExpectCalls({"commit"})[0]->fulfill();
+      if (handlerFails) test.actor.cancelDeferredAlarmDeletion();
+    }
+
+    if (handlerFails) {
+      // The scheduler retries by itself.
+      test.pollAndExpectCalls({});
+      KJ_EXPECT(expectSync(test.getAlarm()) == oneMs);
+    } else {
+      // The alarm is done.
+      test.pollAndExpectCalls({"commit"})[0]->fulfill();
+      KJ_EXPECT(expectSync(test.getAlarm()) == kj::none);
+      test.pollAndExpectCalls({"scheduleRun(none)"})[0]->fulfill();
+    }
+  }
+}
+
+KJ_TEST("an alarm that transactionSync() rolls back in a transaction doesn't count as set") {
+  ActorSqliteTest test;
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    auto txn = test.startTransaction();
+    setAlarmAndRollBack(test, fiveMs);
+    txn->commit();
+    test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  }
+
+  // The alarm is done.
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  KJ_EXPECT(expectSync(test.getAlarm()) == kj::none);
+  test.pollAndExpectCalls({"scheduleRun(none)"})[0]->fulfill();
+}
+
+KJ_TEST("a request for an earlier alarm waits for one in flight that deletes the alarm") {
+  ActorSqliteTest test;
+  test.sendRequestsAfterPriorTask();
+
+  // The request to delete the alarm stays in flight.
+  test.setAlarm(twoMs);
+  test.pollAndExpectCalls({"scheduleRun(2ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.setAlarm(kj::none);
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  auto deleteRequest = kj::mv(test.pollAndExpectCalls({"scheduleRun(none)"})[0]);
+
+  // In one turn, the actor sets an alarm, deletes everything, and deletes the alarm. Then it sets
+  // one.
+  test.setAlarm(fourMs);
+  test.actor.deleteAll({}, nullptr);
+  test.setAlarm(kj::none);
+  test.ws.poll();
+  test.setAlarm(fourMs);
+  test.ws.poll();
+  for (auto& call: test.calls) {
+    KJ_EXPECT(call.desc != "scheduleRun(4ms)", "overtook the request in flight");
+  }
+
+  // Let everything finish. The scheduler hears of the alarm last.
+  kj::String lastRequest;
+  deleteRequest->fulfill();
+  for (uint i KJ_UNUSED: kj::zeroTo(10u)) {
+    test.ws.poll();
+    auto calls = kj::mv(test.calls);
+    test.calls.clear();
+    for (auto& call: calls) {
+      call.fulfiller->fulfill();
+      if (call.desc != "commit") lastRequest = kj::mv(call.desc);
+    }
+  }
+  KJ_EXPECT(lastRequest == "scheduleRun(4ms)");
+  KJ_EXPECT(expectSync(test.getAlarm()) == fourMs);
+}
+
+KJ_TEST("doesn't request an alarm again whose handler has failed") {
+  ActorSqliteTest test;
+
+  // Initialize alarm state to 1ms.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    test.actor.cancelDeferredAlarmDeletion();
+  }
+
+  // The scheduler retries the alarm by itself. A request would start its count of retries over.
+  test.put("foo", "bar");
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+  KJ_ASSERT(expectSync(test.getAlarm()) == oneMs);
+}
+
+KJ_TEST("requests an alarm that its handler sets again and commits, even if it fails then") {
+  // Like an alarm that the handler sets to another time.
+  for (auto time: {oneMs, twoMs}) {
+    KJ_CONTEXT(time);
+    ActorSqliteTest test;
+
+    // Initialize alarm state to 1ms.
+    test.setAlarm(oneMs);
+    test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+    test.pollAndExpectCalls({"commit"})[0]->fulfill();
+    test.pollAndExpectCalls({});
+
+    {
+      auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+      KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+      test.setAlarm(time);
+      test.pollAndExpectCalls({"commit"})[0]->fulfill();
+      test.pollAndExpectCalls({kj::str("scheduleRun(", time, ")")})[0]->fulfill();
+      test.actor.cancelDeferredAlarmDeletion();
+    }
+
+    test.pollAndExpectCalls({});
+    KJ_ASSERT(expectSync(test.getAlarm()) == time);
+  }
+}
+
+KJ_TEST("a retried handler requests its alarm again after the first request failed") {
+  ActorSqliteTest test;
+
+  // Initialize alarm state to 1ms.
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  // The handler sets the same time again and commits that, but the request for it fails. Then the
+  // handler fails, too, so the scheduler runs it again.
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    test.setAlarm(oneMs);
+    test.pollAndExpectCalls({"commit"})[0]->fulfill();
+    test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->reject(
+        KJ_EXCEPTION(DISCONNECTED, "scheduler unreachable"));
+    test.actor.cancelDeferredAlarmDeletion();
+  }
+  test.pollAndExpectCalls({});
+
+  // This time, the handler succeeds, so the scheduler drops the alarm that it has run.
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    test.setAlarm(oneMs);
+  }
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+  KJ_EXPECT(expectSync(test.getAlarm()) == oneMs);
+}
+
 KJ_TEST("getAlarm() returns null during handler") {
   ActorSqliteTest test;
 
@@ -2167,6 +2442,35 @@ KJ_TEST("deleteAll without deleteAlarm during alarm handler still has deferred d
   test.pollAndExpectCalls({});
 
   KJ_ASSERT(expectSync(test.getAlarm()) == kj::none);
+}
+
+KJ_TEST("deleteAll without deleteAlarm keeps an alarm that the handler has set before") {
+  ActorSqliteTest test;
+  test.setAlarm(oneMs);
+  test.pollAndExpectCalls({"scheduleRun(1ms)"})[0]->fulfill();
+  test.pollAndExpectCalls({"commit"})[0]->fulfill();
+  test.pollAndExpectCalls({});
+
+  {
+    auto armResult = test.actor.armAlarmHandler(oneMs, nullptr, testCurrentTime);
+    KJ_ASSERT(armResult.is<ActorSqlite::RunAlarmHandler>());
+    test.setAlarm(fiveMs);
+    test.actor.deleteAll({}, nullptr);
+    KJ_EXPECT(expectSync(test.getAlarm()) == fiveMs);
+  }
+
+  // Finish all calls, however many commits it takes.
+  uint requests = 0;
+  for (test.ws.poll(); !test.calls.empty(); test.ws.poll()) {
+    auto calls = kj::mv(test.calls);
+    test.calls.clear();
+    for (auto& call: calls) {
+      if (call.desc == "scheduleRun(5ms)") ++requests;
+      call.fulfiller->fulfill();
+    }
+  }
+  KJ_EXPECT(requests == 1, requests);
+  KJ_EXPECT(expectSync(test.getAlarm()) == fiveMs);
 }
 
 KJ_TEST("deleteAll deleteAlarm does not schedule alarm cancellation if setAlarm interleaves") {

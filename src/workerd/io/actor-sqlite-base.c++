@@ -25,6 +25,20 @@ ActorCommitter& ActorSqliteBase::getCommitter() {
   KJ_FAIL_REQUIRE("the database is not open");
 }
 
+void ActorSqliteBase::recordCommittedAlarm() {
+  auto& committer = getCommitter();
+  if (committedAlarmIsOver && !haveDeferredDelete) {
+    // The actor has set or deleted its alarm since the last commit. To the actor, the one of that
+    // commit was gone by then, and the scheduler drops the one that it has run. So if there is an
+    // alarm, it is another one, even if it has the same time. It is requested once this commit is
+    // confirmed, and that also holds if the handler fails after the commit, like for an alarm with
+    // another time.
+    committedAlarmIsOver = false;
+    committer.recordCommittedAlarm(kj::none);
+  }
+  committer.recordCommittedAlarm(getStoredAlarm());
+}
+
 kj::Maybe<kj::Promise<void>> ActorSqliteBase::evictStale(kj::Date now) {
   // This implementation never needs to apply backpressure.
   return kj::none;
@@ -92,6 +106,10 @@ kj::OneOf<ActorSqliteBase::CancelAlarmHandler, ActorSqliteBase::RunAlarmHandler>
     }
     KJ_CASE_ONEOF(run, ActorCommitter::RunAlarm) {
       haveDeferredDelete = run.deferDelete;
+      // Without a deferred delete, the actor has changed the alarm. If it hasn't committed that,
+      // the handler may still undo it.
+      committedAlarmIsOver =
+          run.deferDelete || getCommitter().getCommittedAlarm() != getStoredAlarm();
       if (run.deferDelete) deferredAlarmSpan = kj::mv(parentSpan);
       inAlarmHandler = true;
       static const DeferredAlarmDeleter disposer;
@@ -108,6 +126,9 @@ void ActorSqliteBase::cancelDeferredAlarmDeletion() {
     LOG_WARNING_ONCE("expected to be in alarm handler when trying to cancel deleted alarm");
   }
   haveDeferredDelete = false;
+  // The retry also covers an alarm that the handler has set to the same time, but that isn't
+  // committed yet. One that is committed is requested anyway, see recordCommittedAlarm().
+  committedAlarmIsOver = false;
 }
 
 void ActorSqliteBase::maybeDeleteDeferredAlarm() {

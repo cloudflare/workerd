@@ -74,7 +74,7 @@ void ActorSqlite::ImplicitTxn::commit() {
   if (!committed) {
     parent.commitTxn.run();
     committed = true;
-    parent.committer.recordCommittedAlarm(parent.metadata.getAlarm());
+    parent.recordCommittedAlarm();
   }
 }
 
@@ -88,7 +88,11 @@ void ActorSqlite::ImplicitTxn::rollback() {
     // Preparing a statement for it would be a waste since that statement would never be executed
     // more than once, since resetting requires repreparing all statements anyway. So we don't
     // bother.
+    //
+    // The reset that follows keeps the alarm, so a handler that has set one still has.
+    bool haveDeferredDelete = parent.haveDeferredDelete;
     parent.db->run("ROLLBACK TRANSACTION");
+    parent.haveDeferredDelete = haveDeferredDelete;
     committed = true;
   }
 }
@@ -168,6 +172,14 @@ bool ActorSqlite::ExplicitTxn::getAlarmDirty() {
 }
 
 void ActorSqlite::ExplicitTxn::setAlarmDirty() {
+  if (!alarmDirty) {
+    // A transactionSync() inside of this transaction can roll back without ending it.
+    actorSqlite.db->onRollback([weak = addWeakToThis()]() {
+      KJ_IF_SOME(self, weak.tryGet()) {
+        self.alarmDirty = false;
+      }
+    });
+  }
   alarmDirty = true;
 }
 
@@ -225,10 +237,10 @@ void ActorSqlite::ExplicitTxn::commitImpl() {
       p->someWriteConfirmed = true;
     }
   } else {
-    actorSqlite.committer.recordCommittedAlarm(actorSqlite.metadata.getAlarm());
     if (alarmDirty) {
       actorSqlite.haveDeferredDelete = false;
     }
+    actorSqlite.recordCommittedAlarm();
     if (actorSqlite.commitScheduledInExplicitTxn) {
       // This is the commit that scheduleCommit() asked for.
       actorSqlite.commitScheduledInExplicitTxn = false;
@@ -584,11 +596,19 @@ kj::Maybe<kj::Promise<void>> ActorSqlite::setAlarm(
   // TODO(someday): When deleting alarm data in an otherwise empty database, clear the database to
   // free up resources?
 
-  metadata.setAlarm(newAlarmTime, options.allowUnconfirmed);
+  if (!metadata.setAlarm(newAlarmTime, options.allowUnconfirmed) && haveDeferredDelete) {
+    // The handler has set the time again that it runs for. That wrote nothing, but it takes a
+    // commit to request the alarm. As for any alarm that isn't earlier than the last one, the
+    // request follows the commit, and nobody hears of its failure. The scheduler may have dropped
+    // the alarm by then.
+    onWrite(options.allowUnconfirmed);
+  }
 
   KJ_IF_SOME(exp, currentTxn.tryGet<ExplicitTxn*>()) {
     exp->setAlarmDirty();
-  } else {
+  } else if (haveDeferredDelete) {
+    // A transactionSync() can roll back without ending the implicit transaction.
+    db->onRollback([this]() { haveDeferredDelete = true; });
     haveDeferredDelete = false;
   }
 
@@ -702,8 +722,9 @@ ActorCacheInterface::DeleteAllResults ActorSqlite::deleteAll(
     }
   }
   // A restored alarm is committed together with the deletion. So if it was committed before, it is
-  // still the same alarm, and the scheduler doesn't have to be asked for it again.
-  committer.recordCommittedAlarm(metadata.getAlarm());
+  // still the same alarm, and the scheduler doesn't have to be asked for it again. The exception is
+  // one that a handler has set to the time that it runs for, see `committedAlarmIsOver`.
+  recordCommittedAlarm();
 
   return {
     .backpressure = kj::none,
