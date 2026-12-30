@@ -11,10 +11,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { argv, env, platform } from 'node:process';
 import { createInterface } from 'node:readline';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { promisify } from 'node:util';
 
 import { FakeS3Server } from '../cluster/fake-s3.mjs';
+
+// Each case spawns one or more `workerd` subprocesses, so Bazel shards the
+// cases (`shard_count`): each shard runs every SHARDS-th declared case
+// starting at SHARD.
+const SHARDS = Number(env.TEST_TOTAL_SHARDS ?? 1);
+const SHARD = Number(env.TEST_SHARD_INDEX ?? 0);
+if (env.TEST_SHARD_STATUS_FILE !== undefined) {
+  await writeFile(env.TEST_SHARD_STATUS_FILE, '');
+}
+let declared = 0;
+function test(...args) {
+  if (declared++ % SHARDS === SHARD) {
+    nodeTest(...args);
+  }
+}
 
 const workerd = env.WORKERD_BINARY;
 const run = promisify(execFile);

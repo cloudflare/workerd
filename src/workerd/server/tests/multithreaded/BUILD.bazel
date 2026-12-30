@@ -99,5 +99,6 @@ wd_js_test(
     ],
     entry_point = "cluster-auto-test.mjs",
     env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    shard_count = 4,
     tags = ["js-test"],
 )
