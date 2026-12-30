@@ -1353,7 +1353,13 @@ class MemoizedIdentityWrapper {
       MemoizedIdentity<T>& value) {
     KJ_SWITCH_ONEOF(value.value) {
       KJ_CASE_ONEOF(raw, T) {
-        auto handle = self.wrap(js, context, creator, kj::mv(raw));
+        // Wrapping can run JavaScript (on the slow struct path, a setter on Object.prototype runs
+        // for each field), which can read this value again and replace `value.value` while the
+        // wrap still reads `raw` (F17). Take the struct out first, and until the wrap is done let
+        // such a read see `undefined`.
+        T local = kj::mv(raw);
+        value.value.template init<Value>(js.v8Isolate, js.v8Undefined());
+        auto handle = self.wrap(js, context, creator, kj::mv(local));
         value.value.template init<Value>(js.v8Isolate, handle);
         return handle;
       }

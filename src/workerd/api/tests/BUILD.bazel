@@ -1082,6 +1082,11 @@ wd_test(
 )
 
 wd_test(
+    src = "crypto-algorithm-reentry-test.wd-test",
+    data = ["crypto-algorithm-reentry-test.js"],
+)
+
+wd_test(
     src = "crypto-ed25519-verify-test.wd-test",
     data = ["crypto-ed25519-verify-test.js"],
 )

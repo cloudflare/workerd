@@ -1,0 +1,14 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "crypto-algorithm-reentry-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "crypto-algorithm-reentry-test.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "disable_fast_jsg_struct"],
+      )
+    ),
+  ],
+);
