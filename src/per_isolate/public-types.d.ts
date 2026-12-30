@@ -31,3 +31,4 @@ export type {
   MessageChannel,
   MessagePortPostMessageOptions,
 } from './messagechannel/messagechannel.public';
+export type { AlarmInvocationInfo } from './handlers';

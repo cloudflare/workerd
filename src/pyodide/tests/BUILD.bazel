@@ -83,7 +83,12 @@ py_wd_test("undefined-handler")
 
 py_wd_test("vendor_dir")
 
-py_wd_test("durable-object")
+py_wd_test(
+    "durable-object",
+    # Covers the AlarmInvocationInfo an alarm() handler is given, which
+    # TS_ALARM_INVOCATION_INFO changes.
+    generate_all_autogates_variant = True,
+)
 
 py_wd_test(
     "durable-object-websocket",

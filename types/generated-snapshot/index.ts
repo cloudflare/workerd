@@ -472,11 +472,6 @@ export declare abstract class Navigator {
   readonly language: string;
   readonly languages: string[];
 }
-export interface AlarmInvocationInfo {
-  readonly isRetry: boolean;
-  readonly retryCount: number;
-  readonly scheduledTime: number;
-}
 export interface Immediate {
   ref(): void;
   unref(): void;
@@ -4803,6 +4798,11 @@ export declare class MessageChannel {
 }
 export interface MessagePortPostMessageOptions {
   transfer?: any[];
+}
+export interface AlarmInvocationInfo {
+  readonly isRetry: boolean;
+  readonly retryCount: number;
+  readonly scheduledTime: number;
 }
 /**
  * Represents the identity of a user authenticated via Cloudflare Access.

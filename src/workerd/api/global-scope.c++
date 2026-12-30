@@ -861,6 +861,23 @@ AlarmExceptionInfo inspectAlarmException(const kj::Exception& exception, IoConte
   }
   return result;
 }
+
+// The info the alarm handler is given. Under the TS_ALARM_INVOCATION_INFO autogate it is an
+// instance of the class in src/per_isolate/handlers.ts, which loads the module the first time an
+// alarm runs in this context; otherwise it is the C++ AlarmInvocationInfo.
+ExportedHandler::AlarmInfo makeAlarmInvocationInfo(
+    jsg::Lock& js, kj::Date scheduledTime, uint32_t retryCount) {
+  if (!util::Autogate::isEnabled(util::AutogateKey::TS_ALARM_INVOCATION_INFO)) {
+    return js.alloc<AlarmInvocationInfo>(scheduledTime, retryCount);
+  }
+  auto module =
+      KJ_ASSERT_NONNULL(requireBootstrapExport(js, "handlers"_kj).tryCast<jsg::JsObject>());
+  auto createInfo =
+      KJ_ASSERT_NONNULL(module.get(js, "createAlarmInvocationInfo"_kj).tryCast<jsg::JsFunction>());
+  double scheduledTimeMs = (scheduledTime - kj::UNIX_EPOCH) / kj::MILLISECONDS;
+  auto info = createInfo.call(js, js.undefined(), js.num(scheduledTimeMs), js.num(retryCount));
+  return KJ_ASSERT_NONNULL(info.tryCast<jsg::JsObject>());
+}
 }  // namespace
 
 kj::Promise<WorkerInterface::AlarmResult> ServiceWorkerGlobalScope::runAlarm(kj::Date scheduledTime,
@@ -942,7 +959,7 @@ kj::Promise<WorkerInterface::AlarmResult> ServiceWorkerGlobalScope::runAlarm(kj:
         });
 
         auto& alarm = KJ_ASSERT_NONNULL(KJ_ASSERT_NONNULL(exportedHandler).alarm);
-        return alarm(lock, js.alloc<AlarmInvocationInfo>(scheduledTime, retryCount))
+        return alarm(lock, makeAlarmInvocationInfo(js, scheduledTime, retryCount))
             .then([]() -> kj::Promise<WorkerInterface::AlarmResult> {
           return WorkerInterface::AlarmResult{.retry = false, .outcome = EventOutcome::OK};
         }).exclusiveJoin(kj::mv(timeoutPromise));

@@ -513,7 +513,9 @@ class ExecutionContext: public jsg::Object {
   }
 };
 
-// AlarmEventInfo is a jsg::Object used to pass alarm invocation info to an alarm handler.
+// The info an alarm handler is given, when the TS_ALARM_INVOCATION_INFO autogate is off. With it
+// on, the handler is given an instance of the class in src/per_isolate/handlers.ts instead (see
+// makeAlarmInvocationInfo() in global-scope.c++). This class goes once the autogate has rolled out.
 class AlarmInvocationInfo: public jsg::Object {
  public:
   AlarmInvocationInfo(kj::Date scheduledTime, uint32_t retry)
@@ -534,6 +536,9 @@ class AlarmInvocationInfo: public jsg::Object {
     JSG_READONLY_INSTANCE_PROPERTY(isRetry, getIsRetry);
     JSG_READONLY_INSTANCE_PROPERTY(retryCount, getRetryCount);
     JSG_READONLY_INSTANCE_PROPERTY(scheduledTime, getScheduledTime);
+
+    // Declared by src/per_isolate/handlers.ts, which the bootstrap publishes.
+    JSG_TS_OVERRIDE(type AlarmInvocationInfo = never);
   }
 
  private:
@@ -572,7 +577,10 @@ struct ExportedHandler {
       jsg::Optional<exportedhandler::ExecutionContext> ctx);
   jsg::LenientOptional<jsg::Function<ScheduledHandler>> scheduled;
 
-  using AlarmHandler = kj::Promise<void>(jsg::Ref<AlarmInvocationInfo> alarmInfo);
+  // The C++ AlarmInvocationInfo, or the instance of the class in src/per_isolate/handlers.ts under
+  // the TS_ALARM_INVOCATION_INFO autogate.
+  using AlarmInfo = kj::OneOf<jsg::Ref<AlarmInvocationInfo>, jsg::JsObject>;
+  using AlarmHandler = kj::Promise<void>(AlarmInfo alarmInfo);
   // Alarms are only exported on DOs, which receive env bindings from the constructor
   jsg::LenientOptional<jsg::Function<AlarmHandler>> alarm;
 

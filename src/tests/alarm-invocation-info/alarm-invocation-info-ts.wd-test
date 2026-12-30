@@ -1,0 +1,31 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs the AlarmInvocationInfo suite against the TypeScript implementation
+# (src/per_isolate/handlers.ts, under TS_ALARM_INVOCATION_INFO),
+# with the flags the wd_test variants' dates give.
+# nodejs_compat is for node:assert, and rpc for the calls to
+# the Durable Object at the oldest date.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "alarm-invocation-info-ts",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "main.js"),
+          (name = "checks", esModule = embed "checks.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+        durableObjectNamespaces = [
+          (className = "AlarmObject", uniqueKey = "alarm-invocation-info-ts"),
+        ],
+        durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+        bindings = [
+          (name = "ns", durableObjectNamespace = "AlarmObject"),
+          (name = "USING_TS_IMPL", json = "true"),
+        ],
+      )
+    ),
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+  ],
+  autogates = ["workerd-autogate-ts-alarm-invocation-info"],
+);

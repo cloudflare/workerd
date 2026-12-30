@@ -223,7 +223,11 @@ namespace workerd::util {
      memory via ExternalMemoryAdjustment and checks for isolate termination before allocating      \
      output blocks. When disabled, OutputBuffer allocations are not reported to V8 external        \
      memory. */                                                                                    \
-  V(COMPRESSION_OUTPUT_EXTERNAL_MEMORY)
+  V(COMPRESSION_OUTPUT_EXTERNAL_MEMORY)                                                            \
+  /* When enabled, a Durable Object's alarm() handler is given an instance of the class in         \
+     src/per_isolate/handlers.ts. When disabled, it is given the C++ AlarmInvocationInfo in        \
+     api/global-scope.h. */                                                                        \
+  V(TS_ALARM_INVOCATION_INFO)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

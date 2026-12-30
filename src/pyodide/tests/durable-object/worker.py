@@ -51,6 +51,11 @@ class DurableObjectExample(DurableObject, MixinTest):
             return Response("404")
 
     async def alarm(self, alarm_info):
+        # The info must stay a JS object with its attributes, whichever
+        # implementation TS_ALARM_INVOCATION_INFO selects.
+        assert alarm_info.retryCount == 0
+        assert alarm_info.isRetry is False
+        assert alarm_info.scheduledTime > 0
         self.alarm_triggered = True
 
     async def no_args_method(self):

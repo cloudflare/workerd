@@ -1,0 +1,20 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The AlarmInvocationInfo suite runs the same checks against each
+# implementation. See AGENTS.md. The C++ cell's @all-autogates variant
+# leaves TS_ALARM_INVOCATION_INFO off, since enabling it would swap in the
+# TypeScript implementation under a cell whose USING_TS_IMPL binding says
+# C++. The TypeScript cell enables the autogate itself.
+
+alarm_invocation_info_srcs = glob(["*.js"])
+
+wd_test(
+    src = "alarm-invocation-info-cpp.wd-test",
+    all_autogates_variant_excludes = ["ts-alarm-invocation-info"],
+    data = alarm_invocation_info_srcs,
+)
+
+wd_test(
+    src = "alarm-invocation-info-ts.wd-test",
+    data = alarm_invocation_info_srcs,
+)

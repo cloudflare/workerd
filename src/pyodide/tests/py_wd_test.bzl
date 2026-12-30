@@ -49,6 +49,7 @@ def _py_wd_test_helper(
         create_baseline_snapshot,
         args,
         feature_flags,
+        generate_all_autogates_variant,
         data = [],
         **kwargs):
     name_flag = name + "_" + python_flag
@@ -148,8 +149,9 @@ def _py_wd_test_helper(
         no_default_compat_date = True,
         # TODO(soon): at the time of disabling these they all passed but because of how slow python
         #             tests are we disabled them for now. We should re-enable them when we have
-        #             a better way to run them.
-        generate_all_autogates_variant = False,
+        #             a better way to run them. Until then a test that covers what an autogate
+        #             changes for Python opts in with `generate_all_autogates_variant = True`.
+        generate_all_autogates_variant = generate_all_autogates_variant,
         generate_all_compat_flags_variant = False,
         **kwargs
     )
@@ -248,10 +250,14 @@ def py_wd_test(
         use_snapshot = "stacked",
         create_baseline_snapshot = False,
         skip_default_data = False,
+        generate_all_autogates_variant = False,
         **kwargs):
     """A wd_test of a Python worker for each Pyodide version in `python_flags`.
 
     Args:
+      generate_all_autogates_variant: also generate the @all-autogates variants, which run with
+        every autogate on. Python tests are slow, so only tests that cover what an autogate changes
+        for Python opt in, such as the arguments a handler is given.
       create_baseline_snapshot: with the default `use_snapshot` and `make_snapshot`, each variant
         starts Pyodide from scratch, creates a baseline snapshot and then restores it, rather than
         stacking a dedicated snapshot on the released baseline snapshot.
@@ -291,6 +297,7 @@ def py_wd_test(
             use_snapshot = use_snapshot,
             create_baseline_snapshot = create_baseline_snapshot,
             feature_flags = feature_flags,
+            generate_all_autogates_variant = generate_all_autogates_variant,
             data = data,
             args = args,
             size = size,

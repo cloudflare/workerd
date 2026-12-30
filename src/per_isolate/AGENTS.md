@@ -206,6 +206,13 @@ at context creation, before any user code. C++ entry point:
   that global is first read; V8's default native setter replaces the property
   in place on assignment, and the getter writes the resolved value back if
   evaluation left the original property intact.
+- `handlers.ts` holds the objects the runtime passes to a Worker's event
+  handlers that are TypeScript rather than C++, such as the
+  `AlarmInvocationInfo` a Durable Object's `alarm()` handler is given under
+  the `TS_ALARM_INVOCATION_INFO` autogate. C++ requires it the first time it
+  needs one in a context. Put a small handler argument here, not in a module
+  of its own, as **OBJECTS THE RUNTIME HANDS TO USER CODE** below says; see
+  `src/tests/alarm-invocation-info/AGENTS.md`.
 - EventTarget subclasses reach the EventTarget they extend, C++ or
   TypeScript as the `TS_EVENT_TARGET` autogate says, only through
   `events/event-target-internals`; see `events/AGENTS.md`.
@@ -379,6 +386,71 @@ returns it from `Worker::Api::getEmbedderBootstrap()`.
   so a non-ASCII character in a string or template literal reaches users as
   its UTF-8 bytes, mangled. Error messages use plain ASCII punctuation (no
   em dashes or other typographic characters); comments are exempt.
+
+## OBJECTS THE RUNTIME HANDS TO USER CODE
+
+An object the runtime gives a Worker, such as a handler's argument, that
+replaces an instance of a C++ class under an autogate must look like that
+instance to everything that reads it, not only to JavaScript reading its
+properties. Two readers have relied on what a plain object lacks:
+
+- **The Python SDK** decides what an object is by its constructor's name.
+  The Python entrypoint converts a handler's arguments with Pyodide's
+  `to_py()`, which turns an object whose constructor is named `Object` into
+  a dict, and `_workers.py` (`src/pyodide/internal/workers-api/`) picks a
+  wrapper by `constructor.name`. A plain object reaches a Python handler as
+  a dict, without its attributes or methods.
+- **The serializer** (`jsg/ser.c++`) throws `DataCloneError` for a C++
+  instance, but copies a plain object, and reads the uncloneable mark only
+  on an object whose prototype is neither `Object.prototype` nor null. If
+  the TypeScript object could be cloned, stored or sent over RPC, a Worker
+  that came to rely on it would break when the autogate is turned off.
+
+The rule: with the autogate on, nothing may work that fails with it off,
+and nothing outside JavaScript may see a different object. So write a
+class, not a plain object:
+
+- **Name the class as the C++ class**, so that `constructor.name` and
+  `Object.getPrototypeOf()` match. Where the published type has the same
+  name, make the class an expression (`const XClass = class X { ... }`)
+  and keep the type an interface in the manifest; `handlers.ts` does this.
+- **Don't install it as a global** unless the C++ class is one. User code
+  can still reach the constructor as an instance's `constructor`, so the
+  constructor takes a module-private token and throws
+  `TypeError: Illegal constructor` without it, as a C++ class does.
+- **Mark the prototype** with `markAsRuntimeClass()` and
+  `removeToStringTagUnlessFlagged()` (`runtime-class.ts`), as `scheduler.ts`
+  does, so that it has the `Symbol.toStringTag` and the
+  `cloudflare:internal-class` marker JSG puts on the C++ class's prototype.
+- **Define attributes** in the constructor, where C++ registers them with
+  `JSG_READONLY_INSTANCE_PROPERTY`, as own read-only, enumerable,
+  configurable data properties (`defineDataProperty()` in `handlers.ts`),
+  in the order of the C++ instance's own keys.
+- **Call `markUncloneable(this)`** (`serialization.ts`) in the constructor,
+  so that `structuredClone()`, `storage.put()` and `postMessage()` throw
+  `DataCloneError`. RPC already refuses an instance of any class.
+- **Put methods on the prototype**, as JSG does, and brand-check the
+  receiver with a private field (`#brand in this`), throwing the Illegal
+  invocation error from `runtime-class.ts`, so that a detached call or a
+  Proxy receiver throws as with C++. A method that a C++-made object gets
+  through its prototype, such as an event's, checks a private symbol that
+  the module set on the object instead.
+
+On the C++ side, a signature that passes the object takes
+`kj::OneOf<jsg::Ref<CppClass>, jsg::JsObject>`, never a bare
+`jsg::JsObject`, as `ExportedHandler::AlarmInfo` (`api/global-scope.h`)
+does. One function checks the autogate and makes either, calling the
+module's export through `requireBootstrapExport()`
+(`makeAlarmInvocationInfo()` in `api/global-scope.c++`).
+
+The parity suite asserts the class name, `Illegal constructor`,
+`Object.prototype.toString()` and the marker, the
+`DataCloneError` of `structuredClone()`, `storage.put()` (where it has a
+Durable Object) and RPC, and a detached and a Proxy call of each method,
+the same in both cells: never as ledger rows. If Python Workers can receive
+the object, a Python test that reads its attributes and calls its methods
+generates its `@all-autogates` variant (`generate_all_autogates_variant` of
+`py_wd_test()`), since Python tests otherwise never run with autogates on.
 
 ## PRIMORDIALS USAGE
 

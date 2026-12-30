@@ -1,0 +1,29 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# Runs the AlarmInvocationInfo suite against the C++ implementation
+# (api/global-scope.h), with the flags the wd_test variants' dates give.
+# nodejs_compat is for node:assert, and rpc for the calls to
+# the Durable Object at the oldest date.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "alarm-invocation-info-cpp",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "main.js"),
+          (name = "checks", esModule = embed "checks.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+        durableObjectNamespaces = [
+          (className = "AlarmObject", uniqueKey = "alarm-invocation-info-cpp"),
+        ],
+        durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+        bindings = [
+          (name = "ns", durableObjectNamespace = "AlarmObject"),
+          (name = "USING_TS_IMPL", json = "false"),
+        ],
+      )
+    ),
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+  ],
+);
