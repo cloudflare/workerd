@@ -32,6 +32,12 @@ runs:
           $env:GITHUB_WORKSPACE,
           $env:RUNNER_TEMP
         ) -ErrorAction SilentlyContinue
+    - name: Delete macOS simulators
+      shell: bash
+      if: runner.os == 'macOS'
+      # The image comes with 58 GB of simulators, which nothing here uses, and leaves 43 GB free.
+      # The test binaries take almost all of that when a change makes every one of them link again.
+      run: xcrun simctl runtime delete all
     - name: Configure git hooks
       shell: bash
       # Configure git to quell an irrelevant warning for runners (they never commit / push).

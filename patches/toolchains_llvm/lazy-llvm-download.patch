@@ -1,0 +1,300 @@
+diff --git a/toolchain/BUILD.llvm_repo.tpl b/toolchain/BUILD.llvm_repo.tpl
+--- a/toolchain/BUILD.llvm_repo.tpl
++++ b/toolchain/BUILD.llvm_repo.tpl
+@@ -266,6 +266,23 @@ filegroup(
+     srcs = glob(["bin/llvm-dwp"], allow_empty = True),
+ )
+ 
++# Auxiliary tools that a slim distribution may lack (optional_toolchain_tools in
++# internal/common.bzl).
++filegroup(
++    name = "optional_tools",
++    srcs = glob(
++        [
++            "bin/clang-format",
++            "bin/clang-tidy",
++            "bin/clangd",
++            "bin/llvm-cov",
++            "bin/llvm-dwp",
++            "bin/llvm-profdata",
++        ],
++        allow_empty = True,
++    ),
++)
++
+ filegroup(
+     name = "install-name-tool",
+     srcs = ["bin/llvm-install-name-tool"],
+diff --git a/toolchain/extensions/llvm.bzl b/toolchain/extensions/llvm.bzl
+--- a/toolchain/extensions/llvm.bzl
++++ b/toolchain/extensions/llvm.bzl
+@@ -128,6 +128,7 @@ _attrs.pop("extra_linker_files_dict", None)
+ _attrs.pop("feature_condition", None)
+ _attrs.pop("feature_variants", None)
+ _attrs.pop("feature_base_llvm", None)
++_attrs.pop("distribution_metadata", None)
+ _attrs.pop("catalogue_runtime_roots", None)
+ 
+ # Tags cannot distinguish an omitted value from an explicitly supplied schema
+@@ -149,7 +150,7 @@ def _feature_override(tag):
+             settings[key] = value
+     return llvm_feature_override(features = tag.features, targets = tag.targets, reset = tag.reset, **settings)
+ 
+-_override_attrs = {key: value for key, value in _llvm_config_attrs.items() if not key.startswith("_") and key not in ["feature_condition", "feature_variants", "feature_base_llvm", "catalogue_runtime_roots"]}
++_override_attrs = {key: value for key, value in _llvm_config_attrs.items() if not key.startswith("_") and key not in ["feature_condition", "feature_variants", "feature_base_llvm", "distribution_metadata", "catalogue_runtime_roots"]}
+ _override_attrs.update(_llvm_repo_attrs)
+ _override_attrs.update({
+     "name": _attrs["name"],
+diff --git a/toolchain/internal/common.bzl b/toolchain/internal/common.bzl
+--- a/toolchain/internal/common.bzl
++++ b/toolchain/internal/common.bzl
+@@ -270,6 +270,9 @@ def attr_dict(attr):
+ 
+     return dict(tuples)
+ 
++# The `optional_tools` target of BUILD.llvm_repo.tpl lists the same tools.
++optional_toolchain_tools = ["clang-format", "clang-tidy", "clangd", "llvm-cov", "llvm-dwp", "llvm-profdata"]
++
+ def toolchain_tools(os, llvm_bin = None):
+     tools = dict(_toolchain_tools)
+     if os == "darwin":
+@@ -277,10 +280,9 @@ def toolchain_tools(os, llvm_bin = None):
+     if llvm_bin != None:
+         # Missing auxiliary tools must not prevent ordinary C/C++ builds.
+         # Required tools remain declared so incomplete compilers still fail.
+-        optional_tools = ["clang-format", "clang-tidy", "clangd", "llvm-cov", "llvm-dwp", "llvm-profdata"]
+         tools = {
+             tool: wrapper
+             for tool, wrapper in tools.items()
+-            if tool not in optional_tools or llvm_bin.get_child(tool).exists
++            if tool not in optional_toolchain_tools or llvm_bin.get_child(tool).exists
+         }
+     return tools
+diff --git a/toolchain/internal/configure.bzl b/toolchain/internal/configure.bzl
+--- a/toolchain/internal/configure.bzl
++++ b/toolchain/internal/configure.bzl
+@@ -29,6 +29,7 @@ load(
+     _is_absolute_path = "is_absolute_path",
+     _is_standalone_arch = "is_standalone_arch",
+     _list_to_string = "list_to_string",
++    _optional_toolchain_tools = "optional_toolchain_tools",
+     _os = "os",
+     _os_arch_pair = "os_arch_pair",
+     _os_bzl = "os_bzl",
+@@ -196,7 +197,12 @@ def llvm_config_impl(rctx):
+     if system_llvm:
+         use_absolute_paths_llvm = True
+ 
+-    distribution_metadata = _read_distribution_metadata(rctx, toolchain_root)
++    # Fetching a downloaded LLVM here would download it for every build that
++    # registers this toolchain, including those that never select it.
++    if rctx.attr.distribution_metadata:
++        distribution_metadata = json.decode(rctx.read(rctx.attr.distribution_metadata))
++    else:
++        distribution_metadata = _read_distribution_metadata(rctx, toolchain_root)
+     runtime_repositories = {target: str(label).rsplit(":", 1)[0] for label, target in rctx.attr.catalogue_runtime_roots.items()}
+     target_toolchain_roots = catalogue_target_roots(
+         distribution_metadata,
+@@ -206,10 +212,16 @@ def llvm_config_impl(rctx):
+         _os_arch_pair(os, arch),
+         rctx.attr.sysroot,
+     )
+-    target_distribution_metadata = {
+-        target: distribution_metadata if root == toolchain_root else _read_distribution_metadata(rctx, root)
+-        for target, root in target_toolchain_roots.items()
+-    }
++    catalogue_runtimes = distribution_metadata.get("target_runtimes", {})
++    target_distribution_metadata = {}
++    for target, root in target_toolchain_roots.items():
++        if root == toolchain_root:
++            metadata = distribution_metadata
++        elif target in catalogue_runtimes and root == runtime_repositories.get(target):
++            metadata = dict(catalogue_runtimes[target], target = target)
++        else:
++            metadata = _read_distribution_metadata(rctx, root)
++        target_distribution_metadata[target] = metadata
+ 
+     # Make sure the toolchain root and target toolchain roots either are both absolute or both not.
+     for target_toolchain_root in target_toolchain_roots.values():
+@@ -287,7 +299,11 @@ def llvm_config_impl(rctx):
+         # lookup. The wrapper executes them from the original LLVM installation.
+         wrapper_bin_prefix = "bin/"
+         tools_path_prefix = "bin/"
+-        llvm_bin = rctx.path(Label(toolchain_root + ":BUILD.bazel")).dirname.get_child("bin")
++
++        # A downloaded LLVM reports which optional tools it has in its own
++        # package, so that they need not be looked up, which would download it.
++        optional_tools = [] if rctx.attr.toolchain_roots else _optional_toolchain_tools
++        llvm_bin = rctx.path(Label(toolchain_root + ":BUILD.bazel")).dirname.get_child("bin") if rctx.attr.toolchain_roots else None
+         tools = _toolchain_tools(os, llvm_bin)
+         for tool_name, wrapper_name in tools.items():
+             rctx.template(
+@@ -298,7 +314,10 @@ def llvm_config_impl(rctx):
+                     "%{tool_name}": tool_name,
+                 },
+             )
+-            tool_inputs.append(llvm_dist_label_prefix + "bin/" + tool_name)
++            if tool_name not in optional_tools:
++                tool_inputs.append(llvm_dist_label_prefix + "bin/" + tool_name)
++        if optional_tools:
++            tool_inputs.append(llvm_dist_label_prefix + "optional_tools")
+         if not rctx.attr.toolchain_roots:
+             tool_libraries.append(llvm_dist_label_prefix + "runtime_shared_libraries")
+         symlinked_tools_str = "".join([
+diff --git a/toolchain/internal/feature_overrides.bzl b/toolchain/internal/feature_overrides.bzl
+--- a/toolchain/internal/feature_overrides.bzl
++++ b/toolchain/internal/feature_overrides.bzl
+@@ -31,7 +31,7 @@ def make_override(features = [], targets = [], reset = [], **settings):
+         if not target or target not in supported_os_arch_keys():
+             fail("invalid feature override target '{}'".format(target))
+     for key in list(settings.keys()) + reset:
+-        if key.startswith("_") or key in ["feature_condition", "feature_variants", "feature_base_llvm", "catalogue_runtime_roots"] or (key not in llvm_config_attrs and key not in llvm_repo_attrs):
++        if key.startswith("_") or key in ["feature_condition", "feature_variants", "feature_base_llvm", "distribution_metadata", "catalogue_runtime_roots"] or (key not in llvm_config_attrs and key not in llvm_repo_attrs):
+             fail("unknown or internal toolchain override attribute '{}'".format(key))
+     return dict(features = features, targets = targets, reset = reset, settings = settings)
+ 
+diff --git a/toolchain/internal/llvm_distributions.bzl b/toolchain/internal/llvm_distributions.bzl
+--- a/toolchain/internal/llvm_distributions.bzl
++++ b/toolchain/internal/llvm_distributions.bzl
+@@ -112,8 +112,8 @@ def _normalize_and_check_sha256(sha256):
+             return None, "Attribute sha256 needs exactly 64 hex characters."
+     return sha256.lower() if sha256 else sha256, None
+ 
+-def download_llvm(rctx):
+-    """Download the LLVM distribution for the given context."""
++def select_llvm(rctx):
++    """Select the LLVM distribution for the given context, without downloading it."""
+     urls = []
+     sha256 = None
+     strip_prefix = None
+@@ -147,16 +147,29 @@ def download_llvm(rctx):
+     metadata = _target_runtime_metadata(rctx, metadata, metadata.get("distribution", _distribution_basename(urls[0])))
+     host = host_info(rctx)
+     overlays = resolve_distribution_overlays(metadata, "{}-{}".format(host.os, host.arch), rctx.attr.libcxx_url)
++    return struct(
++        urls = urls,
++        sha256 = sha256,
++        strip_prefix = strip_prefix,
++        key = key,
++        update_sha256 = update_sha256,
++        metadata = dict(metadata, archive = _distribution_basename(metadata.get("distribution", urls[0]))),
++        overlays = overlays,
++    )
++
++def download_llvm(rctx):
++    """Download the LLVM distribution for the given context."""
++    selected = select_llvm(rctx)
+ 
+     res = rctx.download_and_extract(
+-        [_full_url(url) for url in urls],
+-        sha256 = sha256,
+-        stripPrefix = strip_prefix,
+-        auth = _get_auth(rctx, urls),
++        [_full_url(url) for url in selected.urls],
++        sha256 = selected.sha256,
++        stripPrefix = selected.strip_prefix,
++        auth = _get_auth(rctx, selected.urls),
+     )
+-    rctx.file("distribution_metadata.json", json.encode(dict(metadata, archive = _distribution_basename(metadata.get("distribution", urls[0])))))
++    rctx.file("distribution_metadata.json", json.encode(selected.metadata))
+ 
+-    for output, entry in overlays.items():
++    for output, entry in selected.overlays.items():
+         rctx.download_and_extract(
+             [_full_url(entry["url"])],
+             sha256 = entry["sha256"],
+@@ -184,8 +197,8 @@ def download_llvm(rctx):
+         )
+ 
+     updated_attrs = attr_dict(rctx.attr)
+-    if update_sha256:
+-        updated_attrs["sha256"].update([(key, res.sha256)])
++    if selected.update_sha256:
++        updated_attrs["sha256"].update([(selected.key, res.sha256)])
+     return updated_attrs
+ 
+ def _key_attrs(rctx):
+diff --git a/toolchain/internal/repo.bzl b/toolchain/internal/repo.bzl
+--- a/toolchain/internal/repo.bzl
++++ b/toolchain/internal/repo.bzl
+@@ -21,6 +21,7 @@ load(
+     "//toolchain/internal:llvm_distributions.bzl",
+     _download_llvm = "download_llvm",
+     _required_llvm_version_rctx = "required_llvm_version_rctx",
++    _select_llvm = "select_llvm",
+ )
+ 
+ _target_pairs = ", ".join(_supported_os_arch_keys())
+@@ -525,6 +526,7 @@ llvm_config_attrs.update({
+     "feature_condition": attr.label(doc = "Internal configuration predicate for a feature-conditioned toolchain variant."),
+     "feature_variants": attr.label_list(doc = "Internal registration manifests for feature-conditioned toolchain variants."),
+     "feature_base_llvm": attr.label(doc = "Internal shared LLVM archive for a feature variant."),
++    "distribution_metadata": attr.label(doc = "Internal metadata of the downloaded LLVM archive, available without downloading it."),
+     "linker": attr.string_dict(
+         mandatory = False,
+         doc = ("Linker selection for each target OS and architecture pair ({}). " +
+@@ -658,3 +660,13 @@ def llvm_repo_impl(rctx):
+             return rctx.repo_metadata(attrs_for_reproducibility = updated_attrs)
+     else:
+         return updated_attrs
++
++def llvm_metadata_repo_impl(rctx):
++    """Describe the archive that `llvm_repo_impl` downloads, without downloading it.
++
++    The toolchain repository is fetched whenever its toolchains are registered,
++    even if a build never selects them, so it must not depend on the archive.
++    """
++    metadata = _select_llvm(rctx).metadata if _platform_is_supported(rctx) else {}
++    rctx.file("BUILD.bazel", "exports_files([\"distribution_metadata.json\"])\n", executable = False)
++    rctx.file("distribution_metadata.json", json.encode(metadata), executable = False)
+diff --git a/toolchain/rules.bzl b/toolchain/rules.bzl
+--- a/toolchain/rules.bzl
++++ b/toolchain/rules.bzl
+@@ -27,6 +27,7 @@ load(
+     "//toolchain/internal:repo.bzl",
+     _common_attrs = "common_attrs",
+     _llvm_config_attrs = "llvm_config_attrs",
++    _llvm_metadata_repo_impl = "llvm_metadata_repo_impl",
+     _llvm_repo_attrs = "llvm_repo_attrs",
+     _llvm_repo_impl = "llvm_repo_impl",
+ )
+@@ -38,6 +39,12 @@ llvm = repository_rule(
+     implementation = _llvm_repo_impl,
+ )
+ 
++llvm_metadata = repository_rule(
++    attrs = _llvm_repo_attrs,
++    local = False,
++    implementation = _llvm_metadata_repo_impl,
++)
++
+ toolchain = repository_rule(
+     attrs = _llvm_config_attrs,
+     local = True,
+@@ -82,6 +89,7 @@ def llvm_toolchain(name, feature_overrides = [], **kwargs):
+             # This still permits overrides of every distribution attribute.
+             if can_share_llvm_archive(kwargs, override["settings"], override["reset"]):
+                 variant["feature_base_llvm"] = "@{}//:BUILD.bazel".format(name + "_llvm")
++                variant["distribution_metadata"] = _distribution_metadata(name)
+             variant["feature_condition"] = "@{}//:variant_{}".format(conditions_name, index)
+             _llvm_toolchain(name = variant_name, **variant)
+             manifests.append("@{}//:toolchain_manifest.json".format(variant_name))
+@@ -89,6 +97,9 @@ def llvm_toolchain(name, feature_overrides = [], **kwargs):
+         kwargs["feature_variants"] = manifests
+     _llvm_toolchain(name = name, **kwargs)
+ 
++def _distribution_metadata(name):
++    return "@{}//:distribution_metadata.json".format(name + "_llvm_metadata")
++
+ def _llvm_toolchain(name, **kwargs):
+     if kwargs.get("llvm_version") and kwargs.get("llvm_versions"):
+         fail("Exactly one of llvm_version or llvm_versions must be set")
+@@ -135,6 +146,8 @@ def _llvm_toolchain(name, **kwargs):
+             if (k not in _llvm_config_attrs.keys()) or (k in _common_attrs.keys())
+         }
+         llvm(name = name + "_llvm", **llvm_args)
++        llvm_metadata(name = name + "_llvm_metadata", **llvm_args)
++        kwargs["distribution_metadata"] = _distribution_metadata(name)
+ 
+     if not kwargs.get("toolchain_roots"):
+         runtime_roots = {}

@@ -13,6 +13,10 @@ single_version_override(
     patches = [
         "//:patches/toolchains_llvm/per-action-files.patch",
         "//:patches/toolchains_llvm/libcxx-archive.patch",
+        # Registering a toolchain must not download its LLVM: the Linux toolchains (below) are
+        # registered on every host, and unpacking their two LLVMs can fill a macOS CI runner's disk.
+        # Upstream: https://github.com/bazel-contrib/toolchains_llvm/pull/1026
+        "//:patches/toolchains_llvm/lazy-llvm-download.patch",
     ],
 )
 
