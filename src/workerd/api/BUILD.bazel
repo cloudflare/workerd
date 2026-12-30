@@ -1220,6 +1220,7 @@ kj_test(
 kj_test(
     src = "output-gate-test.c++",
     deps = [
+        ":r2",
         "//src/workerd/io",
         "//src/workerd/io:worker-interface",
         "//src/workerd/tests:test-fixture",
