@@ -4,6 +4,8 @@
 
   - `jsg-shared-visit`: flags visitForGc() bodies that visit through a shared
     owner (kj::Rc, kj::Arc, or a kj::Own of a refcounted type).
+  - `jsg-stable-visit`: flags visitForGc() bodies that visit a member under a
+    condition that does not depend on that member.
   - `jsg-thread-bound-member`: flags JSG resource members that only an
     IoContext's thread may touch (non-atomic shared ownership, KJ async and
     I/O objects) held without an IoOwn.
@@ -78,6 +80,7 @@ filegroup(
         "promise-borrow.c++",
         "promise-ignore-result.c++",
         "shared-visit.c++",
+        "stable-visit.c++",
         "thread-bound-member.c++",
         "traced-own.c++",
         "unsafe-continuation-capture.c++",
@@ -103,6 +106,7 @@ filegroup(
         "promise-borrow.h",
         "promise-ignore-result.h",
         "shared-visit.h",
+        "stable-visit.h",
         "thread-bound-member.h",
         "traced-own.h",
         "unsafe-continuation-capture.h",
@@ -334,6 +338,22 @@ sh_test(
     data = [
         ":shared-visit-negative-test.c++",
         ":shared-visit-positive-test.c++",
+        ":workerd-lint",
+        "//tools:clang-tidy",
+    ],
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+sh_test(
+    name = "stable-visit-test",
+    srcs = ["stable-visit-test.sh"],
+    data = [
+        ":stable-visit-negative-test.c++",
+        ":stable-visit-positive-test.c++",
         ":workerd-lint",
         "//tools:clang-tidy",
     ],

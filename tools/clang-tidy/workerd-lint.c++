@@ -18,6 +18,7 @@
 //   - promise-borrow.c++: workerd-promise-borrow check
 //   - promise-ignore-result.c++: workerd-promise-ignore-result check
 //   - shared-visit.c++: jsg-shared-visit check
+//   - stable-visit.c++: jsg-stable-visit check
 //   - thread-bound-member.c++: jsg-thread-bound-member check
 //   - visit-for-gc.c++: jsg-visit-for-gc check
 //   - unsafe-continuation-capture.c++: workerd-unsafe-continuation-capture check
@@ -35,6 +36,7 @@
 #include "promise-borrow.h"
 #include "promise-ignore-result.h"
 #include "shared-visit.h"
+#include "stable-visit.h"
 #include "thread-bound-member.h"
 #include "traced-own.h"
 #include "unsafe-continuation-capture.h"
@@ -60,6 +62,7 @@ class WorkerdLintModule: public clang::tidy::ClangTidyModule {
     CheckFactories.registerCheck<PromiseBorrowCheck>("workerd-promise-borrow");
     CheckFactories.registerCheck<PromiseIgnoreResultCheck>("workerd-promise-ignore-result");
     CheckFactories.registerCheck<SharedVisitCheck>("jsg-shared-visit");
+    CheckFactories.registerCheck<StableVisitCheck>("jsg-stable-visit");
     CheckFactories.registerCheck<ThreadBoundMemberCheck>("jsg-thread-bound-member");
     CheckFactories.registerCheck<TracedOwnCheck>("jsg-traced-own");
     CheckFactories.registerCheck<UnsafeContinuationCaptureCheck>(

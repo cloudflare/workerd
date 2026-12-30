@@ -50,6 +50,17 @@ that adds workerd-specific static checks:
   depending on which visited last. Suppress a deliberate shared visit with
   `// NOLINT(jsg-shared-visit)` plus the reason. Test:
   `//tools/clang-tidy:shared-visit-test`.
+- `jsg-stable-visit`: flags a visit, from a function handed the `jsg::GcVisitor`, that runs
+  under a condition that does not name the visited member: an `if`, an early return (including
+  one inside a `KJ_IF_SOME` or `KJ_SWITCH_ONEOF`), a `switch`, a loop condition, or a `&&`/`||`
+  operand. A handle that one trace visits and a later one skips while the object still holds it
+  is freed under it. Conditions on the member's own `kj::Maybe` or `kj::OneOf` state pass, and so
+  do conditions made only of constants and `util::Autogate::isEnabled()` reads with a constant
+  key (directly or through a static helper called with constant arguments that reads no mutable
+  static or global). Suppress a deliberate site, where the
+  holder makes the handle strong before the condition changes, with
+  `// NOLINT(jsg-stable-visit)` plus the reason. Test:
+  `//tools/clang-tidy:stable-visit-test`.
 - `jsg-js-reentry`: flags a local reference, pointer, iterator, or view into
   JSG-owned state that is used after, or is the receiver of, a call that can run
   JavaScript. A call can run JavaScript when its callee takes a `jsg::Lock&`, is
