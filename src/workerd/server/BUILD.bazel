@@ -424,6 +424,7 @@ wd_rust_test(
         "server-test/harness.rs",
         "server-test/harness-test.rs",
         "server-test/http.rs",
+        "server-test/http-options.rs",
         "server-test/tail.rs",
     ],
     crate_name = "server_test",
@@ -447,6 +448,7 @@ wd_rust_test(
         "//src/workerd/server/server:workerd-server",
         "@crates_vendor//capnp",
         "@crates_vendor//futures",
+        "@crates_vendor//tokio",
     ],
 )
 

@@ -193,7 +193,7 @@ impl Loop {
                 return Some(output);
             }
             let mut runtime = self.runtime.borrow_mut();
-            runtime.run_until_idle().expect("turning the event loop");
+            run_until_idle(&mut runtime);
             if signal.take() {
                 // Woken while the loop ran: poll again.
                 continue;
@@ -207,13 +207,20 @@ impl Loop {
         }
     }
 
-    /// `ws.poll()`: runs the loop without blocking, as `kj_rs_tokio::Runtime::run_until_idle()`
-    /// describes.
+    /// `ws.poll()`: runs the loop without blocking, as `run_until_idle()` describes.
     fn run_until_idle(&self) {
-        self.runtime
-            .borrow_mut()
-            .run_until_idle()
-            .expect("turning the event loop");
+        run_until_idle(&mut self.runtime.borrow_mut());
+    }
+}
+
+/// `ws.poll()`: runs the loop until it is idle, without blocking. After a blocking wait that ended
+/// with KJ events still queued, `kj_rs_tokio::Runtime::run_until_idle()` gives tokio a single yield
+/// once KJ's queue empties, unless a wall-clock interval has passed, so whether a tokio task that
+/// needs more than one has finished would depend on the time. Its second call always gives tokio
+/// its full pass. The C++ harness's `promise.poll(ws)` has the first call's behaviour only.
+fn run_until_idle(runtime: &mut kj_rs_tokio::Runtime) {
+    for _ in 0..2 {
+        runtime.run_until_idle().expect("turning the event loop");
     }
 }
 
@@ -256,6 +263,14 @@ pub struct TestStream<'a> {
     premature: Option<u8>,
 }
 
+/// A text/plain 200 response with `body`.
+fn http_200(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\nContent-Length: {}\nContent-Type: text/plain;charset=UTF-8\n\n{body}",
+        body.len()
+    )
+}
+
 impl<'a> TestStream<'a> {
     fn new(event_loop: &'a Loop, stream: KjOwn<ffi::AsyncIoStream>) -> Self {
         Self {
@@ -289,11 +304,12 @@ impl<'a> TestStream<'a> {
 
     #[track_caller]
     pub fn recv_http_200(&mut self, expected_response: &str) {
-        self.recv(&format!(
-            "HTTP/1.1 200 OK\nContent-Length: {}\nContent-Type: text/plain;charset=UTF-8\n\n{}",
-            expected_response.len(),
-            expected_response
-        ));
+        self.recv(&http_200(expected_response));
+    }
+
+    /// Sends the response `recv_http_200()` expects.
+    pub fn send_http_200(&mut self, response: &str) {
+        self.send(&http_200(response));
     }
 
     #[track_caller]
