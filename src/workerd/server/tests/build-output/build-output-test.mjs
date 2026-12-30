@@ -19,9 +19,32 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { arch, env, platform } from 'node:process';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert';
 import { serve } from '../wrangler-serve.mjs';
+
+// Each case starts one or more `workerd` processes, so Bazel runs the cases
+// in shards (`shard_count`): a shard runs every SHARDS-th case declared,
+// starting at its SHARD-th.
+const SHARDS = Number(env.TEST_TOTAL_SHARDS ?? 1);
+const SHARD = Number(env.TEST_SHARD_INDEX ?? 0);
+assert.ok(
+  Number.isInteger(SHARDS) &&
+    SHARDS >= 1 &&
+    Number.isInteger(SHARD) &&
+    SHARD >= 0 &&
+    SHARD < SHARDS,
+  `invalid shard ${env.TEST_SHARD_INDEX}/${env.TEST_TOTAL_SHARDS}`
+);
+if (env.TEST_SHARD_STATUS_FILE !== undefined) {
+  await writeFile(env.TEST_SHARD_STATUS_FILE, '');
+}
+let declared = 0;
+function test(...args) {
+  if (declared++ % SHARDS === SHARD) {
+    nodeTest(...args);
+  }
+}
 
 const WORKER = '.cloudflare/output/v1/workers/default';
 
@@ -277,28 +300,45 @@ test('a build output with secret bindings', async (t) => {
   );
 });
 
-test('worker-loader bindings work across project configs without --experimental', async (t) => {
-  const workerSource = `
-    export default {
-      async fetch(request, env) {
-        const make = (label) => ({
-          compatibilityDate: '2026-01-01',
-          mainModule: 'main.js',
-          modules: {
-            'main.js': \`export default { fetch() { return new Response(\${JSON.stringify(label)}); } };\`,
-          },
-        });
-        const a = env.LOADER_A.get('shared-name', () => make('from-a'));
-        const b = env.LOADER_B.get('shared-name', () => make('from-b'));
-        const [ra, rb] = await Promise.all([
-          a.getEntrypoint().fetch(request).then((r) => r.text()),
-          b.getEntrypoint().fetch(request).then((r) => r.text()),
-        ]);
-        return Response.json({ ra, rb });
-      },
-    };
-  `;
+const WORKER_LOADER_SOURCE = `
+  export default {
+    async fetch(request, env) {
+      const make = (label) => ({
+        compatibilityDate: '2026-01-01',
+        mainModule: 'main.js',
+        modules: {
+          'main.js': \`export default { fetch() { return new Response(\${JSON.stringify(label)}); } };\`,
+        },
+      });
+      const a = env.LOADER_A.get('shared-name', () => make('from-a'));
+      const b = env.LOADER_B.get('shared-name', () => make('from-b'));
+      const [ra, rb] = await Promise.all([
+        a.getEntrypoint().fetch(request).then((r) => r.text()),
+        b.getEntrypoint().fetch(request).then((r) => r.text()),
+      ]);
+      return Response.json({ ra, rb });
+    },
+  };
+`;
 
+async function wranglerLoaderProject() {
+  const dir = await mkdtemp(
+    join(env.TEST_TMPDIR ?? tmpdir(), 'loader-wrangler-')
+  );
+  await write(dir, {
+    'wrangler.jsonc': JSON.stringify({
+      name: 'app',
+      main: 'index.js',
+      compatibility_date: '2026-01-01',
+      no_bundle: true,
+      worker_loaders: [{ binding: 'LOADER_A' }, { binding: 'LOADER_B' }],
+    }),
+    'index.js': WORKER_LOADER_SOURCE,
+  });
+  return dir;
+}
+
+test('worker-loader in cloudflare.config.json and build output', async (t) => {
   // 1. cloudflare.config.json
   const sourceDir = await mkdtemp(
     join(env.TEST_TMPDIR ?? tmpdir(), 'loader-source-')
@@ -315,7 +355,7 @@ test('worker-loader bindings work across project configs without --experimental'
         },
       },
     }),
-    'index.js': workerSource,
+    'index.js': WORKER_LOADER_SOURCE,
   });
   const sourceServer = await serve(
     sourceDir,
@@ -345,7 +385,7 @@ test('worker-loader bindings work across project configs without --experimental'
       },
       manifest: { type: 'partial', mainModule: 'index.js', modules: {} },
     }),
-    [`${WORKER}/bundle/index.js`]: workerSource,
+    [`${WORKER}/bundle/index.js`]: WORKER_LOADER_SOURCE,
   });
   const outputServer = await serve(outputDir, [], {}, '');
   assert.ok(outputServer.stop, outputServer.stderr);
@@ -355,21 +395,11 @@ test('worker-loader bindings work across project configs without --experimental'
     rb: 'from-b',
   });
   await outputServer.stop();
+});
 
-  // 3. wrangler.jsonc (also verify --multithreaded and compiled binary config)
-  const wranglerDir = await mkdtemp(
-    join(env.TEST_TMPDIR ?? tmpdir(), 'loader-wrangler-')
-  );
-  await write(wranglerDir, {
-    'wrangler.jsonc': JSON.stringify({
-      name: 'app',
-      main: 'index.js',
-      compatibility_date: '2026-01-01',
-      no_bundle: true,
-      worker_loaders: [{ binding: 'LOADER_A' }, { binding: 'LOADER_B' }],
-    }),
-    'index.js': workerSource,
-  });
+test('worker-loader in wrangler.jsonc and --multithreaded', async (t) => {
+  const wranglerDir = await wranglerLoaderProject();
+
   const wranglerServer = await serve(wranglerDir, [], {}, 'wrangler.jsonc');
   assert.ok(wranglerServer.stop, wranglerServer.stderr);
   t.after(wranglerServer.stop);
@@ -392,6 +422,10 @@ test('worker-loader bindings work across project configs without --experimental'
     rb: 'from-b',
   });
   await mtServer.stop();
+});
+
+test('worker-loader in a compiled wrangler.jsonc binary', async (t) => {
+  const wranglerDir = await wranglerLoaderProject();
 
   await writeFile(
     join(wranglerDir, 'app.bin'),

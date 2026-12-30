@@ -1,6 +1,9 @@
 load("//:build/wd_js_test.bzl", "wd_js_test")
 
-# Serve a project from source or .cloudflare/output.
+# Serve a project from source or .cloudflare/output. Each case starts one or
+# more workerd processes, which can exceed the 15 s medium timeout on loaded
+# arm64 debug executors when run sequentially in one action, so they run in
+# shards.
 wd_js_test(
     name = "build-output-test",
     data = [
@@ -10,5 +13,6 @@ wd_js_test(
     ] + glob(["fixtures/**"]),
     entry_point = "build-output-test.mjs",
     env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    shard_count = 4,
     tags = ["js-test"],
 )
