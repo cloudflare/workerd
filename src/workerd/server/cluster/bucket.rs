@@ -376,7 +376,7 @@ impl Bucket {
     /// version than the guarded one. If it still holds the guarded version,
     /// or is still absent, the refusal was of a copy of this write that the
     /// bucket had not yet applied, and may yet: one sent before a lost
-    /// connection or a 503 (`Client::exchange`), or beside it
+    /// connection, a 500 or a 503 (`Client::exchange`), or beside it
     /// (`http::prompt`), which R2 answers with a conflict (409) while it is
     /// in progress. The write is then sent again under the same guard after
     /// `pause`, of which at most one copy lands, and a refusal of it is

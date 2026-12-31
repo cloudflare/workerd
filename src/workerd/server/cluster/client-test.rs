@@ -253,17 +253,26 @@ async fn retried(
     let written = Ok(format!("Some({:?})", version.1));
     let closed = "client error (SendRequest): connection closed before message completed";
     for (call_, statuses, expected) in [
-        // A 429 or 503 may follow a write the bucket applied, and a guard
-        // that fails after it may fail against that write.
+        // A 429, 500 or 503 may follow a write the bucket applied, and a
+        // guard that fails after it may fail against that write.
         (Call::PutIfAbsent, &[503, 412][..], unknown(412)),
         (Call::PutIfAbsent, &[503, 409], unknown(409)),
         (Call::PutIfAbsent, &[429, 412], unknown(412)),
         (Call::PutIfAbsent, &[503, 429, 412], unknown(412)),
+        (Call::PutIfAbsent, &[500, 412], unknown(412)),
+        (Call::PutIfAbsent, &[500, 409], unknown(409)),
         (Call::PutIfAbsent, &[503, 200], written.clone()),
+        (Call::PutIfAbsent, &[500, 200], written.clone()),
         (Call::PutIfAbsent, &[429, 200], written.clone()),
         (Call::PutIfAbsent, &[412], Ok("None".into())),
         // A write without a guard fails no guard.
         (Call::Put, &[503, 200], Ok("written".into())),
+        (Call::Put, &[500, 200], Ok("written".into())),
+        (Call::Get, &[500, 200], Ok(format!("Some({:?})", version.1))),
+        // One that keeps failing is the answer once the pauses run out, and
+        // a refusal that would only repeat is the answer at once.
+        (Call::Put, &[500; 5], Err("PUT k: 500 ".into())),
+        (Call::Put, &[403], Err("PUT k: 403 ".into())),
         (
             Call::Put,
             &[503, 412],
@@ -432,7 +441,7 @@ async fn end_to_end<D: Dialect>(
     }
 }
 
-/// The first pause of the 429/503 backoff in the end-to-end tests, which
+/// The first pause of the 429/500/503 backoff in the end-to-end tests, which
 /// check what the retries answer and not when.
 const BACKOFF: Duration = Duration::from_millis(5);
 

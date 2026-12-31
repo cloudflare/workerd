@@ -235,7 +235,7 @@ pub struct Client<D> {
     addressing: Addressing,
     /// This node's wall clock less the bucket's, at the last response.
     skew_ms: Cell<Option<i64>>,
-    /// The first pause of the 429/503 backoff (`BACKOFF`).
+    /// The first pause of the 429/500/503 backoff (`BACKOFF`).
     backoff: Duration,
 }
 
@@ -289,7 +289,7 @@ impl<D> Client<D> {
         &self.addressing
     }
 
-    /// With the 429/503 backoff's first pause `pause` rather than
+    /// With the 429/500/503 backoff's first pause `pause` rather than
     /// `BACKOFF`, the others in proportion: for tests that would otherwise
     /// wait out seconds of it.
     #[must_use]
@@ -741,7 +741,8 @@ impl<D: Dialect> Client<D> {
     /// R2 answers 429 to more than about one write a second to one key, and
     /// a leader record is written twice in a row when an object reclaims:
     /// under a 10,000-object kill, four reclaims failed that way and dropped
-    /// their objects. So is one whose connection failed before it answered
+    /// their objects. So is one it answered 500, a fault of its own that
+    /// may pass. So is one whose connection failed before it answered
     /// (`http::Failure::Lost`, `http::Failure::Unsent`), which hyper does
     /// not send again itself once its dispatcher has taken it, nor on a new
     /// connection: a bucket closing an idle pooled connection as a request
@@ -827,7 +828,7 @@ impl<D: Dialect> Client<D> {
                 reauthorized = true;
                 continue;
             }
-            if !matches!(response.status, 429 | 503) || pause > self.backoff * MAX_BACKOFF {
+            if !matches!(response.status, 429 | 500 | 503) || pause > self.backoff * MAX_BACKOFF {
                 return Ok(Sent {
                     response,
                     maybe_applied,
@@ -876,8 +877,9 @@ pub struct Sent {
     pub response: HttpResponse,
     /// Whether an attempt before the one answered may have been applied, so
     /// that the bucket may have answered this one against it. One answered
-    /// 429 or 503 may have been: a 503 may come from anywhere on the way,
-    /// after the bucket applied the request, and that a store's 429 refuses
+    /// 429, 500 or 503 may have been: a 500 says nothing of how far the
+    /// bucket got, a 503 may come from anywhere on the way, after the
+    /// bucket applied the request, and that a store's 429 refuses
     /// before anything applies is that store's to promise, which not every
     /// S3-compatible one does. So may one whose connection failed after
     /// hyper took it (`http::Failure::Lost`): the bucket may have received
@@ -922,21 +924,21 @@ const fn call_for<'a>(
 
 /// Whether `response` answers its request for good while another copy of
 /// the request is in flight (`http::attempt`), rather than wait for that
-/// one's answer. A refusal (429, 503) did nothing, and says nothing of the
-/// other copy. A guarded write's failed guard (412) or concurrent write
-/// (R2's 409) may be the other copy's own write, landed or in progress,
-/// whose answer is then its success; without that answer, the write's
-/// outcome is unknown (`Sent::maybe_applied`). S3 and Cloud Storage answer
-/// alike.
+/// one's answer. A refusal (429, 503) or a fault of the bucket's (500) says
+/// nothing of the other copy. A guarded write's failed guard (412) or
+/// concurrent write (R2's 409) may be the other copy's own write, landed or
+/// in progress, whose answer is then its success; without that answer, the
+/// write's outcome is unknown (`Sent::maybe_applied`). S3 and Cloud Storage
+/// answer alike.
 const fn settles(guarded: bool, response: &HttpResponse) -> bool {
     match response.status {
-        429 | 503 => false,
+        429 | 500 | 503 => false,
         409 | 412 => !guarded,
         _ => true,
     }
 }
 
-/// The pause before a request the bucket refused with a 429 or 503, or whose
+/// The pause before a request the bucket answered 429, 500 or 503, or whose
 /// connection failed before it answered, is sent again, doubled for each
 /// such failure after it, up to `MAX_BACKOFF` times this: 250 ms, 0.5, 1 and
 /// 2 s, after which the failure is the answer.
