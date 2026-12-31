@@ -127,14 +127,9 @@ export const missingValues = {
       () => als.enterWith(),
       notOfType('AsyncLocalStorage', 'enterWith', 1, 'Value')
     );
-    throws(() => als.enterWith(undefined), {
-      name: 'Error',
-      message: 'asyncLocalStorage.enterWith() is not implemented',
-    });
-    throws(() => als.disable(), {
-      name: 'Error',
-      message: 'asyncLocalStorage.disable() is not implemented',
-    });
+    als.enterWith(undefined);
+    strictEqual(als.getStore(), undefined);
+    strictEqual(als.disable(), als);
   },
 };
 

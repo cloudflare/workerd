@@ -70,12 +70,11 @@ class AsyncLocalStorage final: public jsg::Object {
   // Equivalent to AsyncLocalStorage.bind((cb, ...args) => cb(...args)).
   static v8::Local<v8::Function> snapshot(jsg::Lock& js);
 
-  inline void enterWith(jsg::Lock&, v8::Local<v8::Value>) {
-    JSG_FAIL_REQUIRE(Error, "asyncLocalStorage.enterWith() is not implemented");
-  }
+  void enterWith(jsg::Lock& js, v8::Local<v8::Value> store);
 
-  inline void disable(jsg::Lock&) {
-    JSG_FAIL_REQUIRE(Error, "asyncLocalStorage.disable() is not implemented");
+  jsg::Ref<AsyncLocalStorage> disable() {
+    enabled = false;
+    return JSG_THIS;
   }
 
   kj::StringPtr getName();
@@ -96,8 +95,8 @@ class AsyncLocalStorage final: public jsg::Object {
       getStore(): T | undefined;
       run<R, TArgs extends any[]>(store: T, callback: (...args: TArgs) => R, ...args: TArgs): R;
       exit<R, TArgs extends any[]>(callback: (...args: TArgs) => R, ...args: TArgs): R;
-      enterWith(store: T): never;
-      disable(): never;
+      enterWith(store: T): void;
+      disable(): this;
       static bind<Func extends (...args: any[]) => any>(fn: Func): Func;
       static snapshot<R, TArgs extends any[]>(): (fn: (...args: TArgs) => R, ...args: TArgs) => R;
     });
@@ -113,6 +112,7 @@ class AsyncLocalStorage final: public jsg::Object {
     if (defaultValue != kj::none) return kj::none;
     auto clone = kj::refcounted<AsyncLocalStorage>();
     clone->name = name.clone();
+    clone->enabled = enabled;
     return ownAsWrappable(kj::mv(clone));
   }
 
@@ -120,6 +120,7 @@ class AsyncLocalStorage final: public jsg::Object {
   kj::Arc<jsg::AsyncContextFrame::StorageKey> key;
   kj::Maybe<jsg::JsRef<jsg::JsValue>> defaultValue;
   kj::Maybe<kj::String> name;
+  bool enabled = true;
 
   void visitForGc(jsg::GcVisitor& visitor) {
     visitor.visit(defaultValue);

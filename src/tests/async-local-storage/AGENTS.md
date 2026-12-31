@@ -34,12 +34,13 @@ node-internal:async_hooks' `AsyncContextKey`, `CapturedAsyncContext` and
 - **Arguments** (`arguments.js`): JSG's receiver check, conversion order and
   messages. Calling a constructor without `new` throws; `run()` and
   `enterWith()` with no argument throw for the missing value before the
-  callback is looked at. `enterWith()` and `disable()` throw "not
-  implemented"; `triggerAsyncId` in the AsyncResource options throws.
+  callback is looked at; `triggerAsyncId` in the AsyncResource options throws.
 - **Semantics** (`semantics.js`): `run()` and `exit()` call the callback with
   the global as `this` and restore the prior store when it returns or throws.
-  `exit()` stores `undefined`, which hides the default value. Bound functions
-  and snapshots run in the frame current when they were made.
+  `exit()` stores `undefined`, which hides the default value. `enterWith()`
+  switches the current frame without restoring it; `disable()` returns the
+  instance and makes `getStore()`, `run()`, `exit()` and `enterWith()` no-ops.
+  Bound functions and snapshots run in the frame current when they were made.
 - **Propagation** (`propagation.js`): through `await`, promise reactions,
   `queueMicrotask()`, timers, `fetch()`, EventTarget, diagnostics_channel and
   EventEmitterAsyncResource. Thenables' `then()` sees no store.

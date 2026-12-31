@@ -38,6 +38,7 @@ export {
   boundFunctions,
   snapshots,
   asyncResources,
+  enterWithAndDisable,
 } from 'semantics';
 
 export {
