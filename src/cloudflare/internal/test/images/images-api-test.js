@@ -130,6 +130,63 @@ export const test_images_transform = {
   },
 };
 
+export const test_images_transform_metadata = {
+  /**
+   * @param {unknown} _
+   * @param {Env} env
+   */
+  async test(_, env) {
+    const result = await env.images
+      .input(inputStream(['png']))
+      .transform({ rotate: 90 })
+      .output({ format: 'image/avif', metadata: 'keep' });
+
+    const body = await result.response().json();
+
+    assert.deepStrictEqual(body, {
+      image: 'png',
+      output_format: 'image/avif',
+      transforms: [{ imageIndex: 0, rotate: 90 }],
+      metadata: 'keep',
+    });
+  },
+};
+
+export const test_images_transform_metadata_unset = {
+  /**
+   * @param {unknown} _
+   * @param {Env} env
+   */
+  async test(_, env) {
+    const result = await env.images
+      .input(inputStream(['png']))
+      .transform({ rotate: 90 })
+      .output({ format: 'image/avif' });
+
+    const body = await result.response().json();
+
+    assert.strictEqual('metadata' in body, false);
+  },
+};
+
+export const test_images_transform_metadata_passthrough = {
+  /**
+   * @param {unknown} _
+   * @param {Env} env
+   */
+  async test(_, env) {
+    const result = await env.images
+      .input(inputStream(['png']))
+      .transform({ rotate: 90 })
+      // @ts-expect-error - deliberately invalid
+      .output({ format: 'image/avif', metadata: 'invalid' });
+
+    const body = await result.response().json();
+
+    assert.strictEqual(body.metadata, 'invalid');
+  },
+};
+
 export const test_images_response_default_headers = {
   /**
    * @param {unknown} _
