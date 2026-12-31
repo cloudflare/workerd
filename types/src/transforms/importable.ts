@@ -40,6 +40,31 @@ function createVisitor(ctx: ts.TransformationContext): ts.Visitor {
     ) {
       return;
     }
+    // `defines/disposable.d.ts` declares an empty `Disposable` for TypeScript
+    // versions before 5.2 and relies on it merging with the standard lib's.
+    // Exported from a module it would be a separate type that shadows the
+    // lib's, and types that extend it would lose `[Symbol.dispose]`, so keep
+    // it global instead.
+    if (
+      ts.isInterfaceDeclaration(node) &&
+      node.name.text === "Disposable" &&
+      node.members.length === 0
+    ) {
+      return createGlobalAugmentation(node);
+    }
     return ensureStatementModifiers(ctx, node, { export: true });
   };
+}
+
+function createGlobalAugmentation(
+  node: ts.InterfaceDeclaration
+): ts.ModuleDeclaration {
+  const declaration = ts.factory.createModuleDeclaration(
+    [ts.factory.createToken(ts.SyntaxKind.DeclareKeyword)],
+    ts.factory.createIdentifier("global"),
+    ts.factory.createModuleBlock([node]),
+    ts.NodeFlags.GlobalAugmentation
+  );
+  // Keep the comment explaining the interface
+  return ts.setTextRange(declaration, node);
 }
