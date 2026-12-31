@@ -36,7 +36,7 @@ interface Hyperdrive {
    */
   readonly ip: string;
   /*
-   * The port that must be paired the the host field when connecting.
+   * The port that must be paired with the host field when connecting.
    */
   readonly port: number;
   /*
