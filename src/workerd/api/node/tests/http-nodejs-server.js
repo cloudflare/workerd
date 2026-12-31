@@ -57,6 +57,13 @@ const helloWorldServer = http.createServer((req, res) => {
       });
       res.end();
       break;
+    case 'multiple-set-cookie':
+      res.setHeader('Set-Cookie', [
+        'a=1; Expires=Wed, 23 Dec 2026 10:00:00 GMT',
+        'b=2; Path=/',
+      ]);
+      res.end();
+      break;
     default:
       res.end();
   }

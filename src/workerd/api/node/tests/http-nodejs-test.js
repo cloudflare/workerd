@@ -505,6 +505,42 @@ export const testSetMaxIdleHTTPParsers = {
   },
 };
 
+export const testHttpResponseMultipleSetCookie = {
+  async test(_ctrl, env) {
+    const expected = [
+      'a=1; Expires=Wed, 23 Dec 2026 10:00:00 GMT',
+      'b=2; Path=/',
+    ];
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const req = http.get(
+      {
+        hostname: env.SIDECAR_HOSTNAME,
+        port: env.HELLO_WORLD_SERVER_PORT,
+        path: '/multiple-set-cookie',
+      },
+      (res) => {
+        try {
+          deepStrictEqual(res.headers['set-cookie'], expected);
+          deepStrictEqual(res.headersDistinct['set-cookie'], expected);
+          const rawSetCookies = [];
+          for (let i = 0; i < res.rawHeaders.length; i += 2) {
+            if (res.rawHeaders[i] === 'set-cookie') {
+              rawSetCookies.push(res.rawHeaders[i + 1]);
+            }
+          }
+          deepStrictEqual(rawSetCookies, expected);
+          res.resume();
+          resolve();
+        } catch (err) {
+          reject(err);
+        }
+      }
+    );
+    req.on('error', reject);
+    await promise;
+  },
+};
+
 // The following tests does not make sense for workerd
 //
 // - [ ] test/parallel/test-http-parser-bad-ref.js
