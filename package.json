@@ -14,10 +14,10 @@
     "astring": "^1.9.0",
     "capnp-es": "0.0.16",
     "chrome-remote-interface": "^0.34.0",
-    "esbuild": "^0.27.7",
-    "eslint": "^10.8.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
     "expect-type": "^1.4.0",
-    "typescript-eslint": "^8.66.0"
+    "typescript-eslint": ">=8.66.0 <8.73.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -26,9 +26,15 @@
     "packageExtensions": {
       "@opennextjs/cloudflare": {
         "dependencies": {
-          "esbuild": "^0.27.7"
+          "esbuild": "^0.28.2"
         }
       }
+    },
+    "overrides": {
+      "@typescript-eslint/typescript-estree>minimatch": "^11.0.8",
+      "glob@>=10.4.0 <15.0.5": "^15.0.5",
+      "terser@>=5.0.0 <5.51.3": "^5.51.3",
+      "ws@>=8.0.0 <8.23.4": "^8.23.4"
     }
   },
   "packageManager": "pnpm@10.32.1"
