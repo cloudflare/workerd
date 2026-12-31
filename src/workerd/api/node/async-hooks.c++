@@ -56,8 +56,16 @@ v8::Local<v8::Value> AsyncLocalStorage::run(jsg::Lock& js,
     jsg::Function<v8::Local<v8::Value>(jsg::Arguments<jsg::Value>)> callback,
     jsg::Arguments<jsg::Value> args) {
   callback.setReceiver(js.v8Ref<v8::Value>(js.v8Context()->Global()));
+  if (!enabled) return callback(js, kj::mv(args));
   jsg::AsyncContextFrame::StorageScope scope(js, key.addRef(), js.v8Ref(store));
   return callback(js, kj::mv(args));
+}
+
+void AsyncLocalStorage::enterWith(jsg::Lock& js, v8::Local<v8::Value> store) {
+  if (!enabled) return;
+  auto frame = jsg::AsyncContextFrame::create(
+      js, jsg::AsyncContextFrame::StorageEntry(key.addRef(), js.v8Ref<v8::Value>(store)));
+  jsg::AsyncContextFrame::enter(js, *frame);
 }
 
 v8::Local<v8::Value> AsyncLocalStorage::exit(jsg::Lock& js,
@@ -69,14 +77,11 @@ v8::Local<v8::Value> AsyncLocalStorage::exit(jsg::Lock& js,
   // within the callback function will always return undefined... except if run() is
   // called which implicitly enables the context again within that scope.
   //
-  // We do not have to emulate Node.js enable/disable behavior since we are not
-  // implementing the enterWith/disable methods. We can emulate the correct
-  // behavior simply by calling run with the store value set to undefined, which
-  // will propagate correctly.
   return run(js, js.undefined(), kj::mv(callback), kj::mv(args));
 }
 
 v8::Local<v8::Value> AsyncLocalStorage::getStore(jsg::Lock& js) {
+  if (!enabled) return js.undefined();
   KJ_IF_SOME(context, jsg::AsyncContextFrame::current(js)) {
     KJ_IF_SOME(value, context.get(*key)) {
       return value.getHandle(js);

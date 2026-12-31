@@ -136,6 +136,7 @@ class AsyncLocalStorageImpl {
   #key: AsyncContextKey;
   #defaultValue: unknown;
   #name: string;
+  #enabled = true;
 
   constructor(options: AsyncLocalStorageOptions | null | undefined) {
     let defaultValue: unknown = undefined;
@@ -163,6 +164,7 @@ class AsyncLocalStorageImpl {
 
   getStore(): unknown {
     if (!AsyncLocalStorageImpl.is(this)) throw illegalInvocation();
+    if (!this.#enabled) return undefined;
     const value = this.#key.get(kMissing);
     return value === kMissing ? this.#defaultValue : value;
   }
@@ -175,6 +177,7 @@ class AsyncLocalStorageImpl {
     if (typeof callback !== 'function') {
       throw notOfType('AsyncLocalStorage', 'run', 2, 'function');
     }
+    if (!this.#enabled) return ReflectApply(callback, globalThis, args);
     const prior = this.#key.enter(store);
     try {
       return ReflectApply(callback, globalThis, args);
@@ -183,13 +186,14 @@ class AsyncLocalStorageImpl {
     }
   }
 
-  // Node.js runs the callback outside of any context. Without enterWith() and disable(), a
-  // frame that holds undefined under the key does the same, and propagates the same way.
+  // Node.js runs the callback outside of any context. A frame that holds
+  // undefined under the key does the same, and propagates the same way.
   exit(callback: unknown, ...args: unknown[]): unknown {
     if (!AsyncLocalStorageImpl.is(this)) throw illegalInvocation();
     if (typeof callback !== 'function') {
       throw notOfType('AsyncLocalStorage', 'exit', 1, 'function');
     }
+    if (!this.#enabled) return ReflectApply(callback, globalThis, args);
     const prior = this.#key.enter(undefined);
     try {
       return ReflectApply(callback, globalThis, args);
@@ -198,17 +202,19 @@ class AsyncLocalStorageImpl {
     }
   }
 
-  enterWith(_store: unknown): never {
+  enterWith(store: unknown): void {
     if (!AsyncLocalStorageImpl.is(this)) throw illegalInvocation();
     if (arguments.length === 0) {
       throw notOfType('AsyncLocalStorage', 'enterWith', 1, 'Value');
     }
-    throw new Error('asyncLocalStorage.enterWith() is not implemented');
+    if (!this.#enabled) return;
+    this.#key.enter(store);
   }
 
-  disable(): never {
+  disable(): this {
     if (!AsyncLocalStorageImpl.is(this)) throw illegalInvocation();
-    throw new Error('asyncLocalStorage.disable() is not implemented');
+    this.#enabled = false;
+    return this;
   }
 
   static bind(fn: unknown): AnyFunction {

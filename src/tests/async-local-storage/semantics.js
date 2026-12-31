@@ -247,3 +247,30 @@ export const asyncResources = {
     );
   },
 };
+
+export const enterWithAndDisable = {
+  test() {
+    const als = new AsyncLocalStorage({ defaultValue: 'default' });
+    const other = new AsyncLocalStorage();
+
+    strictEqual(als.getStore(), 'default');
+    als.enterWith(1);
+    strictEqual(als.getStore(), 1);
+    strictEqual(other.getStore(), undefined);
+    als.run(2, () => {
+      strictEqual(als.getStore(), 2);
+      als.enterWith(3);
+      strictEqual(als.getStore(), 3);
+    });
+    strictEqual(als.getStore(), undefined);
+
+    als.exit(() => strictEqual(als.getStore(), undefined));
+
+    strictEqual(als.disable(), als);
+    strictEqual(als.getStore(), undefined);
+    strictEqual(als.run(4, () => als.getStore()), undefined);
+    strictEqual(als.exit(() => als.getStore()), undefined);
+    als.enterWith(5);
+    strictEqual(als.getStore(), undefined);
+  },
+};
