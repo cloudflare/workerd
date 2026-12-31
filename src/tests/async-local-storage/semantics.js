@@ -262,14 +262,21 @@ export const enterWithAndDisable = {
       als.enterWith(3);
       strictEqual(als.getStore(), 3);
     });
-    strictEqual(als.getStore(), undefined);
+    strictEqual(als.getStore(), 1);
 
     als.exit(() => strictEqual(als.getStore(), undefined));
+    strictEqual(als.getStore(), 1);
 
     strictEqual(als.disable(), als);
     strictEqual(als.getStore(), undefined);
-    strictEqual(als.run(4, () => als.getStore()), undefined);
-    strictEqual(als.exit(() => als.getStore()), undefined);
+    strictEqual(
+      als.run(4, () => als.getStore()),
+      undefined
+    );
+    strictEqual(
+      als.exit(() => als.getStore()),
+      undefined
+    );
     als.enterWith(5);
     strictEqual(als.getStore(), undefined);
   },
