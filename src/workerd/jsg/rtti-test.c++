@@ -331,6 +331,22 @@ KJ_TEST("struct structure") {
       "tsRoot = false, disposable = false, asyncDisposable = false)");
 }
 
+struct TestDollarPrefixedStruct {
+  int $class;
+  int $$dollar;
+  int plain;
+  JSG_STRUCT($class, $$dollar, plain);
+};
+
+KJ_TEST("struct members strip a single leading dollar sign") {
+  Builder<MockConfig> builder((MockConfig()));
+  auto members = builder.structure<TestDollarPrefixedStruct>().getMembers();
+  KJ_ASSERT(members.size() == 3);
+  KJ_EXPECT(members[0].getProperty().getName() == "class");
+  KJ_EXPECT(members[1].getProperty().getName() == "$dollar");
+  KJ_EXPECT(members[2].getProperty().getName() == "plain");
+}
+
 struct TestSymbolTable: public jsg::Object {
   void acceptResource(const TestResource& resource) {};
   void recursiveTypeFunction(const TestSymbolTable& table) {}
