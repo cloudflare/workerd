@@ -180,7 +180,7 @@ class TestEntrypoint extends WorkerEntrypoint<Env, Props> {
     _readonlyArray: ReadonlyArray<RpcStub<TestCounter>>,
     _object: { a: { b: RpcStub<TestCounter> } }
   ) {
-    expectTypeOf(callback(1)).toEqualTypeOf<Promise<number>>(); // (always async)
+    expectTypeOf(callback(1)).toEqualTypeOf<Promise<number> & Disposable>(); // (always async)
     expectTypeOf(counter.value).toEqualTypeOf<Promise<number>>(); // (always async)
     const result = await callback(2);
     return result * 3;
@@ -573,11 +573,15 @@ export default <ExportedHandler<Env>>{
       // @ts-expect-error symbol methods are not accessible
       s[symbolMethod];
 
-      expectTypeOf(s.method()).toEqualTypeOf<Promise<null>>(); // (always async)
+      expectTypeOf(s.method()).toEqualTypeOf<Promise<null> & Disposable>(); // (always async)
       expectTypeOf(await s.asyncMethod()).toEqualTypeOf<boolean>();
 
-      expectTypeOf(s.voidMethod).toEqualTypeOf<(x?: number) => Promise<void>>(); // (always async)
-      expectTypeOf(s.asyncVoidMethod).toEqualTypeOf<() => Promise<void>>();
+      expectTypeOf(s.voidMethod).toEqualTypeOf<
+        (x?: number) => Promise<void> & Disposable
+      >(); // (always async)
+      expectTypeOf(s.asyncVoidMethod).toEqualTypeOf<
+        () => Promise<void> & Disposable
+      >();
     }
 
     // Check methods returning functions (including pipelining/ERM)
@@ -588,22 +592,26 @@ export default <ExportedHandler<Env>>{
       using f1 = await s.functionMethod();
       expectTypeOf(f1).toEqualTypeOf<RpcStub<(x: number) => number>>();
       expectTypeOf(f1.dup()).toEqualTypeOf(f1);
-      expectTypeOf(f1(1)).toEqualTypeOf<Promise<number>>(); // (always async)
-      expectTypeOf(s.functionMethod()(1)).toEqualTypeOf<Promise<number>>(); // (pipelining)
+      expectTypeOf(f1(1)).toEqualTypeOf<Promise<number> & Disposable>(); // (always async)
+      expectTypeOf(s.functionMethod()(1)).toEqualTypeOf<
+        Promise<number> & Disposable
+      >(); // (pipelining)
 
       expectTypeOf(s.asyncFunctionMethod()).toMatchTypeOf<Promise<unknown>>();
       using f2 = await s.asyncFunctionMethod();
       expectTypeOf(f2).toEqualTypeOf<RpcStub<(x: number) => number>>();
-      expectTypeOf(s.asyncFunctionMethod()(1)).toEqualTypeOf<Promise<number>>(); // (pipelining)
+      expectTypeOf(s.asyncFunctionMethod()(1)).toEqualTypeOf<
+        Promise<number> & Disposable
+      >(); // (pipelining)
 
       expectTypeOf(s.asyncAsyncFunctionMethod()).toMatchTypeOf<
         Promise<unknown>
       >();
       using f3 = await s.asyncAsyncFunctionMethod();
       expectTypeOf(f3).toEqualTypeOf<RpcStub<(x: number) => Promise<number>>>();
-      expectTypeOf(f3(1)).toEqualTypeOf<Promise<number>>();
+      expectTypeOf(f3(1)).toEqualTypeOf<Promise<number> & Disposable>();
       expectTypeOf(s.asyncAsyncFunctionMethod()(1)).toEqualTypeOf<
-        Promise<number>
+        Promise<number> & Disposable
       >(); // (pipelining)
 
       expectTypeOf(s.functionWithExtrasMethod()).toMatchTypeOf<
@@ -612,10 +620,10 @@ export default <ExportedHandler<Env>>{
       using f4 = await s.functionWithExtrasMethod();
       type F4 = { (x: number): number; y: string };
       expectTypeOf(f4).toEqualTypeOf<RpcStub<F4>>();
-      expectTypeOf(f4(1)).toEqualTypeOf<Promise<number>>(); // (always async)
+      expectTypeOf(f4(1)).toEqualTypeOf<Promise<number> & Disposable>(); // (always async)
       expectTypeOf(f4.y).toEqualTypeOf<Promise<string>>(); // (always async)
       expectTypeOf(s.functionWithExtrasMethod()(1)).toEqualTypeOf<
-        Promise<number>
+        Promise<number> & Disposable
       >(); // (pipelining)
       expectTypeOf(s.functionWithExtrasMethod().y).toEqualTypeOf<
         Promise<string>
@@ -631,16 +639,20 @@ export default <ExportedHandler<Env>>{
       expectTypeOf(o.w).toEqualTypeOf<number>();
       expectTypeOf(o.x).toEqualTypeOf<number>();
       expectTypeOf(o.y).toEqualTypeOf<RpcStub<() => number>>();
-      expectTypeOf(o.y()).toEqualTypeOf<Promise<number>>(); // (always async)
+      expectTypeOf(o.y()).toEqualTypeOf<Promise<number> & Disposable>(); // (always async)
       expectTypeOf(o.z).toEqualTypeOf<
         RpcStub<(a: boolean) => Promise<number>>
       >();
-      expectTypeOf(o.z(true)).toEqualTypeOf<Promise<number>>();
+      expectTypeOf(o.z(true)).toEqualTypeOf<Promise<number> & Disposable>();
 
       expectTypeOf(s.objectProperty.w).toEqualTypeOf<Promise<number>>(); // (pipelining)
       expectTypeOf(s.objectProperty.x).toEqualTypeOf<Promise<number>>(); // (pipelining)
-      expectTypeOf(s.objectProperty.y()).toEqualTypeOf<Promise<number>>(); // (pipelining)
-      expectTypeOf(s.objectProperty.z(false)).toEqualTypeOf<Promise<number>>(); // (pipelining)
+      expectTypeOf(s.objectProperty.y()).toEqualTypeOf<
+        Promise<number> & Disposable
+      >(); // (pipelining)
+      expectTypeOf(s.objectProperty.z(false)).toEqualTypeOf<
+        Promise<number> & Disposable
+      >(); // (pipelining)
 
       expectTypeOf(s.everySerializable).not.toBeNever();
 
@@ -744,17 +756,25 @@ export default <ExportedHandler<Env>>{
     {
       const s = env.RPC_OBJECT.get(env.RPC_OBJECT.newUniqueId());
 
+      using pending = s.targetMethod();
+      using copy = pending.copy();
+      expectTypeOf(await copy.increment()).toEqualTypeOf<number>();
+
       expectTypeOf(s.targetMethod()).toMatchTypeOf<Promise<unknown>>();
       using t1 = await s.targetMethod();
       expectTypeOf(t1).toEqualTypeOf<RpcStub<TestCounter>>();
       expectTypeOf(t1.dup()).toEqualTypeOf(t1);
       expectTypeOf(t1.value).toEqualTypeOf<Promise<number>>(); // (always async)
-      expectTypeOf(t1.increment()).toEqualTypeOf<Promise<number>>(); // (always async)
-      expectTypeOf(t1.increment(1)).toEqualTypeOf<Promise<number>>(); // (always async)
+      expectTypeOf(t1.increment()).toEqualTypeOf<
+        Promise<number> & Disposable
+      >(); // (always async)
+      expectTypeOf(t1.increment(1)).toEqualTypeOf<
+        Promise<number> & Disposable
+      >(); // (always async)
       expectTypeOf(t1.copy()).toMatchTypeOf<Promise<RpcStub<TestCounter>>>();
 
       expectTypeOf(s.targetMethod().copy().increment(1)).toEqualTypeOf<
-        Promise<number>
+        Promise<number> & Disposable
       >(); // (pipelining)
 
       expectTypeOf(s.asyncTargetMethod()).toMatchTypeOf<Promise<unknown>>();
@@ -775,7 +795,7 @@ export default <ExportedHandler<Env>>{
           array: Array<TestCounter>,
           readonlyArray: ReadonlyArray<TestCounter>,
           object: { a: { b: TestCounter } }
-        ) => Promise<number>
+        ) => Promise<number> & Disposable
       >();
     }
 
@@ -784,7 +804,9 @@ export default <ExportedHandler<Env>>{
       const stub = new RpcStub(new TestCounter(42));
       expectTypeOf(stub).toEqualTypeOf<RpcStub<TestCounter>>();
       expectTypeOf(stub.value).toEqualTypeOf<Promise<number>>(); // (always async)
-      expectTypeOf(stub.copy().increment(1)).toEqualTypeOf<Promise<number>>(); // (pipelining)
+      expectTypeOf(stub.copy().increment(1)).toEqualTypeOf<
+        Promise<number> & Disposable
+      >(); // (pipelining)
 
       // @ts-expect-error requires stubable type
       new RpcStub(1);
