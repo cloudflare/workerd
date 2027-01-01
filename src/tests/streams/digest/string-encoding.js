@@ -214,3 +214,30 @@ export const defaultEncodingIsPerChunk = {
     strictEqual(split.bytesWritten, 3n + 3n + 3n);
   },
 };
+
+export const toWellFormedFlushesLeadSurrogateBeforeByteChunk = {
+  async test() {
+    // A pending lead surrogate cannot pair across an intervening non-empty
+    // byte chunk: it must flush as U+FFFD before the bytes are hashed.
+    const opts = { toWellFormed: true };
+    const enc = new TextEncoder();
+    const byteA = new Uint8Array([0x41]);
+    const cases = [
+      [['\uD800', byteA, '\uDC00'], '\uFFFDA\uFFFD'],
+      [['ab\uD83D', byteA, '\uDE00c'], 'ab\uFFFDA\uFFFDc'],
+      [['\uD800', byteA, 'z'], '\uFFFDAz'],
+      [['\uD800', byteA], '\uFFFDA'],
+      [['\uD83D', new Uint8Array(0), '\uDE00'], '\uD83D\uDE00'],
+    ];
+    for (const [chunks, expectedStr] of cases) {
+      const actual = await digestOfChunks('md5', chunks, opts);
+      const expectedBytes = enc.encode(expectedStr);
+      deepStrictEqual(
+        actual.digest,
+        await digestOf('md5', expectedBytes),
+        `interleaved bytes must flush pending surrogate: ${JSON.stringify(chunks)}`
+      );
+      strictEqual(actual.bytesWritten, BigInt(expectedBytes.byteLength));
+    }
+  },
+};
