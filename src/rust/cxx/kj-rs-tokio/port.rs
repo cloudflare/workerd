@@ -21,11 +21,19 @@ use crate::ffi::EnteredRuntime;
 /// to run without promising an ordering or an exact number of task or driver polls, which are
 /// Tokio scheduler implementation details.
 ///
-/// The value is a latency/throughput compromise, not derived from any tokio internal: large
-/// enough to drain a typical burst of already-ready tasks in one `poll()` call, small enough to
-/// bound how long `poll()` withholds control from the KJ loop when spawned tasks keep re-readying
-/// each other. Safe to retune if profiling shows either starvation or excessive poll latency.
-const POLL_YIELD_BUDGET: u32 = 16;
+/// Every yield is paid for even when nothing is ready: the scheduler turns the I/O and time
+/// drivers before it resumes the yielding future (a zero-timeout `kevent`/`epoll_wait` plus the
+/// timer wheel). That makes `poll()` cost roughly linear in this value on an idle runtime, and
+/// KJ calls `poll()` on paths that run per request and per timer: `EventLoop::wait()` polls
+/// instead of sleeping whenever a `yieldUntilWouldSleep()` waiter exists (`whenThreadIdle()`),
+/// and a KJ timer that is already due is pumped through `poll()` too (`wait_timeout_ns(0)`).
+///
+/// Two yields are enough for one `poll()` to mean "nothing is ready": the first runs tasks that
+/// are already ready and then turns the drivers, the second runs the tasks that turn woke. A
+/// LocalSet tick drains up to a few dozen ready tasks, so short chains of tasks re-readying each
+/// other still finish in one call; longer ones carry on in the port's next `wait()` or `poll()`.
+/// Safe to retune if profiling shows either starvation or excessive poll latency.
+const POLL_YIELD_BUDGET: u32 = 2;
 
 thread_local! {
     /// Handle to the `TokioPort` runtime driving the KJ event loop on this thread, if any.
