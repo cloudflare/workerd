@@ -14,6 +14,7 @@ import {
   unlinkSync,
   cpSync,
   mkdirSync,
+  rmdirSync,
   writeFileSync,
   readFileSync,
   link,
@@ -315,6 +316,23 @@ export const symlinkAndUnlinkSyncTest = {
     // Symlinking directories works.
     symlinkSync('/tmp', '/tmp/linked-dir');
     ok(existsSync('/tmp/linked-dir'));
+
+    // rmdir must not follow a symlink to a directory, while unlink removes the link itself.
+    throws(() => rmdirSync('/tmp/linked-dir'), { code: 'ENOTDIR' });
+    ok(lstatSync('/tmp/linked-dir').isSymbolicLink());
+    unlinkSync('/tmp/linked-dir');
+    throws(() => lstatSync('/tmp/linked-dir'), kENoentError);
+
+    // Dangling and self-referential symlinks can also be unlinked.
+    symlinkSync('/tmp/does-not-exist', '/tmp/dangling-link');
+    ok(lstatSync('/tmp/dangling-link').isSymbolicLink());
+    unlinkSync('/tmp/dangling-link');
+    throws(() => lstatSync('/tmp/dangling-link'), kENoentError);
+
+    symlinkSync('/tmp/self-loop-link', '/tmp/self-loop-link');
+    ok(lstatSync('/tmp/self-loop-link').isSymbolicLink());
+    unlinkSync('/tmp/self-loop-link');
+    throws(() => lstatSync('/tmp/self-loop-link'), kENoentError);
 
     // The destination can be unlinked
     unlinkSync(dst);
