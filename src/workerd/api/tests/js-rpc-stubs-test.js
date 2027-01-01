@@ -646,11 +646,18 @@ export let portAbortCall = {
         name: 'Error',
         message: 'test aborted by abort()',
       });
-      // TODO(bug): This should propagate the abort reason.
-      await assert.rejects(stub.ping(), {
-        name: 'Error',
-        message:
-          'The execution context which hosts this callback is no longer running.',
+      // TODO(bug): This should propagate the abort reason. The error must at least be marked
+      // as a Durable Object reset, so callers know to get a new RpcTarget without comparing
+      // the message.
+      await assert.rejects(stub.ping(), (err) => {
+        assert.strictEqual(err.name, 'Error');
+        assert.strictEqual(
+          err.message,
+          'The execution context which hosts this callback is no longer running.'
+        );
+        assert.strictEqual(err.durableObjectReset, true);
+        assert.strictEqual(err.retryable, undefined);
+        return true;
       });
       await assert.rejects(actor.increment(2), {
         name: 'Error',
@@ -684,11 +691,18 @@ export let portAbortCall = {
         name: 'Error',
         message: 'test broken critical section',
       });
-      // TODO(bug): This should propagate the abort reason.
-      await assert.rejects(stub.ping(), {
-        name: 'Error',
-        message:
-          'The execution context which hosts this callback is no longer running.',
+      // TODO(bug): This should propagate the abort reason. The error must at least be marked
+      // as a Durable Object reset, so callers know to get a new RpcTarget without comparing
+      // the message.
+      await assert.rejects(stub.ping(), (err) => {
+        assert.strictEqual(err.name, 'Error');
+        assert.strictEqual(
+          err.message,
+          'The execution context which hosts this callback is no longer running.'
+        );
+        assert.strictEqual(err.durableObjectReset, true);
+        assert.strictEqual(err.retryable, undefined);
+        return true;
       });
       await assert.rejects(actor.increment(2), {
         name: 'Error',

@@ -2431,9 +2431,24 @@ auto IoContext::makeReentryCallbackImpl(Func func, kj::Own<void> attachment) {
       addObjectReverse(kj::heap(Reentry{kj::fwd<Func>(func), getCriticalSection()})));
 
   return [self = getWeakRef(), attachment = kj::mv(attachment), reentry = kj::mv(reentry),
-             generation = reentryGeneration](auto&&... params) mutable {
-    auto& ctx = JSG_REQUIRE_NONNULL(self->tryGet(), Error,
-        "The execution context which hosts this callback is no longer running.");
+             generation = reentryGeneration, isActor = actor != kj::none](
+             auto&&... params) mutable {
+    auto maybeCtx = self->tryGet();
+    if (maybeCtx == kj::none) {
+      auto e = JSG_KJ_EXCEPTION(FAILED, Error,
+          "The execution context which hosts this callback is no longer running.");
+      if (isActor) {
+        // The callback was hosted by a Durable Object that has since reset, so mark the error
+        // the same way other actor-reset errors are marked. This is what gives the JavaScript
+        // error its `durableObjectReset` property; without it, a call on a stale RpcTarget
+        // could only be recognized by comparing the message. The call never entered user code,
+        // but the error is not marked retryable, matching an in-flight call that an abort
+        // interrupts.
+        jsg::annotateBroken(e, "broken.dropped");
+      }
+      kj::throwException(kj::mv(e));
+    }
+    auto& ctx = KJ_ASSERT_NONNULL(maybeCtx);
     JSG_REQUIRE(generation == ctx.reentryGeneration, Error, HIBERNATING_ERROR_MESSAGE);
 
     if constexpr (topUp == TOP_UP) {
