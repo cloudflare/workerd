@@ -309,6 +309,10 @@ void FileSystemModule::truncate(jsg::Lock& js, kj::OneOf<int, FilePath> pathOrFd
     }
     KJ_CASE_ONEOF(fd, int) {
       KJ_IF_SOME(opened, vfs.tryGetFd(js, fd)) {
+        if (!opened->write) {
+          node::THROW_ERR_UV_EINVAL(js, "ftruncate"_kj);
+        }
+
         KJ_SWITCH_ONEOF(opened->node) {
           KJ_CASE_ONEOF(file, kj::Rc<workerd::File>) {
             KJ_IF_SOME(err, file->resize(js, size)) {
