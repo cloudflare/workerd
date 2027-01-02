@@ -142,6 +142,19 @@ class AsyncContextFrame final: public Wrappable {
   // frame (if any) and the given StorageEntry is added.
   static Ref<AsyncContextFrame> create(Lock& js, StorageEntry storageEntry);
 
+  // The current frame's JavaScript wrapper, or undefined in the root frame. JavaScript that
+  // switches frames itself (src/node/internal/async_local_storage.ts) holds it to restore the
+  // frame afterwards with enterWrapper().
+  static JsValue currentWrapper(Lock& js);
+
+  // Makes `frame` current: a value currentWrapper() returned. Throws a TypeError for any other.
+  static void enterWrapper(Lock& js, JsValue frame);
+
+  // Makes `frame` current, or the root frame for kj::none, without restoring the prior one. Only
+  // for JavaScript that switches frames itself and restores the prior one with enterWrapper();
+  // C++ code uses Scope or StorageScope, which restore it.
+  static void enter(Lock& js, kj::Maybe<AsyncContextFrame&> frame);
+
   // Moves the entries into a single frame, copying inherited storage once.
   static Ref<AsyncContextFrame> create(Lock& js, kj::ArrayPtr<StorageEntry> storageEntries);
 
@@ -189,6 +202,22 @@ class AsyncContextFrame final: public Wrappable {
     Scope(Lock& js, kj::Maybe<Ref<AsyncContextFrame>>& frame);
     ~Scope() noexcept(false);
     KJ_DISALLOW_COPY(Scope);
+  };
+
+  // Makes the frame that was current when it was created current again when it is destroyed,
+  // without changing the frame meanwhile. A frame JavaScript switched to with enter() or
+  // enterWrapper() has no C++ scope to restore it, and when V8 terminates execution, the
+  // JavaScript `finally` that would restore it never runs. Worker::Lock holds one, so a
+  // terminated request can't leave its frame current for the next code that takes the lock.
+  class RestoreScope {
+   public:
+    explicit RestoreScope(Lock& js);
+    ~RestoreScope() noexcept(false);
+    KJ_DISALLOW_COPY_AND_MOVE(RestoreScope);
+
+   private:
+    v8::Isolate* isolate;
+    kj::Maybe<Ref<AsyncContextFrame>> prior;
   };
 
   // Retrieves the value that is associated with the given key.

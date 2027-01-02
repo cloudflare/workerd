@@ -10,10 +10,11 @@
 // prototype) and set_tostring_tag (so both brand with Symbol.toStringTag).
 // The remaining deliberate divergence is asserted per implementation below:
 // - Accessor placement: C++ inherits readable/writable from
-//   TransformStream.prototype; TypeScript defines them directly on
-//   IdentityTransformStream.prototype. This is a consequence of the
+//   TransformStream.prototype, as TypeScript does without
+//   spec_compliant_streams; TypeScript with the flag defines them directly
+//   on IdentityTransformStream.prototype. This is a consequence of the
 //   inheritance divergence pinned by identityBrandChecks in construction.js:
-//   only the C++ IdentityTransformStream is a TransformStream subclass.
+//   only there is IdentityTransformStream not a TransformStream subclass.
 
 import {
   deepStrictEqual,
@@ -23,7 +24,7 @@ import {
   match,
   doesNotMatch,
 } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 // Walks the prototype chain and returns the first descriptor found for key,
 // along with the object that holds it.
@@ -87,14 +88,13 @@ export const propertyPlacement = {
       ok(found, `No ${key} descriptor found on the prototype chain`);
       strictEqual(found.desc.enumerable, true);
       strictEqual(typeof found.desc.get, 'function');
-      // ...whose holder diverges: TypeScript defines it directly on
-      // IdentityTransformStream.prototype, C++ inherits it from
+      // ...whose holder diverges: TypeScript with spec_compliant_streams
+      // defines it directly on IdentityTransformStream.prototype, C++ and
+      // TypeScript without the flag inherit it from
       // TransformStream.prototype.
       strictEqual(
         found.holder,
-        usingTsImpl
-          ? IdentityTransformStream.prototype
-          : TransformStream.prototype
+        tsSpec ? IdentityTransformStream.prototype : TransformStream.prototype
       );
     }
   },

@@ -15,7 +15,7 @@
 //   any minimum exceeding the view's capacity.
 
 import { ok, strictEqual, rejects, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const readAtLeastWaitsForMinimum = {
   async test() {
@@ -81,7 +81,7 @@ export const readAtLeastValidation = {
   async test() {
     const its = new IdentityTransformStream();
     const reader = its.readable.getReader({ mode: 'byob' });
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(
         async () => reader.readAtLeast(-1, new Uint8Array(64)),
         (err) =>

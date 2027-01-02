@@ -367,5 +367,65 @@ KJ_TEST("AsyncContextFrame::Scope retains its prior frame") {
   });
 }
 
+KJ_TEST("async frame wrappers switch the current frame and restore the prior one") {
+  Evaluator<AsyncContextTestContext, AsyncContextTestIsolate> evaluator(v8System);
+  evaluator.run([&](auto& js) {
+    KJ_EXPECT(AsyncContextFrame::currentWrapper(js).isUndefined());
+
+    auto key = kj::arc<AsyncContextFrame::StorageKey>();
+    auto frame = AsyncContextFrame::create(js, numberEntry(js, key, 1));
+    AsyncContextFrame::enter(js, *frame);
+    KJ_EXPECT(&KJ_ASSERT_NONNULL(AsyncContextFrame::current(js)) == frame.get());
+    JsValue wrapper = AsyncContextFrame::currentWrapper(js);
+    KJ_EXPECT(!wrapper.isUndefined());
+
+    AsyncContextFrame::enterWrapper(js, js.undefined());
+    KJ_EXPECT(AsyncContextFrame::current(js) == kj::none);
+
+    AsyncContextFrame::enterWrapper(js, wrapper);
+    KJ_EXPECT(storedNumber(js, KJ_ASSERT_NONNULL(AsyncContextFrame::current(js)), *key) == 1);
+
+    AsyncContextFrame::enter(js, kj::none);
+    KJ_EXPECT(AsyncContextFrame::current(js) == kj::none);
+  });
+}
+
+KJ_TEST("async frame enterWrapper() rejects values that are not frame wrappers") {
+  Evaluator<AsyncContextTestContext, AsyncContextTestIsolate> evaluator(v8System);
+  evaluator.run([&](auto& js) {
+    KJ_EXPECT_THROW_MESSAGE(
+        "Expected an async context frame.", AsyncContextFrame::enterWrapper(js, js.obj()));
+    KJ_EXPECT_THROW_MESSAGE(
+        "Expected an async context frame.", AsyncContextFrame::enterWrapper(js, js.null()));
+    KJ_EXPECT(AsyncContextFrame::current(js) == kj::none);
+  });
+}
+
+KJ_TEST("AsyncContextFrame::RestoreScope restores the frame JavaScript left current") {
+  Evaluator<AsyncContextTestContext, AsyncContextTestIsolate> evaluator(v8System);
+  evaluator.run([&](auto& js) {
+    auto key = kj::arc<AsyncContextFrame::StorageKey>();
+    auto outer = AsyncContextFrame::create(js, numberEntry(js, key, 1));
+    AsyncContextFrame::Scope outerScope(js, *outer);
+    {
+      AsyncContextFrame::RestoreScope restore(js);
+      KJ_EXPECT(&KJ_ASSERT_NONNULL(AsyncContextFrame::current(js)) == outer.get());
+      // As JavaScript does when terminated between enter() and its restore.
+      auto inner = AsyncContextFrame::create(js, numberEntry(js, key, 2));
+      AsyncContextFrame::enter(js, *inner);
+    }
+    KJ_EXPECT(&KJ_ASSERT_NONNULL(AsyncContextFrame::current(js)) == outer.get());
+
+    {
+      AsyncContextFrame::Scope rootScope(js, kj::none);
+      {
+        AsyncContextFrame::RestoreScope restore(js);
+        AsyncContextFrame::enter(js, *outer);
+      }
+      KJ_EXPECT(AsyncContextFrame::current(js) == kj::none);
+    }
+  });
+}
+
 }  // namespace
 }  // namespace workerd::jsg::test

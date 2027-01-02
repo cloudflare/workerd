@@ -13,10 +13,14 @@
 //! factory applies it by table id to a copy; kj then writes those headers where it writes the
 //! table's, spelled as the config spells them.
 
+use std::borrow::Cow;
+use std::pin::Pin;
+
 use http::Uri;
 use kj::http::HeaderId;
 use kj::http::HeaderTable;
 use kj::http::HeadersRef;
+use kj::http::ServiceResponse;
 use workerd_capnp::http_options;
 
 use crate::Result;
@@ -46,9 +50,25 @@ pub struct HttpRewriter {
 
 /// A request as the options leave it.
 pub struct Rewritten<'a> {
-    pub url: String,
+    pub url: Cow<'a, str>,
     /// The headers to use in place of the request's, when the options change any.
     pub headers: Option<EditedHeaders<'a>>,
+}
+
+/// A response handed to a worker or upstream client: either the caller's response directly when
+/// `injectResponseHeaders` is empty, or a `RewritingResponse` wrapping it.
+pub enum ResponseTarget<'a> {
+    Direct(Pin<&'a mut ffi::HttpServiceResponse>),
+    Rewriting(bridge::Wrapper<'a, ffi::HttpServiceResponse>),
+}
+
+impl ResponseTarget<'_> {
+    pub fn as_response(&mut self) -> ServiceResponse<'_> {
+        match self {
+            Self::Direct(inner) => ServiceResponse::from(inner.as_mut()),
+            Self::Rewriting(wrapped) => ServiceResponse::from(wrapped.as_mut()),
+        }
+    }
 }
 
 fn injected(
@@ -119,10 +139,22 @@ impl HttpRewriter {
         self.capnp_connect_host.as_deref()
     }
 
-    /// The edits `injectResponseHeaders` makes to a response's headers.
-    #[must_use]
-    pub fn response_edits(&self) -> &[ffi::HeaderEdit] {
-        &self.response_headers
+    /// Wraps `response` in a `RewritingResponse` only when `injectResponseHeaders` is non-empty,
+    /// avoiding a wrapper allocation and header copy when there are no edits.
+    pub fn wrap_response<'a>(
+        &self,
+        table: &HeaderTable,
+        response: ServiceResponse<'a>,
+    ) -> Result<ResponseTarget<'a>> {
+        if self.response_headers.is_empty() {
+            Ok(ResponseTarget::Direct(response.into_ffi()))
+        } else {
+            Ok(ResponseTarget::Rewriting(bridge::rewriting_response(
+                response.into_ffi(),
+                table,
+                &self.response_headers,
+            )?))
+        }
     }
 
     /// `headers` with `edits` and then the injected request headers applied; none when that
@@ -146,13 +178,12 @@ impl HttpRewriter {
     pub fn rewrite_outgoing_request<'a>(
         &self,
         table: &HeaderTable,
-        url: &str,
+        url: &'a str,
         headers: HeadersRef<'a>,
         cf_blob_json: Option<&str>,
     ) -> Result<Rewritten<'a>> {
-        let mut url = url.to_owned();
         let mut edits = Vec::new();
-        if self.style == Style::Host {
+        let url = if self.style == Style::Host {
             let parsed: Uri = url
                 .parse()
                 .map_err(|_| kj::failed!("invalid outgoing request URL: {url}"))?;
@@ -169,11 +200,13 @@ impl HttpRewriter {
                 let scheme = parsed.scheme_str().unwrap_or("http");
                 edits.push(edit(forwarded_proto, Some(scheme)));
             }
-            parsed
-                .path_and_query()
-                .map_or("/", http::uri::PathAndQuery::as_str)
-                .clone_into(&mut url);
-        }
+            match parsed.path_and_query() {
+                Some(pq) if pq.as_str() != "/" => Cow::Owned(pq.as_str().to_owned()),
+                _ => Cow::Borrowed("/"),
+            }
+        } else {
+            Cow::Borrowed(url)
+        };
         if let Some(cf_blob) = &self.cf_blob_header {
             edits.push(edit(cf_blob, cf_blob_json));
         }
@@ -188,13 +221,12 @@ impl HttpRewriter {
     pub fn rewrite_incoming_request<'a>(
         &self,
         table: &HeaderTable,
-        url: &str,
+        url: &'a str,
         physical_protocol: &str,
         headers: HeadersRef<'a>,
     ) -> Result<Option<(Rewritten<'a>, Option<String>)>> {
-        let mut url = url.to_owned();
         let mut edits = Vec::new();
-        if self.style == Style::Host {
+        let url = if self.style == Style::Host {
             let Ok(parsed) = url.parse::<Uri>() else {
                 return Ok(None);
             };
@@ -217,8 +249,10 @@ impl HttpRewriter {
             let path = parsed
                 .path_and_query()
                 .map_or("/", http::uri::PathAndQuery::as_str);
-            url = format!("{scheme}://{host}{path}");
-        }
+            Cow::Owned([scheme, "://", host, path].concat())
+        } else {
+            Cow::Borrowed(url)
+        };
 
         let mut cf_blob_json = None;
         if let Some(header) = &self.cf_blob_header

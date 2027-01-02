@@ -1,0 +1,27 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The AbortSignal suite runs the same test modules with each EventTarget
+# implementation, and with the TypeScript AbortSignal. See AGENTS.md.
+#
+# The C++ cell's @all-autogates variant leaves TS_EVENT_TARGET off, since it
+# would swap in the TypeScript implementation under a cell whose
+# USING_TS_IMPL binding says C++. The TypeScript cells enable their autogates
+# themselves.
+
+abort_signal_suite_srcs = glob(["*.js"]) + ["abort-signal-modules.capnp"]
+
+wd_test(
+    src = "abort-signal-cpp.wd-test",
+    all_autogates_variant_excludes = ["ts-event-target"],
+    data = abort_signal_suite_srcs,
+)
+
+wd_test(
+    src = "abort-signal-ts.wd-test",
+    data = abort_signal_suite_srcs,
+)
+
+wd_test(
+    src = "abort-signal-ts-abort.wd-test",
+    data = abort_signal_suite_srcs,
+)

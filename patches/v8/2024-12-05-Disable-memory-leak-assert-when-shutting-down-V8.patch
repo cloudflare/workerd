@@ -6,12 +6,12 @@ Subject: Disable memory leak assert when shutting down V8
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/src/wasm/wasm-code-pointer-table.cc b/src/wasm/wasm-code-pointer-table.cc
-index 7d63f59a62d3d365c78e21300d9eae98e8175ad3..9351338cb3bb09fadfc6ce352e9f12c21f0dda2f 100644
+index c5498c5be7164733979404b3bc7ffd8a44f748a4..d85a82d218ceac52554a5ea9971560db652a894c 100644
 --- a/src/wasm/wasm-code-pointer-table.cc
 +++ b/src/wasm/wasm-code-pointer-table.cc
-@@ -18,7 +18,10 @@ void WasmCodePointerTable::Initialize() {
+@@ -17,7 +17,10 @@ void WasmCodePointerTable::Initialize() {
+ 
  void WasmCodePointerTable::TearDown() {
-   FreeNativeFunctionHandles();
    SweepSegments(0);
 -  DCHECK(freelist_head_.load().is_empty());
 +  // This triggers for Cloudflare when shutting down V8, but that

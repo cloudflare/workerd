@@ -11,7 +11,7 @@
 // failure after its reader is released mid-read (ledger #29).
 
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { rejectionOf } from 'helpers';
 
 function byteStream(source = {}) {
@@ -27,7 +27,7 @@ function byteStream(source = {}) {
 }
 
 const RELEASED_MSG = () =>
-  usingTsImpl
+  tsSpec
     ? 'This reader has been released'
     : 'This ReadableStream reader has been released.';
 
@@ -223,8 +223,9 @@ async function pendingOrValue(read) {
 }
 
 // DIVERGENCE (ledger #32): a pending read(view) takes the released bytes
-// and the chunk together under TS (spec: the chunk is queued before BYOB
-// reads are filled); C++ fills it with the released bytes alone.
+// and the chunk together under TypeScript with spec_compliant_streams
+// (spec: the chunk is queued before BYOB reads are filled); C++ fills it
+// with the released bytes alone, as TypeScript does without the flag.
 export const relockPartialHeadThenEnqueue = {
   async test() {
     const { rs, controller } = await releasedPartialHead();
@@ -233,7 +234,7 @@ export const relockPartialHeadThenEnqueue = {
     controller().enqueue(new Uint8Array([3, 4]));
     const first = await read3;
     strictEqual(first.done, false);
-    if (usingTsImpl) {
+    if (tsSpec) {
       deepStrictEqual([...first.value], [1, 2, 3, 4]);
       strictEqual(await pendingOrValue(r2.read(new Uint8Array(4))), 'pending');
       await r2.cancel();
@@ -246,9 +247,10 @@ export const relockPartialHeadThenEnqueue = {
 };
 
 // Ledger #32 with two pending read(view)s, and with auto-allocated
-// default reads: TS hands a default read the released bytes as their own
-// chunk (spec), C++ copies them into the auto-allocated buffer. An element
-// completed across the released byte and the chunk is parity.
+// default reads: TypeScript with spec_compliant_streams hands a default
+// read the released bytes as their own chunk (spec), C++ copies them into
+// the auto-allocated buffer, as TypeScript does without the flag. An
+// element completed across the released byte and the chunk is parity.
 export const relockPartialHeadThenEnqueueShapes = {
   async test() {
     {
@@ -259,7 +261,7 @@ export const relockPartialHeadThenEnqueueShapes = {
       controller().enqueue(new Uint8Array([3, 4, 5, 6, 7]));
       deepStrictEqual(
         [[...(await a).value], [...(await b).value]],
-        usingTsImpl
+        tsSpec
           ? [
               [1, 2, 3, 4],
               [5, 6, 7],
@@ -281,11 +283,11 @@ export const relockPartialHeadThenEnqueueShapes = {
       controller().enqueue(new Uint8Array([3, 4]));
       const first = (await pending[0]).value;
       deepStrictEqual([...first], [1, 2]);
-      strictEqual(first.buffer.byteLength, usingTsImpl ? 2 : 16);
+      strictEqual(first.buffer.byteLength, tsSpec ? 2 : 16);
       if (reads === 2) {
         const second = (await pending[1]).value;
         deepStrictEqual([...second], [3, 4]);
-        strictEqual(second.buffer.byteLength, usingTsImpl ? 2 : 16);
+        strictEqual(second.buffer.byteLength, tsSpec ? 2 : 16);
       }
       await r2.cancel();
     }
@@ -311,10 +313,11 @@ export const relockPartialHeadThenEnqueueShapes = {
 // descriptor (the released 4-byte one — 3 fits), fills it, enqueues the
 // filled bytes ('none' reader type), and services the second read from
 // the queue: 2 of the 3 responded bytes delivered done=false, the third
-// queued for the next read. TypeScript implements exactly that (data
-// flow asserted below). C++ instead validates against the SECOND read's
-// 2-byte view and throws RangeError, leaving the second read pending
-// (bounded).
+// queued for the next read. TypeScript with spec_compliant_streams
+// implements exactly that (data flow asserted below). C++ instead
+// validates against the SECOND read's 2-byte view and throws RangeError,
+// leaving the second read pending (bounded), as TypeScript does without
+// the flag (ledger #10).
 export const relockRespondOverflowSecondView = {
   async test() {
     const { rs, controller } = byteStream();
@@ -326,7 +329,7 @@ export const relockRespondOverflowSecondView = {
     const r2 = rs.getReader({ mode: 'byob' });
     const read2 = r2.read(new Uint8Array(2));
     const req = controller().byobRequest;
-    if (usingTsImpl) {
+    if (tsSpec) {
       req.view[0] = 7;
       req.view[1] = 8;
       req.view[2] = 9;
@@ -367,7 +370,8 @@ export const relockRespondOverflowSecondView = {
 // DIVERGENCE (ledger #29): a native body's reader released while its read
 // is in flight, then a failure of the body. C++ refuses the release
 // (TypeError: outstanding read promises), and the read rejects with the
-// body's error. TypeScript rejects the released read, and the failure
+// body's error, as in TypeScript without spec_compliant_streams. With the
+// flag, TypeScript rejects the released read, and the failure
 // errors the stream at once: a second reader's closed rejects with the
 // body's error, whether or not the reader has a read waiting, and so does
 // that read.
@@ -379,14 +383,14 @@ export const nativeBodyFailureAfterReleaseMidRead = {
         mode ? reader.read(new Uint8Array(16)) : reader.read();
       // TypeScript runs it with the second reader's read waiting, then with
       // none.
-      for (const waiting of usingTsImpl ? [true, false] : [true]) {
+      for (const waiting of tsSpec ? [true, false] : [true]) {
         const { body } = await env.SELF.fetch('http://test/failing');
         const reader = getReader(body);
         strictEqual((await startRead(reader)).done, false);
         // Let the pull that answered settle, so the next read pulls anew.
         await scheduler.wait(1);
         const read = startRead(reader);
-        if (!usingTsImpl) {
+        if (!tsSpec) {
           throws(() => reader.releaseLock(), TypeError);
           await env.SELF.fetch('http://test/fail-now');
           strictEqual((await rejectionOf(read)).message, 'the body failed');

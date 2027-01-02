@@ -33,7 +33,10 @@ export {
   emptyTransferListsAreAccepted,
   transferMustBeIterable,
   transferIterableErrorsPropagate,
-  nonEmptyTransferListsAreUnsupported,
+  transferringPortsIsUnsupported,
+  transferringTheSourcePortIsADataCloneError,
+  arrayBuffersAreTransferred,
+  failedTransfersLeaveBuffersAttached,
   conversionReadsBeforeRefusing,
   proxiedArrayOptions,
 } from 'post-message-arguments';
@@ -88,4 +91,7 @@ export {
 
 export { queuedMessagesSurviveGc, portsSurviveGc } from 'gc';
 
-export { deliveryIgnoresPollutedPrototypes } from 'pollution';
+export {
+  deliveryIgnoresPollutedPrototypes,
+  transferListIgnoresArrayPrototypeAccessors,
+} from 'pollution';

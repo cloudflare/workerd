@@ -141,6 +141,11 @@ export default {
   'import_export/ec_importKey_failures_ECDSA.https.any.js': {},
   'import_export/ec_importKey_failures_fixtures.js': {},
   'import_export/importKey_failures.js': {},
+  'import_export/jwk_key_ops_duplicates.https.any.js': {
+    comment:
+      'HMAC JWK importKey() does not reject key_ops containing duplicate values with DataError (src/workerd/api/crypto/digest.c++)',
+    expectedFailures: ['importKey rejects a JWK whose key_ops has a duplicate'],
+  },
   'import_export/okp_fixed_length.https.any.js': {},
   'import_export/okp_importKey.js': {},
   'import_export/okp_importKey_Ed25519.https.any.js': {

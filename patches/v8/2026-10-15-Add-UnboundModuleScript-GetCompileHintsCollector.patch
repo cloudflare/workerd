@@ -50,10 +50,10 @@ index 529c6aecc7da6c008d5bb7d8994a823e3818141d..a955d75c15dd5977e78f351b52a79571
  };
  
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 720fcadf456cf908b80958087f845fda274be997..a9af1a024d1c959c8d0c6b25a240b1e2f9d60fd2 100644
+index 5850286619c623619957c4f7e5e48b886b5f0d5b..0520a01c5bef664c9db193fb0f6133192e9b25af 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -1994,6 +1994,17 @@ Local<Value> UnboundModuleScript::GetSourceMappingURL() {
+@@ -1996,6 +1996,17 @@ Local<Value> UnboundModuleScript::GetSourceMappingURL() {
    return Utils::ToLocal(i::direct_handle(url, i_isolate));
  }
  

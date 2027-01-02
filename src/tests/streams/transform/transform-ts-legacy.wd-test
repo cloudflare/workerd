@@ -5,9 +5,13 @@ using Workerd = import "/workerd/workerd.capnp";
 # omitted. The TypeScript implementation consults
 # transformstream_enable_standard_constructor as C++ does: without it, the
 # TransformStream constructor ignores its arguments, warning once when any
-# are given, and takes over an IdentityTransformStream's pair. The BUILD
-# rule disables the @all-compat-flags variant, which would turn the flag
-# back on.
+# are given, and takes over an IdentityTransformStream's pair. It consults
+# workers_api_getters_setters_on_prototype as C++ does too. Without
+# spec_compliant_streams, which is off at this date, the encoding streams
+# are built under those rules too, as C++'s are (encoding ledger #9);
+# transform-ts-legacy-spec.wd-test runs the same modules with the flag. The
+# BUILD rule disables the @all-compat-flags variant, which would turn the
+# flag back on.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -15,6 +19,7 @@ const unitTests :Workerd.Config = (
       worker = (
         modules = [
           (name = "main", esModule = embed "legacy-main.js"),
+          (name = "legacy-api-surface", esModule = embed "legacy-api-surface.js"),
           (name = "legacy-identity-fallback", esModule = embed "legacy-identity-fallback.js"),
           (name = "legacy-warning", esModule = embed "legacy-warning.js"),
           (name = "which-impl", esModule = embed "which-impl.js"),

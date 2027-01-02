@@ -4,9 +4,9 @@
 
 // Entry point for the legacy (unflagged) node:http server cell under the
 // TypeScript implementation: the tests of streams_enable_constructors, which
-// the TypeScript implementation consults as C++ does. Its cancel resolves a
-// pending read done, so the rejection-tracking misfire never arises. As in
-// main.js, the default export routes a test's fetch to its server. See
+// the TypeScript implementation consults as C++ does, and the
+// rejection-tracking guard, since its cancel rejects a pending read as C++'s
+// does without spec_compliant_streams. As in main.js, the default export routes a test's fetch to its server. See
 // http-server-ts-legacy.wd-test.
 
 import { route } from 'harness';
@@ -23,3 +23,5 @@ export {
   legacyBodilessResponsesWork,
   legacyRequestBodyIsPumped,
 } from 'legacy-constructor-gate';
+
+export { legacyPendingReadCancelIsNotAnUnhandledRejection } from 'legacy-rejection-tracking';

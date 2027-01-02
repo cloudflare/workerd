@@ -1,0 +1,98 @@
+load("@workerd//build/workers_sdk:tests.bzl", "workers_sdk_tests")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["package.json"])
+
+# What `pnpm install` reads: the lockfile, patches, workspace package manifests, vendored `file:`
+# fixtures, and the OpenAPI schema that local-explorer-ui's postinstall reads.
+filegroup(
+    name = "install_srcs",
+    srcs = glob(
+        [
+            "packages/*/package.json",
+            "packages/vite-plugin-cloudflare/playground/package.json",
+            "packages/vite-plugin-cloudflare/playground/*/package.json",
+            "fixtures/*/package.json",
+            "tools/package.json",
+            "patches/**",
+            "fixtures/vitest-plugin-examples/module-resolution/vendor/**",
+        ],
+        allow_empty = True,
+    ) + [
+        "package.json",
+        "packages/local-explorer-ui/openapi-ts.config.ts",
+        "packages/miniflare/src/workers/local-explorer/openapi.local.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+    ],
+)
+
+# All workspace source files needed to build and test the five suites.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        [
+            "*",
+            "tools/**",
+            "packages/**",
+            "fixtures/vitest-plugin-examples/**",
+        ],
+        exclude = [
+            "BUILD.bazel",
+            "**/node_modules/**",
+            "**/dist/**",
+            "packages/vite-plugin-cloudflare/playground/**",
+        ],
+    ),
+)
+
+_MINIFLARE_TESTS = [
+    f.removeprefix("packages/miniflare/")
+    for f in glob(["packages/miniflare/test/**/*.spec.ts"])
+]
+
+_WRANGLER_TESTS = [
+    f.removeprefix("packages/wrangler/")
+    for f in glob(
+        [
+            "packages/wrangler/**/__tests__/**/*.test.ts",
+            "packages/wrangler/**/__tests__/**/*.test.tsx",
+        ],
+        allow_empty = True,
+        exclude = ["packages/wrangler/e2e/**"],
+    )
+]
+
+_WRANGLER_E2E_TESTS = [
+    f.removeprefix("packages/wrangler/")
+    for f in glob(["packages/wrangler/e2e/unenv-preset/**/*.test.ts"])
+]
+
+_VITE_PLUGIN_TESTS = [
+    f.removeprefix("packages/vite-plugin-cloudflare/")
+    for f in glob(
+        [
+            "packages/vite-plugin-cloudflare/**/__tests__/**/*.spec.ts",
+            "packages/vite-plugin-cloudflare/**/__tests__/**/*.spec.js",
+        ],
+        allow_empty = True,
+        exclude = ["packages/vite-plugin-cloudflare/playground/**"],
+    )
+]
+
+_VITEST_PLUGIN_PROJECTS = sorted({
+    f.removeprefix("fixtures/vitest-plugin-examples/").split("/")[0] + "/": True
+    for f in glob(["fixtures/vitest-plugin-examples/*/vitest.*config.*ts"])
+}.keys())
+
+workers_sdk_tests(
+    name = "tests",
+    tests = {
+        "miniflare": _MINIFLARE_TESTS,
+        "vite-plugin": _VITE_PLUGIN_TESTS,
+        "vitest-plugin": _VITEST_PLUGIN_PROJECTS,
+        "wrangler": _WRANGLER_TESTS,
+        "wrangler-nodejs-e2e": _WRANGLER_E2E_TESTS,
+    },
+)

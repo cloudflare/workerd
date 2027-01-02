@@ -27,7 +27,7 @@ index 7be431b31921a7e72674217416c916cf0b7bfab8..291406a39ffaf7a754e32e541172c9e9
    Data() = delete;
  };
 diff --git a/src/api/api.cc b/src/api/api.cc
-index a9af1a024d1c959c8d0c6b25a240b1e2f9d60fd2..6ccbdf1ae0ff4d435ca1e53504acf0f518068527 100644
+index 0520a01c5bef664c9db193fb0f6133192e9b25af..1826514a8873c865b7a9221133c392b3e1a7804f 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
 @@ -79,6 +79,7 @@
@@ -38,7 +38,7 @@ index a9af1a024d1c959c8d0c6b25a240b1e2f9d60fd2..6ccbdf1ae0ff4d435ca1e53504acf0f5
  #include "src/heap/safepoint.h"
  #include "src/heap/visit-object.h"
  #include "src/init/bootstrapper.h"
-@@ -910,6 +911,23 @@ bool Data::IsCppHeapExternal() const {
+@@ -912,6 +913,22 @@ bool Data::IsCppHeapExternal() const {
    return IsCppHeapExternalObject(*Utils::OpenDirectHandle(this));
  }
  
@@ -55,10 +55,52 @@ index a9af1a024d1c959c8d0c6b25a240b1e2f9d60fd2..6ccbdf1ae0ff4d435ca1e53504acf0f5
 +#endif
 +  const i::MemoryChunk* chunk = i::MemoryChunk::FromAddress(value);
 +  if (chunk->InReadOnlySpace() || chunk->InWritableSharedSpace()) return true;
-+  return i::Isolate::FromHeap(chunk->MetadataNoIsolateCheck()->heap()) ==
-+         i_isolate;
++  return chunk->BelongsToIsolate(i_isolate);
 +}
 +
  void Context::Enter() {
    i::DisallowGarbageCollection no_gc;
    i::Tagged<i::NativeContext> env = *Utils::OpenDirectHandle(this);
+diff --git a/src/heap/memory-chunk-inl.h b/src/heap/memory-chunk-inl.h
+index 156e82060d11f777e41323c53072eb34e487a0d2..ec2d2bd42c0bf70cffb2645cce3ad3483d4eb24c 100644
+--- a/src/heap/memory-chunk-inl.h
++++ b/src/heap/memory-chunk-inl.h
+@@ -49,6 +49,21 @@ const BasePage* MemoryChunk::Metadata() const {
+   return const_cast<MemoryChunk*>(this)->Metadata();
+ }
+ 
++bool MemoryChunk::BelongsToIsolate(const Isolate* isolate) const {
++#ifdef V8_ENABLE_SANDBOX
++  // The table entry records the isolate that owns the page, so this compares
++  // owners without dereferencing another isolate's metadata.
++  const IsolateGroup::BasePageTableEntry& metadata_entry =
++      isolate->isolate_group()->metadata_pointer_table()
++          [metadata_index_ &
++           MemoryChunkConstants::kMetadataPointerTableSizeMask];
++  const auto [entry_isolate, metadata] = metadata_entry.Load();
++  return entry_isolate == isolate && metadata->Chunk() == this;
++#else
++  return Isolate::FromHeap(metadata_->heap()) == isolate;
++#endif
++}
++
+ bool MemoryChunk::IsEvacuationCandidate() const {
+ #ifdef DEBUG
+   const auto* metadata = Metadata();
+diff --git a/src/heap/memory-chunk.h b/src/heap/memory-chunk.h
+index f33096210bf4c8633f5c091938cc68c46e144fcf..691b7ac960591bf0fbd30b83dbfd2657808b9edc 100644
+--- a/src/heap/memory-chunk.h
++++ b/src/heap/memory-chunk.h
+@@ -167,6 +167,12 @@ class V8_EXPORT_PRIVATE MemoryChunk final {
+   V8_INLINE BasePage* Metadata();
+   V8_INLINE const BasePage* Metadata() const;
+ 
++  // Returns whether this chunk belongs to the heap of `isolate`. Unlike
++  // Metadata(isolate), this returns false rather than failing when the chunk
++  // belongs to another isolate of the same isolate group. Read-only and shared
++  // chunks belong to no single isolate.
++  V8_INLINE bool BelongsToIsolate(const Isolate* isolate) const;
++
+   V8_INLINE bool InWritableSharedSpace() const {
+     return IsFlagSet(IN_WRITABLE_SHARED_SPACE);
+   }

@@ -18,8 +18,12 @@ namespace workerd::util {
 // Autogates enable gradual rollout of risky code changes independent of full
 // binary releases. Unlike compatibility flags (see src/workerd/io/compatibility-date.capnp),
 // autogates are not intended to be used for long-term feature gating. Instead, autogates
-// are temporary gates that can be toggled on/off via internal tooling during rollout,
+// are temporary gates that can be enabled or disabled via configuration during rollout,
 // then removed once the change is stable.
+//
+// Autogates are initialized once at process startup and are immutable for the lifetime of
+// the process; changing a gate's value requires starting or reloading the process with
+// updated configuration rather than changing it dynamically at runtime.
 //
 // Use an autogate when:
 // - Rolling out a risky internal change gradually.
@@ -86,12 +90,6 @@ namespace workerd::util {
      related plumbing. Gates the refactor of hibernatable-WebSocket internals tracked by           \
      EW-10817. */                                                                                  \
   V(HIBERNATABLE_WEBSOCKET_REFACTOR)                                                               \
-  /* Route all zlib usage in the process to zlib-rs (libz-rs-sys), the memory-safe Rust            \
-     implementation, instead of chromium zlib. The unprefixed zlib symbols are owned by the        \
-     routing layer in util/zlib-router.c++, so this covers every consumer: node:zlib, web          \
-     CompressionStream, crypto crc32, kj-gzip/http (fetch and WebSocket compression), and V8's     \
-     compression utils. Chromium zlib remains the default. */                                      \
-  V(COMPRESSION_RS)                                                                                \
   /* Enables the V8 startup-snapshot pipeline: a throwaway zygote Worker is built to produce a     \
      startup snapshot, and the real Worker's isolate is then created from it. */                   \
   V(STARTUP_SNAPSHOT)                                                                              \
@@ -106,7 +104,7 @@ namespace workerd::util {
   V(TS_CLOUDFLARE_GLOBAL)                                                                          \
   /* The `scheduler` global is the TypeScript implementation from the per-isolate bootstrap        \
      (src/per_isolate/scheduler.ts), a WebIDL layer over the same native timer and abort           \
-     handling, rather than the C++ Scheduler class in api/basics.h. */                             \
+     handling, rather than the C++ Scheduler class in api/scheduler.h. */                          \
   V(TS_SCHEDULER)                                                                                  \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default, each Durable Object instance can have at most 32768 non-hibernatable WebSockets   \
@@ -114,10 +112,6 @@ namespace workerd::util {
      opening one more fails with an Error. Enabling this gate removes that limit, making them      \
      unlimited. It doesn't affect Hibernatable WebSockets, which have their own limit. */          \
   V(DURABLE_OBJECT_WEBSOCKET_LIMIT_KILLSWITCH)                                                     \
-  /* When enabled, an embedder creates volatile cache bindings as the Rust MemoryCache             \
-     (src/workerd/api/memory-cache-api) instead of the C++ one (api/memory-cache.c++). workerd     \
-     itself doesn't check it: it always creates the Rust MemoryCache. */                           \
-  V(RUST_MEMORY_CACHE)                                                                             \
   /* KILL SWITCH: unlike most autogates, enabling this one turns a feature OFF.                    \
      By default a new isolate is created in V8's loading mode (v8::Isolate::SetIsLoading()),       \
      which defers full GCs for up to 7 seconds, and V8 is told that loading has ended the first    \
@@ -131,21 +125,9 @@ namespace workerd::util {
      time, the first included, to an isolate that was never in loading mode. Enabling this gate    \
      stops all but the one that ends loading mode. */                                              \
   V(NO_IDLE_GC)                                                                                    \
-  /* Counts the outgoing messages a WebSocket has queued but not yet written as the isolate's      \
-     external memory, so that the isolate's memory limit applies to them. See                      \
-     LegacyWebSocketAdapter::chargeOutgoing(). */                                                  \
-  V(WEBSOCKET_OUTGOING_QUEUE_MEMORY)                                                               \
   /* Reports each JSG object's shallow size, which is always counted, to V8 as external memory,  \
      so that garbage made of API objects triggers major GCs. See HeapTracer::chargeWrappable(). */ \
   V(WRAPPABLE_EXTERNAL_MEMORY)                                                                     \
-  /* An actor's outgoing calls use the I/O channels of its newest request that is still running,   \
-     rather than its newest request, which may have returned and be waiting only for background    \
-     work. See IoContext::getIncomingRequestForIoChannels(). */                                    \
-  V(IO_CHANNELS_FROM_RUNNING_REQUEST)                                                              \
-  /* Counts the bytes behind a Request or Response body built from in-memory data, such as a       \
-     string or BufferSource, as the isolate's external memory, so that they prompt GCs and the     \
-     isolate's memory limit applies to them. See JsReadableStream::Buffer. */                      \
-  V(BODY_BUFFER_EXTERNAL_MEMORY)                                                                   \
   /* WorkerEntrypoint::runAlarmImpl() hands the alarm event to Rust (io/entrypoint), which       \
      deduplicates it against the actor's other alarms, reports it to the tracer, delivers it,      \
      runs the handler, waits for the actor's output gate and settles the alarms that wait for it,  \
@@ -168,28 +150,19 @@ namespace workerd::util {
      TextDecoderStream (TypeScript streams), EventSource, and urlencoded parsing also use it;      \
      only the legacy C++ TextDecoderStream keeps the C++ decoder. */                               \
   V(TS_TEXT_DECODER)                                                                               \
-  /* The globals setTimeout(), clearTimeout(), setInterval(), clearInterval() and                  \
-     queueMicrotask(), and under nodejs_compat_v2 setImmediate() and clearImmediate(), are the     \
-     TypeScript functions from the per-isolate bootstrap (src/per_isolate/timers.ts) rather than   \
-     the C++ methods in api/global-scope.h. They schedule through those methods, so timer ids      \
-     stay unique across both, and setImmediate() returns the C++ Immediate, which node:timers'     \
-     clearImmediate() also accepts. */                                                             \
-  V(TS_TIMERS)                                                                                     \
-  /* The continuations that record a Socket's `opened` outcome hold the Socket weakly, so a        \
-     Socket whose request ended before `opened` settled can be collected. When disabled, they      \
-     hold it strongly and keep it, with its streams, alive until its isolate is torn down. See     \
-     Socket::trackOpenedState(). */                                                                \
-  V(SOCKET_OPENED_STATE_WEAK)                                                                      \
+  /* SQL storage reports rows read and written as 64-bit counts. Without it, a statement's count   \
+     wraps at 2^32 and is garbage from 2^31. */                                                    \
+  V(SQLITE_64BIT_ROW_COUNTS)                                                                       \
   /* node-internal:zlib, the native half of node:zlib, is the Rust module (src/rust/api/zlib.rs    \
-     and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). The Rust module      \
-     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when an        \
-     isolate's modules are registered, so a toggle applies to isolates created after it. */        \
+     and zlib_stream.rs) rather than the C++ ZlibUtil (api/node/zlib-util.h). Both compress with   \
+     chromium zlib. The gate is read when an isolate's modules are registered, so a toggle         \
+     applies to isolates created after it. */                                                      \
   V(NODE_ZLIB_RUST)                                                                                \
   /* The codec behind the TypeScript CompressionStream and DecompressionStream, which              \
      nativeOps('compression').newCompressionCodec() returns, is the Rust CompressionCodec          \
-     (src/rust/compression-codec) rather than the C++ one (api/compression.h). The Rust codec      \
-     always compresses with zlib-rs, whatever COMPRESSION_RS says. The gate is read when a         \
-     codec is created. The legacy C++ CompressionStream keeps the C++ codec. */                    \
+     (src/rust/compression-codec) rather than the C++ one (api/compression.h). Both compress       \
+     with chromium zlib. The gate is read when a codec is created. The legacy C++                  \
+     CompressionStream keeps the C++ codec. */                                                     \
   V(COMPRESSION_CODEC_RUST)                                                                        \
   /* WorkerEntrypoint, DurableObject and WorkflowEntrypoint, the base classes that                 \
      cloudflare:workers exports, are the TypeScript classes from the per-isolate bootstrap         \
@@ -198,7 +171,50 @@ namespace workerd::util {
   /* KV namespace bindings are the TypeScript KvNamespace (src/per_isolate/kv/) over the Rust      \
      KvHandle (src/workerd/api/kv-handle/) rather than the C++ class in api/kv.h. The gate is read \
      when a binding is made. */                                                                    \
-  V(TS_KV_NAMESPACE)
+  V(TS_KV_NAMESPACE)                                                                               \
+  /* node:async_hooks' AsyncLocalStorage and AsyncResource are the TypeScript classes in           \
+     src/node/internal/async_local_storage.ts rather than the C++ ones in                          \
+     api/node/async-hooks.h. Both use the same jsg::AsyncContextFrame, so stores propagate         \
+     through promises and I/O the same way. */                                                     \
+  V(TS_ASYNC_LOCAL_STORAGE)                                                                        \
+  /* Lets HTTP methods outside kj's list, such as BLOCK, into workerd. The name must be one        \
+     kj::HttpMethod::tryParse() accepts, which has no lowercase letters. workerd's own HTTP        \
+     sockets pass such requests to their services instead of answering 501; a request for "get" or \
+     "block" still gets 501. `new Request()` and `fetch()` accept such methods, after uppercasing  \
+     the name when upper_case_all_http_methods is set, except CONNECT, which the Fetch spec        \
+     forbids. A Request passed over JS RPC is rebuilt with `new Request()`, so the receiving       \
+     Worker accepts such a method only where this gate is enabled. Servers that embed workerd can  \
+     gate kj's HttpServerSettings::allowOtherMethods on it too. */                                 \
+  V(OTHER_HTTP_METHODS)                                                                            \
+  /* The globals EventTarget, Event and CustomEvent, and the classes of the runtime's events with  \
+     values of their own (MessageEvent, ...), are the TypeScript classes from the per-isolate      \
+     bootstrap (src/per_isolate/events/) rather than the C++ classes in api/basics.h and           \
+     api/events.h, and the runtime's own event targets and events inherit from them. A startup     \
+     snapshot holds the classes of the process that made it, which never uses it under other       \
+     autogates. */                                                                                 \
+  V(TS_EVENT_TARGET)                                                                               \
+  /* The globals AbortSignal and AbortController are the TypeScript classes from the per-isolate   \
+     bootstrap (src/per_isolate/abort/) rather than the C++ classes in api/basics.h, and the       \
+     runtime makes and reads its signals through them (api/js-abort-signal.h). Takes effect only   \
+     with TS_EVENT_TARGET, which the classes need: with that gate alone, the C++ AbortSignal       \
+     inherits from the TypeScript EventTarget instead. Enable it only once TS_EVENT_TARGET is      \
+     enabled; turning it off alone returns to that state. Signals the runtime sends over RPC are   \
+     the same bytes either way. A startup snapshot holds the signals of the process that made it,  \
+     which never uses it under other autogates. */                                                 \
+  V(TS_ABORT_SIGNAL)                                                                               \
+  /* V8 compiles the functions a Wasm module lists in its metadata.code.compilation_priority       \
+     section with Liftoff while the module compiles, instead of on their first call. When          \
+     disabled, V8 ignores the section. The gate is read when V8 is initialized, so a toggle        \
+     applies after the process restarts. See V8System::init(). */                                  \
+  V(WASM_COMPILATION_PRIORITY_HINTS)                                                               \
+  /* SQL storage reports no rows written for a statement that SQLite undid because it ran out of   \
+     memory, CPU time or space, or failed in another way that undoes it. */                        \
+  V(SQLITE_UNDONE_ROWS_NOT_COUNTED)                                                                \
+  /* When enabled, CodecStage::OutputBuffer reports its buffered output bytes to V8 external       \
+     memory via ExternalMemoryAdjustment and checks for isolate termination before allocating      \
+     output blocks. When disabled, OutputBuffer allocations are not reported to V8 external        \
+     memory. */                                                                                    \
+  V(COMPRESSION_OUTPUT_EXTERNAL_MEMORY)
 // clang-format on
 // --------------------------------------------------------------------------------------
 

@@ -57,4 +57,13 @@ kj::ArrayPtr<const NativeOps> getPerIsolateNativeOps();
 void setNativeOp(
     jsg::Lock& js, jsg::JsObject ops, kj::StringPtr name, v8::FunctionCallback callback);
 
+// Like setNativeOp(), but gives the function `data`, which `callback` reads with
+// jsg::callbackData(). A startup snapshot keeps the data with the function, so it must hold in
+// every isolate that the snapshot starts, as a number that the isolate's type fixes does.
+void setNativeOp(jsg::Lock& js,
+    jsg::JsObject ops,
+    kj::StringPtr name,
+    v8::FunctionCallback callback,
+    jsg::JsValue data);
+
 }  // namespace workerd

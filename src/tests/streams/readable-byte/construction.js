@@ -5,7 +5,7 @@
 // Byte-stream construction: type/strategy validation and defaults.
 
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const outOfIntRange = {
   name: 'TypeError',
@@ -14,10 +14,11 @@ const outOfIntRange = {
 };
 
 // DIVERGENCE (the WPT general.any seed): a size() in the strategy of a
-// byte stream is rejected by TypeScript (spec: RangeError) but silently
-// accepted — and ignored — by C++. TypeScript rejects it before checking
-// highWaterMark, as the spec does; C++ converts an invalid highWaterMark
-// to an integer first and throws TypeError.
+// byte stream is rejected by TypeScript with spec_compliant_streams
+// (spec: RangeError) but silently accepted — and ignored — by C++ and by
+// TypeScript without the flag. The spec rejects it before checking
+// highWaterMark; C++ converts an invalid highWaterMark to an integer
+// first and throws TypeError.
 export const sizeStrategyForBytes = {
   test() {
     for (const highWaterMark of [4, -1]) {
@@ -31,7 +32,7 @@ export const sizeStrategyForBytes = {
             highWaterMark,
           }
         );
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(construct, {
           name: 'RangeError',
           message: 'The strategy for a byte stream cannot have a size function',
@@ -52,8 +53,9 @@ export const sizeStrategyForBytes = {
 // DIVERGENCE: autoAllocateChunkSize conversion. Zero, a negative number,
 // NaN, a non-numeric string and ±Infinity throw TypeError on both sides
 // (different messages), and a fraction truncates in both, so -0.5 is zero
-// (and fractionalAutoAllocateChunkSize). C++ converts the member as an
-// int, so 2 ** 31 and up throw. TypeScript converts it as the spec's
+// (and fractionalAutoAllocateChunkSize). C++, and TypeScript without
+// spec_compliant_streams, convert the member as an int, so 2 ** 31 and up
+// throw. With the flag, TypeScript converts it as the spec's
 // [EnforceRange] unsigned long long and then rejects zero, so it accepts
 // up to 2 ** 53 - 1 and throws from 2 ** 53.
 export const autoAllocateChunkSizeValidated = {
@@ -74,7 +76,7 @@ export const autoAllocateChunkSizeValidated = {
         () => new ReadableStream({ type: 'bytes', autoAllocateChunkSize: bad }),
         {
           name: 'TypeError',
-          message: usingTsImpl
+          message: tsSpec
             ? message
             : 'The autoAllocateChunkSize option cannot be zero.',
         }
@@ -84,7 +86,7 @@ export const autoAllocateChunkSizeValidated = {
     for (const big of [2 ** 31, 2 ** 53 - 1]) {
       const construct = () =>
         new ReadableStream({ type: 'bytes', autoAllocateChunkSize: big });
-      if (usingTsImpl) {
+      if (tsSpec) {
         construct();
       } else {
         throws(construct, outOfIntRange);
@@ -93,7 +95,7 @@ export const autoAllocateChunkSizeValidated = {
     for (const big of [2 ** 53, 2 ** 64]) {
       throws(
         () => new ReadableStream({ type: 'bytes', autoAllocateChunkSize: big }),
-        usingTsImpl ? { name: 'TypeError', message: outOfRange } : outOfIntRange
+        tsSpec ? { name: 'TypeError', message: outOfRange } : outOfIntRange
       );
     }
   },
@@ -128,9 +130,10 @@ export const fractionalAutoAllocateChunkSize = {
 
 // DIVERGENCE: argument conversion order on a byte source, every member
 // logged (the readable suite's argumentConversionOrder, ledger #2, for a
-// default source). The spec (TypeScript) converts the strategy first
-// (highWaterMark and its ToNumber, then size), then the source; C++
-// converts the source first, then the strategy in the same order. Both
+// default source). The spec (TypeScript with spec_compliant_streams)
+// converts the strategy first (highWaterMark and its ToNumber, then
+// size), then the source; C++ converts the source first, then the
+// strategy in the same order. Both
 // read every member of the source: C++ in its own order, TypeScript in
 // the spec's lexicographic order.
 export const argumentConversionOrder = {
@@ -170,7 +173,7 @@ export const argumentConversionOrder = {
     const strategy = ['strategy.hwm', 'hwm.valueOf', 'strategy.size'];
     deepStrictEqual(
       order,
-      usingTsImpl
+      tsSpec
         ? [
             ...strategy,
             'source.autoAllocateChunkSize',
@@ -199,21 +202,21 @@ export const argumentConversionOrder = {
 // autoAllocateChunkSize (spec), so a non-callable pull (TypeError,
 // messages differ) beats an invalid highWaterMark, a size function and a
 // zero autoAllocateChunkSize. A negative autoAllocateChunkSize beats a
-// non-callable pull under TypeScript, as in the spec, where
-// autoAllocateChunkSize converts first; C++'s int accepts -1 and checks
-// its range later, so pull's TypeError wins. Both check a zero
+// non-callable pull under the spec (TypeScript with spec_compliant_streams),
+// where autoAllocateChunkSize converts first; C++'s int accepts -1 and
+// checks its range later, so pull's TypeError wins. Both check a zero
 // autoAllocateChunkSize after the highWaterMark (spec), whose error
-// wins: TypeError in C++, RangeError in TypeScript, as for any invalid
+// wins: TypeError in C++, RangeError under the spec, as for any invalid
 // highWaterMark.
 export const conversionErrorPrecedence = {
   test() {
     const pullError = {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'underlyingSource.pull must be a function'
         : "Incorrect type for the 'pull' field on 'UnderlyingSource': the provided value is not of type 'function'.",
     };
-    const highWaterMarkError = usingTsImpl
+    const highWaterMarkError = tsSpec
       ? { name: 'RangeError', message: 'Invalid highWaterMark' }
       : {
           name: 'TypeError',
@@ -245,7 +248,7 @@ export const conversionErrorPrecedence = {
           autoAllocateChunkSize: -1,
           pull: 1,
         }),
-      usingTsImpl
+      tsSpec
         ? {
             name: 'TypeError',
             message:
@@ -288,11 +291,12 @@ export const byteHwmDefaultIsZero = {
 
 // DIVERGENCE (readable suite ledger #6 mirrored): a synchronously
 // throwing start() escapes the constructor under TypeScript (spec) but
-// is captured by C++ — construction succeeds and the stream is errored.
+// is captured by C++, and by TypeScript without spec_compliant_streams —
+// construction succeeds and the stream is errored.
 export const syncStartThrow = {
   async test() {
     const err = new Error('start-throw');
-    if (usingTsImpl) {
+    if (tsSpec) {
       let caught;
       try {
         new ReadableStream({
@@ -319,5 +323,40 @@ export const syncStartThrow = {
         .catch((e) => (readErr = e));
       strictEqual(readErr, err);
     }
+  },
+};
+
+// Reads desiredSize in start() and counts the pulls a stream with the given
+// highWaterMark makes with no read pending, its pull enqueuing nothing.
+async function desiredSizeAndPulls(highWaterMark, type) {
+  let desiredSize;
+  let pulls = 0;
+  new ReadableStream(
+    {
+      type,
+      start(c) {
+        desiredSize = c.desiredSize;
+      },
+      pull() {
+        pulls++;
+      },
+    },
+    { highWaterMark }
+  );
+  await scheduler.wait(1);
+  return { desiredSize, pulls };
+}
+
+// DIVERGENCE (ledger #50): a byte controller's desiredSize narrows through
+// int as the readable suite's #44 describes, and C++ decides with it
+// whether to pull.
+export const byteDesiredSizeNarrowsToInt = {
+  async test() {
+    const wide = await desiredSizeAndPulls(2 ** 31, 'bytes');
+    strictEqual(wide.desiredSize, tsSpec ? 2 ** 31 : -(2 ** 31));
+    strictEqual(wide.pulls, tsSpec ? 1 : 0);
+    const wrapped = await desiredSizeAndPulls(2 ** 32 + 5, 'bytes');
+    strictEqual(wrapped.desiredSize, tsSpec ? 2 ** 32 + 5 : 5);
+    strictEqual(wrapped.pulls, 1);
   },
 };

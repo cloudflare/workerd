@@ -29,7 +29,8 @@ const {
   TypeError,
 } = primordials;
 
-const { defineLazyDataProperty } = nativeOps('bootstrap');
+const { defineLazyDataProperty, defineNativeDataProperty } =
+  nativeOps('bootstrap');
 
 const compatFlags = nativeOps('bootstrap').getCompatFlags();
 
@@ -160,6 +161,15 @@ if (compatFlags['spec_compliant_property_attributes']) {
   installGlobalNestedTypes(['EventTarget']);
 }
 
+// Under the ts-event-target autogate, the TypeScript EventTarget, Event and
+// CustomEvent replace the C++ classes installed above, keeping their
+// properties' places (events/install.ts), before anything below can use them.
+if (autogates['ts-event-target']) {
+  const { installEvents, applyCompatFlags } = require('events/install');
+  installEvents();
+  applyCompatFlags();
+}
+
 // The web file system is opt-in. Installed before the streams, since
 // maybeInstallWebFileSystemStreams() below looks for these classes.
 if (compatFlags['enable_web_file_system']) {
@@ -199,7 +209,9 @@ if (
     maybeInstallDrainingReader,
   } = require('webstreams/installer');
   installWebStreams();
-  require('webstreams/streams').removeToStringTagsUnlessFlagged();
+  const streams = require('webstreams/streams');
+  streams.removeToStringTagsUnlessFlagged();
+  streams.matchCppClassShapesUnlessSpecCompliant();
   maybeInstallWebFileSystemStreams();
   maybeInstallDrainingReader();
 } else {
@@ -219,7 +231,9 @@ if (
     'FixedLengthStream',
     'IdentityTransformStream',
   ]);
-  // The TypeScript streams have their controllers whatever this flag says.
+  // The TypeScript streams under spec_compliant_streams have their
+  // controllers whatever this flag says; installWebStreams() follows it
+  // otherwise.
   if (compatFlags['streams_enable_constructors']) {
     installGlobalNestedTypes([
       'ReadableStreamBYOBRequest',
@@ -399,12 +413,12 @@ if (autogates['ts-text-decoder']) {
   });
 }
 
-// main.ts installed the TypeScript timers, which take on here what JSG does
-// under the flags, such as the functions' lengths. Under nodejs_compat_v2,
-// setImmediate() and clearImmediate() replace the C++ methods, which
-// global-scope.h then leaves out, installed as JSG_METHOD installs those: on
-// the global scope's prototype, with all three attributes true.
-if (autogates['ts-timers']) {
+// main.ts installed the timers, which take on here what JSG does under the
+// flags, such as the functions' lengths. Under nodejs_compat_v2,
+// setImmediate() and clearImmediate(), installed as JSG_METHOD installed the
+// C++ methods they replaced: on the global scope's prototype, with all three
+// attributes true.
+{
   const {
     setImmediate,
     clearImmediate,
@@ -539,12 +553,11 @@ if (compatFlags['expose_serialization_test_class']) {
 }
 
 if (compatFlags['nodejs_compat_v2']) {
-  // `Buffer` and `process` are lazy data properties of the global, writable,
-  // enumerable and configurable, as JSG_INSTANCE_PROPERTY's native data
-  // properties were. node-globals.ts resolves each one's module when that
-  // global is first read.
-  defineLazyDataProperty(globalThis, 'Buffer', 'node-globals', true);
-  defineLazyDataProperty(globalThis, 'process', 'node-globals', true);
+  // `Buffer` and `process` are writable, enumerable, configurable native data
+  // properties of the global. node-globals.ts loads on first read and replaces
+  // the property with the resolved value if it was not already modified.
+  defineNativeDataProperty(globalThis, 'Buffer', 'node-globals', true);
+  defineNativeDataProperty(globalThis, 'process', 'node-globals', true);
   ObjectDefineProperties(globalThis, {
     __proto__: null,
     global: {

@@ -3,13 +3,21 @@ using TestExtension = import "extension.capnp";
 
 const unitTests :Workerd.Config = (
   services = [
-    ( name = "unsafe-eval-test",
+    ( name = "unsafe-eval-python-test",
       worker = (
         modules = [
           (name = "worker", esModule = embed "unsafe-eval-test.js")
         ],
+        compatibilityFlags = ["nodejs_compat", "python_workers_development", "experimental"],
+      )
+    ),
+    ( name = "unsafe-eval-non-python-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "unsafe-eval-non-python-test.js")
+        ],
         compatibilityFlags = ["nodejs_compat"],
-     )
+      )
     ),
   ],
   extensions = [ TestExtension.extension ],

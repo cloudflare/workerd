@@ -25,11 +25,6 @@
 //
 // TRICKLE (NET_TRICKLE_PORT): writes bytes 0..1999 (i % 251) one at a
 // time, one per millisecond, then ends; discards input.
-//
-// UTF8_SPLIT (NET_UTF8_SPLIT_PORT): writes the text of `utf8SplitText` (its
-// bytes are known to the suite as UTF8_SPLIT_TEXT)
-// one BYTE per write with a 1 ms gap, so that every multi-byte sequence is
-// split at every boundary, then ends; discards input.
 
 import net from 'node:net';
 
@@ -116,18 +111,6 @@ listen(
     writeSlowly(socket, bytes);
   }),
   'NET_TRICKLE_PORT'
-);
-
-// Two-, three- and four-byte sequences (é, €, 😀) between ASCII letters.
-const utf8SplitText = 'a\u00e9b\u20acc\u{1F600}d\u00e9\u20ac\u{1F600}e';
-
-listen(
-  net.createServer((socket) => {
-    socket.on('error', () => {});
-    socket.resume();
-    writeSlowly(socket, new TextEncoder().encode(utf8SplitText));
-  }),
-  'NET_UTF8_SPLIT_PORT'
 );
 
 listen(

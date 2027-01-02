@@ -20,16 +20,23 @@ import type {
   TransformStreamDefaultController as TransformStreamDefaultControllerType,
   WritableStream as WritableStreamType,
 } from './types';
-import type { CommonHelpers } from './common';
+import type { CommonHelpers, TransformerDict } from './common';
 import type { SerializationHelpers } from '../serialization';
+import type { Messages } from './messages';
+import type { CompatFlags } from './compat';
+import type { CppConversionHelpers } from './cpp-conversion';
 
 const {
+  ArrayPrototypePush,
   ObjectDefineProperties,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectSetPrototypeOf,
   PromiseResolve,
   PromiseReject,
   PromiseWithResolvers,
   PromisePrototypeThen,
   RangeError,
+  ReflectDeleteProperty,
   Symbol,
   SymbolToStringTag,
   TypeError,
@@ -49,9 +56,13 @@ const {
   UnderlyingSinkRecord,
   UnderlyingSourceRecord,
   toStringTagProperty,
+  legacyInstanceProperties,
+  defineTransformSides,
   promiseResolvedWith,
+  runStartAlgorithm,
   newHandledPending,
   requireObject,
+  toDictionary,
   convertQueuingStrategy,
   convertTransformer,
   isInternalRecord,
@@ -59,6 +70,22 @@ const {
 } = require('webstreams/common') as CommonHelpers;
 
 const { markUncloneable } = require('serialization') as SerializationHelpers;
+const {
+  transformReadableNotReadable,
+  transformerNotStruct,
+  transformWritableStrategyNotStruct,
+  transformReadableStrategyNotStruct,
+  transformerReadableTypeDefined,
+  transformerWritableTypeDefined,
+} = require('webstreams/messages') as Messages;
+const {
+  cppCompat,
+  fixupTransformBackpressure,
+  pedanticWpt,
+  standardTransformConstructor,
+} = require('webstreams/compat') as CompatFlags;
+const { convertQueuingStrategyCpp, convertTransformerCpp } =
+  require('webstreams/cpp-conversion') as CppConversionHelpers;
 
 const kPrivateSymbol: symbol = Symbol('private');
 
@@ -182,11 +209,11 @@ function makeTransformerAlgorithms<I, O>(
   }
   let cancel: TransformerAlgorithms<I>['cancel'];
   if (cancelFn !== undefined) {
+    // cpp-compat (TF-16, TF-19): C++ adopts the hook's result.
+    const settle = cppCompat ? PromiseResolve : promiseResolvedWith;
     cancel = (reason: unknown) => {
       try {
-        return promiseResolvedWith(
-          FunctionPrototypeCall(cancelFn, transformer, reason)
-        );
+        return settle(FunctionPrototypeCall(cancelFn, transformer, reason));
       } catch (e) {
         return PromiseReject(e);
       }
@@ -279,6 +306,13 @@ class TransformStream<I = unknown, O = unknown> {
   #cancelAlgorithm: ((reason: unknown) => Promise<void>) | undefined;
   #flushAlgorithm: (() => Promise<void>) | undefined;
   #finishPromise: Promise<void> | undefined;
+  // cpp-compat (TF-13, TF-15, TF-16, TF-19): C++'s controller lets go of
+  // its readable in error(), in terminate() and when a cancel settles, and
+  // of its writable whenever it errors it (#errorWritableAndUnblockWrite).
+  // terminate() then leaves the readable alone, an abort does not read its
+  // state, and a write released from backpressure skips its erroring check.
+  #readableDropped: boolean = false;
+  #writableDropped: boolean = false;
 
   static {
     transformStreamDesiredSize = (stream) =>
@@ -295,10 +329,9 @@ class TransformStream<I = unknown, O = unknown> {
       // TypeError.  The readable controller's own enqueue() makes the
       // same check, but its TypeError would land in the catch below,
       // which treats every error as size()'s and errors the writable.
+      // cpp-compat (EN-7): C++'s text.
       if (!readableInternals.canCloseOrEnqueue(readableController)) {
-        throw new TypeError(
-          'Cannot enqueue a chunk into a stream that is closed or has been errored'
-        );
+        throw new TypeError(transformReadableNotReadable);
       }
       try {
         readableControllerEnqueue(readableController, chunk);
@@ -313,7 +346,24 @@ class TransformStream<I = unknown, O = unknown> {
         // undefined, as the spec and Node do.
         throw readableInternals.getStoredError(stream.#readable);
       }
+      // cpp-compat (TF-20): the readable's enqueue() returns when size()
+      // fails, having errored the readable, and C++ returns too. But C++
+      // then leaves the writable as it was, so writer.closed never
+      // settles; error it with the readable's error instead.
+      if (
+        cppCompat &&
+        readableInternals.getState(stream.#readable) === 'errored'
+      ) {
+        stream.#errorWritableAndUnblockWrite(
+          readableInternals.getStoredError(stream.#readable)
+        );
+        return;
+      }
       // Mirror the readable side's backpressure state.
+      //
+      // cpp-compat: without fixup-transform-stream-backpressure, C++ never
+      // sets it here, so writes past a full readable queue complete at once.
+      if (cppCompat && !fixupTransformBackpressure) return;
       const desiredSize = readableControllerDesiredSizeGet(readableController);
       const backpressure = desiredSize !== null && desiredSize <= 0;
       if (backpressure !== stream.#backpressure) {
@@ -326,11 +376,19 @@ class TransformStream<I = unknown, O = unknown> {
       reason: unknown
     ) => {
       readableControllerError(stream.#readableController, reason);
+      if (cppCompat) stream.#readableDropped = true;
       stream.#errorWritableAndUnblockWrite(reason);
     };
 
     transformStreamTerminate = <I, O>(stream: TransformStream<I, O>) => {
-      stream.#closeReadable();
+      if (!cppCompat) {
+        stream.#closeReadable();
+      } else if (!stream.#readableDropped) {
+        // cpp-compat (TF-13, TF-16): C++ closes a readable it still holds,
+        // throwing if the readable can no longer close.
+        readableControllerClose(stream.#readableController);
+        stream.#readableDropped = true;
+      }
       stream.#errorWritableAndUnblockWrite(
         new TypeError('The transform stream has been terminated')
       );
@@ -373,12 +431,26 @@ class TransformStream<I = unknown, O = unknown> {
   // algorithm settles (step 7.1.1): an abort, a terminate() or an error that
   // reached it by then rejects the finish with its stored error.
   #finish(kind: 'close' | 'abort' | 'cancel', reason?: unknown): Promise<void> {
-    if (this.#finishPromise !== undefined) return this.#finishPromise;
+    // cpp-compat (TF-30): without pedantic_wpt, C++ shares the promise only
+    // of an earlier abort or cancel, and only with an abort.
+    const sharesAll = !cppCompat || pedanticWpt;
+    if (this.#finishPromise !== undefined && (sharesAll || kind === 'abort')) {
+      return this.#finishPromise;
+    }
     const { promise, resolve, reject } =
       PromiseWithResolvers() as PromiseWithResolversType<void>;
-    this.#finishPromise = promise;
     const algorithm: ((reason: unknown) => Promise<void>) | undefined =
       kind === 'close' ? this.#flushAlgorithm : this.#cancelAlgorithm;
+    if (!sharesAll) {
+      this.#finishAsCpp(kind, reason, algorithm, resolve, reject);
+      if (kind !== 'close') this.#finishPromise = promise;
+      return promise;
+    }
+    this.#finishPromise = promise;
+    if (cppCompat) {
+      this.#finishAsCpp(kind, reason, algorithm, resolve, reject);
+      return promise;
+    }
     const result =
       algorithm !== undefined ? algorithm(reason) : PromiseResolve();
     this.#clearAlgorithms();
@@ -416,16 +488,98 @@ class TransformStream<I = unknown, O = unknown> {
     return promise;
   }
 
+  // cpp-compat (TF-3, TF-10, TF-11, TF-13, TF-16, TF-19): C++'s
+  // non-pedantic close, abort and cancel. Without a flush or cancel hook,
+  // the steps run inside the call and the finish fulfills, whatever they
+  // find. A hook's result is adopted, and the algorithms stay until the
+  // writable is errored or a close settles.
+  #finishAsCpp(
+    kind: 'close' | 'abort' | 'cancel',
+    reason: unknown,
+    algorithm: ((reason: unknown) => Promise<void>) | undefined,
+    resolve: () => void,
+    reject: (reason: unknown) => void
+  ): void {
+    if (algorithm === undefined) {
+      this.#finishedAsCpp(kind, reason);
+      resolve();
+      return;
+    }
+    markPromiseHandled(
+      PromisePrototypeThen(
+        algorithm(reason),
+        () => {
+          if (this.#finishedAsCpp(kind, reason)) {
+            resolve();
+          } else {
+            reject(readableInternals.getStoredError(this.#readable));
+          }
+        },
+        (e: unknown) => {
+          if (kind === 'cancel') {
+            this.#readableDropped = true;
+            this.#errorWritableAndUnblockWrite(e);
+          } else {
+            transformStreamError(this, e);
+          }
+          reject(e);
+        }
+      )
+    );
+  }
+
+  // The steps of a C++ finish whose hook, if any, fulfilled (see
+  // #finishAsCpp). A cancel errors the writable and reads no state; an
+  // abort errors both sides, unless it finds the readable errored, when it
+  // rejects with that error instead (answers false); a close closes the
+  // readable if it can.
+  #finishedAsCpp(kind: 'close' | 'abort' | 'cancel', reason: unknown): boolean {
+    if (kind === 'cancel') {
+      this.#readableDropped = true;
+      this.#errorWritableAndUnblockWrite(reason);
+    } else if (kind === 'abort') {
+      if (
+        !this.#readableDropped &&
+        readableInternals.getState(this.#readable) === 'errored'
+      ) {
+        return false;
+      }
+      transformStreamError(this, reason);
+    } else {
+      this.#closeReadable();
+      this.#clearAlgorithms();
+    }
+    return true;
+  }
+
   #errorWritableAndUnblockWrite(reason: unknown): void {
     // Spec: TransformStreamErrorWritableAndUnblockWrite step 1 -
     // TransformStreamDefaultControllerClearAlgorithms.  Prevents a
     // later readable.cancel() from invoking the transformer's cancel
     // callback after the stream has already errored/terminated.
     this.#clearAlgorithms();
-    writableControllerError(this.#writableController, reason);
+    if (cppCompat && !pedanticWpt) {
+      // cpp-compat (TF-29): what is written already still completes.
+      writableInternals.errorAndDrain(this.#writable, reason);
+    } else {
+      writableControllerError(this.#writableController, reason);
+    }
+    if (cppCompat) this.#writableDropped = true;
     if (this.#backpressure) {
       this.#setBackpressure(false);
     }
+  }
+
+  // A write released from backpressure rejects with the writable's stored
+  // error if the writable has errored meanwhile. cpp-compat (TF-15,
+  // TF-19): C++ checks only a writable it still holds, and only for
+  // erroring.
+  #rejectReleasedWriteIfErrored(): void {
+    const state = writableInternals.getState(this.#writable);
+    const errored = cppCompat
+      ? !this.#writableDropped && state === 'erroring'
+      : state === 'erroring' || state === 'errored';
+    if (errored) throw writableInternals.getStoredError(this.#writable);
   }
 
   constructor(
@@ -434,17 +588,49 @@ class TransformStream<I = unknown, O = unknown> {
     readableStrategy: QueuingStrategy<O> = kNullProtoObject as QueuingStrategy<O>
   ) {
     markUncloneable(this);
-    // WebIDL converts the arguments at the IDL layer, before the constructor
-    // body runs: the transformer is typed `object` (null and every other
-    // primitive throw, nothing is read), and each strategy is a
-    // QueuingStrategy dictionary, the writable's first.
-    requireObject(transformer, 'transformer must be an object');
-    const writableStrategyDict = convertQueuingStrategy(writableStrategy);
-    const readableStrategyDict = convertQueuingStrategy(readableStrategy);
-
-    // The body converts the transformer to a Transformer dictionary before
-    // it checks anything, so a bad callback beats readableType and
-    // writableType.
+    // The implementation's own transforms are made from records. Whether
+    // an argument was given counts null, before a conversion makes it an
+    // empty dictionary.
+    const internal = isInternalRecord(transformer);
+    const readableStrategyGiven = readableStrategy !== kNullProtoObject;
+    const anyGiven =
+      transformer !== kNullProtoObject ||
+      writableStrategy !== kNullProtoObject ||
+      readableStrategyGiven;
+    let transformerDict: TransformerDict<I, O>;
+    let writableStrategyDict: ReturnType<typeof convertQueuingStrategy>;
+    let readableStrategyDict: ReturnType<typeof convertQueuingStrategy>;
+    if (cppCompat && !internal) {
+      // cpp-compat (TF-6, TF-9, TF-24, TF-25, TF-27): jsg converts the
+      // transformer as an optional struct, so null is an empty one, in
+      // C++'s member order, then each strategy, the writable's first,
+      // whose highWaterMark converts as a uint64.
+      transformer = toDictionary(
+        transformer,
+        transformerNotStruct
+      ) as Transformer<I, O>;
+      transformerDict = convertTransformerCpp<I, O>(transformer);
+      writableStrategyDict = convertQueuingStrategyCpp(
+        writableStrategy,
+        transformWritableStrategyNotStruct
+      );
+      readableStrategyDict = convertQueuingStrategyCpp(
+        readableStrategy,
+        transformReadableStrategyNotStruct
+      );
+    } else {
+      // WebIDL converts the arguments at the IDL layer, before the
+      // constructor body runs: the transformer is typed `object` (null and
+      // every other primitive throw, nothing is read), and each strategy
+      // is a QueuingStrategy dictionary, the writable's first.
+      requireObject(transformer, 'transformer must be an object');
+      writableStrategyDict = convertQueuingStrategy(writableStrategy);
+      readableStrategyDict = convertQueuingStrategy(readableStrategy);
+      // The body converts the transformer to a Transformer dictionary
+      // before it checks anything, so a bad callback beats readableType
+      // and writableType.
+      transformerDict = convertTransformer(transformer);
+    }
     const {
       cancel: cancelFn,
       expectedLength,
@@ -453,25 +639,19 @@ class TransformStream<I = unknown, O = unknown> {
       start: startFn,
       transform: transformFn,
       writableType,
-    } = convertTransformer(transformer);
+    } = transformerDict;
     this.#backpressureChange = newHandledPending();
 
     // The flags select C++'s constructor once the arguments have converted.
-    // The implementation's own transforms are made from records and are
-    // always standard.
-    if (!isInternalRecord(transformer)) {
-      if (
-        nativeOps('bootstrap').getCompatFlags()[
-          'transformstream_enable_standard_constructor'
-        ] !== true
-      ) {
-        const identity = makeIdentityFallback(
-          transformer !== kNullProtoObject ||
-            writableStrategy !== kNullProtoObject ||
-            readableStrategy !== kNullProtoObject
-        );
+    // The implementation's own transforms are always standard.
+    if (!internal) {
+      if (!standardTransformConstructor) {
+        const identity = makeIdentityFallback(anyGiven);
         this.#readable = identityReadableOf<O>(identity);
         this.#writable = identityWritableOf<I>(identity);
+        if (legacyInstanceProperties) {
+          defineTransformSides(this, this.#readable, this.#writable);
+        }
         return;
       }
       // C++'s standard TransformStream builds its readable through the
@@ -479,11 +659,16 @@ class TransformStream<I = unknown, O = unknown> {
       requireStreamConstructors('ReadableStream');
     }
 
+    // cpp-compat (TF-5): C++ throws a TypeError.
     if (readableType !== undefined) {
-      throw new RangeError('transformer.readableType must be undefined');
+      throw cppCompat
+        ? new TypeError(transformerReadableTypeDefined)
+        : new RangeError(transformerReadableTypeDefined);
     }
     if (writableType !== undefined) {
-      throw new RangeError('transformer.writableType must be undefined');
+      throw cppCompat
+        ? new TypeError(transformerWritableTypeDefined)
+        : new RangeError(transformerWritableTypeDefined);
     }
 
     // Both inner streams' start algorithms return THIS promise, so
@@ -517,17 +702,16 @@ class TransformStream<I = unknown, O = unknown> {
       sinkWrite = async (chunk: I): Promise<void> => {
         if (this.#backpressure) {
           await this.#backpressureChange.promise;
-          const state = writableInternals.getState(this.#writable);
-          if (state === 'erroring' || state === 'errored') {
-            throw writableInternals.getStoredError(this.#writable);
-          }
+          this.#rejectReleasedWriteIfErrored();
         }
         // With the finish promise set, a readable.cancel() started before
         // this write reached the sink; close and abort wait for this
         // write. The cancel errors the writable when it settles, so
         // reject as the standard path's cleared-algorithms check does.
+        // cpp-compat (TF-19): C++ enqueues the chunk, into a readable that
+        // the cancel has closed.
         const finishPromise = this.#finishPromise;
-        if (finishPromise !== undefined) {
+        if (!cppCompat && finishPromise !== undefined) {
           await PromisePrototypeThen(finishPromise, undefined, () => {});
           throw writableInternals.getStoredError(this.#writable);
         }
@@ -569,10 +753,7 @@ class TransformStream<I = unknown, O = unknown> {
       sinkWrite = async (chunk: I): Promise<void> => {
         if (this.#backpressure) {
           await this.#backpressureChange.promise;
-          const state = writableInternals.getState(this.#writable);
-          if (state === 'erroring' || state === 'errored') {
-            throw writableInternals.getStoredError(this.#writable);
-          }
+          this.#rejectReleasedWriteIfErrored();
         }
         // Cleared algorithms: a write that reached the sink after
         // readable.cancel() cleared them, before the cancel settles and
@@ -585,6 +766,14 @@ class TransformStream<I = unknown, O = unknown> {
         // it with a TypeError.)
         const transformAlgorithm = this.#transformAlgorithm;
         if (transformAlgorithm === undefined) {
+          if (cppCompat) {
+            // cpp-compat (TF-15, TF-19): C++ passes the chunk on as a
+            // transformer without transform() does, into a readable that is
+            // no longer readable, so the write rejects with enqueue()'s
+            // TypeError.
+            transformStreamEnqueue(this, chunk as unknown as O);
+            return;
+          }
           const finishPromise = this.#finishPromise;
           if (finishPromise !== undefined) {
             await PromisePrototypeThen(finishPromise, undefined, () => {});
@@ -606,48 +795,67 @@ class TransformStream<I = unknown, O = unknown> {
     }
 
     // --- The inner streams (both paths) ---
-    this.#writable = new WritableStream(
-      new UnderlyingSinkRecord<I>(
-        (reason: unknown) => this.#finish('abort', reason), // abort
-        () => this.#finish('close'), // close
-        (c: object) => {
-          this.#writableController = c;
-          return startPromise;
-        }, // start
-        undefined, // type
-        sinkWrite // write
-      ),
-      // Converted already: the inner stream reads its own data properties,
-      // and its default highWaterMark (1) is the TransformStream's.
-      writableStrategyDict as QueuingStrategy<I>
-    );
+    const makeWritable = (): WritableStreamType<I> =>
+      new WritableStream(
+        new UnderlyingSinkRecord<I>(
+          (reason: unknown) => this.#finish('abort', reason), // abort
+          () => this.#finish('close'), // close
+          (c: object) => {
+            this.#writableController = c;
+            return startPromise;
+          }, // start
+          undefined, // type
+          sinkWrite // write
+        ),
+        // Converted already: the inner stream reads its own data properties,
+        // and its default highWaterMark (1) is the TransformStream's.
+        writableStrategyDict as QueuingStrategy<I>
+      );
 
     const sourcePull = (): Promise<void> => {
       this.#setBackpressure(false);
       return this.#backpressureChange.promise;
     };
-    this.#readable = new ReadableStream(
-      new UnderlyingSourceRecord<O>(
-        undefined, // autoAllocateChunkSize
-        (reason: unknown) => this.#finish('cancel', reason), // cancel
-        // Non-standard workerd extension: the TOTAL bytes the readable
-        // side will produce (undefined = unknown), from which the C++
-        // bridge derives a Content-Length for bodies built from this
-        // transform.
-        expectedLength, // expectedLength
-        sourcePull, // pull
-        (c: object) => {
-          this.#readableController = c;
-          return startPromise;
-        }, // start
-        undefined // type
-      ),
-      new QueuingStrategyRecord(
-        // The TransformStream default, where the ReadableStream's is 1.
-        readableStrategyDict.highWaterMark ?? 0, // highWaterMark
-        readableStrategyDict.size // size
-      )
-    );
+    const makeReadable = (): ReadableStreamType<O> =>
+      new ReadableStream(
+        new UnderlyingSourceRecord<O>(
+          undefined, // autoAllocateChunkSize
+          (reason: unknown) => this.#finish('cancel', reason), // cancel
+          // Non-standard workerd extension: the TOTAL bytes the readable
+          // side will produce (undefined = unknown), from which the C++
+          // bridge derives a Content-Length for bodies built from this
+          // transform.
+          expectedLength, // expectedLength
+          sourcePull, // pull
+          (c: object) => {
+            this.#readableController = c;
+            return startPromise;
+          }, // start
+          undefined // type
+        ),
+        new QueuingStrategyRecord(
+          // The TransformStream default, where the ReadableStream's is 1.
+          // cpp-compat (TF-26): C++ applies it only when the readable
+          // strategy is omitted, so a given one without a highWaterMark
+          // takes the ReadableStream's.
+          readableStrategyDict.highWaterMark ??
+            (cppCompat && !internal && readableStrategyGiven ? 1 : 0), // highWaterMark
+          readableStrategyDict.size // size
+        )
+      );
+    if (cppCompat) {
+      // cpp-compat (TF-17): C++ makes the readable first, so its start
+      // reaction runs first, and its first pull lifts the backpressure
+      // before the writable's start lets a queued write reach transform().
+      this.#readable = makeReadable();
+      this.#writable = makeWritable();
+    } else {
+      this.#writable = makeWritable();
+      this.#readable = makeReadable();
+    }
+    if (legacyInstanceProperties) {
+      defineTransformSides(this, this.#readable, this.#writable);
+    }
 
     // What is written comes out of the readable, which a pipe's cycle check
     // follows. Recorded before the transformer starts: a start() that errors
@@ -657,6 +865,24 @@ class TransformStream<I = unknown, O = unknown> {
     // --- Start the transformer (the elided path has none to start) ---
     if (controller === undefined) {
       startHolder.resolve();
+    } else if (cppCompat) {
+      // cpp-compat (TF-1, TF-17): C++ settles the pair's start promise in
+      // one reaction to start()'s result (see runStartAlgorithm), so a
+      // synchronous throw errors both halves rather than escaping.
+      const starting = runStartAlgorithm(startFn, transformer, controller);
+      if (starting === undefined) {
+        startHolder.resolve();
+      } else {
+        PromisePrototypeThen(
+          starting,
+          () => {
+            startHolder.resolve();
+          },
+          (e: unknown) => {
+            startHolder.reject(e);
+          }
+        );
+      }
     } else {
       const startResult: unknown =
         startFn === undefined
@@ -676,16 +902,62 @@ class TransformStream<I = unknown, O = unknown> {
   }
 
   get readable(): ReadableStreamType<O> {
-    if (!isActualObject(this) || !(#readable in this))
-      throw new TypeError('Illegal invocation');
-    return this.#readable;
+    if (isActualObject(this) && #readable in this) return this.#readable;
+    return derivedTransformSide(this, 'readable') as ReadableStreamType<O>;
   }
 
   get writable(): WritableStreamType<I> {
-    if (!isActualObject(this) || !(#writable in this))
-      throw new TypeError('Illegal invocation');
-    return this.#writable;
+    if (isActualObject(this) && #writable in this) return this.#writable;
+    return derivedTransformSide(this, 'writable') as WritableStreamType<I>;
   }
+}
+
+// cpp-compat (ID-4, ID-5, CP-5, EN-2, EN-3): the internal transform classes
+// given C++'s TransformStream-derived shape (see inheritTransformStream),
+// each with its brand check and its own readable and writable getters.
+type DerivedTransform = {
+  is: (value: unknown) => boolean;
+  readable: () => unknown;
+  writable: () => unknown;
+};
+const kDerivedTransforms: DerivedTransform[] = [];
+
+// TransformStream's getters for a receiver that is not a TransformStream:
+// an instance of a class in kDerivedTransforms answers through that class's
+// getter, and anything else is an illegal receiver.
+function derivedTransformSide(
+  self: unknown,
+  side: 'readable' | 'writable'
+): unknown {
+  for (let i = 0; i < kDerivedTransforms.length; i++) {
+    const derived = kDerivedTransforms[i] as DerivedTransform;
+    if (derived.is(self)) return FunctionPrototypeCall(derived[side], self);
+  }
+  throw new TypeError('Illegal invocation');
+}
+
+// cpp-compat (ID-4, ID-5, CP-5, EN-2, EN-3): C++ derives the internal
+// transform classes from TransformStream, so their instances take readable
+// and writable from TransformStream.prototype. This gives `Ctor` that shape:
+// its prototype inherits TransformStream's, and its own getters move behind
+// TransformStream's, which use them for an instance of the class (`is`).
+// The constructor itself does not inherit TransformStream, as in C++: V8's
+// FunctionTemplate::Inherit links only the prototypes. The instances are
+// unchanged. Called once per class, at flag time (streams.ts).
+function inheritTransformStream(
+  Ctor: abstract new (...args: never[]) => object,
+  is: (value: unknown) => boolean
+): void {
+  const proto = Ctor.prototype as object;
+  const readable = ObjectGetOwnPropertyDescriptor(proto, 'readable')?.get;
+  const writable = ObjectGetOwnPropertyDescriptor(proto, 'writable')?.get;
+  if (readable === undefined || writable === undefined) {
+    throw new TypeError('The class has no readable and writable getters');
+  }
+  ReflectDeleteProperty(proto, 'readable');
+  ReflectDeleteProperty(proto, 'writable');
+  ObjectSetPrototypeOf(proto, TransformStream.prototype);
+  ArrayPrototypePush(kDerivedTransforms, { is, readable, writable });
 }
 
 ObjectDefineProperties(TransformStream, {
@@ -714,4 +986,5 @@ ObjectDefineProperties(TransformStreamDefaultController.prototype, {
 module.exports = {
   TransformStream,
   TransformStreamDefaultController,
+  inheritTransformStream,
 };

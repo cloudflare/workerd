@@ -366,6 +366,16 @@ wd_test(
 )
 
 wd_test(
+    src = "process-internal-module-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "process-internal-module-extension.capnp",
+        "process-internal-module-extension.js",
+        "process-internal-module-test.js",
+    ],
+)
+
+wd_test(
     src = "node-proto-descriptor-pollution-test.wd-test",
     args = ["--experimental"],
     data = ["node-proto-descriptor-pollution-test.js"],
@@ -375,6 +385,16 @@ wd_test(
     src = "process-stdio-proto-pollution-test.wd-test",
     args = ["--experimental"],
     data = ["process-stdio-proto-pollution-test.js"],
+)
+
+wd_test(
+    size = "large",
+    src = "node-globals-reentrant-test.wd-test",
+    data = [
+        "node-globals-async-override.js",
+        "node-globals-reentrant-test.js",
+        "node-globals-sync-reentrant-test.js",
+    ],
 )
 
 wd_test(
@@ -524,14 +544,12 @@ wd_test(
 )
 
 wd_test(
-    # Runs ~25 sequential live DNS-over-HTTPS queries against cloudflare-dns.com; combined with
-    # arm64 debug @all-autogates startup overhead this can exceed the 15s medium timeout.
-    size = "large",
     src = "dns-nodejs-test.wd-test",
     args = ["--experimental"],
-    data = ["dns-nodejs-test.js"],
-    # Resolves names on the internet.
-    tags = ["requires-network"],
+    data = [
+        "dns-nodejs-doh-mock.js",
+        "dns-nodejs-test.js",
+    ],
 )
 
 js_binary(
@@ -721,6 +739,12 @@ wd_test(
     src = "http-client-path-ssrf-test.wd-test",
     args = ["--experimental"],
     data = ["http-client-path-ssrf-test.js"],
+)
+
+wd_test(
+    src = "bind-hijack-no-leak-test.wd-test",
+    args = ["--experimental"],
+    data = ["bind-hijack-no-leak-test.js"],
 )
 
 wd_test(
@@ -980,6 +1004,32 @@ wd_test(
     src = "dgram-nodejs-test.wd-test",
     args = ["--experimental"],
     data = ["dgram-nodejs-test.js"],
+)
+
+js_binary(
+    name = "dgram-nodejs-udp-server",
+    entry_point = "dgram-nodejs-udp-server.js",
+)
+
+wd_test(
+    src = "dgram-egress-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["dgram-egress-nodejs-test.js"],
+    sidecar = "dgram-nodejs-udp-server",
+    sidecar_port_bindings = [
+        "ECHO_IPV4_PORT",
+        "ECHO_IPV4_2_PORT",
+        "REPLY_TAG_PORT",
+        "MULTI_REPLY_PORT",
+        "BLACKHOLE_PORT",
+        "ECHO_IPV6_PORT",
+    ],
+)
+
+wd_test(
+    src = "dgram-server-nodejs-test.wd-test",
+    args = ["--experimental"],
+    data = ["dgram-server-nodejs-test.js"],
 )
 
 wd_test(

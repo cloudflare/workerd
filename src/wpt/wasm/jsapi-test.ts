@@ -61,6 +61,16 @@ export default {
   },
   'constructor/toStringTag.any.js': {},
   'constructor/validate.any.js': {},
+  'custom-descriptors/configure-all.tentative.any.js': {
+    comment:
+      'V8 does not enable the WebAssembly custom descriptors proposal (--wasm-custom-descriptors) by default',
+    disabledTests: true,
+  },
+  'custom-descriptors/prototype.tentative.any.js': {
+    comment:
+      'V8 does not enable the WebAssembly custom descriptors proposal (--wasm-custom-descriptors) by default',
+    disabledTests: true,
+  },
   'error-interfaces-no-symbol-tostringtag.js': {},
   'esm-integration/exports.tentative.any.js': esmIntegration,
   'esm-integration/global-exports-live-bindings.tentative.any.js':
@@ -68,6 +78,7 @@ export default {
   'esm-integration/global-exports.tentative.any.js': esmIntegration,
   'esm-integration/js-wasm-cycle.tentative.any.js': esmIntegration,
   'esm-integration/mutable-global-sharing.tentative.any.js': esmIntegration,
+  'esm-integration/namespace-import.tentative.any.js': esmIntegration,
   'esm-integration/namespace-instance.tentative.any.js': esmIntegration,
   'esm-integration/reserved-import-names.tentative.any.js': esmIntegration,
   'esm-integration/resolve-export.tentative.any.js': esmIntegration,
@@ -86,11 +97,7 @@ export default {
     disabledTests: true,
   },
   'exception/constructor.tentative.any.js': {},
-  'exception/getArg.tentative.any.js': {
-    comment:
-      'V8 throws a TypeError, not a RangeError, for an index that is not a valid unsigned long',
-    expectedFailures: ['Getting out-of-range argument'],
-  },
+  'exception/getArg.tentative.any.js': {},
   'exception/identity.tentative.any.js': {},
   'exception/is.tentative.any.js': {},
   'exception/toString.tentative.any.js': {},
@@ -103,7 +110,22 @@ export default {
     omittedTests: true,
   },
   'gc/casts.tentative.any.js': {},
-  'gc/exported-object.tentative.any.js': {},
+  'gc/exported-object.tentative.any.js': {
+    comment:
+      'V8 throws TypeError ("WebAssembly objects are opaque") on property/prototype operations and JSON.stringify returns undefined for exported Wasm GC objects',
+    expectedFailures: [
+      'property assignment (non-strict mode)',
+      'Reflect.set with receiver',
+      'defineProperty',
+      'delete (strict mode)',
+      'delete (non-strict mode)',
+      'setPrototypeOf',
+      'preventExtensions',
+      'sealing',
+      'freezing',
+      'JSON.stringify',
+    ],
+  },
   'gc/i31.tentative.any.js': {},
   'global/constructor.any.js': {},
   'global/toString.any.js': {},
@@ -112,13 +134,8 @@ export default {
   'global/valueOf.any.js': {},
   'idlharness.any.js': {
     comment:
-      'idl_test setup compiles /wasm/incrementer.wasm in a promise continuation, where workerd disallows Wasm code generation; where allowed, the compile would never settle (https://github.com/cloudflare/workerd/issues/7930). ' +
-      'V8 makes WebAssembly.Module extend AbstractModuleSource (source phase imports), which wasm-js-api.idl does not describe (https://github.com/cloudflare/workerd/issues/7931)',
-    expectedFailures: [
-      'idl_test setup',
-      'Module interface: existence and properties of interface object',
-      'Module interface: existence and properties of interface prototype object',
-    ],
+      'idl_test setup compiles /wasm/incrementer.wasm in a promise continuation, where workerd disallows Wasm code generation; where allowed, the compile would never settle (https://github.com/cloudflare/workerd/issues/7930)',
+    expectedFailures: ['idl_test setup'],
   },
   'instance/constructor-bad-imports.any.js': {},
   'instance/constructor-caching.any.js': {},
@@ -182,6 +199,11 @@ export default {
   'table/toString.any.js': {},
   'table/type.tentative.any.js': typeReflection,
   'tag/constructor.tentative.any.js': {},
+  'tag/identity.tentative.any.js': {
+    comment:
+      'WebAssembly.compile() and instantiate() of bytes finish on a V8 foreground task, which workerd only runs when other work wakes the isolate, so these promises never settle (https://github.com/cloudflare/workerd/issues/7930)',
+    disabledTests: true,
+  },
   'tag/toString.tentative.any.js': {},
   'tag/type.tentative.any.js': typeReflection,
   'wasm-module-builder.js': {

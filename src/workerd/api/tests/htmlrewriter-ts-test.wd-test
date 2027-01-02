@@ -10,7 +10,7 @@ const unitTests :Workerd.Config = (
         modules = [
           (name = "worker", esModule = embed "htmlrewriter-test.js")
         ],
-        compatibilityFlags = ["nodejs_compat", "experimental", "streams_enable_constructors", "transformstream_enable_standard_constructor", "original-transform-stream-backpressure", "typescript_implemented_streams"],
+        compatibilityFlags = ["nodejs_compat", "experimental", "streams_enable_constructors", "transformstream_enable_standard_constructor", "original-transform-stream-backpressure", "typescript_implemented_streams", "spec_compliant_streams"],
       )
     ),
   ],

@@ -5,21 +5,21 @@ load("//:build/wd_rust_crate.bzl", "wd_rust_crate")
 wd_rust_crate(
     name = "compression",
     link_deps = [
-        ":brotli-alloc",
+        ":c-alloc",
         "@brotli//:brotlidec",
         "@brotli//:brotlienc",
+        "@zlib",
         "@zstd",
     ],
-    # brotli calls the crate's allocator through function pointers, which cfi-icall checks in a
-    # release build (see brotli-alloc.c++); the tests run with those checks so that a call it
-    # rejects fails them.
+    # zlib, brotli and zstd call the crate's allocator through function pointers, which cfi-icall
+    # checks in a release build (see c-alloc.c++); the tests run with those checks so that a call
+    # it rejects fails them.
     test_features = CFI_CHECKED_TEST_FEATURES,
     visibility = ["//visibility:public"],
-    deps = ["@crates_vendor//libz-rs-sys"],
 )
 
 wd_cc_library(
-    name = "brotli-alloc",
-    srcs = ["brotli-alloc.c++"],
+    name = "c-alloc",
+    srcs = ["c-alloc.c++"],
     linkstatic = CC_LIBRARY_LINKSTATIC,
 )

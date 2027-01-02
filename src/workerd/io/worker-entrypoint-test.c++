@@ -4,8 +4,10 @@
 
 #include "worker-entrypoint.h"
 
+#include <workerd/api/worker-rpc.h>
 #include <workerd/io/bench.capnp.h>
-#include <workerd/io/legacy-hibernation-manager.h>
+#include <workerd/io/hibernation-manager.h>
+#include <workerd/io/on-hibernate-event.h>
 #include <workerd/io/timer-test-fixture.h>
 #include <workerd/jsg/util.h>
 #include <workerd/tests/test-fixture.h>
@@ -60,7 +62,7 @@ class RejectingTimerChannel final: public TimerChannel {
   }
 };
 
-class TestConnectResponse final: public kj::HttpService::ConnectResponse {
+class TestConnectResponse: public kj::HttpService::ConnectResponse {
  public:
   void accept(uint statusCode, kj::StringPtr statusText, const kj::HttpHeaders& headers) override {
     KJ_FAIL_ASSERT("connect unexpectedly succeeded");
@@ -1538,8 +1540,7 @@ KJ_TEST("hibernatable WebSocket clean close is reported as a stream disconnect")
   });
   loopback->fixture = fixture;
   auto& actor = fixture.getActor();
-  actor.setHibernationManager(
-      kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
+  actor.setHibernationManager(kj::rc<HibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
 
   auto entrypoint = fixture.makeWorkerEntrypoint();
   recordRequests = false;
@@ -1617,8 +1618,7 @@ KJ_TEST("a promise settled from another context while an actor idles with a hibe
   loopback->fixture = fixture;
   auto& waitScope = fixture.getWaitScope();
   auto& actor = fixture.getActor();
-  actor.setHibernationManager(
-      kj::rc<LegacyHibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
+  actor.setHibernationManager(kj::rc<HibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0));
 
   auto entrypoint = fixture.makeWorkerEntrypoint();
   kj::HttpHeaderTable headerTable;
@@ -2104,6 +2104,1078 @@ KJ_TEST("abandonAlarm rejects when the actor input gate is broken") {
   auto entrypoint = fixture.makeWorkerEntrypoint();
   KJ_EXPECT_THROW_MESSAGE("input gate broken",
       entrypoint->abandonAlarm(kj::UNIX_EPOCH + 10 * kj::SECONDS).wait(waitScope));
+}
+
+// WorkerInterface whose request() waits on `release` before replying 200 OK.
+class ControlledSubrequestWorker final: public WorkerInterface {
+ public:
+  ControlledSubrequestWorker(kj::StickyFlag& release, uint& startedCount)
+      : release(release),
+        startedCount(startedCount) {}
+
+  kj::Promise<void> request(kj::HttpMethod,
+      kj::StringPtr,
+      const kj::HttpHeaders& requestHeaders,
+      kj::AsyncInputStream&,
+      Response& response) override {
+    ++startedCount;
+    auto headers = requestHeaders.cloneShallow();
+    headers.clear();
+    co_await release.whenSignaled();
+    auto body = response.send(200, "OK", headers, 2);
+    co_await body->write("ok"_kjb);
+  }
+
+  kj::Promise<void> connect(kj::StringPtr,
+      const kj::HttpHeaders&,
+      kj::AsyncIoStream&,
+      ConnectResponse&,
+      kj::HttpConnectSettings) override {
+    KJ_UNIMPLEMENTED();
+  }
+  kj::Promise<void> prewarm(kj::StringPtr) override {
+    KJ_UNIMPLEMENTED();
+  }
+  kj::Promise<ScheduledResult> runScheduled(kj::Date, kj::StringPtr) override {
+    KJ_UNIMPLEMENTED();
+  }
+  kj::Promise<AlarmResult> runAlarm(kj::Date, uint32_t) override {
+    KJ_UNIMPLEMENTED();
+  }
+  kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent>) override {
+    KJ_UNIMPLEMENTED();
+  }
+
+ private:
+  kj::StickyFlag& release;
+  uint& startedCount;
+};
+
+class ControlledSubrequestIoChannelFactory final: public TestFixture::DummyIoChannelFactory {
+ public:
+  ControlledSubrequestIoChannelFactory(
+      TimerChannel& timer, kj::StickyFlag& release, uint& startedCount)
+      : DummyIoChannelFactory(timer),
+        release(release),
+        startedCount(startedCount) {}
+
+  kj::Own<WorkerInterface> startSubrequest(uint, SubrequestMetadata) override {
+    return kj::heap<ControlledSubrequestWorker>(release, startedCount);
+  }
+
+ private:
+  kj::StickyFlag& release;
+  uint& startedCount;
+};
+
+struct PendingHttpFetch {
+  kj::Own<WorkerInterface> entrypoint;
+  kj::HttpHeaderTable headerTable;
+  kj::HttpHeaders headers{headerTable};
+  kj::NullStream requestBody;
+  TestResponse response;
+  kj::Promise<void> promise = nullptr;
+};
+
+struct PendingWebSocketUpgrade {
+  PendingWebSocketUpgrade(kj::Own<WorkerInterface> entrypoint,
+      kj::Own<kj::WebSocket> peer,
+      kj::Own<kj::WebSocket> serverWs)
+      : entrypoint(kj::mv(entrypoint)),
+        peer(kj::mv(peer)),
+        response(kj::mv(serverWs)) {
+    headers.setPtr(kj::HttpHeaderId::UPGRADE, "websocket");
+  }
+
+  kj::Own<WorkerInterface> entrypoint;
+  kj::HttpHeaderTable headerTable;
+  kj::HttpHeaders headers{headerTable};
+  kj::NullStream requestBody;
+  kj::Own<kj::WebSocket> peer;
+  TestResponse response;
+  kj::Promise<void> promise = nullptr;
+};
+
+// Sets up a TestFixture for a Durable Object with experimental flags enabled (for onHibernate).
+struct OnHibernateActorFixture {
+  explicit OnHibernateActorFixture(
+      kj::StringPtr actorId, kj::StringPtr source, TestFixture::SetupParams params = {})
+      : fixture(buildParams(flagsMessage, actorId, source, kj::mv(params))) {}
+
+  static TestFixture::SetupParams buildParams(capnp::MallocMessageBuilder& flagsMessage,
+      kj::StringPtr actorId,
+      kj::StringPtr source,
+      TestFixture::SetupParams params) {
+    auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+    flags.setWorkerdExperimental(true);
+    params.mainModuleSource = source;
+    params.featureFlags = flags.asReader();
+    params.actorId = Worker::Actor::Id(kj::str(actorId));
+    params.actorClassName = "default"_kj;
+    return params;
+  }
+
+  kj::Own<PendingHttpFetch> startHttpFetch() {
+    auto req = kj::heap<PendingHttpFetch>();
+    req->entrypoint = fixture.makeWorkerEntrypoint();
+    req->promise = startFetch(*req->entrypoint, req->headers, req->requestBody, req->response);
+    return req;
+  }
+
+  kj::Own<PendingWebSocketUpgrade> startWebSocketUpgrade() {
+    auto pipe = kj::newTwoWayPipe();
+    auto req = kj::heap<PendingWebSocketUpgrade>(fixture.makeWorkerEntrypoint(),
+        kj::newWebSocket(kj::mv(pipe.ends[1]), kj::none),
+        kj::newWebSocket(kj::mv(pipe.ends[0]), kj::none));
+    req->promise = startFetch(*req->entrypoint, req->headers, req->requestBody, req->response);
+    fixture.pollEventLoop();
+    KJ_ASSERT(req->response.statusCode == 101);
+    return req;
+  }
+
+  kj::Promise<WorkerInterface::CustomEvent::Result> startOnHibernate(
+      Worker::Actor::HibernationReason reason = Worker::Actor::HibernationReason::CODE_UPDATED) {
+    auto entrypoint = fixture.makeWorkerEntrypoint();
+    auto event = kj::heap<OnHibernateCustomEvent>(reason);
+    return entrypoint->customEvent(kj::mv(event)).attach(kj::mv(entrypoint));
+  }
+
+  void callGlobalFn(kj::StringPtr name) {
+    auto& context = KJ_ASSERT_NONNULL(fixture.getActor().getIoContext());
+    context
+        .run([name](Worker::Lock& lock) {
+      jsg::Lock& js = lock;
+      js.withinHandleScope([&]() {
+        KJ_ASSERT_NONNULL(js.global().get(js, name).tryCast<jsg::JsFunction>())
+            .call(js, js.undefined());
+      });
+    }).wait(fixture.getWaitScope());
+  }
+
+  capnp::MallocMessageBuilder flagsMessage;
+  TestFixture fixture;
+};
+
+KJ_TEST(
+    "prepareForOnHibernate cancels in-flight HTTP, subrequest, timer, waitUntil and runs onHibernate") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async fetch() {
+        globalThis.events += "fetch-start;";
+        setTimeout(() => { globalThis.events += "old-timer;"; }, 100);
+        this.ctx.waitUntil((async () => {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          globalThis.events += "old-waitUntil;";
+        })());
+        const res = await fetch("https://sub.example/");
+        globalThis.events += `fetch-res:${await res.text()};`;
+        return new Response("OK");
+      }
+      async [onHibernate](info) {
+        globalThis.events += `onHibernate-start:${info.reason};`;
+        await new Promise((resolve) => { globalThis.finishHook = resolve; });
+        await this.ctx.storage.put("saved", "from-hook");
+        globalThis.events += "onHibernate-end;";
+      }
+    }
+  )SCRIPT"_kj;
+
+  test::TestTimerChannel timer{test::TimerClock::CLAMPED};
+  kj::StickyFlag releaseSubrequest;
+  uint subrequestCount = 0;
+
+  OnHibernateActorFixture test("prepare-http-test"_kj, source,
+      TestFixture::SetupParams{
+        .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+            [&](TimerChannel&) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<ControlledSubrequestIoChannelFactory>(timer, releaseSubrequest, subrequestCount);
+  }),
+      });
+  auto& fixture = test.fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto request = test.startHttpFetch();
+  fixture.pollEventLoop();
+  KJ_EXPECT(subrequestCount == 1);
+  KJ_EXPECT(getJsEvents(fixture) == "fetch-start;");
+
+  auto reason = KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded");
+  jsg::markActorRequestNotDelivered(reason);
+  KJ_ASSERT(actor.prepareForOnHibernate(reason));
+  // Calling prepareForOnHibernate() a second time returns false.
+  KJ_EXPECT(!actor.prepareForOnHibernate(reason));
+
+  // The suspended HTTP request fails as delivered (MAY_HAVE_RUN_USER_CODE).
+  auto canceled =
+      KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { request->promise.wait(waitScope); }));
+  KJ_EXPECT(canceled.getType() == kj::Exception::Type::DISCONNECTED, canceled);
+  KJ_EXPECT(canceled.getDescription() == "jsg.Error: superseded", canceled);
+  KJ_EXPECT(canceled.getDetail(jsg::REQUEST_DELIVERED_TO_ACTOR_DETAIL_ID) != kj::none, canceled);
+  KJ_EXPECT(
+      canceled.getDetail(jsg::REQUEST_NOT_DELIVERED_TO_ACTOR_DETAIL_ID) == kj::none, canceled);
+
+  // Late non-onHibernate events are refused as DISCONNECTED + NOT_DELIVERED.
+  {
+    auto late = test.startHttpFetch();
+    auto e = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { late->promise.wait(waitScope); }));
+    expectAbortedActorRefusal(e, "superseded"_kj);
+  }
+  {
+    auto lateEp = fixture.makeWorkerEntrypoint();
+    auto lateAlarm = lateEp->runAlarm(kj::UNIX_EPOCH + 1 * kj::SECONDS, 0);
+    auto e = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { lateAlarm.wait(waitScope); }));
+    expectAbortedActorRefusal(e, "superseded"_kj);
+  }
+  {
+    auto lateEp = fixture.makeWorkerEntrypoint();
+    auto lateAbandon = lateEp->abandonAlarm(kj::UNIX_EPOCH + 1 * kj::SECONDS);
+    auto e = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { lateAbandon.wait(waitScope); }));
+    expectAbortedActorRefusal(e, "superseded"_kj);
+  }
+  {
+    auto lateEp = fixture.makeWorkerEntrypoint();
+    auto lateCustom = lateEp->customEvent(kj::heap<FailingCustomEvent>());
+    auto e = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { lateCustom.wait(waitScope); }));
+    expectAbortedActorRefusal(e, "superseded"_kj);
+  }
+
+  // OnHibernateCustomEvent is admitted and runs with reason "codeUpdated".
+  auto hookPromise = test.startOnHibernate();
+  KJ_EXPECT(!hookPromise.poll(waitScope));
+  KJ_EXPECT(getJsEvents(fixture) == "fetch-start;onHibernate-start:codeUpdated;");
+
+  // While onHibernate is suspended, resolve the old subrequest and advance past old timers:
+  // none of the pre-retirement continuations may run.
+  releaseSubrequest.signal();
+  timer.advanceTo(1000);
+  fixture.pollEventLoop();
+  KJ_EXPECT(getJsEvents(fixture) == "fetch-start;onHibernate-start:codeUpdated;");
+
+  // Let onHibernate finish and flush storage.
+  test.callGlobalFn("finishHook"_kj);
+  auto hookResult = hookPromise.wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) == "fetch-start;onHibernate-start:codeUpdated;onHibernate-end;");
+
+  actor.flushAfterOnHibernate().wait(waitScope);
+  auto& persistent = KJ_ASSERT_NONNULL(actor.getPersistent());
+  auto stored = persistent.get(kj::str("saved"), {});
+  KJ_ASSERT(stored.is<kj::Maybe<ActorCacheOps::Value>>());
+  KJ_EXPECT(stored.get<kj::Maybe<ActorCacheOps::Value>>() != kj::none);
+
+  // A refused late request left unpolled until abort() must retain NOT_DELIVERED.
+  auto lateEp = fixture.makeWorkerEntrypoint();
+  TestResponse lateResp;
+  auto unpolledLate = lateEp->request(
+      kj::HttpMethod::GET, "https://example.com", request->headers, request->requestBody, lateResp);
+  actor.abort(KJ_EXCEPTION(DISCONNECTED, "final teardown"));
+  auto e = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { unpolledLate.wait(waitScope); }));
+  expectAbortedActorRefusal(e, "superseded"_kj);
+}
+
+KJ_TEST(
+    "prepareForOnHibernate drains a suspended CONNECT before the caller observes cancellation") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async connect() {
+        globalThis.events += "connect;";
+        await new Promise(() => {});
+      }
+      [onHibernate](info) {
+        globalThis.events += `onHibernate:${info.reason};`;
+      }
+    }
+  )SCRIPT"_kj;
+
+  OnHibernateActorFixture test("prepare-connect-test"_kj, source);
+  auto& fixture = test.fixture;
+  auto& actor = fixture.getActor();
+  auto& waitScope = fixture.getWaitScope();
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  kj::HttpHeaderTable headerTable;
+  kj::HttpHeaders headers(headerTable);
+  kj::NullStream connection;
+  class AcceptedConnectResponse final: public TestConnectResponse {
+   public:
+    void accept(uint statusCode, kj::StringPtr, const kj::HttpHeaders&) override {
+      KJ_EXPECT(statusCode == 200);
+    }
+  } response;
+  auto connect = entrypoint->connect("example.com", headers, connection, response, {});
+  KJ_ASSERT(!connect.poll(waitScope));
+  KJ_ASSERT(getJsEvents(fixture) == "connect;");
+
+  // The drain must release the request synchronously, before the caller polls CONNECT again.
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  KJ_EXPECT(!KJ_ASSERT_NONNULL(actor.getIoContext()).hasCurrentIncomingRequest());
+  KJ_EXPECT(test.startOnHibernate().wait(waitScope).outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) == "connect;onHibernate:codeUpdated;");
+
+  auto e = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { connect.wait(waitScope); }));
+  KJ_EXPECT(e.getType() == kj::Exception::Type::DISCONNECTED, e);
+  KJ_EXPECT(e.getDetail(jsg::REQUEST_DELIVERED_TO_ACTOR_DETAIL_ID) != kj::none, e);
+}
+
+KJ_TEST("prepareForOnHibernate cancels suspended RPC session and revokes its capability") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      hang() {
+        globalThis.events += "rpc-hang;";
+        return new Promise(() => {});
+      }
+      ping() {
+        globalThis.events += "rpc-ping;";
+        return "pong";
+      }
+      async [onHibernate](info) {
+        globalThis.events += `onHibernate:${info.reason};`;
+      }
+    }
+  )SCRIPT"_kj;
+
+  OnHibernateActorFixture test("prepare-rpc-test"_kj, source);
+  auto& fixture = test.fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  auto rpcEvent = kj::refcounted<api::JsRpcSessionCustomEvent>(
+      api::JsRpcSessionCustomEvent::WORKER_RPC_EVENT_TYPE);
+  auto session = entrypoint->customEvent(kj::addRef(*rpcEvent)).eagerlyEvaluate(nullptr);
+  auto cap = rpcEvent->getCap();
+
+  auto hangReq = cap.callRequest();
+  hangReq.setMethodName("hang");
+  auto hangCall = hangReq.send();
+
+  fixture.pollEventLoop();
+  KJ_EXPECT(getJsEvents(fixture) == "rpc-hang;");
+
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+
+  auto callErr = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { hangCall.wait(waitScope); }));
+  KJ_EXPECT(callErr.getType() == kj::Exception::Type::DISCONNECTED, callErr);
+  KJ_EXPECT(callErr.getDescription().contains("superseded"_kj), callErr);
+  KJ_EXPECT(callErr.getDetail(jsg::REQUEST_DELIVERED_TO_ACTOR_DETAIL_ID) != kj::none, callErr);
+
+  auto sessionErr =
+      KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { session.wait(waitScope); }));
+  KJ_EXPECT(sessionErr.getType() == kj::Exception::Type::DISCONNECTED, sessionErr);
+  KJ_EXPECT(
+      sessionErr.getDetail(jsg::REQUEST_DELIVERED_TO_ACTOR_DETAIL_ID) != kj::none, sessionErr);
+
+  // Subsequent calls on the revoked RPC capability must fail without entering JS.
+  auto pingReq = cap.callRequest();
+  pingReq.setMethodName("ping");
+  auto pingErr =
+      KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { pingReq.send().wait(waitScope); }));
+  KJ_EXPECT(pingErr.getType() == kj::Exception::Type::DISCONNECTED, pingErr);
+  KJ_EXPECT(getJsEvents(fixture) == "rpc-hang;");
+
+  auto hookResult = test.startOnHibernate().wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) == "rpc-hang;onHibernate:codeUpdated;");
+}
+
+KJ_TEST("prepareForOnHibernate cancels suspended alarm and runs onHibernate") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      alarm() {
+        globalThis.events += "alarm;";
+        return new Promise(() => {});
+      }
+      async [onHibernate](info) {
+        globalThis.events += `onHibernate:${info.reason};`;
+      }
+    }
+  )SCRIPT"_kj;
+
+  test::TestTimerChannel timer{test::TimerClock::CLAMPED};
+  OnHibernateActorFixture test("prepare-alarm-test"_kj, source,
+      TestFixture::SetupParams{
+        .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+            [&](TimerChannel&) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<TestFixture::DummyIoChannelFactory>(timer);
+  }),
+      });
+  auto& fixture = test.fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto entrypoint = fixture.makeWorkerEntrypoint();
+  auto alarm = entrypoint->runAlarm(ALARM_TIME_1, 0).eagerlyEvaluate(nullptr);
+  timer.advanceTo((ALARM_TIME_1 - kj::UNIX_EPOCH) / kj::MILLISECONDS);
+  fixture.pollEventLoop();
+  KJ_EXPECT(getJsEvents(fixture) == "alarm;");
+  auto alarmObserver = KJ_ASSERT_NONNULL(actor.getAlarm(ALARM_TIME_1));
+
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  auto e = KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { alarm.wait(waitScope); }));
+  KJ_EXPECT(e.getType() == kj::Exception::Type::DISCONNECTED, e);
+  KJ_EXPECT(e.getDetail(jsg::REQUEST_DELIVERED_TO_ACTOR_DETAIL_ID) != kj::none, e);
+  KJ_EXPECT(e.getDetail(jsg::REQUEST_NOT_DELIVERED_TO_ACTOR_DETAIL_ID) == kj::none, e);
+
+  auto alarmOutcome = alarmObserver.wait(waitScope);
+  KJ_EXPECT(alarmOutcome.outcome == EventOutcome::CANCELED, alarmOutcome.outcome);
+  KJ_EXPECT(!alarmOutcome.retry);
+  fixture.pollEventLoop();
+  KJ_EXPECT(actor.getRunningAlarmTime() == kj::none);
+
+  auto hookResult = test.startOnHibernate().wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) == "alarm;onHibernate:codeUpdated;");
+}
+
+KJ_TEST("prepareForOnHibernate returns false when blockConcurrencyWhile or transaction is active") {
+  constexpr kj::StringPtr blockSource = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      fetch() {
+        return this.ctx.blockConcurrencyWhile(() => {
+          globalThis.events += "in-bcw;";
+          return new Promise(() => {});
+        });
+      }
+      async [onHibernate]() {
+        globalThis.events += "onHibernate;";
+      }
+    }
+  )SCRIPT"_kj;
+
+  constexpr kj::StringPtr txnSource = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      fetch() {
+        return this.ctx.storage.transaction(async (txn) => {
+          await txn.put("a", 1);
+          globalThis.events += "in-txn;";
+          await new Promise(() => {});
+        });
+      }
+      async [onHibernate]() {
+        globalThis.events += "onHibernate;";
+      }
+    }
+  )SCRIPT"_kj;
+
+  for (auto [name, source, expectedEvent]:
+      std::initializer_list<std::tuple<kj::StringPtr, kj::StringPtr, kj::StringPtr>>{
+        {"prepare-bcw-test"_kj, blockSource, "in-bcw;"_kj},
+        {"prepare-txn-test"_kj, txnSource, "in-txn;"_kj},
+      }) {
+    OnHibernateActorFixture test(name, source);
+    auto& fixture = test.fixture;
+    auto& actor = fixture.getActor();
+
+    auto request = test.startHttpFetch();
+    fixture.pollEventLoop();
+    KJ_EXPECT(getJsEvents(fixture) == expectedEvent);
+
+    KJ_EXPECT(!actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+    KJ_EXPECT(actor.getInputGate().isBroken() || actor.getInputGate().isLocked());
+    KJ_EXPECT(kj::runCatchingExceptions([&]() { request->promise.wait(fixture.getWaitScope()); }) !=
+        kj::none);
+  }
+}
+
+KJ_TEST("prepareForOnHibernate succeeds with non-transactional storage writes") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async fetch() {
+        this.ctx.storage.put("a", 1);
+        globalThis.events += "put-started;";
+        await new Promise(() => {});
+      }
+      async [onHibernate]() {
+        await this.ctx.storage.put("b", 2);
+        globalThis.events += "onHibernate;";
+      }
+    }
+  )SCRIPT"_kj;
+
+  OnHibernateActorFixture test("prepare-storage-test"_kj, source);
+  auto& fixture = test.fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto request = test.startHttpFetch();
+  fixture.pollEventLoop();
+  KJ_EXPECT(getJsEvents(fixture) == "put-started;");
+
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  KJ_EXPECT(kj::runCatchingExceptions([&]() { request->promise.wait(waitScope); }) != kj::none);
+
+  auto hookResult = test.startOnHibernate().wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) == "put-started;onHibernate;");
+  actor.flushAfterOnHibernate().wait(waitScope);
+}
+
+KJ_TEST("prepareForOnHibernate returns false without canceling work if no handler or aborted") {
+  {
+    TestFixture fixture({
+      .mainModuleSource = HANGING_FETCH_ACTOR_SOURCE,
+      .actorId = Worker::Actor::Id(kj::str("prepare-no-handler-test")),
+      .actorClassName = "default"_kj,
+    });
+    auto req = kj::heap<PendingHttpFetch>();
+    req->entrypoint = fixture.makeWorkerEntrypoint();
+    req->promise = startFetch(*req->entrypoint, req->headers, req->requestBody, req->response);
+    fixture.pollEventLoop();
+    KJ_EXPECT(getJsEvents(fixture) == "fetch;");
+
+    // No onHibernate handler: prepareForOnHibernate() must return false without canceling work.
+    KJ_EXPECT(!fixture.getActor().prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "superseded")));
+    KJ_EXPECT(!req->promise.poll(fixture.getWaitScope()));
+  }
+
+  {
+    constexpr kj::StringPtr source = R"SCRIPT(
+      import { DurableObject } from "cloudflare:workers";
+      import { onHibernate } from "cloudflare:durable-objects";
+      export default class extends DurableObject {
+        fetch() { return new Response("ok"); }
+        async [onHibernate]() {}
+      }
+    )SCRIPT"_kj;
+    OnHibernateActorFixture test("prepare-already-aborted-test"_kj, source);
+    TestResponse response;
+    KJ_EXPECT(sendFetch(test.fixture, response) == kj::none);
+    auto preCreatedEp = test.fixture.makeWorkerEntrypoint();
+    test.fixture.getActor().abort(KJ_EXCEPTION(DISCONNECTED, "aborted"));
+    KJ_EXPECT(
+        !test.fixture.getActor().prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "superseded")));
+
+    // An entrypoint created before abort() must fail as DISCONNECTED + NOT_DELIVERED when invoked.
+    kj::HttpHeaderTable headerTable;
+    kj::HttpHeaders headers(headerTable);
+    kj::NullStream requestBody;
+    TestResponse lateResponse;
+    auto lateReq = startFetch(*preCreatedEp, headers, requestBody, lateResponse);
+    auto e = KJ_ASSERT_NONNULL(
+        kj::runCatchingExceptions([&]() { lateReq.wait(test.fixture.getWaitScope()); }));
+    expectAbortedActorRefusal(e, "aborted"_kj);
+  }
+}
+
+KJ_TEST(
+    "prepareForOnHibernate disconnects ordinary WebSockets without firing close or error events") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      fetch() {
+        const pair = new WebSocketPair();
+        pair[1].accept();
+        pair[1].addEventListener("close", () => { globalThis.events += "ws-close;"; });
+        pair[1].addEventListener("error", () => { globalThis.events += "ws-error;"; });
+        // Queue an outbound message so the pump continuation is also pending on disconnect.
+        pair[1].send("queued");
+        this.ws = pair[1];
+        globalThis.events += "accepted;";
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
+      async [onHibernate](info) {
+        await new Promise((resolve) => { globalThis.finishHook = resolve; });
+        globalThis.events += `onHibernate:${info.reason}:state=${this.ws.readyState};`;
+      }
+    }
+  )SCRIPT"_kj;
+
+  OnHibernateActorFixture test("prepare-ordinary-ws-test"_kj, source);
+  auto& fixture = test.fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto upgrade = test.startWebSocketUpgrade();
+  KJ_EXPECT(getJsEvents(fixture) == "accepted;");
+
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  // Start onHibernate immediately without draining the event loop first, so any pending read-loop
+  // or pump continuations run while onHibernate's IncomingRequest is current.
+  auto hookPromise = test.startOnHibernate();
+  fixture.pollEventLoop();
+  KJ_EXPECT(!hookPromise.poll(waitScope));
+  KJ_EXPECT(getJsEvents(fixture) == "accepted;");
+
+  test.callGlobalFn("finishHook"_kj);
+  auto hookResult = hookPromise.wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  // WebSocket.CLOSED === 3, and neither close nor error listeners fired.
+  KJ_EXPECT(getJsEvents(fixture) == "accepted;onHibernate:codeUpdated:state=3;");
+
+  // Peer sees transport disconnect.
+  auto peerErr = KJ_ASSERT_NONNULL(
+      kj::runCatchingExceptions([&]() { upgrade->peer->receive().wait(waitScope); }));
+  KJ_EXPECT(peerErr.getType() == kj::Exception::Type::DISCONNECTED, peerErr);
+}
+
+KJ_TEST(
+    "prepareForOnHibernate stops inbound hibernatable WebSocket events and keeps sockets usable") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      fetch() {
+        const pair = new WebSocketPair();
+        this.ctx.acceptWebSocket(pair[1], ["tag1"]);
+        globalThis.events += "accepted;";
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
+      async webSocketMessage(ws, msg) {
+        globalThis.events += `msg:${msg};`;
+        const res = await fetch("https://sub.example/");
+        globalThis.events += `sub:${await res.text()};`;
+      }
+      async [onHibernate](info) {
+        const sockets = this.ctx.getWebSockets("tag1");
+        globalThis.events += `onHibernate:${info.reason}:${sockets.length};`;
+        sockets[0].send("bye");
+        sockets[0].close(1001, "updating");
+      }
+    }
+  )SCRIPT"_kj;
+
+  test::TestTimerChannel timer{test::TimerClock::CLAMPED};
+  kj::StickyFlag releaseSubrequest;
+  uint subrequestCount = 0;
+
+  auto loopback = kj::refcounted<FixtureLoopback>();
+  OnHibernateActorFixture test("prepare-hibernatable-ws-test"_kj, source,
+      TestFixture::SetupParams{
+        .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+            [&](TimerChannel&) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<ControlledSubrequestIoChannelFactory>(timer, releaseSubrequest, subrequestCount);
+  }),
+        .actorLoopback = kj::addRef(*loopback),
+      });
+  auto& fixture = test.fixture;
+  loopback->fixture = fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+  auto hm = kj::rc<HibernationManagerImpl>(actor.getLoopback(), /*eventType=*/0);
+  actor.setHibernationManager(hm.addRef());
+
+  auto upgrade = test.startWebSocketUpgrade();
+  KJ_EXPECT(hm->getWebSocketCount() == 1);
+
+  // Send a message so webSocketMessage() is actively suspended on a subrequest when
+  // prepareForOnHibernate() runs (verifying span-safe ordering before stopInboundEvents()).
+  upgrade->peer->send("hang"_kj).wait(waitScope);
+  fixture.pollEventLoop();
+  KJ_EXPECT(subrequestCount == 1);
+  KJ_EXPECT(getJsEvents(fixture) == "accepted;msg:hang;");
+
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  // Canceling the suspended webSocketMessage() must not drop the hibernatable WebSocket.
+  KJ_EXPECT(hm->getWebSocketCount() == 1);
+  // A stopped hibernation manager cannot be handed off or attached to a successor actor.
+  KJ_EXPECT_THROW_MESSAGE("stopInboundEvents", hm->beginLoopbackHandoff());
+  KJ_EXPECT_THROW_MESSAGE("stopInboundEvents", hm->setOwningActor(actor));
+
+  // Resolving the canceled subrequest must not resume webSocketMessage().
+  releaseSubrequest.signal();
+  fixture.pollEventLoop();
+  KJ_EXPECT(getJsEvents(fixture) == "accepted;msg:hang;");
+
+  // Further inbound messages from the peer must not dispatch webSocketMessage(). Do not wait()
+  // on the send: with inbound reads stopped, the in-memory pipe does not drain it.
+  auto lateSend = upgrade->peer->send("after-prepare"_kj).eagerlyEvaluate(nullptr);
+  fixture.pollEventLoop();
+  KJ_EXPECT(getJsEvents(fixture) == "accepted;msg:hang;");
+
+  // onHibernate can still access the hibernatable WebSocket, send, and close it.
+  auto hookResult = test.startOnHibernate().wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) == "accepted;msg:hang;onHibernate:codeUpdated:1;");
+
+  auto flush = actor.flushAfterOnHibernate().eagerlyEvaluate(nullptr);
+  auto msg = upgrade->peer->receive().wait(waitScope);
+  KJ_ASSERT(msg.is<kj::String>() && msg.get<kj::String>() == "bye"_kj);
+  auto closeMsg = upgrade->peer->receive().wait(waitScope);
+  KJ_ASSERT(closeMsg.is<kj::WebSocket::Close>());
+  auto& close = closeMsg.get<kj::WebSocket::Close>();
+  KJ_EXPECT(close.code == 1001, close.code);
+  KJ_EXPECT(close.reason == "updating"_kj, close.reason);
+  flush.wait(waitScope);
+
+  // Terminal abort cancels the deferred proxy pipe after onHibernate finishes flushing.
+  actor.abort(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded"));
+  auto upgradeErr =
+      KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { upgrade->promise.wait(waitScope); }));
+  KJ_EXPECT(upgradeErr.getType() == kj::Exception::Type::DISCONNECTED, upgradeErr);
+}
+
+KJ_TEST("prepareForOnHibernate drops cross-context resolution of pre-retirement promises") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async fetch() {
+        globalThis.events += "fetch-start;";
+        const { promise, resolve } = Promise.withResolvers();
+        globalThis.settleOld = resolve;
+        promise.then(async (value) => {
+          globalThis.events += `stale:${value};`;
+          await this.ctx.storage.put("stale", value);
+        });
+        this.sameContextDeferred = Promise.withResolvers();
+        await new Promise(() => {});
+      }
+      async [onHibernate](info) {
+        globalThis.events += `onHibernate-start:${info.reason};`;
+        // onHibernate must still be able to await and settle a pre-retirement promise from the
+        // same IoContext even though prepareForOnHibernate() rotated promiseContextTag.
+        queueMicrotask(() => this.sameContextDeferred.resolve("local"));
+        const localVal = await this.sameContextDeferred.promise;
+        globalThis.events += `local:${localVal};`;
+        const { promise, resolve } = Promise.withResolvers();
+        globalThis.settleHook = resolve;
+        const v = await promise;
+        globalThis.events += `onHibernate-end:${v};`;
+      }
+    }
+  )SCRIPT"_kj;
+
+  capnp::MallocMessageBuilder flagsMessage;
+  auto flags = flagsMessage.initRoot<CompatibilityFlags>();
+  flags.setWorkerdExperimental(true);
+  flags.setHandleCrossRequestPromiseResolution(true);
+  TestFixture fixture(TestFixture::SetupParams{
+    .featureFlags = flags.asReader(),
+    .mainModuleSource = source,
+    .actorId = Worker::Actor::Id(kj::str("prepare-cross-context-promise-test")),
+    .actorClassName = "default"_kj,
+  });
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto req = kj::heap<PendingHttpFetch>();
+  req->entrypoint = fixture.makeWorkerEntrypoint();
+  req->promise = startFetch(*req->entrypoint, req->headers, req->requestBody, req->response);
+  fixture.pollEventLoop();
+  KJ_EXPECT(getJsEvents(fixture) == "fetch-start;");
+
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  KJ_EXPECT(kj::runCatchingExceptions([&]() { req->promise.wait(waitScope); }) != kj::none);
+
+  auto hookEp = fixture.makeWorkerEntrypoint();
+  auto hookPromise = hookEp
+                         ->customEvent(kj::heap<OnHibernateCustomEvent>(
+                             Worker::Actor::HibernationReason::CODE_UPDATED))
+                         .attach(kj::mv(hookEp));
+  KJ_EXPECT(!hookPromise.poll(waitScope));
+  KJ_EXPECT(getJsEvents(fixture) == "fetch-start;onHibernate-start:codeUpdated;local:local;");
+
+  auto settleFromOtherContext = [&](kj::StringPtr fnName, kj::StringPtr arg) {
+    auto statelessContext = fixture.newStatelessIoContext();
+    auto settler = fixture.newIncomingRequest(*statelessContext);
+    fixture.enterContext(*settler, [&](TestFixture::Environment& env) {
+      auto fn = KJ_ASSERT_NONNULL(env.js.global().get(env.js, fnName).tryCast<jsg::JsFunction>());
+      fn.call(env.js, env.js.undefined(), env.js.str(arg));
+    });
+    fixture.drainAndDestroy(kj::mv(settler));
+    fixture.pollEventLoop();
+  };
+
+  // Settling the pre-retirement promise from another context while onHibernate is suspended must
+  // be dropped and must not mutate actor state or storage.
+  settleFromOtherContext("settleOld"_kj, "bad"_kj);
+  KJ_EXPECT(getJsEvents(fixture) == "fetch-start;onHibernate-start:codeUpdated;local:local;");
+  KJ_EXPECT(KJ_ASSERT_NONNULL(actor.getIoContext()).getAbortReason() == kj::none);
+
+  // Settling a promise created inside onHibernate from another context must still deliver.
+  settleFromOtherContext("settleHook"_kj, "ok"_kj);
+  auto hookResult = hookPromise.wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) ==
+      "fetch-start;onHibernate-start:codeUpdated;local:local;onHibernate-end:ok;");
+
+  auto& persistent = KJ_ASSERT_NONNULL(actor.getPersistent());
+  auto stored = persistent.get(kj::str("stale"), {});
+  auto value = stored.is<kj::Maybe<ActorCacheOps::Value>>()
+      ? kj::mv(stored.get<kj::Maybe<ActorCacheOps::Value>>())
+      : stored.get<kj::Promise<kj::Maybe<ActorCacheOps::Value>>>().wait(waitScope);
+  KJ_EXPECT(value == kj::none);
+}
+
+TestFixture::SetupParams withWebSocketUpstream(kj::Maybe<kj::Own<kj::WebSocket>>& upstreamPeer) {
+  class WebSocketUpgradeSubrequestWorker final: public WorkerInterface {
+   public:
+    explicit WebSocketUpgradeSubrequestWorker(kj::Maybe<kj::Own<kj::WebSocket>>& serverWs)
+        : serverWs(serverWs) {}
+
+    kj::Promise<void> request(kj::HttpMethod,
+        kj::StringPtr,
+        const kj::HttpHeaders&,
+        kj::AsyncInputStream&,
+        Response& response) override {
+      kj::HttpHeaderTable table;
+      kj::HttpHeaders headers(table);
+      serverWs = response.acceptWebSocket(headers);
+      return kj::READY_NOW;
+    }
+
+    kj::Promise<void> connect(kj::StringPtr,
+        const kj::HttpHeaders&,
+        kj::AsyncIoStream&,
+        ConnectResponse&,
+        kj::HttpConnectSettings) override {
+      KJ_UNIMPLEMENTED();
+    }
+    kj::Promise<void> prewarm(kj::StringPtr) override {
+      KJ_UNIMPLEMENTED();
+    }
+    kj::Promise<ScheduledResult> runScheduled(kj::Date, kj::StringPtr) override {
+      KJ_UNIMPLEMENTED();
+    }
+    kj::Promise<AlarmResult> runAlarm(kj::Date, uint32_t) override {
+      KJ_UNIMPLEMENTED();
+    }
+    kj::Promise<CustomEvent::Result> customEvent(kj::Own<CustomEvent>) override {
+      KJ_UNIMPLEMENTED();
+    }
+
+   private:
+    kj::Maybe<kj::Own<kj::WebSocket>>& serverWs;
+  };
+
+  class WebSocketUpgradeIoChannelFactory final: public TestFixture::DummyIoChannelFactory {
+   public:
+    WebSocketUpgradeIoChannelFactory(
+        TimerChannel& timer, kj::Maybe<kj::Own<kj::WebSocket>>& serverWs)
+        : DummyIoChannelFactory(timer),
+          serverWs(serverWs) {}
+
+    kj::Own<WorkerInterface> startSubrequest(uint, SubrequestMetadata) override {
+      return kj::heap<WebSocketUpgradeSubrequestWorker>(serverWs);
+    }
+
+   private:
+    kj::Maybe<kj::Own<kj::WebSocket>>& serverWs;
+  };
+
+  return {
+    .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+        [&upstreamPeer](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<WebSocketUpgradeIoChannelFactory>(timer, upstreamPeer);
+  }),
+  };
+}
+
+KJ_TEST("terminal abort stops a coupled WebSocket even when onHibernate aborts the actor") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    export default class extends DurableObject {
+      fetch(request) {
+        return fetch("https://upstream.example/", { headers: request.headers });
+      }
+      [onHibernate]() {
+        this.ctx.abort("hook aborted");
+      }
+    }
+  )SCRIPT"_kj;
+
+  kj::Maybe<kj::Own<kj::WebSocket>> upstreamPeer;
+  OnHibernateActorFixture test(
+      "prepare-coupled-ws-test"_kj, source, withWebSocketUpstream(upstreamPeer));
+  auto& actor = test.fixture.getActor();
+  auto& waitScope = test.fixture.getWaitScope();
+  auto upgrade = test.startWebSocketUpgrade();
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+
+  // The proxy no longer needs the actor to relay messages.
+  auto send = upgrade->peer->send("through"_kj).eagerlyEvaluate(nullptr);
+  auto msg = KJ_ASSERT_NONNULL(upstreamPeer)->receive().wait(waitScope);
+  KJ_EXPECT(msg.is<kj::String>() && msg.get<kj::String>() == "through"_kj);
+  send.wait(waitScope);
+
+  KJ_EXPECT(test.startOnHibernate().wait(waitScope).outcome == EventOutcome::EXCEPTION);
+  actor.abort(KJ_EXCEPTION(DISCONNECTED, "final teardown"));
+  KJ_ASSERT(upgrade->promise.poll(waitScope));
+  auto e =
+      KJ_ASSERT_NONNULL(kj::runCatchingExceptions([&]() { upgrade->promise.wait(waitScope); }));
+  KJ_EXPECT(e.getDescription().contains("hook aborted"_kj), e);
+  KJ_EXPECT(e.getDetail(jsg::REQUEST_DELIVERED_TO_ACTOR_DETAIL_ID) != kj::none, e);
+}
+
+KJ_TEST("prepareForOnHibernate disconnects unaccepted outbound WebSocket upgrades") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async fetch() {
+        const res = await fetch("https://upstream.example/", {
+          headers: { Upgrade: "websocket" },
+        });
+        // Retain the upgraded socket without calling accept().
+        this.ws = res.webSocket;
+        globalThis.events += `upgraded:state=${this.ws.readyState};`;
+        await new Promise(() => {});
+      }
+      async [onHibernate](info) {
+        let acceptThrew = false;
+        try {
+          this.ws.accept();
+        } catch {
+          acceptThrew = true;
+        }
+        globalThis.events += `onHibernate:${info.reason}:state=${this.ws.readyState}:acceptThrew=${acceptThrew};`;
+      }
+    }
+  )SCRIPT"_kj;
+
+  kj::Maybe<kj::Own<kj::WebSocket>> upstreamPeer;
+  OnHibernateActorFixture test(
+      "prepare-unaccepted-ws-test"_kj, source, withWebSocketUpstream(upstreamPeer));
+  auto& fixture = test.fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto req = test.startHttpFetch();
+  fixture.pollEventLoop();
+  KJ_ASSERT(upstreamPeer != kj::none);
+  KJ_EXPECT(getJsEvents(fixture) == "upgraded:state=1;");
+
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  KJ_EXPECT(kj::runCatchingExceptions([&]() { req->promise.wait(waitScope); }) != kj::none);
+
+  auto hookResult = test.startOnHibernate().wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(
+      getJsEvents(fixture) == "upgraded:state=1;onHibernate:codeUpdated:state=3:acceptThrew=true;");
+
+  // Upstream peer sees transport disconnect.
+  auto peerErr = KJ_ASSERT_NONNULL(kj::runCatchingExceptions(
+      [&]() { KJ_ASSERT_NONNULL(upstreamPeer)->receive().wait(waitScope); }));
+  KJ_EXPECT(peerErr.getType() == kj::Exception::Type::DISCONNECTED, peerErr);
+}
+
+KJ_TEST("prepareForOnHibernate disconnects pending new WebSocket() connections") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async fetch() {
+        const ws = new WebSocket("wss://upstream.example/");
+        ws.addEventListener("open", () => { globalThis.events += "open;"; });
+        ws.addEventListener("error", () => { globalThis.events += "error;"; });
+        ws.addEventListener("close", () => { globalThis.events += "close;"; });
+        this.ws = ws;
+        globalThis.events += `connecting:state=${ws.readyState};`;
+        await new Promise(() => {});
+      }
+      async [onHibernate](info) {
+        globalThis.events += `onHibernate:${info.reason}:state=${this.ws.readyState};`;
+      }
+    }
+  )SCRIPT"_kj;
+
+  kj::StickyFlag releaseSubrequest;
+  uint subrequestCount = 0;
+  OnHibernateActorFixture test("prepare-connecting-ws-test"_kj, source,
+      TestFixture::SetupParams{
+        .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+            [&](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<ControlledSubrequestIoChannelFactory>(timer, releaseSubrequest, subrequestCount);
+  }),
+      });
+  auto& fixture = test.fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  auto req = test.startHttpFetch();
+  fixture.pollEventLoop();
+  KJ_EXPECT(subrequestCount == 1);
+  KJ_EXPECT(getJsEvents(fixture) == "connecting:state=0;");
+
+  KJ_ASSERT(actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  KJ_EXPECT(kj::runCatchingExceptions([&]() { req->promise.wait(waitScope); }) != kj::none);
+
+  // Start onHibernate immediately without polling first so any suppressed connect rejection
+  // continuation would run while onHibernate's IncomingRequest is current.
+  releaseSubrequest.signal();
+  auto hookResult = test.startOnHibernate().wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) == "connecting:state=0;onHibernate:codeUpdated:state=3;");
+}
+
+KJ_TEST("prepareForOnHibernate returns false without canceling a running onHibernate hook") {
+  constexpr kj::StringPtr source = R"SCRIPT(
+    import { DurableObject } from "cloudflare:workers";
+    import { onHibernate } from "cloudflare:durable-objects";
+    globalThis.events = "";
+    export default class extends DurableObject {
+      async fetch() {
+        return new Response("ok");
+      }
+      async [onHibernate](info) {
+        globalThis.events += `start:${info.reason};`;
+        await fetch("https://example.com/hook-hold");
+        globalThis.events += `end:${info.reason};`;
+      }
+    }
+  )SCRIPT"_kj;
+
+  kj::StickyFlag releaseSubrequest;
+  uint subrequestCount = 0;
+  OnHibernateActorFixture test("prepare-during-running-hook-test"_kj, source,
+      TestFixture::SetupParams{
+        .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+            [&](TimerChannel& timer) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<ControlledSubrequestIoChannelFactory>(timer, releaseSubrequest, subrequestCount);
+  }),
+      });
+  auto& fixture = test.fixture;
+  auto& waitScope = fixture.getWaitScope();
+  auto& actor = fixture.getActor();
+
+  // Construct the actor instance.
+  test.startHttpFetch()->promise.wait(waitScope);
+  KJ_ASSERT(actor.hasOnHibernateHandler());
+
+  // Start an idle onHibernate hook and let it suspend on its subrequest.
+  auto idleHook =
+      test.startOnHibernate(Worker::Actor::HibernationReason::INACTIVE).eagerlyEvaluate(nullptr);
+  fixture.pollEventLoop();
+  KJ_EXPECT(subrequestCount == 1);
+  KJ_EXPECT(getJsEvents(fixture) == "start:inactive;");
+  KJ_EXPECT(!actor.hasOnHibernateHandler());
+
+  // prepareForOnHibernate() must return false and leave the running hook intact.
+  KJ_EXPECT(!actor.prepareForOnHibernate(KJ_EXCEPTION(DISCONNECTED, "jsg.Error: superseded")));
+  KJ_EXPECT(actor.getRetireReason() == kj::none);
+
+  releaseSubrequest.signal();
+  auto hookResult = kj::mv(idleHook).wait(waitScope);
+  KJ_EXPECT(hookResult.outcome == EventOutcome::OK);
+  KJ_EXPECT(getJsEvents(fixture) == "start:inactive;end:inactive;");
 }
 
 }  // namespace

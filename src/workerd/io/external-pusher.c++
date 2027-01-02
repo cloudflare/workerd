@@ -438,6 +438,7 @@ kj::Promise<void> ExternalPusherImpl::pushDelayedChannelToken(
 
 kj::Promise<kj::Array<byte>> ExternalPusherImpl::unwrapDelayedChannelToken(
     rpc::JsValue::ExternalPusher::DelayedChannelToken::Client cap) {
+  auto self = kj::addRef(*this);
   KJ_IF_SOME(unwrapped, co_await delayedChannelTokenSet.getLocalServer(cap)) {
     // Copy rather than move, since getToken() may still be asked for the token.
     co_return kj::heapArray(kj::downcast<DelayedChannelTokenImpl>(unwrapped).token.asPtr());

@@ -4,6 +4,13 @@
 
 import { type TestRunnerConfig } from 'harness/harness';
 
+// Whether EventTarget is the TypeScript implementation (the TS_EVENT_TARGET
+// autogate). User code cannot read an autogate, but unlike a JSG class, a
+// TypeScript class's source text is not [native code].
+const usingTsEventTarget = !Function.prototype.toString
+  .call(EventTarget)
+  .includes('[native code]');
+
 export default {
   'Close-1000-reason.any.js': {},
   'Close-1000-verify-code.any.js': {},
@@ -174,10 +181,14 @@ export default {
   'eventhandlers.any.js': {},
   'idlharness.any.js': {
     comment:
-      'Some interface/attribute tests still fail due to inherited property checks',
+      'The WebSocket and CloseEvent interface objects do not inherit from EventTarget and Event, except under the TypeScript EventTarget, and the CloseEvent attributes are own data properties of each instance, not accessors of the prototype',
     expectedFailures: [
-      'WebSocket interface: existence and properties of interface object',
-      'CloseEvent interface: existence and properties of interface object',
+      ...(usingTsEventTarget
+        ? []
+        : [
+            'WebSocket interface: existence and properties of interface object',
+            'CloseEvent interface: existence and properties of interface object',
+          ]),
       'CloseEvent interface: attribute wasClean',
       'CloseEvent interface: attribute code',
       'CloseEvent interface: attribute reason',

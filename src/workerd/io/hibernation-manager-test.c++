@@ -15,9 +15,10 @@
 #include <workerd/api/hibernatable-web-socket.h>
 #include <workerd/api/web-socket.h>
 #include <workerd/io/frankenvalue.h>
-#include <workerd/io/legacy-hibernation-manager.h>
+#include <workerd/io/hibernation-manager.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/io/worker.h>
+#include <workerd/tests/forwarding-web-socket.h>
 #include <workerd/tests/test-fixture.h>
 
 #include <kj/compat/http.h>
@@ -29,72 +30,71 @@
 
 namespace workerd {
 
-struct LegacyHibernationManagerTestAccess {
+struct HibernationManagerTestAccess {
   static void registerOnlyWebSocketForEvent(
-      LegacyHibernationManagerImpl& manager, kj::String websocketId) {
+      HibernationManagerImpl& manager, kj::String websocketId) {
     manager.registerEventWebSocket(kj::mv(websocketId), getOnlyWebSocket(manager));
   }
 
   static void registerWebSocketForEvent(
-      LegacyHibernationManagerImpl& manager, kj::String websocketId, size_t acceptIndex) {
+      HibernationManagerImpl& manager, kj::String websocketId, size_t acceptIndex) {
     manager.registerEventWebSocket(
         kj::mv(websocketId), getWebSocketByAcceptOrder(manager, acceptIndex));
   }
 
   static bool findManagerForEventMatches(
-      kj::StringPtr websocketId, LegacyHibernationManagerImpl& expectedManager) {
-    KJ_IF_SOME(manager, LegacyHibernationManagerImpl::findManagerForEvent(websocketId)) {
-      return &kj::downcast<LegacyHibernationManagerImpl>(*manager) == &expectedManager;
+      kj::StringPtr websocketId, HibernationManagerImpl& expectedManager) {
+    KJ_IF_SOME(manager, HibernationManagerImpl::findManagerForEvent(websocketId)) {
+      return &kj::downcast<HibernationManagerImpl>(*manager) == &expectedManager;
     }
     return false;
   }
 
-  static void cancelEvent(LegacyHibernationManagerImpl& manager, kj::StringPtr websocketId) {
+  static void cancelEvent(HibernationManagerImpl& manager, kj::StringPtr websocketId) {
     manager.cancelEvent(websocketId);
   }
 
-  static kj::Own<WorkerInterface> getWorkerForOnlyWebSocket(LegacyHibernationManagerImpl& manager) {
+  static kj::Own<WorkerInterface> getWorkerForOnlyWebSocket(HibernationManagerImpl& manager) {
     return manager.getWorkerForEvent(getOnlyWebSocket(manager));
   }
 
-  static size_t registeredEventCount(LegacyHibernationManagerImpl& manager) {
+  static size_t registeredEventCount(HibernationManagerImpl& manager) {
     return manager.registeredEventCount;
   }
 
-  static size_t loopbackWaiterCount(LegacyHibernationManagerImpl& manager) {
+  static size_t loopbackWaiterCount(HibernationManagerImpl& manager) {
     return manager.loopbackWaiters.size();
   }
 
   static bool takeWebSocketForEventMatches(
-      kj::StringPtr websocketId, LegacyHibernationManagerImpl& expectedManager) {
-    auto& webSocket = LegacyHibernationManagerImpl::takeWebSocketForEvent(websocketId);
+      kj::StringPtr websocketId, HibernationManagerImpl& expectedManager) {
+    auto& webSocket = HibernationManagerImpl::takeWebSocketForEvent(websocketId);
     return &webSocket == &getOnlyWebSocket(expectedManager);
   }
 
-  static bool takeWebSocketForEventMatches(kj::StringPtr websocketId,
-      LegacyHibernationManagerImpl& expectedManager,
-      size_t acceptIndex) {
-    auto& webSocket = LegacyHibernationManagerImpl::takeWebSocketForEvent(websocketId);
+  static bool takeWebSocketForEventMatches(
+      kj::StringPtr websocketId, HibernationManagerImpl& expectedManager, size_t acceptIndex) {
+    auto& webSocket = HibernationManagerImpl::takeWebSocketForEvent(websocketId);
     return &webSocket == &getWebSocketByAcceptOrder(expectedManager, acceptIndex);
   }
 
   // Whether the event is registered at all, without naming a manager. Lets a test outlive the
   // manager it registered and still observe the registry.
   static bool hasEventRegistration(kj::StringPtr websocketId) {
-    return LegacyHibernationManagerImpl::findManagerForEvent(websocketId) != kj::none;
+    return HibernationManagerImpl::findManagerForEvent(websocketId) != kj::none;
   }
 
  private:
-  static LegacyHibernationManagerImpl::HibernatableWebSocket& getOnlyWebSocket(
-      LegacyHibernationManagerImpl& manager) {
+  static HibernationManagerImpl::HibernatableWebSocket& getOnlyWebSocket(
+      HibernationManagerImpl& manager) {
     KJ_ASSERT(manager.allWs.size() == 1);
     return getWebSocketByAcceptOrder(manager, 0);
   }
 
   // `acceptIndex` counts in the order the WebSockets were accepted. `allWs` is push_front-ordered,
   // so the first one accepted sits at the back.
-  static LegacyHibernationManagerImpl::HibernatableWebSocket& getWebSocketByAcceptOrder(
-      LegacyHibernationManagerImpl& manager, size_t acceptIndex) {
+  static HibernationManagerImpl::HibernatableWebSocket& getWebSocketByAcceptOrder(
+      HibernationManagerImpl& manager, size_t acceptIndex) {
     KJ_ASSERT(acceptIndex < manager.allWs.size());
     auto it = manager.allWs.rbegin();
     for (size_t i = 0; i < acceptIndex; ++i) ++it;
@@ -120,6 +120,7 @@ namespace {
 // Counts callbacks observed by StubLoopback / StubWorkerInterface so tests can
 // assert dispatch behavior (e.g., auto-response should NOT dispatch).
 struct DispatchStats {
+  kj::Maybe<kj::Function<void()>> onGetWorker;
   uint getWorkerCalls = 0;
   uint customEventCalls = 0;
   bool rejectCustomEvents = false;
@@ -189,6 +190,9 @@ class StubLoopback final: public Worker::Actor::Loopback, public kj::Refcounted 
 
   kj::Own<WorkerInterface> getWorker(IoChannelFactory::SubrequestMetadata metadata) override {
     ++stats.getWorkerCalls;
+    KJ_IF_SOME(callback, stats.onGetWorker) {
+      callback();
+    }
     stats.lastReresolveActorPipeline = metadata.reresolveActorPipeline;
     return kj::heap<StubWorkerInterface>(stats);
   }
@@ -275,7 +279,7 @@ TestFixture::SetupParams stubLoopbackParams(
 // state.acceptWebSocket — runs in one. The HM itself is IoContext-independent and this test
 // pattern keeps that explicit so any inadvertent dependency growth shows up.
 kj::Rc<Worker::Actor::HibernationManager> makeTestHm(TestFixture& fixture) {
-  auto hm = kj::rc<LegacyHibernationManagerImpl>(fixture.getActor().getLoopback(), 0);
+  auto hm = kj::rc<HibernationManagerImpl>(fixture.getActor().getLoopback(), 0);
   hm->setTimerChannel(fixture.getTimerChannel());
   return hm;
 }
@@ -341,23 +345,22 @@ KJ_TEST("HibernationManager: event delivery resolves the manager that registered
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("event-routing-local")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
   fixture.getActor().setHibernationManager(hm.addRef());
 
   constexpr kj::StringPtr websocketId = "local-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::findManagerForEventMatches(websocketId, legacyHm));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::findManagerForEventMatches(websocketId, hmImpl));
 
   fixture.enterContext(*request, [&](const TestFixture::Environment&) {
-    KJ_ASSERT(
-        LegacyHibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, legacyHm));
+    KJ_ASSERT(HibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, hmImpl));
   });
 
   // Claiming deregisters the event, and every delivery path claims unconditionally.
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::registeredEventCount(legacyHm) == 0);
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::registeredEventCount(hmImpl) == 0);
 
   fixture.drainAndDestroy(kj::mv(request));
 }
@@ -473,11 +476,66 @@ KJ_TEST("HibernationManager: a stale handoff handle leaves a later handoff alone
   fixture.drainAndDestroy(kj::mv(request));
 }
 
+KJ_TEST("HibernationManager: a reentrant handoff separates new waiters from the current batch") {
+  DispatchStats original;
+  DispatchStats replacement;
+  DispatchStats successor;
+  TestFixture fixture(stubLoopbackParams(original, kj::str("reentrant-loopback")));
+  auto hm = makeTestHm(fixture);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
+  auto request = fixture.newIncomingRequest();
+  auto peer KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
+
+  auto wait = [&]() { return HibernationManagerTestAccess::getWorkerForOnlyWebSocket(hmImpl); };
+  auto handoff = hm->beginLoopbackHandoff();
+  auto first = wait();
+  auto canceled = wait();
+  auto remaining = wait();
+  KJ_ASSERT(HibernationManagerTestAccess::loopbackWaiterCount(hmImpl) == 3);
+
+  kj::Own<void> nextHandoff;
+  kj::Own<WorkerInterface> next;
+  replacement.onGetWorker = [&]() {
+    if (replacement.getWorkerCalls != 1) return;
+    // Cancel the waiter being delivered and another waiter in the same batch.
+    // This batch still has one live waiter when the new handoff starts.
+    first = nullptr;
+    canceled = nullptr;
+    nextHandoff = hm->beginLoopbackHandoff();
+    next = wait();
+  };
+  hm->setLoopback(kj::refcounted<StubLoopback>(replacement));
+  replacement.onGetWorker = kj::none;
+  KJ_EXPECT(replacement.getWorkerCalls == 2);
+  KJ_ASSERT(HibernationManagerTestAccess::loopbackWaiterCount(hmImpl) == 1);
+
+  auto dispatch = [](WorkerInterface& worker) {
+    api::HibernatableSocketParams params(kj::str("hello"), kj::str("socket"));
+    return worker.customEvent(
+        kj::rc<api::HibernatableWebSocketCustomEvent>(0, kj::mv(params)).toOwn());
+  };
+  auto& waitScope = fixture.getWaitScope();
+  auto currentEvent = dispatch(*remaining);
+  auto nextEvent = dispatch(*next);
+  KJ_ASSERT(currentEvent.poll(waitScope));
+  KJ_EXPECT(currentEvent.wait(waitScope).outcome == EventOutcome::OK);
+  KJ_EXPECT(replacement.customEventCalls == 1);
+  KJ_EXPECT(!nextEvent.poll(waitScope));
+
+  hm->setLoopback(kj::refcounted<StubLoopback>(successor));
+  KJ_EXPECT(successor.getWorkerCalls == 1);
+  KJ_EXPECT(HibernationManagerTestAccess::loopbackWaiterCount(hmImpl) == 0);
+  KJ_ASSERT(nextEvent.poll(waitScope));
+  KJ_EXPECT(nextEvent.wait(waitScope).outcome == EventOutcome::OK);
+  KJ_EXPECT(successor.customEventCalls == 1);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
 KJ_TEST("HibernationManager: waiting for a replacement loopback is bounded") {
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("loopback-handoff-timeout")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   ManualTimerChannel manualTimer;
   hm->setTimerChannel(manualTimer);
   auto request = fixture.newIncomingRequest();
@@ -486,10 +544,10 @@ KJ_TEST("HibernationManager: waiting for a replacement loopback is bounded") {
   // Once the loopback has been handed off, an event has nothing to dispatch through, so it is given
   // a WorkerInterface that waits for the replacement to arrive.
   auto handoff = hm->beginLoopbackHandoff();
-  auto worker = LegacyHibernationManagerTestAccess::getWorkerForOnlyWebSocket(legacyHm);
+  auto worker = HibernationManagerTestAccess::getWorkerForOnlyWebSocket(hmImpl);
   auto promise = worker->prewarm(""_kj);
   KJ_ASSERT(!promise.poll(fixture.getWaitScope()));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::loopbackWaiterCount(legacyHm) == 1);
+  KJ_ASSERT(HibernationManagerTestAccess::loopbackWaiterCount(hmImpl) == 1);
 
   // Nothing supplies a replacement loopback and nothing cancels the handoff. The wait must still
   // end: an unbounded one parks this event, and the read loop behind it, for the manager's
@@ -498,7 +556,7 @@ KJ_TEST("HibernationManager: waiting for a replacement loopback is bounded") {
   KJ_ASSERT(promise.poll(fixture.getWaitScope()));
   KJ_EXPECT_THROW_MESSAGE(
       "gave up waiting for the replacement actor's loopback", promise.wait(fixture.getWaitScope()));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::loopbackWaiterCount(legacyHm) == 0);
+  KJ_ASSERT(HibernationManagerTestAccess::loopbackWaiterCount(hmImpl) == 0);
 
   fixture.drainAndDestroy(kj::mv(request));
 }
@@ -508,7 +566,7 @@ KJ_TEST("HibernationManager: event naming another actor's manager is rejected") 
   TestFixture fixture(stubLoopbackParams(stats, kj::str("event-routing-other-manager")));
   auto actorHm = makeTestHm(fixture);
   auto eventHm = makeTestHm(fixture);
-  auto& eventLegacyHm = kj::downcast<LegacyHibernationManagerImpl>(*eventHm);
+  auto& eventHmImpl = kj::downcast<HibernationManagerImpl>(*eventHm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *eventHm);
 
@@ -518,10 +576,8 @@ KJ_TEST("HibernationManager: event naming another actor's manager is rejected") 
   fixture.getActor().setHibernationManager(actorHm.addRef());
 
   constexpr kj::StringPtr websocketId = "other-manager-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(
-      eventLegacyHm, kj::str(websocketId));
-  KJ_ASSERT(
-      LegacyHibernationManagerTestAccess::findManagerForEventMatches(websocketId, eventLegacyHm));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(eventHmImpl, kj::str(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::findManagerForEventMatches(websocketId, eventHmImpl));
 
   capnp::MallocMessageBuilder message;
   auto params =
@@ -545,8 +601,8 @@ KJ_TEST("HibernationManager: event naming another actor's manager is rejected") 
 
   // The rejected event leaves the registration alone: it belongs to the manager that made it, which
   // is still holding the socket for whoever legitimately claims it.
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::registeredEventCount(eventLegacyHm) == 1);
+  KJ_ASSERT(HibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::registeredEventCount(eventHmImpl) == 1);
 
   fixture.drainAndDestroy(kj::mv(request));
 }
@@ -565,22 +621,21 @@ KJ_TEST("HibernationManager: claiming a socket owned by another live actor is re
   });
 
   auto hm = makeTestHm(ownerFixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto ownerRequest = ownerFixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(ownerFixture, *ownerRequest, *hm);
   ownerFixture.getActor().setHibernationManager(hm.addRef());
 
   constexpr kj::StringPtr websocketId = "cross-actor-claim"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
 
   // Nothing in an ID says whose socket it names, so the other actor can reach the registration.
   // Claiming it would hand this actor a jsg::Ref belonging to the owner's isolate.
   auto otherRequest = otherFixture.newIncomingRequest();
   kj::Maybe<kj::Exception> exception;
   otherFixture.enterContext(*otherRequest, [&](const TestFixture::Environment&) {
-    exception = kj::runCatchingExceptions([&]() {
-      LegacyHibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, legacyHm);
-    });
+    exception = kj::runCatchingExceptions(
+        [&]() { HibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, hmImpl); });
   });
   auto& e = KJ_ASSERT_NONNULL(exception, "expected a cross-actor claim to be rejected");
   KJ_ASSERT(e.getDescription().endsWith(
@@ -588,7 +643,7 @@ KJ_TEST("HibernationManager: claiming a socket owned by another live actor is re
       e);
 
   // The rejected claim leaves the registration for the actor that does own it.
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::hasEventRegistration(websocketId));
 
   otherFixture.drainAndDestroy(kj::mv(otherRequest));
   ownerFixture.drainAndDestroy(kj::mv(ownerRequest));
@@ -609,20 +664,19 @@ KJ_TEST("HibernationManager: claiming a socket owned by a live actor sharing its
   });
 
   auto hm = makeTestHm(ownerFixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto ownerRequest = ownerFixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(ownerFixture, *ownerRequest, *hm);
   ownerFixture.getActor().setHibernationManager(hm.addRef());
 
   constexpr kj::StringPtr websocketId = "same-id-claim"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
 
   auto otherRequest = otherFixture.newIncomingRequest();
   kj::Maybe<kj::Exception> exception;
   otherFixture.enterContext(*otherRequest, [&](const TestFixture::Environment&) {
-    exception = kj::runCatchingExceptions([&]() {
-      LegacyHibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, legacyHm);
-    });
+    exception = kj::runCatchingExceptions(
+        [&]() { HibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, hmImpl); });
   });
   auto& e = KJ_ASSERT_NONNULL(exception, "expected a same-ID claim to be rejected");
   KJ_ASSERT(
@@ -631,7 +685,7 @@ KJ_TEST("HibernationManager: claiming a socket owned by a live actor sharing its
       e);
 
   // The rejected claim leaves the registration for the actor that does own it.
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::hasEventRegistration(websocketId));
 
   otherFixture.drainAndDestroy(kj::mv(otherRequest));
   ownerFixture.drainAndDestroy(kj::mv(ownerRequest));
@@ -673,7 +727,7 @@ KJ_TEST("HibernationManager: a manager-less actor adopts the event's manager") {
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("event-routing-adopt-manager")));
   auto eventHm = makeTestHm(fixture);
-  auto& eventLegacyHm = kj::downcast<LegacyHibernationManagerImpl>(*eventHm);
+  auto& eventHmImpl = kj::downcast<HibernationManagerImpl>(*eventHm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *eventHm);
 
@@ -682,8 +736,7 @@ KJ_TEST("HibernationManager: a manager-less actor adopts the event's manager") {
   KJ_ASSERT(fixture.getActor().getHibernationManager() == kj::none);
 
   constexpr kj::StringPtr websocketId = "adopt-manager-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(
-      eventLegacyHm, kj::str(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(eventHmImpl, kj::str(websocketId));
 
   capnp::MallocMessageBuilder message;
   auto params =
@@ -706,10 +759,9 @@ KJ_TEST("HibernationManager: a manager-less actor adopts the event's manager") {
   api::HibernatableWebSocketCustomEventTestAccess::ensureHibernationManagerForEvent(
       *event, fixture.getActor(), websocketId);
   fixture.enterContext(*request, [&](const TestFixture::Environment&) {
-    KJ_ASSERT(LegacyHibernationManagerTestAccess::takeWebSocketForEventMatches(
-        websocketId, eventLegacyHm));
+    KJ_ASSERT(HibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, eventHmImpl));
   });
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(websocketId));
 
   // Adoption is what gives the manager an owner: afterwards it names this actor, and an event
   // reaching a different actor is rejected rather than handing it these sockets.
@@ -759,7 +811,7 @@ KJ_TEST("HibernationManager: an event does not hand a sibling holder an orphan")
   DispatchStats ownerStats;
   TestFixture ownerFixture(stubLoopbackParams(ownerStats, kj::str("sibling-event-shared-id"), 1));
   auto hm = makeTestHm(ownerFixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto ownerRequest = ownerFixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(ownerFixture, *ownerRequest, *hm);
   ownerFixture.getActor().setHibernationManager(hm.addRef());
@@ -771,7 +823,7 @@ KJ_TEST("HibernationManager: an event does not hand a sibling holder an orphan")
   KJ_ASSERT(hm->getOwningActor() == kj::none);
 
   constexpr kj::StringPtr websocketId = "sibling-holder-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
 
   // A sibling facet, which shares the owner's ID and so passes every check the ID supports. It is
   // built without the manager, so it reaches the adopt path with nothing of its own to compare.
@@ -808,7 +860,7 @@ KJ_TEST("HibernationManager: an event does not hand a sibling holder an orphan")
   // generation still adopts it, and leaves the registration for that generation to claim.
   KJ_ASSERT(siblingFixture.getActor().getHibernationManager() == kj::none);
   KJ_ASSERT(KJ_ASSERT_NONNULL(hm->getOwningHolderToken()) == 1);
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::hasEventRegistration(websocketId));
 }
 
 KJ_TEST("HibernationManager: a manager that forgot its holder is adopted by another") {
@@ -853,7 +905,7 @@ KJ_TEST("HibernationManager: a new generation of the owning actor adopts its man
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("adopt-same-actor-id")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request1 = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request1, *hm);
   fixture.getActor().setHibernationManager(hm.addRef());
@@ -867,7 +919,7 @@ KJ_TEST("HibernationManager: a new generation of the owning actor adopts its man
   KJ_ASSERT(hm->getOwningActorId() != kj::none);
 
   constexpr kj::StringPtr websocketId = "adopt-same-actor-id-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
 
   capnp::MallocMessageBuilder message;
   auto params =
@@ -895,7 +947,7 @@ KJ_TEST("HibernationManager: a different Durable Object cannot adopt an orphaned
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("adopt-owner-id")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request1 = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request1, *hm);
   fixture.getActor().setHibernationManager(hm.addRef());
@@ -909,7 +961,7 @@ KJ_TEST("HibernationManager: a different Durable Object cannot adopt an orphaned
   KJ_ASSERT(hm->getOwningActor() == kj::none);
 
   constexpr kj::StringPtr websocketId = "adopt-different-actor-id-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
 
   capnp::MallocMessageBuilder message;
   auto params =
@@ -934,14 +986,14 @@ KJ_TEST("HibernationManager: a different Durable Object cannot adopt an orphaned
 
   // The rejected actor is left with no manager at all, rather than holding the owner's sockets.
   KJ_ASSERT(fixture.getActor().getHibernationManager() == kj::none);
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::hasEventRegistration(websocketId));
 }
 
 KJ_TEST("HibernationManager: an event re-resolves the pipeline only when no actor owns it") {
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("force-fresh-unowned")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
 
@@ -949,12 +1001,12 @@ KJ_TEST("HibernationManager: an event re-resolves the pipeline only when no acto
   // holds can name a version that is no longer current, so the pipeline is re-resolved from its
   // script ID.
   KJ_ASSERT(hm->getOwningActor() == kj::none);
-  auto worker1 KJ_UNUSED = LegacyHibernationManagerTestAccess::getWorkerForOnlyWebSocket(legacyHm);
+  auto worker1 KJ_UNUSED = HibernationManagerTestAccess::getWorkerForOnlyWebSocket(hmImpl);
   KJ_ASSERT(KJ_ASSERT_NONNULL(stats.lastReresolveActorPipeline) == ReresolveActorPipeline::YES);
 
   // A live owning actor holds a current pipeline, so reusing its loopback's is correct.
   fixture.getActor().setHibernationManager(hm.addRef());
-  auto worker2 KJ_UNUSED = LegacyHibernationManagerTestAccess::getWorkerForOnlyWebSocket(legacyHm);
+  auto worker2 KJ_UNUSED = HibernationManagerTestAccess::getWorkerForOnlyWebSocket(hmImpl);
   KJ_ASSERT(KJ_ASSERT_NONNULL(stats.lastReresolveActorPipeline) == ReresolveActorPipeline::NO);
 
   fixture.drainAndDestroy(kj::mv(request));
@@ -964,7 +1016,7 @@ KJ_TEST("HibernationManager: a hibernated socket on a running actor reuses the p
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("force-fresh-packaged")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
   fixture.getActor().setHibernationManager(hm.addRef());
@@ -974,7 +1026,7 @@ KJ_TEST("HibernationManager: a hibernated socket on a running actor reuses the p
   // not yet un-packaged.
   fixture.enterWorkerLock([&](Worker::Lock& lock) { hm->hibernateWebSockets(lock); });
 
-  auto worker KJ_UNUSED = LegacyHibernationManagerTestAccess::getWorkerForOnlyWebSocket(legacyHm);
+  auto worker KJ_UNUSED = HibernationManagerTestAccess::getWorkerForOnlyWebSocket(hmImpl);
   KJ_ASSERT(KJ_ASSERT_NONNULL(stats.lastReresolveActorPipeline) == ReresolveActorPipeline::NO);
 
   fixture.drainAndDestroy(kj::mv(request));
@@ -984,7 +1036,7 @@ KJ_TEST("HibernationManager: delivering one event leaves other hibernated WebSoc
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("event-routing-multi-socket")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm, "first"_kj);
   auto end2 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm, "second"_kj);
@@ -992,27 +1044,25 @@ KJ_TEST("HibernationManager: delivering one event leaves other hibernated WebSoc
 
   constexpr kj::StringPtr firstId = "multi-socket-event-first"_kj;
   constexpr kj::StringPtr secondId = "multi-socket-event-second"_kj;
-  LegacyHibernationManagerTestAccess::registerWebSocketForEvent(legacyHm, kj::str(firstId), 0);
-  LegacyHibernationManagerTestAccess::registerWebSocketForEvent(legacyHm, kj::str(secondId), 1);
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::registeredEventCount(legacyHm) == 2);
+  HibernationManagerTestAccess::registerWebSocketForEvent(hmImpl, kj::str(firstId), 0);
+  HibernationManagerTestAccess::registerWebSocketForEvent(hmImpl, kj::str(secondId), 1);
+  KJ_ASSERT(HibernationManagerTestAccess::registeredEventCount(hmImpl) == 2);
 
   // Deliver only the first event. An actor holds many hibernated WebSockets at once, so waking one
   // of them must leave the rest routable.
   fixture.enterContext(*request, [&](const TestFixture::Environment&) {
-    KJ_ASSERT(
-        LegacyHibernationManagerTestAccess::takeWebSocketForEventMatches(firstId, legacyHm, 0));
+    KJ_ASSERT(HibernationManagerTestAccess::takeWebSocketForEventMatches(firstId, hmImpl, 0));
   });
 
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(firstId));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::findManagerForEventMatches(secondId, legacyHm));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::registeredEventCount(legacyHm) == 1);
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(firstId));
+  KJ_ASSERT(HibernationManagerTestAccess::findManagerForEventMatches(secondId, hmImpl));
+  KJ_ASSERT(HibernationManagerTestAccess::registeredEventCount(hmImpl) == 1);
 
   fixture.enterContext(*request, [&](const TestFixture::Environment&) {
-    KJ_ASSERT(
-        LegacyHibernationManagerTestAccess::takeWebSocketForEventMatches(secondId, legacyHm, 1));
+    KJ_ASSERT(HibernationManagerTestAccess::takeWebSocketForEventMatches(secondId, hmImpl, 1));
   });
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(secondId));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::registeredEventCount(legacyHm) == 0);
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(secondId));
+  KJ_ASSERT(HibernationManagerTestAccess::registeredEventCount(hmImpl) == 0);
 
   fixture.drainAndDestroy(kj::mv(request));
 }
@@ -1026,12 +1076,11 @@ KJ_TEST("HibernationManager: destroying a manager removes its event registration
   kj::Own<kj::WebSocket> end1;
   {
     auto hm = makeTestHm(fixture);
-    auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+    auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
     end1 = acceptNewWebSocket(fixture, *request, *hm);
 
-    LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(
-        legacyHm, kj::str(websocketId));
-    KJ_ASSERT(LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+    HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
+    KJ_ASSERT(HibernationManagerTestAccess::hasEventRegistration(websocketId));
 
     // Deliberately not handed to the actor, so `hm` holds the only reference and the manager is
     // destroyed with the event still registered.
@@ -1040,7 +1089,7 @@ KJ_TEST("HibernationManager: destroying a manager removes its event registration
   // The registry doesn't own the manager, so the manager can go away while an event is registered.
   // Its destructor must take the registration with it, or the next event with this ID would be
   // routed into freed memory.
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(websocketId));
 
   fixture.drainAndDestroy(kj::mv(request));
 }
@@ -1049,19 +1098,19 @@ KJ_TEST("HibernationManager: cancelling an event deregisters it") {
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("event-routing-cancel")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
   fixture.getActor().setHibernationManager(hm.addRef());
 
   constexpr kj::StringPtr websocketId = "cancel-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::hasEventRegistration(websocketId));
 
-  LegacyHibernationManagerTestAccess::cancelEvent(legacyHm, websocketId);
+  HibernationManagerTestAccess::cancelEvent(hmImpl, websocketId);
 
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::registeredEventCount(legacyHm) == 0);
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::registeredEventCount(hmImpl) == 0);
 
   fixture.drainAndDestroy(kj::mv(request));
 }
@@ -1070,26 +1119,25 @@ KJ_TEST("HibernationManager: cancelling an already-claimed event is a no-op") {
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("event-routing-cancel-claimed")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
   fixture.getActor().setHibernationManager(hm.addRef());
 
   constexpr kj::StringPtr websocketId = "cancel-claimed-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
 
   // Cleanup after a dispatch runs unconditionally, and normally has nothing left to do because the
   // handler already claimed the WebSocket.
   fixture.enterContext(*request, [&](const TestFixture::Environment&) {
-    KJ_ASSERT(
-        LegacyHibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, legacyHm));
+    KJ_ASSERT(HibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, hmImpl));
   });
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(websocketId));
 
-  LegacyHibernationManagerTestAccess::cancelEvent(legacyHm, websocketId);
+  HibernationManagerTestAccess::cancelEvent(hmImpl, websocketId);
 
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::registeredEventCount(legacyHm) == 0);
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(websocketId));
+  KJ_ASSERT(HibernationManagerTestAccess::registeredEventCount(hmImpl) == 0);
 
   fixture.drainAndDestroy(kj::mv(request));
 }
@@ -1098,7 +1146,7 @@ KJ_TEST("HibernationManager: unresolvable event ID fails to claim a WebSocket") 
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("event-routing-unresolvable")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
   fixture.getActor().setHibernationManager(hm.addRef());
@@ -1107,9 +1155,8 @@ KJ_TEST("HibernationManager: unresolvable event ID fails to claim a WebSocket") 
 
   kj::Maybe<kj::Exception> exception;
   fixture.enterContext(*request, [&](const TestFixture::Environment&) {
-    exception = kj::runCatchingExceptions([&]() {
-      LegacyHibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, legacyHm);
-    });
+    exception = kj::runCatchingExceptions(
+        [&]() { HibernationManagerTestAccess::takeWebSocketForEventMatches(websocketId, hmImpl); });
   });
   KJ_ASSERT(exception != kj::none, "expected the unresolvable event ID to fail");
 
@@ -1120,13 +1167,13 @@ KJ_TEST("HibernationManager: rejected RPC dispatch leaves the event registration
   DispatchStats stats;
   TestFixture fixture(stubLoopbackParams(stats, kj::str("event-routing-rpc-rejected")));
   auto hm = makeTestHm(fixture);
-  auto& legacyHm = kj::downcast<LegacyHibernationManagerImpl>(*hm);
+  auto& hmImpl = kj::downcast<HibernationManagerImpl>(*hm);
   auto request = fixture.newIncomingRequest();
   auto end1 KJ_UNUSED = acceptNewWebSocket(fixture, *request, *hm);
   fixture.getActor().setHibernationManager(hm.addRef());
 
   constexpr kj::StringPtr websocketId = "rejected-rpc-event"_kj;
-  LegacyHibernationManagerTestAccess::registerOnlyWebSocketForEvent(legacyHm, kj::str(websocketId));
+  HibernationManagerTestAccess::registerOnlyWebSocketForEvent(hmImpl, kj::str(websocketId));
 
   capnp::ByteStreamFactory byteStreamFactory;
   kj::HttpHeaderTable::Builder headerTableBuilder;
@@ -1150,7 +1197,7 @@ KJ_TEST("HibernationManager: rejected RPC dispatch leaves the event registration
   fixture.pollEventLoop();
   KJ_ASSERT(dispatcherCalled);
   KJ_ASSERT(receivedWebsocketId == websocketId);
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::findManagerForEventMatches(websocketId, legacyHm));
+  KJ_ASSERT(HibernationManagerTestAccess::findManagerForEventMatches(websocketId, hmImpl));
 
   paf.fulfiller->reject(KJ_EXCEPTION(FAILED, "test RPC rejection before claim"));
   auto exception = kj::runCatchingExceptions([&]() { rpcPromise.wait(fixture.getWaitScope()); });
@@ -1158,10 +1205,10 @@ KJ_TEST("HibernationManager: rejected RPC dispatch leaves the event registration
 
   // The dispatch attempt does not own the registration, so a rejection leaves it for the task that
   // registered it to clean up. Deregistering here would race that task's cleanup.
-  KJ_ASSERT(LegacyHibernationManagerTestAccess::findManagerForEventMatches(websocketId, legacyHm));
+  KJ_ASSERT(HibernationManagerTestAccess::findManagerForEventMatches(websocketId, hmImpl));
 
-  LegacyHibernationManagerTestAccess::cancelEvent(legacyHm, websocketId);
-  KJ_ASSERT(!LegacyHibernationManagerTestAccess::hasEventRegistration(websocketId));
+  HibernationManagerTestAccess::cancelEvent(hmImpl, websocketId);
+  KJ_ASSERT(!HibernationManagerTestAccess::hasEventRegistration(websocketId));
 
   fixture.drainAndDestroy(kj::mv(request));
 }
@@ -1207,6 +1254,48 @@ KJ_TEST("HibernationManager: smoke (create, accept, query)") {
     KJ_ASSERT(websockets.size() == 1);
   });
 
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("HibernationManager: failed acceptance leaves only the original registration") {
+  DispatchStats stats;
+  TestFixture fixture(stubLoopbackParams(stats, kj::str("failed-acceptance")));
+  auto hm = makeTestHm(fixture);
+  auto request = fixture.newIncomingRequest();
+  auto pipe = kj::newWebSocketPipe();
+
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto ws = env.js.alloc<api::WebSocket>(env.js, kj::mv(pipe.ends[1]));
+    auto original = kj::arr(kj::str("original"));
+    hm->acceptWebSocket(ws.addRef(), original);
+
+    // The JS API rejects double acceptance before calling the manager. Exercise the
+    // manager directly with both a shared tag and a tag unique to the failed attempt.
+    auto rejected = kj::arr(kj::str("original"), kj::str("rejected"));
+    JSG_TRY(env.js) {
+      hm->acceptWebSocket(ws.addRef(), rejected);
+      KJ_FAIL_EXPECT("accepting the same socket twice must fail");
+    }
+    JSG_CATCH(exception) {
+      auto error = env.js.exceptionToKj(kj::mv(exception));
+      KJ_ASSERT(error.getDescription().contains("incompatible state"_kj), error);
+    }
+
+    KJ_EXPECT(hm->getWebSocketCount() == 1);
+    KJ_EXPECT(hm->getWebSockets(env.js, "rejected"_kj).size() == 0);
+    auto matches = hm->getWebSockets(env.js, "original"_kj);
+    KJ_EXPECT(matches.size() == 1 && matches[0].get() == ws.get());
+  });
+
+  fixture.enterWorkerLock([&](Worker::Lock& lock) { hm->hibernateWebSockets(lock); });
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    // Unfiltered enumeration must be able to revive every registered WebSocket.
+    auto sockets = hm->getWebSockets(env.js, kj::none);
+    KJ_ASSERT(sockets.size() == 1);
+    auto tagged = hm->getWebSockets(env.js, "original"_kj);
+    KJ_ASSERT(tagged.size() == 1);
+    KJ_EXPECT(tagged[0].get() == sockets[0].get());
+  });
   fixture.drainAndDestroy(kj::mv(request));
 }
 
@@ -1884,6 +1973,150 @@ KJ_TEST("HibernationManager: comm survives hibernation + actor eviction (cross-I
   KJ_ASSERT(msg2.is<kj::String>() && msg2.get<kj::String>() == "post-evict"_kj);
 
   fixture.drainAndDestroy(kj::mv(request2));
+}
+
+KJ_TEST("HibernationManager: hibernation transfers the attachment out of the old wrapper") {
+  DispatchStats stats;
+  TestFixture fixture(stubLoopbackParams(stats, kj::str("attachment-transfer")));
+  auto hm = makeTestHm(fixture);
+  auto request = fixture.newIncomingRequest();
+  auto pipe = kj::newWebSocketPipe();
+  kj::Maybe<jsg::Ref<api::WebSocket>> retained;
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto ws = env.js.alloc<api::WebSocket>(env.js, kj::mv(pipe.ends[1]));
+    auto tags = kj::arr(kj::str("tag"));
+    hm->acceptWebSocket(ws.addRef(), tags);
+    ws->serializeAttachment(env.js, env.js.str("original"_kj));
+    retained = kj::mv(ws);
+  });
+
+  fixture.enterWorkerLock([&](Worker::Lock& lock) { hm->hibernateWebSockets(lock); });
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto& js = env.js;
+    auto& old = KJ_ASSERT_NONNULL(retained);
+    KJ_EXPECT(old->deserializeAttachment(js) == kj::none);
+    auto sockets = hm->getWebSockets(js, kj::none);
+    KJ_ASSERT(sockets.size() == 1 && old.get() != sockets[0].get());
+    auto& revived = sockets[0];
+    auto tagged = hm->getWebSockets(js, "tag"_kj);
+    KJ_ASSERT(tagged.size() == 1);
+    KJ_EXPECT(tagged[0].get() == revived.get());
+    auto read = [&](api::WebSocket& ws) { return KJ_ASSERT_NONNULL(ws.deserializeAttachment(js)); };
+    KJ_EXPECT(read(*revived).strictEquals(js.str("original"_kj)));
+    revived->serializeAttachment(js, js.str("new"_kj));
+    KJ_EXPECT(old->deserializeAttachment(js) == kj::none);
+    // A retained wrapper can still store a local attachment without changing the live WebSocket.
+    old->serializeAttachment(js, js.str("local"_kj));
+    KJ_EXPECT(read(*old).strictEquals(js.str("local"_kj)));
+    KJ_EXPECT(read(*revived).strictEquals(js.str("new"_kj)));
+    retained = kj::none;
+  });
+  pipe.ends[0]->close(1000, "done").wait(fixture.getWaitScope());
+  fixture.pollEventLoop();
+  KJ_ASSERT(hm->getWebSocketCount() == 0);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+class CountingWebSocket final: public ForwardingWebSocket {
+ public:
+  struct Counts {
+    size_t sends = 0;
+    size_t receives = 0;
+  };
+
+  CountingWebSocket(kj::Own<kj::WebSocket> inner, Counts& counts)
+      : ForwardingWebSocket(kj::mv(inner)),
+        counts(counts) {}
+
+  kj::Promise<void> send(kj::ArrayPtr<const char> message) override {
+    ++counts.sends;
+    return ForwardingWebSocket::send(message);
+  }
+  kj::Promise<void> send(kj::ArrayPtr<const kj::byte> message) override {
+    ++counts.sends;
+    return ForwardingWebSocket::send(message);
+  }
+  kj::Promise<Message> receive(size_t maxSize) override {
+    ++counts.receives;
+    return ForwardingWebSocket::receive(maxSize);
+  }
+
+ private:
+  Counts& counts;
+};
+
+KJ_TEST(
+    "HibernationManager: a hibernated WebSocket resumes reading immediately after skipping a reply") {
+  CountingWebSocket::Counts counts;
+  DispatchStats stats;
+  TestFixture fixture(stubLoopbackParams(stats, kj::str("skip-closed-reply")));
+  auto hm = makeTestHm(fixture, "ping"_kj, "pong"_kj);
+  auto request = fixture.newIncomingRequest();
+  auto pipe = kj::newWebSocketPipe();
+  auto& peer = *pipe.ends[0];
+  auto& waitScope = fixture.getWaitScope();
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto endpoint = kj::heap<CountingWebSocket>(kj::mv(pipe.ends[1]), counts);
+    auto ws = env.js.alloc<api::WebSocket>(env.js, kj::mv(endpoint));
+    hm->acceptWebSocket(ws.addRef(), nullptr);
+    ws->close(env.js, 1000, kj::none);
+  });
+  KJ_ASSERT(peer.receive().wait(waitScope).is<kj::WebSocket::Close>());
+  fixture.enterWorkerLock([&](Worker::Lock& lock) { hm->hibernateWebSockets(lock); });
+  KJ_ASSERT(counts.receives == 1);
+
+  // Deliver the ping to the pending read. With no reply to await, the manager must
+  // start the next read before yielding to the queued callback.
+  auto ping = peer.send("ping"_kj);
+  kj::evalLater([&] { KJ_EXPECT(counts.receives == 2); }).wait(waitScope);
+  ping.wait(waitScope);
+  KJ_EXPECT(counts.sends == 0);
+  KJ_EXPECT(stats.customEventCalls == 0);
+  fixture.drainAndDestroy(kj::mv(request));
+}
+
+KJ_TEST("HibernationManager: a queued write cannot start after context abort") {
+  CountingWebSocket::Counts counts;
+  DispatchStats stats;
+  TestFixture fixture(stubLoopbackParams(stats, kj::str("post-abort")));
+  auto hm = makeTestHm(fixture);
+  auto request = fixture.newIncomingRequest();
+  auto pipe = kj::newWebSocketPipe();
+  auto& peer = *pipe.ends[0];
+  auto& waitScope = fixture.getWaitScope();
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto endpoint = kj::heap<CountingWebSocket>(kj::mv(pipe.ends[1]), counts);
+    auto ws = env.js.alloc<api::WebSocket>(env.js, kj::mv(endpoint));
+    hm->acceptWebSocket(ws.addRef(), nullptr);
+    ws->send(env.js, env.js.str("first"_kj));
+    ws->send(env.js, env.js.str("second"_kj));
+  });
+
+  // Both writes can pass their output gate. Only the first starts, and it stays blocked
+  // because the peer hasn't read yet.
+  fixture.pollEventLoop();
+  KJ_ASSERT(counts.sends == 1);
+  auto& context = request->getContext();
+  KJ_ASSERT(context.hasPendingWebSocketPumps());
+  context.abort(KJ_EXCEPTION(DISCONNECTED, "test abort"));
+
+  auto first = peer.receive();
+  KJ_ASSERT(first.poll(waitScope));
+  KJ_ASSERT(first.wait(waitScope).get<kj::String>() == "first"_kj);
+
+  // A send canceled before delivery would be invisible to the peer.
+  fixture.pollEventLoop();
+  KJ_EXPECT(counts.sends == 1);
+
+  // Stopping the pump leaves the peer's read pending while the manager holds the WebSocket.
+  // Releasing the WebSocket instead fails the read with DISCONNECTED. Neither delivers data.
+  auto secondDelivered =
+      peer.receive().then([](kj::WebSocket::Message&&) { return true; }, [](kj::Exception&& e) {
+    KJ_EXPECT(e.getType() == kj::Exception::Type::DISCONNECTED, e);
+    return false;
+  });
+  KJ_EXPECT(!secondDelivered.poll(waitScope) || !secondDelivered.wait(waitScope));
+  fixture.drainAndDestroy(kj::mv(request));
 }
 
 KJ_TEST("HibernationManager: in-flight DO close lost across IoContext destruction") {

@@ -7,10 +7,14 @@ export interface FetchHandler {
 }
 
 export interface InboundSocket {
+  readonly protocol?: 'tcp' | 'udp';
   opened: Promise<{
     remoteAddress?: string | null;
     localAddress?: string | null;
   }>;
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<Uint8Array>;
+  close(): Promise<void>;
 }
 
 export interface ConnectHandler {
@@ -28,8 +32,9 @@ export const GATEWAY_ADDRESS: string;
 
 export class PortTable {
   ephemeral(): number;
-  declare(port: number): void;
+  declare(port: number, address?: string): void;
   hasDeclared(): boolean;
+  declaredAddresses(): ReadonlySet<string>;
   isDeclared(port: number): boolean;
   unclaimedDeclared(): number;
   tryBind(port: number, reusePort?: boolean): boolean;
@@ -42,3 +47,4 @@ export class PortTable {
 }
 
 export const tcpPorts: PortTable;
+export const udpPorts: PortTable;

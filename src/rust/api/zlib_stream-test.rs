@@ -388,14 +388,17 @@ fn handles_report_their_native_memory() {
              globalThis.kept = [write(z), write(b), write(d)];",
         )
         .unwrap();
-        // zlib and brotli allocate through the crate's allocator, which V8 is told about.
+        // All three allocate through the crate's allocator, which V8 is told about.
         let reported = Harness::external_memory(lock) - before;
-        assert!(reported > 256 * 1024 + 64 * 1024, "{reported}");
+        assert!(
+            reported > 256 * 1024 + 64 * 1024 + 1024 * 1024,
+            "{reported}"
+        );
 
         let snapshot = Harness::take_heap_snapshot(lock);
         let zlib = reported_size(&snapshot, "ZlibStream", &["allocations", "dictionary"]);
         let brotli = reported_size(&snapshot, "BrotliEncoder", &["allocations"]);
-        let zstd = reported_size(&snapshot, "ZstdEncoder", &["cctx"]);
+        let zstd = reported_size(&snapshot, "ZstdEncoder", &["allocations"]);
         assert!(zlib > 256 * 1024, "{zlib}");
         assert!(brotli > 64 * 1024, "{brotli}");
         assert!(zstd > 1024 * 1024, "{zstd}");
@@ -403,17 +406,88 @@ fn handles_report_their_native_memory() {
 }
 
 #[test]
-fn brotli_memory_is_reported_before_initialize() {
+fn brotli_and_zstd_memory_is_reported_before_initialize() {
     with_zlib(|lock, ctx| {
         // The constructors allocate the instances, before any initialize().
         for code in [
-            "globalThis.e = new zlib.BrotliEncoder(c.BROTLI_ENCODE);",
-            "globalThis.d = new zlib.BrotliDecoder(c.BROTLI_DECODE);",
+            "globalThis.be = new zlib.BrotliEncoder(c.BROTLI_ENCODE);",
+            "globalThis.bd = new zlib.BrotliDecoder(c.BROTLI_DECODE);",
+            "globalThis.ze = new zlib.ZstdEncoder(c.ZSTD_ENCODE);",
+            "globalThis.zd = new zlib.ZstdDecoder(c.ZSTD_DECODE);",
         ] {
             let before = Harness::external_memory(lock);
             ctx.eval_raw(lock, code).unwrap();
             let reported = Harness::external_memory(lock) - before;
             assert!(reported > 0, "{code}: {reported}");
         }
+    });
+}
+
+#[test]
+fn zstd_external_memory_tracks_growth_and_releases_on_gc() {
+    with_zlib(|lock, ctx| {
+        let baseline = Harness::external_memory(lock);
+        ctx.eval_raw(
+            lock,
+            "let s = 1; \
+             globalThis.data = Uint8Array.from({ length: 65536 }, () => { \
+               s = (s * 1664525 + 1013904223) >>> 0; return s >>> 24; }); \
+             globalThis.e = handle(new zlib.ZstdEncoder(c.ZSTD_ENCODE)); \
+             e.initialize(new Int32Array(0), state, () => {}); \
+             globalThis.compressed = new Uint8Array(131072); \
+             e.writeSync(c.ZSTD_e_end, data, 0, data.length, compressed, 0, compressed.length); \
+             globalThis.compressedLen = compressed.length - state[0];",
+        )
+        .unwrap();
+        let after_encode = Harness::external_memory(lock);
+        assert!(
+            after_encode - baseline > 1024 * 1024,
+            "expected encoder workspace > 1 MiB, got {}",
+            after_encode - baseline
+        );
+
+        ctx.eval_raw(
+            lock,
+            "globalThis.d = handle(new zlib.ZstdDecoder(c.ZSTD_DECODE)); \
+             d.initialize(new Int32Array(0), state, () => {});",
+        )
+        .unwrap();
+        let after_decoder_new = Harness::external_memory(lock);
+        assert!(
+            after_decoder_new > after_encode,
+            "expected decoder construction to increase external memory: \
+             {after_decoder_new} <= {after_encode}"
+        );
+        // Allocate the output buffer before measuring so `after_decode` reflects only the
+        // decoder's streaming window growth, not the Uint8Array backing store.
+        ctx.eval_raw(lock, "globalThis.out = new Uint8Array(1024);")
+            .unwrap();
+        let before_decode = Harness::external_memory(lock);
+        // Decompress into a small output buffer so zstd allocates its streaming window buffer.
+        ctx.eval_raw(
+            lock,
+            "d.writeSync(c.ZSTD_e_continue, compressed, 0, compressedLen, out, 0, out.length);",
+        )
+        .unwrap();
+        let after_decode = Harness::external_memory(lock);
+        assert!(
+            after_decode > before_decode,
+            "expected streaming decode to grow external memory: \
+             {after_decode} <= {before_decode}"
+        );
+
+        ctx.eval_raw(
+            lock,
+            "e.close(); d.close(); \
+             globalThis.e = null; globalThis.d = null; \
+             globalThis.data = null; globalThis.compressed = null; globalThis.out = null;",
+        )
+        .unwrap();
+        Harness::request_gc(lock);
+        let after_gc = Harness::external_memory(lock);
+        assert!(
+            after_gc < after_encode - 1024 * 1024,
+            "expected external memory to drop after GC: before={after_encode}, after={after_gc}"
+        );
     });
 }

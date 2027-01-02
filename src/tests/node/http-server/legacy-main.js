@@ -20,4 +20,4 @@ export {
   legacyRequestBodyIsPumped,
 } from 'legacy-constructor-gate';
 
-export { legacyPendingReadCancelMisfiresAsUnhandledRejection } from 'legacy-rejection-tracking';
+export { legacyPendingReadCancelIsNotAnUnhandledRejection } from 'legacy-rejection-tracking';

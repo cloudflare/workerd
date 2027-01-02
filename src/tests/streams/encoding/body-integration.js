@@ -7,7 +7,7 @@
 // readable yields STRINGS, so consuming it as a body fails.
 
 import { strictEqual, ok, rejects } from 'node:assert';
-import { usingTsImpl, pedanticWpt } from 'which-impl';
+import { tsSpec, pedanticWpt } from 'which-impl';
 
 export const encoderResponseBody = {
   async test() {
@@ -49,10 +49,11 @@ export const decoderReadableAsBodyRejectsText = {
     // The decoder's readable delivers strings; body consumption requires
     // bytes and rejects. The write settles normally (the consumer drained
     // the chunk before failing on its type). The failing consumer cancels
-    // the readable with its error; in TypeScript and under pedantic_wpt
-    // the cancel propagates to the writable and rejects close()/closed
-    // with the same TypeError, while the default C++ transform keeps the
-    // cancel from its writable and the close resolves.
+    // the readable with its error; in TypeScript with spec_compliant_streams
+    // and under pedantic_wpt the cancel propagates to the writable and
+    // rejects close()/closed with the same TypeError, while the default C++
+    // transform keeps the cancel from its writable and the close resolves,
+    // as in TypeScript without the flag.
     const tds = new TextDecoderStream();
     const resp = new Response(tds.readable);
     const writer = tds.writable.getWriter();
@@ -66,7 +67,7 @@ export const decoderReadableAsBodyRejectsText = {
     const textExpectation = rejects(resp.text(), check);
     const writePromise = writer.write(new TextEncoder().encode('abc'));
     const closeExpectation =
-      usingTsImpl || pedanticWpt
+      tsSpec || pedanticWpt
         ? Promise.all([
             rejects(writer.close(), check),
             rejects(writer.closed, check),

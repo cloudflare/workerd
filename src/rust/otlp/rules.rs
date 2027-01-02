@@ -45,14 +45,19 @@ pub fn derived_error_type(attributes: &Attributes, is_root: bool) -> Option<Stri
 }
 
 /// Cuts the query from `url.full`, and with it the fragment and any credentials, and drops
-/// `url.query`. A `url.full` that is absent, is not an absolute URL or has no query stays as it
+/// `url.query`. A `url.full` that is not an absolute URL, such as the relative URL of a legacy
+/// Durable Object request, is cut at its first `?`. One that is absent or has no query stays as it
 /// is.
 pub fn redact_url_query(attributes: &mut Attributes) {
     attributes.remove("url.query");
-    let Some(url) = attributes
-        .string("url.full")
-        .and_then(|full| Url::parse(full, None).ok())
-    else {
+    let Some(full) = attributes.string("url.full") else {
+        return;
+    };
+    let Ok(url) = Url::parse(full, None) else {
+        if let Some((before_query, _)) = full.split_once('?') {
+            let redacted = before_query.to_owned();
+            attributes.set("url.full", redacted);
+        }
         return;
     };
     if url.search().trim_start_matches('?').is_empty() {

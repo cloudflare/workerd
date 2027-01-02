@@ -1,11 +1,13 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Legacy-writer combination cell (C++ only): streams_enable_constructors
-# is pinned so streams can be built at all, while capture_async_api_throws
-# and writable_stream_spec_compliant_writer stay off, reproducing the
-# original writer semantics (double close throws synchronously; a
-# releaseLock() from inside strategy.size() does not doom the write; a
-# release leaves a resolved ready promise in place). See legacy-writer.js.
+# Legacy-writer combination cell (C++; writable-ts-legacy-writer runs it
+# against TypeScript): streams_enable_constructors is pinned
+# so streams can be built at all, while capture_async_api_throws and
+# writable_stream_spec_compliant_writer stay off, reproducing the original
+# writer semantics (double close throws synchronously; a releaseLock()
+# from inside strategy.size() does not doom the write; a release leaves a
+# resolved ready promise in place; a new writer's ready follows the
+# stream's start, not its backpressure). See legacy-writer.js.
 # The BUILD rule disables the @all-compat-flags variant, which would turn
 # the omitted flags back on.
 

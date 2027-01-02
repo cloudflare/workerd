@@ -7,7 +7,7 @@
 // transform-streams/terminate.any.js.
 
 import { strictEqual, ok, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // terminate(): the readable reads done; the writable rejects writes and
 // closed with the same TypeError message in both implementations.
@@ -38,7 +38,9 @@ export const terminateClosesReadableErrorsWritable = {
 // DIVERGENCE (the WPT terminate.any expectedFailure): controller.error()
 // AFTER terminate() with a chunk still queued. The spec (TypeScript)
 // lets the late error win: reads reject. C++ ignores the error after
-// terminate: the queued chunk drains and the stream reads done.
+// terminate, as TypeScript does without spec_compliant_streams (its
+// readable's close is final): the queued chunk drains and the stream
+// reads done.
 export const errorAfterTerminateWithQueuedChunk = {
   async test() {
     let ctrl;
@@ -56,7 +58,7 @@ export const errorAfterTerminateWithQueuedChunk = {
     ctrl.error(new Error('late-error'));
 
     const reader = ts.readable.getReader();
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(reader.read(), { message: 'late-error' });
       await rejects(reader.read(), { message: 'late-error' });
     } else {
@@ -74,9 +76,10 @@ export const errorAfterTerminateWithQueuedChunk = {
 // cancel promise (the writable is still erroring when it settles; once
 // started it rejects: cancelThenTerminateAfterStart) and let terminate()
 // return without throwing, but the writable's fate differs: C++ keeps the
-// CANCEL reason — closed/write reject with the very reason object;
-// TypeScript lets the terminate win — closed/write reject with the
-// terminate TypeError (spec).
+// CANCEL reason — closed/write reject with the very reason object, as
+// TypeScript does without spec_compliant_streams; TypeScript with the flag
+// lets the terminate win — closed/write reject with the terminate
+// TypeError (spec).
 export const terminateAfterReadableCancel = {
   async test() {
     const reason = new Error('cancel-reason');
@@ -91,7 +94,7 @@ export const terminateAfterReadableCancel = {
     ctrl.terminate();
     strictEqual(await cancelPromise, undefined);
 
-    if (usingTsImpl) {
+    if (tsSpec) {
       const expected = {
         name: 'TypeError',
         message: 'The transform stream has been terminated',

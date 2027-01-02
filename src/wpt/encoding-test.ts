@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import path from 'node:path';
-import { getBindingPath } from 'harness/common';
+import { getBindingPath, getWptText } from 'harness/common';
 import { type TestRunnerConfig } from 'harness/harness';
 
 function loadWptResource(relativePath: string): void {
@@ -11,10 +11,10 @@ function loadWptResource(relativePath: string): void {
     path.dirname(globalThis.state.testFileName),
     relativePath
   );
-  const code = globalThis.state.env[bindingPath];
-  if (typeof code !== 'string') {
+  const code = getWptText(globalThis.state.env, bindingPath);
+  if (code === undefined) {
     throw new Error(
-      `Test file ${bindingPath} not found. Update wpt_test.bzl to handle this case.`
+      `Test file ${bindingPath} not found. Update build/wpt_tool.py to handle this case.`
     );
   }
   globalThis.state.env.unsafe.eval(code);
@@ -26,10 +26,7 @@ export default {
   'api-replacement-encodings.any.js': {},
   'api-surrogates-utf8.any.js': {},
   'encodeInto-tail-unmodified.any.js': {},
-  'encodeInto.any.js': {
-    comment: 'Requires MessageChannel.postMessage transfer list support',
-    expectedFailures: ['encodeInto() and a detached output buffer'],
-  },
+  'encodeInto.any.js': {},
   'idlharness.any.js': {
     comment:
       'Workers expose globals differently than browsers - readable/writable attribute tests still fail',
@@ -110,13 +107,7 @@ export default {
   'streams/decode-incomplete-input.any.js': {},
   'streams/decode-non-utf8.any.js': {},
   'streams/decode-split-character.any.js': {},
-  'streams/decode-utf8.any.js': {
-    comment: 'Enable once MessageChannel is implemented',
-    expectedFailures: [
-      'decoding a transferred Uint8Array chunk should give no output',
-      'decoding a transferred ArrayBuffer chunk should give no output',
-    ],
-  },
+  'streams/decode-utf8.any.js': {},
   'streams/encode-bad-chunks.any.js': {},
   'streams/encode-utf8.any.js': {},
   'streams/invalid-realm.window.js': {
@@ -138,11 +129,26 @@ export default {
   'textdecoder-copy.any.js': {},
   'textdecoder-eof.any.js': {},
   'textdecoder-fatal-single-byte.any.js': {},
-  'textdecoder-fatal-streaming.any.js': {},
+  'textdecoder-fatal-streaming.any.js': {
+    comment:
+      'TextDecoder does not reset BOM handling state after a fatal streaming decode error',
+    expectedFailures: [
+      'Fatal flag, streaming error resets BOM handling: utf-8',
+      'Fatal flag, streaming error resets BOM handling: utf-16le',
+      'Fatal flag, streaming error resets BOM handling: utf-16be',
+    ],
+  },
   'textdecoder-fatal.any.js': {},
   'textdecoder-ignorebom.any.js': {},
   'textdecoder-labels.any.js': {},
-  'textdecoder-mistakes.any.js': {},
+  'textdecoder-mistakes.any.js': {
+    comment:
+      'TextDecoder does not reset decoder state after a fatal streaming decode error for EUC-JP and ISO-2022-JP',
+    expectedFailures: [
+      'EUC-JP JIS0212 state after a fatal streaming error',
+      'fatal stream: iso-2022-jp',
+    ],
+  },
   'textdecoder-streaming.any.js': {},
   'textdecoder-utf16-surrogates.any.js': {},
   'textencoder-constructor-non-utf.any.js': {},

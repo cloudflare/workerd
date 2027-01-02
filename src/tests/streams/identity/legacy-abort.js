@@ -6,8 +6,9 @@
 // internal_writable_stream_abort_clears_queue (2024-09-02): abort() WAITS
 // for an in-flight write to be consumed instead of clearing it — so with no
 // reader, both the write and the abort park until a read drains the write.
-// (This wait-forever hazard is exactly what the flag later fixed.) Legacy
-// suite: C++ implementation only; see identity-cpp-legacy.wd-test.
+// (This wait-forever hazard is exactly what the flag later fixed.) Runs
+// against C++ and against TypeScript without spec_compliant_streams; see
+// identity-cpp-legacy.wd-test and identity-ts-legacy.wd-test.
 
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
 

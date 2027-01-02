@@ -16,7 +16,7 @@
 //   aborting.any "multiple writer.abort()s" WPT failure family).
 
 import { strictEqual, ok, throws, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Sync sink hooks are called with the controller; abort suppresses close.
 export const newWritableStreamWithSink = {
@@ -193,11 +193,12 @@ export const newWritableStreamWithSinkAsync = {
 // start() errors (sync throw, async rejection, controller.error) surface
 // on the writer's promises — except that a SYNC start throw escapes the
 // constructor itself under TypeScript (spec: the constructor invokes
-// start and rethrows), while C++ captures it and errors the stream.
+// start and rethrows), while C++, and TypeScript without
+// spec_compliant_streams, capture it and error the stream.
 export const newWritableStreamStartError = {
   async test() {
     // Sync start error
-    if (usingTsImpl) {
+    if (tsSpec) {
       throws(
         () =>
           new WritableStream({
@@ -309,9 +310,10 @@ export const newWritableStreamAbortError = {
       await rejects(writer.abort(1), { message: 'boom' });
 
       // A second abort() diverges: the stream is by now errored, and the
-      // spec (TypeScript) resolves abort() on an errored stream with
-      // undefined, while C++ rejects again with the stored error.
-      if (usingTsImpl) {
+      // spec (TypeScript with spec_compliant_streams) resolves abort() on
+      // an errored stream with undefined, while C++ returns its first
+      // abort's promise again, rejected with the stored error.
+      if (tsSpec) {
         strictEqual(await writer.abort(1), undefined);
       } else {
         await rejects(writer.abort(1), { message: 'boom' });
@@ -527,9 +529,9 @@ export const sinkHooksNotCalledAfterStartThrow = {
           closeCalled = true;
         },
       });
-      ok(!usingTsImpl, 'only the C++ constructor captures the throw');
+      ok(!tsSpec, 'only the spec-compliant constructor rethrows');
     } catch {
-      ok(usingTsImpl, 'only the TypeScript constructor rethrows');
+      ok(tsSpec, 'only the spec-compliant constructor rethrows');
     }
     if (ws) {
       const writer = ws.getWriter();
@@ -546,10 +548,11 @@ export const sinkHooksNotCalledAfterStartThrow = {
 // start()'s result, so a returned promise starts the stream later than
 // adopting it would: a write queued during start reaches the sink after the
 // second marker chained on it (spec; Node agrees). C++ adopts the promise
-// and writes before the first marker.
+// and writes before the first marker, as TypeScript does without
+// spec_compliant_streams.
 export const startPromiseSettledInNewPromise = {
   async test() {
-    const expected = usingTsImpl ? '1,2,write,3,4' : 'write,1,2,3,4';
+    const expected = tsSpec ? '1,2,write,3,4' : 'write,1,2,3,4';
     // start() returning a fulfilled promise, and one fulfilled later.
     for (const pending of [false, true]) {
       const log = [];
@@ -574,5 +577,32 @@ export const startPromiseSettledInNewPromise = {
       await scheduler.wait(1);
       strictEqual(log.join(','), expected, `pending: ${pending}`);
     }
+  },
+};
+
+// DIVERGENCE (ledger #21): C++ resolves the writer's ready once start()
+// succeeds, even under backpressure, as TypeScript does without
+// spec_compliant_streams. The spec leaves it pending until the
+// backpressure clears.
+export const startSettlementSettlesReady = {
+  async test() {
+    let resolveStart;
+    const ws = new WritableStream(
+      {
+        start() {
+          return new Promise((resolve) => (resolveStart = resolve));
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const writer = ws.getWriter();
+    let state = 'pending';
+    writer.ready.then(() => (state = 'fulfilled'));
+    await scheduler.wait(1);
+    strictEqual(state, 'pending');
+    resolveStart();
+    await scheduler.wait(1);
+    strictEqual(state, tsSpec ? 'pending' : 'fulfilled');
+    strictEqual(writer.desiredSize, 0);
   },
 };

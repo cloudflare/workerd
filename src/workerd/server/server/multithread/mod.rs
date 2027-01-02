@@ -4,7 +4,7 @@
 
 //! Simple multithreaded serving mode (`workerd serve --multithreaded`).
 //!
-//! The coordinator serves UDP and `loopback:` sockets, owns each durable namespace's
+//! The coordinator serves UDP and `loopback:` sockets, owns each disk-backed durable namespace's
 //! `metadata.sqlite` and `AlarmScheduler`, and owns `cache` services. A dedicated acceptor
 //! hands HTTP(S) and TCP connections to the least-loaded worker in the [`WorkerPool`].
 //!
@@ -15,9 +15,10 @@
 //! session per target worker thread, pipelining per-stub `WorkerdBootstrap` capabilities with no
 //! per-call pipe setup; same-thread calls bypass the pipe and use the local channel directly.
 //!
-//! Worker threads forward `setAlarm()` / `deleteAlarm()` updates to the coordinator through
-//! [`AlarmHub`], and fired alarms are dispatched back to the owning worker thread over its command
-//! channel. In cluster mode, the coordinator owns the single cluster node identity, lease thread,
+//! For disk-backed durable namespaces, worker threads forward `setAlarm()` / `deleteAlarm()`
+//! updates to the coordinator through [`AlarmHub`], and fired alarms are dispatched back to the
+//! owning worker thread over its command channel (`inMemory` namespaces schedule alarms directly on
+//! the owning thread's timer channel). In cluster mode, the coordinator owns the single cluster node identity, lease thread,
 //! cluster peer port, peer listing loop, alarm index, and clustered `cache` services; each worker
 //! thread opens a worker-local `ClusterNode` sharing that lease and peer table, registers its
 //! event loop with the lease watchdog, and runs leadership, WAL capture, and drain handoff locally.
@@ -45,6 +46,7 @@ pub use self::alarm::AlarmDrain;
 pub use self::alarm::AlarmHub;
 pub use self::alarm::AlarmReceivers;
 pub use self::alarm::pump_alarms;
+pub(crate) use self::obstacles::find_node_obstacle;
 pub(crate) use self::obstacles::refuse_obstacles;
 pub use self::pool::LoopSessions;
 pub use self::pool::ShutdownMode;
@@ -75,6 +77,25 @@ use crate::process::ServeOrTestOptions;
 use crate::process::serve_factory_options;
 use crate::tasks::TaskHandle;
 use crate::worker::WorkerMetadata;
+
+pub(crate) fn auto_choice_message(
+    workers: usize,
+    cpus: usize,
+    memory_limit_bytes: Option<u64>,
+) -> String {
+    let cpu_cap = cpus.clamp(1, MAX_THREAD_CAP);
+    let sizing = if workers < cpu_cap
+        && let Some(bytes) = memory_limit_bytes
+    {
+        let mib = bytes / (1024 * 1024);
+        format!("capped from {cpus} CPUs by {mib} MiB cgroup memory limit")
+    } else if workers < cpus {
+        format!("capped from {cpus} CPUs this process may use")
+    } else {
+        "one per CPU this process may use".to_owned()
+    };
+    format!("Serving multithreaded on {workers} worker threads ({sizing}).")
+}
 
 /// Process-level inputs `entry::serve` passes to `run::run` when `--multithreaded` is enabled.
 pub struct MultithreadHost {

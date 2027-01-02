@@ -100,17 +100,6 @@ impl Store {
         let got = self.inner.get(key, None).now_or_never().unwrap();
         got.unwrap().map(|(body, _)| body)
     }
-
-    /// Delete `key` past the verdicts, as a fault outside the test's nodes.
-    pub fn forget(&self, key: &str) {
-        self.inner.delete(key).now_or_never().unwrap().unwrap();
-    }
-
-    /// The keys under `prefix`, read past the verdicts.
-    pub fn keys(&self, prefix: &str) -> Vec<String> {
-        let listed = self.inner.list(prefix).now_or_never().unwrap();
-        listed.unwrap().into_iter().map(|e| e.key).collect()
-    }
 }
 
 fn failed() -> Error {

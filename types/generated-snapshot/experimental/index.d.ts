@@ -2388,26 +2388,38 @@ interface KVNamespace<Key extends string = string> {
   getWithMetadata<Metadata = unknown>(
     key: Array<Key>,
     type: "text",
-  ): Promise<Map<string, KVNamespaceGetWithMetadataResult<string, Metadata>>>;
+  ): Promise<
+    Map<string, KVNamespaceGetWithMetadataResult<string, Metadata> | null>
+  >;
   getWithMetadata<ExpectedValue = unknown, Metadata = unknown>(
     key: Array<Key>,
     type: "json",
   ): Promise<
-    Map<string, KVNamespaceGetWithMetadataResult<ExpectedValue, Metadata>>
+    Map<
+      string,
+      KVNamespaceGetWithMetadataResult<ExpectedValue, Metadata> | null
+    >
   >;
   getWithMetadata<Metadata = unknown>(
     key: Array<Key>,
     options?: Partial<KVNamespaceGetOptions<undefined>>,
-  ): Promise<Map<string, KVNamespaceGetWithMetadataResult<string, Metadata>>>;
+  ): Promise<
+    Map<string, KVNamespaceGetWithMetadataResult<string, Metadata> | null>
+  >;
   getWithMetadata<Metadata = unknown>(
     key: Array<Key>,
     options?: KVNamespaceGetOptions<"text">,
-  ): Promise<Map<string, KVNamespaceGetWithMetadataResult<string, Metadata>>>;
+  ): Promise<
+    Map<string, KVNamespaceGetWithMetadataResult<string, Metadata> | null>
+  >;
   getWithMetadata<ExpectedValue = unknown, Metadata = unknown>(
     key: Array<Key>,
     options?: KVNamespaceGetOptions<"json">,
   ): Promise<
-    Map<string, KVNamespaceGetWithMetadataResult<ExpectedValue, Metadata>>
+    Map<
+      string,
+      KVNamespaceGetWithMetadataResult<ExpectedValue, Metadata> | null
+    >
   >;
   delete(key: Key): Promise<void>;
   deleteBulk(keys: Key | Key[]): Promise<void>;
@@ -3523,43 +3535,6 @@ declare const WebSocketPair: {
     1: WebSocket;
   };
 };
-interface SqlStorage {
-  exec<T extends Record<string, SqlStorageValue>>(
-    query: string,
-    ...bindings: any[]
-  ): SqlStorageCursor<T>;
-  prepare(query: string): SqlStorageStatement;
-  ingest(query: string): SqlStorageIngestResult;
-  setMaxPageCountForTest(count: number): void;
-  get databaseSize(): number;
-  Cursor: typeof SqlStorageCursor;
-  Statement: typeof SqlStorageStatement;
-}
-declare abstract class SqlStorageStatement {}
-type SqlStorageValue = ArrayBuffer | string | number | null;
-interface SqlStorageCursor<
-  T extends Record<string, SqlStorageValue>,
-> extends Disposable {}
-declare abstract class SqlStorageCursor<
-  T extends Record<string, SqlStorageValue>,
-> {
-  next(): IteratorResult<T, undefined>;
-  toArray(): T[];
-  one(): T;
-  close(): void;
-  raw<U extends SqlStorageValue[]>(): IterableIterator<U>;
-  columnNames: string[];
-  get rowsRead(): number;
-  get rowsWritten(): number;
-  get reusedCachedQueryForTest(): boolean;
-  [Symbol.iterator](): IterableIterator<T>;
-}
-interface SqlStorageIngestResult {
-  remainder: string;
-  rowsRead: number;
-  rowsWritten: number;
-  statementCount: number;
-}
 interface Socket {
   get readable(): ReadableStream;
   get writable(): WritableStream;
@@ -13943,10 +13918,14 @@ type BrowserRunJsonErrorResponse = BrowserRunErrorResponse & {
 };
 /** Session-scoped guardrails applied when acquiring a browser session. */
 type BrowserRunAcquireGuardrails = {
-  /** Domains that the browser may access. An empty list denies all domains. */
+  /** Domains that the browser may access (up to 50 hostname patterns). An empty list denies all domains. */
   allowedDomains?: string[];
-  /** Named domain sets that the browser may access. */
+  /** Named domain sets or HTTPS URLs of domains that the browser may access (up to 4 entries). */
   allowedDomainSets?: string[];
+  /** Domains that the browser may not access (up to 50 hostname patterns). Takes precedence over allowlists; does not block WebRTC UDP on its own. */
+  deniedDomains?: string[];
+  /** Named domain sets or HTTPS URLs of domains that the browser may not access (up to 4 entries). */
+  deniedDomainSets?: string[];
 };
 /** Options for acquiring a new browser session. */
 type BrowserRunAcquireOptions = {
@@ -17835,6 +17814,34 @@ declare module "cloudflare:sockets" {
     options?: SocketOptions,
   ): Socket;
   export { _connect as connect };
+}
+interface SqlStorage {
+  exec<T extends Record<string, SqlStorageValue>>(
+    query: string,
+    ...bindings: any[]
+  ): SqlStorageCursor<T>;
+  get databaseSize(): number;
+  Cursor: typeof SqlStorageCursor;
+  Statement: typeof SqlStorageStatement;
+}
+declare abstract class SqlStorageStatement {}
+type SqlStorageValue = ArrayBuffer | string | number | null;
+// Extends `Disposable` because TypeScript before 5.2 has no `Symbol.dispose`.
+interface SqlStorageCursor<
+  T extends Record<string, SqlStorageValue>,
+> extends Disposable {}
+declare abstract class SqlStorageCursor<
+  T extends Record<string, SqlStorageValue>,
+> {
+  next(): IteratorResult<T, undefined>;
+  toArray(): T[];
+  one(): T;
+  close(): void;
+  raw<U extends SqlStorageValue[]>(): IterableIterator<U>;
+  columnNames: string[];
+  get rowsRead(): number;
+  get rowsWritten(): number;
+  [Symbol.iterator](): IterableIterator<T>;
 }
 /**
  * Binding entrypoint for Cloudflare Stream.

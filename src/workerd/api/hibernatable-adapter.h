@@ -47,8 +47,8 @@ class HibernatableWebSocketAdapter final: public WebSocketAdapter {
   void accept(jsg::Lock& js, jsg::Optional<WebSocket::AcceptOptions> options) override;
   void send(jsg::Lock& js, kj::OneOf<kj::Array<byte>, kj::String> message) override;
   void close(jsg::Lock& js, jsg::Optional<int> code, jsg::Optional<jsg::USVString> reason) override;
-  void serializeAttachment(jsg::Lock& js, jsg::JsValue attachment) override;
-  kj::Maybe<jsg::JsValue> deserializeAttachment(jsg::Lock& js) override;
+  void setSerializedAttachment(kj::Array<byte> attachment) override;
+  kj::Maybe<kj::ArrayPtr<const byte>> getSerializedAttachment() override;
   int getReadyState() override;
   double getBufferedAmount() override;
   kj::Maybe<kj::StringPtr> getUrl() override;

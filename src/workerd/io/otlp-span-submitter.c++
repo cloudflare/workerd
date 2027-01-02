@@ -168,8 +168,13 @@ kj::Maybe<::rust::Box<rust::otlp::LogBuffer>> newLogBuffer(
   auto traceId = context.getTraceId().toProtobuf();
   auto attributes = toAttributes(options.defaultTags);
   for (auto& tag: options.logTags) addTag(*attributes, tag);
-  return rust::otlp::new_log_buffer(traceId.as<Rust>(), toRust(context.getTraceFlags()),
-      isPredictableModeForTest(), newResource(options), kj::mv(attributes));
+  return rust::otlp::new_log_buffer(traceId.as<Rust>(),
+      {
+        .trace_flags = toRust(context.getTraceFlags()),
+        .redact_query_string = static_cast<bool>(options.redactQueryString),
+        .omit_timestamps = isPredictableModeForTest(),
+      },
+      newResource(options), kj::mv(attributes));
 }
 
 Span::TagValue text(kj::StringPtr value) {
@@ -418,6 +423,12 @@ void OtlpSpanSubmitter::submitException(tracing::SpanId spanId,
   KJ_IF_SOME(l, logs) {
     exportLogs(rust::otlp::add_exception_log(*l, spanId.getId(), toUnixNanos(timestamp),
         toRust(name), toRust(message), stack.map([](kj::StringPtr s) { return toRust(s); })));
+  }
+}
+
+void OtlpSpanSubmitter::setLogTags(kj::ArrayPtr<const Span::Tag> tags) {
+  KJ_IF_SOME(l, logs) {
+    rust::otlp::set_log_default_attributes(*l, toAttributes(tags));
   }
 }
 

@@ -1,0 +1,52 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Services = import "startup-snapshot-listeners-services.capnp";
+
+# startup-snapshot-listeners-test.wd-test under the ts-event-target autogate, where the global
+# scope's listeners are state of the per-isolate bootstrap, which the snapshot carries, and an
+# adopted C++ target's listeners are state of its wrapper. The runner's test() fetches every case
+# service and asserts its report; see startup-snapshot-listeners-test.js. The @all-autogates
+# variant turns the startup-snapshot autogate on, so every service here goes through the zygote;
+# the @ variant runs them as plain Workers.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "runner",
+      worker = (
+        modules = [(name = "worker", esModule = embed "startup-snapshot-listeners-test.js")],
+        compatibilityFlags = Services.compatibilityFlags,
+        bindings = [
+          (name = "MODE", json = "\"runner\""),
+          (name = "USING_TS_IMPL", json = "true"),
+          (name = "control", service = "control"),
+          (name = "error", service = "error"),
+          (name = "rejections", service = "rejections"),
+          (name = "listeners", service = "listeners"),
+          (name = "signal", service = "signal"),
+          (name = "passive", service = "passive"),
+          (name = "capture", service = "capture"),
+          (name = "replaced", service = "replaced"),
+          (name = "handleEvent", service = "handleEvent"),
+          (name = "abortListener", service = "abortListener"),
+          (name = "performanceListener", service = "performanceListener"),
+        ],
+      )
+    ),
+    Services.control,
+    Services.error,
+    Services.rejections,
+    Services.listeners,
+    Services.signal,
+    Services.passive,
+    Services.capture,
+    Services.replaced,
+    Services.handleEvent,
+    Services.abortListener,
+    Services.performanceListener,
+  ],
+  # typescript_implemented_streams needs the per-isolate bootstrap in every variant, and the
+  # TypeScript EventTarget is part of it.
+  autogates = [
+    "workerd-autogate-per-isolate-javascript-bootstrap",
+    "workerd-autogate-ts-event-target",
+  ],
+);

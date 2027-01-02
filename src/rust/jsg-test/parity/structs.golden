@@ -1,0 +1,98 @@
+# What C++ JSG does when it converts a struct whose fields are named type, class and two_words in
+# JavaScript, and returns it, for each value in corpus.js. Every subject in structs.js must do the
+# same, except as [divergences] lists. Placeholders: <method> and <probe> are the method and class
+# of a subject.
+
+
+[renamed fields]
+instance	returns {}
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+undefined	returns {}
+null	returns {}
+true	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+number	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+number 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+number -0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+number 1.5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+NaN	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+Infinity	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+number 2 ** 53	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+empty string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+numeric string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+string "true"	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+symbol	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+bigint	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+lone high surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+lone low surrogate inside text	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+surrogate pair	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+string with NUL	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+non-ASCII string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityFields'.
+String object with a lone surrogate	returns {}
+plain object	returns {}
+object with logging valueOf and toString	returns {}
+object whose toString throws	returns {}
+object with Symbol.toPrimitive	returns {}
+Number object	returns {}
+String object	returns {}
+Boolean object false	returns {}
+Date 0	returns {}
+function	returns {}
+object with name	returns {}
+object with logging name getter	returns {}
+object whose name getter throws	returns {}
+object inheriting name	returns {}
+object with name undefined	returns {}
+object with name 5	returns {}
+object with a lone surrogate name	returns {}
+object with type, class and two_words	returns {type: "t", class: "c", two_words: "w"}
+object with lone surrogates in type, class and two_words	returns {type: "\ufffd\ufffd\ufffd", class: "a\ufffd\ufffd\ufffdb", two_words: "\ufffd\ufffd\ufffd"}
+object logging reads of every spelling of the fields	returns {type: "type", class: "class", two_words: "two_words"} [get type, get class, get two_words]
+strict function returning this	returns {}
+arrow function returning 1	returns {}
+function that throws	returns {}
+class	returns {}
+bound strict function returning this	returns {}
+Proxy of a strict function returning this	returns {}
+async function	returns {}
+array	returns {}
+array of strings	returns {}
+array of numbers	returns {}
+array with a lone surrogate	returns {}
+array with a hole	returns {}
+array with a symbol	returns {}
+array with a logging element getter	returns {}
+array with a logging Symbol.iterator	returns {}
+array subclass instance	returns {}
+frozen array	returns {}
+Proxy of an array	returns {}
+array-like object	returns {}
+Set	returns {}
+generator object	returns {}
+ArrayBuffer	returns {}
+Uint8Array	returns {}
+Uint8Array over part of a buffer	returns {}
+Int16Array	returns {}
+DataView	returns {}
+SharedArrayBuffer	returns {}
+detached ArrayBuffer	returns {}
+other resource	returns {}
+Object.create(instance)	returns {}
+Object.create(Object.create(instance))	returns {}
+object whose prototype is set to the instance	returns {}
+new F() where F.prototype is the instance	returns {}
+Object.create(other resource)	returns {}
+the prototype	returns {}
+Object.create(the prototype)	returns {}
+instance with a plain object as prototype	returns {}
+instance with a null prototype	returns {}
+frozen instance	returns {}
+Proxy of the instance	returns {}
+Object.create(Proxy of the instance)	returns {}
+Proxy whose getPrototypeOf trap returns the instance	returns {}
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+# A Rust subject that differs from C++ JSG: <subject>\t<value id>\t<outcome>, after a comment
+# saying why. The suite fails once the difference is gone, so the line must then be removed.
+[divergences]

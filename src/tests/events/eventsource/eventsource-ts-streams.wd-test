@@ -11,6 +11,8 @@ using EventSourceModules = import "eventsource-modules.capnp";
 # - streams_enable_constructors: the ReadableStream constructor.
 # - set_tostring_tag: [object EventSource].
 # - spec_compliant_dispatch_exceptions: listener exceptions are reported.
+# - spec_compliant_streams: the TypeScript streams follow the spec. Without
+#   it, they reproduce the C++ behaviors.
 
 const unitTests :Workerd.Config = (
   services = [
@@ -24,6 +26,7 @@ const unitTests :Workerd.Config = (
           "streams_enable_constructors",
           "set_tostring_tag",
           "spec_compliant_dispatch_exceptions",
+          "spec_compliant_streams",
         ],
         bindings = [
           (name = "subrequest", service = "events-eventsource-ts-streams"),

@@ -23,7 +23,6 @@ net_ports = [
     "NET_TICKER_PORT",
     "NET_RESET_PORT",
     "NET_TRICKLE_PORT",
-    "NET_UTF8_SPLIT_PORT",
 ]
 
 wd_test(
@@ -39,6 +38,17 @@ wd_test(
 wd_test(
     size = "large",
     src = "net-ts.wd-test",
+    args = ["--experimental"],
+    data = net_suite_srcs,
+    sidecar = "tcp-servers",
+    sidecar_port_bindings = net_ports,
+)
+
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "net-ts-compat.wd-test",
     args = ["--experimental"],
     data = net_suite_srcs,
     sidecar = "tcp-servers",

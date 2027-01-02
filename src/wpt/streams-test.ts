@@ -495,6 +495,7 @@ export default {
     comment: 'ReferenceError: document is not defined',
     disabledTests: true,
   },
+  'transferable/locked-stream.any.js': {},
   'transferable/transfer-with-messageport.window.js': {
     comment: 'Enable once MessagePort is supported.',
     expectedFailures: [

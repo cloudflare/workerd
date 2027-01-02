@@ -20,9 +20,10 @@ Create the TrustedManaged with an estimate of 0. It still keeps the
 NativeModule alive.
 
 diff --git a/src/wasm/wasm-objects.cc b/src/wasm/wasm-objects.cc
+index 69f99cc6a7b684bf4e21819661ebda92a42841eb..e3aefb2f0a880cc7cccaca642fc6e5f88a1ac5d4 100644
 --- a/src/wasm/wasm-objects.cc
 +++ b/src/wasm/wasm-objects.cc
-@@ -1500,14 +1500,12 @@ DirectHandle<WasmTrustedInstanceData> WasmTrustedInstanceData::New(
+@@ -1514,14 +1514,12 @@ DirectHandle<WasmTrustedInstanceData> WasmTrustedInstanceData::New(
            ? isolate->factory()->NewProtectedFixedArray(num_memories)
            : empty_protected_fixed_array;
  

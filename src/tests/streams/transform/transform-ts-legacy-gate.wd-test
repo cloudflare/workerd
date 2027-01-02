@@ -4,7 +4,10 @@ using Workerd = import "/workerd/workerd.capnp";
 # implementation (the TS_WEB_STREAMS autogate), with the same flags. The
 # TypeScript implementation consults both flags as C++ does, so its
 # standard TransformStream constructor throws the ReadableStream
-# constructor's Error too. The BUILD rule disables the @all-compat-flags
+# constructor's Error too. Without spec_compliant_streams, which is off at
+# this date, the encoding streams are built under those rules, as C++'s are
+# (encoding ledger #10); transform-ts-legacy-gate-spec.wd-test runs the same
+# modules with the flag. The BUILD rule disables the @all-compat-flags
 # variant, which would turn the omitted flag back on.
 
 const unitTests :Workerd.Config = (

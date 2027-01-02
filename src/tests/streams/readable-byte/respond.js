@@ -8,7 +8,7 @@
 // respond, cancel races, transform pumps, and UAF regressions).
 
 import { deepStrictEqual, strictEqual, rejects, throws, ok } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Test Response body methods with JS-backed BYOB ReadableStream
 export const responseBodyMethodsJsByob = {
@@ -406,7 +406,7 @@ export const enqueueChunkMultipleTimesBytes = {
         } catch (err) {
           // The first enqueue detached the chunk's buffer on both sides;
           // only the message differs.
-          const expected = usingTsImpl
+          const expected = tsSpec
             ? 'chunk must have a non-zero byteLength'
             : 'Cannot enqueue a zero-length ArrayBuffer.';
           if (err.message !== expected) {
@@ -596,9 +596,10 @@ export const multistepTransformPreventClose = {
 export const jsSourceError = {
   async test() {
     // The sync start() throw escapes the constructor under TypeScript
-    // (spec) but is captured by C++, erroring the stream (the readable
-    // suite's ledger #6).
-    if (usingTsImpl) {
+    // (spec) but is captured by C++, and by TypeScript without
+    // spec_compliant_streams, erroring the stream (the readable suite's
+    // ledger #6).
+    if (tsSpec) {
       throws(
         () =>
           new ReadableStream({
@@ -907,7 +908,7 @@ export const readableStreamByteRespond = {
       strictEqual(value.byteLength, 3);
 
       await rejects(reader.read(new Uint8Array(3)), {
-        message: usingTsImpl
+        message: tsSpec
           ? 'This BYOB request has been invalidated'
           : 'This ReadableStreamBYOBRequest has been invalidated.',
       });
@@ -1043,6 +1044,82 @@ export const respondAfterCloseAndReleaseFromLaterMicrotask = {
   },
 };
 
+// DIVERGENCE (ledger #25): error() with a read(view) pending. C++ keeps
+// the byobRequest, over its view, as TypeScript does without
+// spec_compliant_streams: respond() of a byte then throws as after
+// close(), and respond(0) retires the request. With the flag TypeScript
+// invalidates the request (spec).
+export const byobRequestAfterError = {
+  async test() {
+    let controller;
+    const pulled = Promise.withResolvers();
+    const rs = new ReadableStream({
+      type: 'bytes',
+      start(c) {
+        controller = c;
+      },
+      pull: () => pulled.resolve(),
+    });
+    const read = rs.getReader({ mode: 'byob' }).read(new Uint8Array(4));
+    await pulled.promise;
+    const request = controller.byobRequest;
+    const reason = new Error('boom');
+    controller.error(reason);
+    await rejects(read, (error) => error === reason);
+    if (tsSpec) {
+      strictEqual(request.view, null);
+      strictEqual(controller.byobRequest, null);
+      throws(() => request.respond(0), {
+        name: 'TypeError',
+        message: 'This BYOB request has been invalidated',
+      });
+      return;
+    }
+    strictEqual(request.view.byteLength, 4);
+    strictEqual(controller.byobRequest, request);
+    throws(() => request.respond(1), {
+      name: 'TypeError',
+      message: 'The bytesWritten must be zero after the stream is closed.',
+    });
+    request.respond(0);
+    strictEqual(request.view, null);
+    strictEqual(controller.byobRequest, null);
+  },
+};
+
+// DIVERGENCE (ledger #25): respond() to a read whose reader was released.
+// C++ detaches the request's view, which then reads as a zero-length view,
+// as TypeScript does without spec_compliant_streams; with the flag the
+// view is null (spec). The byte reaches the next read in both.
+export const respondToReleasedReadDetachesView = {
+  async test() {
+    let controller;
+    const pulled = Promise.withResolvers();
+    const rs = new ReadableStream({
+      type: 'bytes',
+      start(c) {
+        controller = c;
+      },
+      pull: () => pulled.resolve(),
+    });
+    const reader = rs.getReader({ mode: 'byob' });
+    const read = reader.read(new Uint8Array(4));
+    await pulled.promise;
+    const request = controller.byobRequest;
+    reader.releaseLock();
+    await rejects(read, TypeError);
+    request.view[0] = 7;
+    request.respond(1);
+    if (tsSpec) {
+      strictEqual(request.view, null);
+    } else {
+      strictEqual(request.view.byteLength, 0);
+      strictEqual(request.view.buffer.detached, true);
+    }
+    deepStrictEqual([...(await rs.getReader().read()).value], [7]);
+  },
+};
+
 export const readableStreamByteRespondWithNewView = {
   async test() {
     // Basic respondWithNewView
@@ -1105,7 +1182,7 @@ export const readableStreamByteRespondWithNewView = {
       strictEqual(value[2], 3);
 
       await rejects(reader.read(new Uint8Array(3)), {
-        message: usingTsImpl
+        message: tsSpec
           ? 'This BYOB request has been invalidated'
           : 'This ReadableStreamBYOBRequest has been invalidated.',
       });
@@ -1163,12 +1240,13 @@ export const readableStreamByteRespondWithNewViewUsesNewElementSize = {
     const reader = rs.getReader({ mode: 'byob' });
     const { value, done } = await reader.read(new Uint32Array(2));
 
-    // DIVERGENCE: C++ adopts the replacement view's element size, so
-    // the read fulfills with all 6 bytes at once; TypeScript keeps the
-    // ORIGINAL read view's element size (Uint32 → 4-byte multiples),
-    // fulfilling with 4 bytes and queuing the remaining 2.
+    // DIVERGENCE (ledger #15): C++ adopts the replacement view's element
+    // size, so the read fulfills with all 6 bytes at once, as TypeScript
+    // does without spec_compliant_streams; with the flag, TypeScript
+    // keeps the ORIGINAL read view's element size (Uint32 → 4-byte
+    // multiples), fulfilling with 4 bytes and queuing the remaining 2.
     ok(!done);
-    strictEqual(value.byteLength, usingTsImpl ? 4 : 6);
+    strictEqual(value.byteLength, tsSpec ? 4 : 6);
     const bytes = new Uint8Array(
       value.buffer,
       value.byteOffset,
@@ -1177,7 +1255,7 @@ export const readableStreamByteRespondWithNewViewUsesNewElementSize = {
     for (let i = 0; i < bytes.length; i++) {
       strictEqual(bytes[i], i + 1);
     }
-    if (usingTsImpl) {
+    if (tsSpec) {
       const rest = await reader.read(new Uint8Array(4));
       strictEqual(rest.done, false);
       strictEqual(rest.value.byteLength, 2);

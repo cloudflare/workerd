@@ -773,7 +773,12 @@ export const test_ignores_patched_builtins = {
         'flat',
         Symbol.iterator,
       ]);
-      patchMethods(Object, ['create', 'defineProperty', 'freeze']);
+      patchMethods(Object, [
+        'create',
+        'defineProperty',
+        'freeze',
+        'setPrototypeOf',
+      ]);
       patch(globalThis, 'TypeError', { value: tampered, writable: true });
       // Setters reached by writes to missing properties. A 'value' accessor on Object.prototype
       // makes later accessor descriptors invalid, so it comes last.

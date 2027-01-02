@@ -11,7 +11,7 @@ which leaves the type incomplete and fails under clang-cl with MSVC's STL.
 Include v8-fast-api-calls.h before these declarations so CFunction is complete.
 
 diff --git a/include/v8-template.h b/include/v8-template.h
-index cdfe3474e2ae26fe9bbe89e5632beb8793194b21..3246fb8d4a5f67ee7e565716b346683310dbc3e4 100644
+index a5fd3841946cea9bca471ac456f7556ded7eef72..d295251381b0307a0d9df52e80d3bd440971a3c9 100644
 --- a/include/v8-template.h
 +++ b/include/v8-template.h
 @@ -11,6 +11,7 @@

@@ -457,10 +457,18 @@ class Default(WorkerEntrypoint):
           pyDo,
           `durableObjectNamespaces = [(className = "Counter", uniqueKey = "py-mt-counter")],
          durableObjectStorage = (localDisk = "storage"),
-         bindings = [(name = "COUNTER", durableObjectNamespace = "Counter")],`
+         bindings = [(name = "COUNTER", durableObjectNamespace = "Counter")],`,
+          { extraFlags: ['disable_python_dedicated_snapshot'] }
         ),
         '(name = "storage", disk = (path = "$DIR", writable = true))',
-      ])
+      ]),
+      // Load the prebuilt baseline snapshot to keep Python isolate boots fast.
+      {
+        extraArgs: [
+          `--python-snapshot-dir=${snapshotDir}`,
+          `--python-load-snapshot=${snapshotName}`,
+        ],
+      }
     );
 
     const results = await Promise.all(

@@ -14,8 +14,8 @@ inline constexpr uint64_t UDP_PROXY_STATUS_DETAIL_ID = 0xbda10930a0acb3b6;
 class DatagramChannel {
  public:
   virtual ~DatagramChannel() noexcept(false) = default;
-  // Closing an owning channel cancels pending operations and releases its transport.
-  // Borrowed ingress channels are ended by their listener instead.
+  // Ends the channel, cancelling pending operations and releasing per-flow state (such as
+  // unregistering an inbound flow from its listener so subsequent datagrams start a new flow).
   virtual void close() {}
 
   // Ends sending after prior pipelined sends complete locally, reporting transport errors.

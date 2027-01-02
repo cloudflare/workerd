@@ -67,25 +67,28 @@ dictionary DigestStreamOptions { boolean toWellFormed = false; };
 - **`Symbol.dispose`:** errors the digest ("The DigestStream was
   disposed.") without touching stream state — the stream stays unlocked,
   zero-length writes still resolve, non-empty writes reject; idempotent;
-  a no-op after close. **Rejection reporting diverges (ledger #2):** the
-  TypeScript implementation marks the digest promise handled, so an
-  abandoned rejected digest produces NO unhandledrejection report; C++
-  reports it. A derived promise (`.then()` with no catch) still reports in
-  both.
+  a no-op after close. **Rejection reporting diverges (ledger #2):**
+  TypeScript with `spec_compliant_streams` marks the digest promise
+  handled, so an abandoned rejected digest produces NO unhandledrejection
+  report; C++ reports it, as TypeScript without the flag does. A derived
+  promise (`.then()` with no catch) still reports in both.
 - **Pipes:** a valid pipeTo destination from user streams, transforms, and
   Response bodies (brand checks pass in both implementations).
 - **Writer accounting:** desiredSize counts the in-flight chunk against the
   default HWM of 1 and recovers on settlement in BOTH implementations
   (contrast the compression suite's inert C++ desiredSize); ready stays
   settled. Write resolutions carry undefined (no thenable check); the
-  digest ArrayBuffer gets exactly one thenable check per ledger #3. The
+  digest ArrayBuffer gets exactly one thenable check, at the stage ledger
+  #3 pins: inside close() under TypeScript with `spec_compliant_streams`,
+  and once `digest` has been read, after close() settles, under C++ and
+  TypeScript without the flag. The
   constructor's options-bag getter may re-enter the API safely.
 
 ## Compatibility flags
 
 | Flag (enable date) | Selects | Unflagged behavior tested by |
 | --- | --- | --- |
-| `workers_api_getters_setters_on_prototype` (2022-01-31) | `digest` as prototype accessor | `legacyDigestIsOwnInstanceProperty` |
+| `workers_api_getters_setters_on_prototype` (2022-01-31) | `digest` as prototype accessor (pinned in both cells; the TypeScript implementation consults it without `spec_compliant_streams`) | `legacyDigestIsOwnInstanceProperty` (`digest-cpp-legacy` and `digest-ts-legacy`) |
 | `set_tostring_tag` (2024-09-26) | `[object DigestStream]` branding (pinned in both cells; the TypeScript implementation consults it) | `legacyToStringTag` (`digest-cpp-legacy` and `digest-ts-legacy`) |
 | `streams_enable_constructors` + `transformstream_enable_standard_constructor` (2022-11-30) | pipe tests build standard sources; pinned in both cells, since the TypeScript implementation consults both (unflagged sides in `src/tests/streams/readable` and `src/tests/streams/transform`) | — |
 
@@ -105,11 +108,16 @@ standard-streams machinery changes nothing the suite pins).
 
 ## Divergence ledger (C++ vs TypeScript)
 
-| # | Area | C++ | TypeScript | Pinned in |
-| --- | --- | --- | --- | --- |
-| 1 | Constructor static inheritance | `getPrototypeOf(crypto.DigestStream) !== WritableStream` | `=== WritableStream` | `isRealWritableStreamSubclass` |
-| 2 | Abandoned digest rejection reporting | reported | marked handled, not reported | `abandonedDigestReporting` |
-| 3 | Thenable-check stage for the digest ArrayBuffer (fires exactly once in both) | when the digest promise is awaited | inside close(), as the deferred resolves | `thenInterceptionDuringDigestResolution` |
+The Flag off column is what the TypeScript implementation does with
+`spec_compliant_streams` off, as the `-ts-compat` cell pins it; the
+TypeScript column is the flag on. "as C++" means it reproduces the C++
+column.
+
+| # | Area | C++ | TypeScript | Flag off | Pinned in |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Constructor static inheritance | `getPrototypeOf(crypto.DigestStream) !== WritableStream` | `=== WritableStream` | as TypeScript: nothing else observes it, as WritableStream has no static members | `isRealWritableStreamSubclass` |
+| 2 | Abandoned digest rejection reporting | reported | marked handled, not reported | as C++ | `abandonedDigestReporting` |
+| 3 | Thenable-check stage for the digest ArrayBuffer (fires exactly once in both) | when the digest promise is awaited | inside close(), as the deferred resolves | as C++ | `thenInterceptionDuringDigestResolution` |
 
 ## Assertion catalogue
 

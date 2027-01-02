@@ -2,7 +2,7 @@ using Workerd = import "/workerd/workerd.capnp";
 using SchedulerModules = import "scheduler-modules.capnp";
 
 # Runs the scheduler suite against the C++ implementation
-# (api/basics.h), with the flags
+# (api/scheduler.h), with the flags
 # the wd_test variants' dates give.
 #
 # No compatibilityDate: the wd_test variants supply the date axis, and with

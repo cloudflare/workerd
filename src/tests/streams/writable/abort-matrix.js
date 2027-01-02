@@ -11,7 +11,7 @@
 // signal-reason default and concurrent-abort identity as divergences.
 
 import { strictEqual, ok, rejects } from 'node:assert';
-import { usingTsImpl, pedanticWpt } from 'which-impl';
+import { tsSpec, pedanticWpt } from 'which-impl';
 
 // Aborting before start() settles rejects ready and closed with the
 // abort reason (by identity); the abort promise fulfills.
@@ -209,9 +209,10 @@ export const controllerErrorThenAbortInFlight = {
 };
 
 // DIVERGENCE: the signal reason for a reasonless abort(). The spec (and
-// TypeScript, and C++ under pedantic_wpt — standard.c++ WritableImpl::
-// abort) synthesizes an AbortError DOMException; C++ otherwise leaves
-// the reason undefined. An explicit reason is passed through verbatim
+// TypeScript with spec_compliant_streams, and C++ under pedantic_wpt —
+// standard.c++ WritableImpl::abort) synthesizes an AbortError
+// DOMException; C++ (and TypeScript without either flag) otherwise
+// leaves the reason undefined. An explicit reason is passed through verbatim
 // everywhere.
 export const abortSignalReason = {
   async test() {
@@ -225,7 +226,7 @@ export const abortSignalReason = {
       ws.abort();
       await scheduler.wait(1);
       strictEqual(controller.signal.aborted, true);
-      if (usingTsImpl || pedanticWpt) {
+      if (tsSpec || pedanticWpt) {
         ok(controller.signal.reason instanceof DOMException);
         strictEqual(controller.signal.reason.name, 'AbortError');
       } else {
@@ -277,7 +278,9 @@ export const abortSignalReadAfterAbort = {
 // DIVERGENCE: two aborts issued while the first is still pending. The
 // spec returns the SAME promise for both (TypeScript); C++ mints a new
 // promise per call (the WPT aborting.any "multiple writer.abort()s"
-// case). Both fulfill with undefined.
+// case). Both fulfill with undefined. Without spec_compliant_streams,
+// TypeScript starts this stream at once, as C++ does, so the first abort
+// errors it at once and the second returns a new resolved promise.
 export const concurrentAbortPromiseIdentity = {
   async test() {
     const ws = new WritableStream({
@@ -288,7 +291,7 @@ export const concurrentAbortPromiseIdentity = {
     const writer = ws.getWriter();
     const a1 = writer.abort('x');
     const a2 = writer.abort('y');
-    strictEqual(a1 === a2, usingTsImpl);
+    strictEqual(a1 === a2, tsSpec);
     strictEqual(await a1, undefined);
     strictEqual(await a2, undefined);
   },

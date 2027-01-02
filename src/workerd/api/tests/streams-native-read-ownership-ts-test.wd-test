@@ -1,0 +1,15 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# streams-native-read-ownership-test.js under the TypeScript streams implementation.
+# Kept separate from streams-native-read-ownership-test.wd-test so each implementation
+# gets its own test timeout.
+
+const config :Workerd.Config = (
+  services = [(
+    name = "typescript",
+    worker = (
+      modules = [(name = "worker", esModule = embed "streams-native-read-ownership-test.js")],
+      compatibilityFlags = ["nodejs_compat_v2", "streams_enable_constructors", "typescript_implemented_streams", "experimental"],
+    ),
+  )],
+);

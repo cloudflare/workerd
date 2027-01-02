@@ -1,22 +1,58 @@
 'use strict';
 
-// The values of the `Buffer` and `process` globals under nodejs_compat_v2.
-// main-post.ts defines each global as a lazy data property naming this
-// module, so this module loads when the first of them is read. Each getter
-// below runs when its own global is first read, so reading `Buffer` does not
-// resolve the process module, nor `process` node:buffer. V8 then replaces the
-// global with a data property holding the value, which a startup snapshot
-// carries like any other. A read that throws leaves the global lazy, so the
-// next read tries again.
-
+const {
+  GlobalThis,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectHasOwn,
+  ReflectSet,
+  SafeMap,
+} = primordials;
 const { getBuffer, getProcess } = nativeOps('globals');
+const target: { Buffer?: unknown; process?: unknown } = GlobalThis;
+type Key = 'Buffer' | 'process';
 
-// The exports that main-post.ts names: the values of the globals.
+// A native data property's descriptor calls its getter. Return a private
+// marker during that call to distinguish our property from a replacement.
+const marker = {};
+let probing = false;
+function hasOriginalProperty(key: Key): boolean {
+  probing = true;
+  try {
+    const desc = ObjectGetOwnPropertyDescriptor(target, key);
+    return (
+      desc !== undefined && ObjectHasOwn(desc, 'value') && desc.value === marker
+    );
+  } finally {
+    probing = false;
+  }
+}
+
+// If the global is frozen before first read, ReflectSet returns false and the
+// native property stays installed. Cache the resolved value per key so later
+// reads avoid re-resolving and re-probing.
+const frozenCache: Map<Key, unknown> = new SafeMap();
+
+// V8's replace-on-read lazy property aborts if module evaluation modifies or
+// deletes the property before the getter returns. Use a native data property
+// instead and write the resolved value back only if our property survived.
+function read(key: Key): unknown {
+  if (probing) return marker;
+  if (frozenCache.has(key)) return frozenCache.get(key);
+  const value = key === 'Buffer' ? getBuffer() : getProcess();
+  if (!hasOriginalProperty(key)) {
+    return key in target ? target[key] : value;
+  }
+  if (!ReflectSet(target, key, value)) {
+    frozenCache.set(key, value);
+  }
+  return value;
+}
+
 module.exports = {
   get Buffer(): unknown {
-    return getBuffer();
+    return read('Buffer');
   },
   get process(): unknown {
-    return getProcess();
+    return read('process');
   },
 };

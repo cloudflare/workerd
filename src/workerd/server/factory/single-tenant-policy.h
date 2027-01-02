@@ -25,7 +25,8 @@
 namespace workerd::server {
 
 // During lazy compilation another thread can interrupt startup through the limit enforcer.
-// The returned scopes unregister the isolate and clear any pending V8 termination.
+// The returned scopes unregister the isolate. Once stopped, a termination stays pending until the
+// scope from locked() ends, so that no JS can run to completion under that lock.
 class StartupGuard: public kj::AtomicRefcounted {
  public:
   virtual ~StartupGuard() noexcept(false) = default;
@@ -67,7 +68,11 @@ class SingleTenantIsolateLimitEnforcer final: public IsolateLimitEnforcer {
       isolate->AddNearHeapLimitCallback(&nearHeapLimit, this);
       // Last-resort GC runs between the callback and the allocation retry. Keep the
       // increase while the live heap is above V8's default restoration threshold (50%).
+      // TODO(cleanup): V8 16.1 deprecates this. Move to RemoveNearHeapLimitCallback() with an
+      //   explicit heap limit before V8 removes it.
+      START_ALLOW_USE_DEPRECATED()
       isolate->AutomaticallyRestoreInitialHeapLimit();
+      END_ALLOW_USE_DEPRECATED()
       installBackingStoreRetry(isolate);
       isolate->AddGCEpilogueCallback(&gcEpilogue, this, v8::kGCTypeMarkSweepCompact);
     }

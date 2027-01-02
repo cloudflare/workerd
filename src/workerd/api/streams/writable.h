@@ -151,6 +151,7 @@ class WritableStream: public jsg::Object, public kj::PtrTarget {
   WritableStreamController& getController();
 
   jsg::Ref<WritableStream> addRef();
+  kj::Maybe<jsg::Ref<WritableStream>> tryAddRef(jsg::Lock& js);
 
   // Remove and return the underlying implementation of this WritableStream. Throw a TypeError if
   // this WritableStream is locked or closed, otherwise this WritableStream becomes immediately

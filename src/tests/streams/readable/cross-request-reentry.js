@@ -15,7 +15,7 @@
 // ledger #41 in errorReentryTeesBranch.
 
 import { deepStrictEqual, strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 const sessions = new Map();
 let nextSession = 0;
@@ -365,13 +365,14 @@ export const errorReentryTeesBranch = {
 
 // close(), re-entered from the reader's closed-promise settlement to release
 // the reader. DIVERGENCE (ledger #7): the stream has closed, so under
-// TypeScript the released reader's closed promise is a new one, rejected
-// with TypeError (spec); C++ keeps the original.
+// TypeScript with spec_compliant_streams the released reader's closed
+// promise is a new one, rejected with TypeError (spec); C++, and
+// TypeScript without the flag, keep the original.
 export const closeReentryReleasesReader = {
   async test(_controller, env) {
     deepStrictEqual(await run(env, 'close-release'), {
       entries: 1,
-      closed: usingTsImpl ? 'TypeError' : 'original',
+      closed: tsSpec ? 'TypeError' : 'original',
     });
   },
 };

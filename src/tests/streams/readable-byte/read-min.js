@@ -11,7 +11,7 @@
 // side for its own hangs; the TypeScript side runs it.
 
 import { strictEqual, deepStrictEqual, ok, throws, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const enc = new TextEncoder();
 
@@ -84,15 +84,15 @@ export const readMinValidation = {
     const reader = rs.getReader({ mode: 'byob' });
     await rejects(reader.read(new Uint8Array(4), { min: 0 }), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'options.min must be greater than 0'
         : 'Requested invalid minimum number of bytes to read (0).',
     });
     reader.releaseLock();
     const reader2 = rs.getReader({ mode: 'byob' });
     await rejects(reader2.read(new Uint8Array(4), { min: 5 }), {
-      name: usingTsImpl ? 'RangeError' : 'TypeError',
-      message: usingTsImpl
+      name: tsSpec ? 'RangeError' : 'TypeError',
+      message: tsSpec
         ? 'options.min must not exceed the length of the view'
         : 'Minimum bytes to read (5) exceeds size of buffer (4).',
     });
@@ -108,7 +108,8 @@ export const readMinValidation = {
 // read(view, options) converts its options as a WebIDL dictionary
 // (parity): null means no options (min 1), a function's members are read
 // (here a min of 0, rejected as in readMinValidation), and every other
-// primitive rejects with TypeError (messages differ).
+// primitive rejects with TypeError, with jsg's text except under
+// TypeScript with spec_compliant_streams.
 export const byobReadOptionsShapes = {
   async test() {
     const { rs, controller } = byteStream();
@@ -125,18 +126,19 @@ export const byobReadOptionsShapes = {
       ),
       {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'options.min must be greater than 0'
           : 'Requested invalid minimum number of bytes to read (0).',
       }
     );
     for (const options of [5, 'x', true, 1n, Symbol('s')]) {
-      await rejects(
-        reader.read(new Uint8Array(4), options),
-        usingTsImpl
-          ? { name: 'TypeError', message: 'options must be an object' }
-          : TypeError
-      );
+      await rejects(reader.read(new Uint8Array(4), options), {
+        name: 'TypeError',
+        message: tsSpec
+          ? 'options must be an object'
+          : "Failed to execute 'read' on 'ReadableStreamBYOBReader': " +
+            "parameter 2 is not of type 'ReadableStreamBYOBReaderReadOptions'.",
+      });
     }
   },
 };
@@ -183,11 +185,12 @@ export const closeBelowMin = {
 };
 
 // DIVERGENCE (ledger #27): where closed settles relative to the
-// closeBelowMin tail read. C++ fulfills the read first; TypeScript
-// resolves closed first, matching the order the spec gives a read that
-// drains the last queued bytes after close() (HandleQueueDrain closes the
-// stream before the read commits). That drain case is parity and is
-// asserted first.
+// closeBelowMin tail read. C++ fulfills the read first, as TypeScript does
+// without spec_compliant_streams; with the flag, TypeScript resolves
+// closed first, matching the order the spec gives a read that drains the
+// last queued bytes after close() (HandleQueueDrain closes the stream
+// before the read commits). That drain case is parity and is asserted
+// first.
 export const closedOrderAtEndOfData = {
   async test() {
     const drained = [];
@@ -213,15 +216,16 @@ export const closedOrderAtEndOfData = {
       ];
     });
     await Promise.all(observed);
-    strictEqual(tail.join(), usingTsImpl ? 'closed,read:2' : 'read:2,closed');
+    strictEqual(tail.join(), tsSpec ? 'closed,read:2' : 'read:2,closed');
   },
 };
 
 // DIVERGENCE (ledger #38): where closed settles relative to a readAtLeast()
 // that gets fewer bytes than its minimum at a native body's end. C++
 // fulfills the read and leaves closed pending until the next read, which
-// closes the stream; TypeScript closes the stream, then fulfills the read,
-// as at a JS byte source's close() below min (#27). At a zero-byte end
+// closes the stream, as TypeScript does without spec_compliant_streams;
+// with the flag, TypeScript closes the stream, then fulfills the read, as
+// at a JS byte source's close() below min (#27). At a zero-byte end
 // both resolve closed first, for read() and read(view) alike, and the
 // read(view) gets its buffer back in an empty view; that parity is
 // asserted first.
@@ -262,7 +266,7 @@ export const closedOrderAtNativeEndOfData = {
     strictEqual(partial.done, false);
     strictEqual(partial.value.byteLength, 3);
     await scheduler.wait(5);
-    strictEqual(log.join(), usingTsImpl ? 'closed,partial' : 'partial');
+    strictEqual(log.join(), tsSpec ? 'closed,partial' : 'partial');
     const next = await reader.read(new Uint8Array(8)).then((r) => {
       log.push('next');
       return r;
@@ -270,8 +274,26 @@ export const closedOrderAtNativeEndOfData = {
     strictEqual(next.done, true);
     strictEqual(
       log.join(),
-      usingTsImpl ? 'closed,partial,next' : 'partial,closed,next'
+      tsSpec ? 'closed,partial,next' : 'partial,closed,next'
     );
+  },
+};
+
+// A native body teed once a readAtLeast() short of its minimum has ended
+// it and its reader is released: both branches read the end (parity).
+// Without spec_compliant_streams the tee closes the stream that the short
+// read left open (ledger #38).
+export const teeAfterShortNativeReadAtLeast = {
+  async test() {
+    const body = new Response('abc').body;
+    const reader = body.getReader({ mode: 'byob' });
+    const partial = await reader.readAtLeast(4, new Uint8Array(8));
+    strictEqual(partial.done, false);
+    strictEqual(partial.value.byteLength, 3);
+    reader.releaseLock();
+    for (const branch of body.tee()) {
+      strictEqual((await branch.getReader().read()).done, true);
+    }
   },
 };
 
@@ -369,5 +391,26 @@ export const readAtLeastByobReader = {
     strictEqual(result.done, true);
     ok(result.value instanceof Uint8Array);
     strictEqual(result.value.byteLength, 0);
+  },
+};
+
+// (no divergence) A fractional byte count truncates, as [EnforceRange] does:
+// read()'s min, readAtLeast()'s, and byobRequest.respond()'s. A non-finite
+// one is a TypeError.
+export const fractionalByteCounts = {
+  async test() {
+    const { rs, controller } = byteStream();
+    const reader = rs.getReader({ mode: 'byob' });
+    controller().enqueue(new Uint8Array(1));
+    const first = await reader.read(new Uint8Array(4), { min: 1.5 });
+    strictEqual(first.value.byteLength, 1);
+    controller().enqueue(new Uint8Array(1));
+    const second = await reader.readAtLeast(1.5, new Uint8Array(4));
+    strictEqual(second.value.byteLength, 1);
+    const third = reader.read(new Uint8Array(4));
+    throws(() => controller().byobRequest.respond(Infinity), TypeError);
+    controller().byobRequest.respond(2.9);
+    strictEqual((await third).value.byteLength, 2);
+    await rejects(reader.read(new Uint8Array(4), { min: NaN }), TypeError);
   },
 };

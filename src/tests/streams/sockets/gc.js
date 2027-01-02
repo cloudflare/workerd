@@ -10,7 +10,7 @@
 
 import { connect } from 'cloudflare:sockets';
 import { deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { echoAddress } from 'socket-streams';
 
 async function collectGarbage() {
@@ -67,7 +67,7 @@ export const pendingSocketReadSettlesOnCloseAfterGc = {
         (socket) => socket,
         (socket) => socket.close()
       ),
-      usingTsImpl
+      tsSpec
         ? DONE
         : { name: 'TypeError', message: 'This socket has been closed.' }
     );
@@ -84,7 +84,7 @@ export const pendingSocketReadSettlesOnCancelAfterGc = {
         (socket, reader) => reader,
         (reader) => reader.cancel('done')
       ),
-      usingTsImpl ? DONE : { name: 'Error', message: 'done' }
+      tsSpec ? DONE : { name: 'Error', message: 'done' }
     );
   },
 };

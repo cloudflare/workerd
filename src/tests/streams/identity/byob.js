@@ -10,7 +10,7 @@
 // compatibility flags, which both test configs set explicitly.
 
 import { ok, strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const supportsByobReader = {
   async test() {
@@ -91,9 +91,10 @@ async function readAllByob(
   return reads;
 }
 
-// DIVERGENCE (ledger #22): a BYOB read fills its view with everything
-// already written, across write boundaries. Each write settles once a read
-// has taken its last byte. C++ answers a read with at most one write's
+// DIVERGENCE (ledger #22): under TypeScript with spec_compliant_streams a
+// BYOB read fills its view with everything already written, across write
+// boundaries. Each write settles once a read has taken its last byte. C++,
+// and TypeScript without the flag, answer a read with at most one write's
 // bytes.
 export const byobReadSpansQueuedWrites = {
   async test() {
@@ -118,7 +119,7 @@ export const byobReadSpansQueuedWrites = {
 
     const second = await reader.read(new Uint8Array(15));
     await scheduler.wait(5);
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual([...second.value].join(''), '11111' + '2'.repeat(10));
       deepStrictEqual(settled, [true, true]);
     } else {
@@ -137,7 +138,7 @@ export const byobReadSpansQueuedWrites = {
       w.write(new Uint8Array(10).fill(2));
       deepStrictEqual(
         await readAllByob(its.readable.getReader({ mode: 'byob' }), 12, 2),
-        usingTsImpl
+        tsSpec
           ? ['1'.repeat(10) + '22', '2'.repeat(8), 'pending']
           : ['1'.repeat(10), '2'.repeat(10), 'pending']
       );
@@ -146,9 +147,10 @@ export const byobReadSpansQueuedWrites = {
   },
 };
 
-// Spanning (ledger #22) continues past zero-length writes and invalid
-// chunks between two writes, and through a FixedLengthStream; it stops at
-// a queued close, which then ends the stream (parity).
+// Spanning (ledger #22, TypeScript with spec_compliant_streams) continues
+// past zero-length writes and invalid chunks between two writes, and
+// through a FixedLengthStream; it stops at a queued close, which then ends
+// the stream (parity).
 export const byobReadSpanningBoundaries = {
   async test() {
     const cases = [
@@ -201,7 +203,7 @@ export const byobReadSpanningBoundaries = {
           (e) => e.name
         )
       );
-      const expected = usingTsImpl ? ts : cpp;
+      const expected = tsSpec ? ts : cpp;
       const reads = await readAllByob(
         stream.readable.getReader({ mode: 'byob' }),
         10,

@@ -1,0 +1,190 @@
+# workers-sdk's five test suites run as Bazel tests against this workerd binary and its generated
+# types (`@workers_sdk//:tests`). Installing dependencies (`:install`) and building workspace
+# packages against `//types` (`:build`) are cached actions, so workerd changes only re-run tests.
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_run_binary")
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("@bazel_skylib//lib:selects.bzl", "selects")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "runner.mjs",
+    "shard_runner.mjs",
+])
+
+selects.config_setting_group(
+    name = "linux_x86_64",
+    match_all = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "linux_arm64",
+    match_all = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "macos_arm64",
+    match_all = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+alias(
+    name = "pnpm",
+    actual = select({
+        ":linux_x86_64": "@workers_sdk_pnpm_linux_x64//:pnpm",
+        ":linux_arm64": "@workers_sdk_pnpm_linux_arm64//:pnpm",
+        ":macos_arm64": "@workers_sdk_pnpm_darwin_arm64//:pnpm",
+    }),
+    tags = ["manual"],
+)
+
+# The git that tests run, laid out as an installation so that it finds its helpers and templates
+# relative to its own path.
+copy_file(
+    name = "git_bin",
+    src = "@git",
+    out = "git_dist/bin/git",
+    is_executable = True,
+    tags = ["manual"],
+)
+
+_GIT_HELPERS = {
+    "git": "@git//:git",
+    "git-http-backend": "@git//:git-http-backend",
+    "git-receive-pack": "@git//:git",
+    "git-remote-http": "@git//:git-remote-http",
+    "git-remote-https": "@git//:git-remote-http",
+    "git-upload-pack": "@git//:git",
+}
+
+[
+    copy_file(
+        name = "git_helper_" + helper,
+        src = src,
+        out = "git_dist/libexec/git-core/" + helper,
+        is_executable = True,
+        tags = ["manual"],
+    )
+    for helper, src in _GIT_HELPERS.items()
+]
+
+write_file(
+    name = "git_template_description",
+    out = "git_dist/share/git-core/templates/description",
+    content = [
+        "Unnamed repository",
+        "",
+    ],
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "git",
+    srcs = [
+        ":git_bin",
+        ":git_template_description",
+    ] + [":git_helper_" + helper for helper in _GIT_HELPERS],
+    tags = ["manual"],
+)
+
+copy_to_bin(
+    name = "runner_mjs",
+    srcs = ["runner.mjs"],
+    tags = ["manual"],
+)
+
+copy_to_bin(
+    name = "shard_runner",
+    srcs = ["shard_runner.mjs"],
+    tags = ["manual"],
+)
+
+js_binary(
+    name = "runner",
+    entry_point = "runner.mjs",
+    tags = ["manual"],
+)
+
+js_run_binary(
+    name = "install",
+    srcs = [
+        ":pnpm",
+        "@workers_sdk//:install_srcs",
+        "@workers_sdk//:package.json",
+    ],
+    outs = [
+        "install.tar.zst",
+        "miniflare-deps.tar.zst",
+        "vite-plugin-deps.tar.zst",
+        "vitest-plugin-deps.tar.zst",
+        "wrangler-deps.tar.zst",
+    ],
+    args = [
+        "install",
+        "--pnpm",
+        "$(execpath :pnpm)",
+        "--pkg-json",
+        "$(execpath @workers_sdk//:package.json)",
+        "--out",
+        "install=$(execpath install.tar.zst)",
+        "--out",
+        "miniflare=$(execpath miniflare-deps.tar.zst)",
+        "--out",
+        "vite-plugin=$(execpath vite-plugin-deps.tar.zst)",
+        "--out",
+        "vitest-plugin=$(execpath vitest-plugin-deps.tar.zst)",
+        "--out",
+        "wrangler=$(execpath wrangler-deps.tar.zst)",
+    ],
+    copy_srcs_to_bin = False,
+    # pnpm downloads from npm.
+    exec_properties = select({
+        "//build/bazelflare:on_bazelflare": {"network": "on"},
+        "//conditions:default": {},
+    }),
+    patch_node_fs = False,
+    tags = [
+        "manual",
+        "requires-network",
+    ],
+    tool = ":runner",
+)
+
+js_run_binary(
+    name = "build",
+    srcs = [
+        ":install.tar.zst",
+        ":pnpm",
+        "//types",
+        "@workers_sdk//:package.json",
+        "@workers_sdk//:srcs",
+    ],
+    outs = ["build.tar.zst"],
+    args = [
+        "build",
+        "--pnpm",
+        "$(execpath :pnpm)",
+        "--pkg-json",
+        "$(execpath @workers_sdk//:package.json)",
+        "--install",
+        "$(execpath :install.tar.zst)",
+        "--types",
+        "$(execpath //types)",
+        "--out",
+        "$(execpath build.tar.zst)",
+    ],
+    copy_srcs_to_bin = False,
+    patch_node_fs = False,
+    tags = ["manual"],
+    tool = ":runner",
+)

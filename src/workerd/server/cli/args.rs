@@ -13,7 +13,7 @@ use clap::Subcommand;
 use clap::ValueEnum;
 use workerd_server::bench;
 use workerd_server::entry;
-use workerd_server::multithread;
+use workerd_server::entry::Multithreaded;
 use workerd_server::process as server;
 
 use crate::help;
@@ -227,8 +227,15 @@ pub struct ServeArgs {
     #[arg(long = "env-file", value_name = "path")]
     pub env_files: Vec<String>,
 
-    #[arg(long)]
-    pub multithreaded: bool,
+    #[arg(
+        long,
+        value_name = "on|off|auto",
+        require_equals = true,
+        num_args = 0..=1,
+        default_missing_value = "on",
+        value_parser = parse_multithreaded
+    )]
+    pub multithreaded: Option<Multithreaded>,
 
     #[arg(
         long,
@@ -243,28 +250,42 @@ pub struct ServeArgs {
 /// Upper bound accepted by `--loops`.
 pub const MAX_LOOPS: u32 = 256;
 
-impl ServeArgs {
-    /// Resolves `--multithreaded` and `--loops` into the server's threading mode.
-    /// When `--loops 1` is given, runs plain single-threaded mode. When `--multithreaded` is given
-    /// without `--loops` and `default_thread_cap()` scales down to `1` on a single-CPU or
-    /// `< 512 MiB` container, returns `ServeMode::SingleThreadedAuto` so the server runs on one
-    /// event loop while keeping lazy isolate eviction enabled.
-    #[must_use]
-    pub fn serve_mode(&self) -> entry::ServeMode {
-        self.serve_mode_for(multithread::default_thread_cap())
+fn parse_multithreaded(param: &str) -> Result<Multithreaded, &'static str> {
+    match param {
+        "auto" => Ok(Multithreaded::Auto),
+        "on" => Ok(Multithreaded::On { loops: None }),
+        "off" => Ok(Multithreaded::Off),
+        _ => Err("expected one of: auto, on, off"),
     }
+}
 
-    pub(crate) fn serve_mode_for(&self, default_cap: usize) -> entry::ServeMode {
-        if !self.multithreaded {
-            return entry::ServeMode::SingleThreaded;
-        }
-        match self.loops {
-            Some(1) => entry::ServeMode::SingleThreaded,
-            Some(count) => entry::ServeMode::Multithreaded {
-                loops: count as usize,
-            },
-            None if default_cap <= 1 => entry::ServeMode::SingleThreadedAuto,
-            None => entry::ServeMode::Multithreaded { loops: default_cap },
+impl ServeArgs {
+    /// Validates `--multithreaded[=on|off|auto]` and `--loops` into the CLI threading setting.
+    pub fn multithreaded(&self, serve_or_test: &ServeOrTestArgs) -> Result<Multithreaded, String> {
+        match (
+            self.multithreaded.unwrap_or(Multithreaded::Auto),
+            self.loops,
+        ) {
+            (Multithreaded::Off, Some(_)) => {
+                Err("--loops cannot be used with --multithreaded=off.".to_owned())
+            }
+            (Multithreaded::Auto, Some(_)) => {
+                Err("--loops cannot be used with --multithreaded=auto.".to_owned())
+            }
+            (Multithreaded::On { .. }, Some(1)) => Ok(Multithreaded::Off),
+            (Multithreaded::On { .. }, loops) => {
+                let options = server::ServeOrTestOptions::from(serve_or_test);
+                if let Some(reason) = entry::unsupported_multithreaded_flag(
+                    serve_or_test.inspector_addr.is_some(),
+                    &options,
+                ) {
+                    return Err(format!("--multithreaded: {reason}"));
+                }
+                Ok(Multithreaded::On {
+                    loops: loops.map(|n| n as usize),
+                })
+            }
+            (setting, None) => Ok(setting),
         }
     }
 }

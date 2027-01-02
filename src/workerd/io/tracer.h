@@ -39,6 +39,10 @@ class InvocationLogSubmitter {
       kj::StringPtr name,
       kj::StringPtr message,
       kj::Maybe<kj::StringPtr> stack) = 0;
+
+  // Sets tags on every record submitted from now on, replacing those set before under the same
+  // keys. A record's own attributes win over them.
+  virtual void setLogTags(kj::ArrayPtr<const Span::Tag> tags) = 0;
 };
 
 // Whether an invocation's spans are exported. Its logs may be while its trace is not sampled.
@@ -170,7 +174,7 @@ class BaseTracer: public kj::Refcounted {
   // with the outcome. The hook can supply a default sampling decision on the context before user
   // spans and subrequests inherit it. When it also returns a log submitter, the tracer gives it
   // the invocation's logs and exceptions until the tracer is destroyed, as the streaming tail
-  // gets them.
+  // gets them, and what triggered the invocation to tag them with.
   using StartInvocationSpanFunc = kj::Function<StartedInvocationSpan(
       tracing::InvocationSpanContext&, const tracing::EventInfo&)>;
   void setStartInvocationSpanFunc(StartInvocationSpanFunc func);
@@ -201,6 +205,10 @@ class BaseTracer: public kj::Refcounted {
   // attribute and exception to the tracer, and another span's belong to that span alone.
   void startInvocationSpan(
       IoContext::IncomingRequest& incomingRequest, const tracing::EventInfo& info);
+  // Records the method a JS RPC invocation called on its span and on the logs made from then on.
+  // It is known only once the call arrives, so a log from the entrypoint's constructor may not
+  // have it.
+  void describeInvocationRpcMethod(kj::StringPtr methodName);
   void updateInvocationSpan(tracing::SpanId spanId, const tracing::SpanUpdate& update);
   void setInvocationSpanAttribute(
       tracing::SpanId spanId, const kj::ConstString& key, const tracing::Attribute::Value& value);

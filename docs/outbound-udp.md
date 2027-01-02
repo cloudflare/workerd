@@ -51,3 +51,25 @@ already-queued writer close, and rejects on drain failure. It settles `closed`
 and releases the outbound flow and DO keepalive, even when draining fails.
 Read EOF alone does not settle `closed`; read transport failures reject it.
 After a rejected write, handle close's rejection as well.
+
+## `node:dgram`
+
+When `udp_egress` and `nodejs_compat` are enabled, `node:dgram` exports a
+working `Socket` and `createSocket()` backed by `cloudflare:sockets.connect()`
+with `{ protocol: 'udp' }`. Without `udp_egress`, `node:dgram` keeps its legacy
+no-op stubs.
+
+- **Payload limits:** Platform `RangeError` rejections for oversized datagrams
+  are reported to `send()` callbacks (or `'error'` events) as `EMSGSIZE`, and
+  the underlying flow is discarded so the `dgram.Socket` remains usable for
+  subsequent sends.
+- **Inbound UDP servers:** With `udp_ingress`, declared `"udp"` sockets in the
+  configuration, and `cloudflare:node`'s `connectHandler()`, calling `bind()`
+  or `bindSync()` claims a declared listener port and receives inbound
+  datagrams via `'message'`. Replies sent to an active inbound peer via
+  `socket.send(msg, rinfo.port, rinfo.address)` (or on a `connect()`ed socket)
+  leave over that inbound flow from the listening port.
+- **Synchronous helpers:** `Socket.prototype.bindSync(options)` and
+  `Socket.prototype.connectSync(port, address)` accept numeric IP literals
+  without DNS resolution and defer `'listening'` / `'connect'` to `nextTick`.
+

@@ -7,7 +7,9 @@
 # Builds a sanitizer-instrumented Rust standard library for rules_rust.
 #
 # Arguments:
-#   RUST_TOOLCHAIN_ROOT  Toolchain containing rustc and Cargo.
+#   RUSTC_BIN            Path to the rustc binary.
+#   CARGO_BIN            Path to the cargo binary.
+#   RUST_STD_LIB_DIR     Directory containing the prebuilt host rust-std libraries.
 #   RUST_LIBRARY         Root of Rust's library source tree.
 #   TARGET_DIR           Cargo target directory.
 #   OUTPUT_DIR           Directory for stable-named rlibs declared to Bazel.
@@ -20,8 +22,8 @@
 
 set -euo pipefail
 
-if [[ $# -lt 10 ]]; then
-  echo "usage: $0 RUST_TOOLCHAIN_ROOT RUST_LIBRARY TARGET_DIR OUTPUT_DIR WORK_DIR TARGET_TRIPLE SANITIZER EXTRA_RUSTFLAGS LINKER CRATE..." >&2
+if [[ $# -lt 12 ]]; then
+  echo "usage: $0 RUSTC_BIN CARGO_BIN RUST_STD_LIB_DIR RUST_LIBRARY TARGET_DIR OUTPUT_DIR WORK_DIR TARGET_TRIPLE SANITIZER EXTRA_RUSTFLAGS LINKER CRATE..." >&2
   exit 2
 fi
 
@@ -30,20 +32,41 @@ fi
 abs_dir() { (cd "$1" && pwd -P); }
 abs_path() { printf '%s/%s\n' "$(abs_dir "$(dirname "$1")")" "$(basename "$1")"; }
 
-rust_root=$(abs_dir "$1")
-rust_library=$(abs_dir "$2")
-target_dir=$(abs_path "$3")
-output_dir=$(abs_path "$4")
-work=$(abs_path "$5")
-target_triple=$6
-sanitizer=$7
-extra_rustflags=$8
-linker=$(abs_path "$9")
-shift 9
+rustc_bin=$(abs_path "$1")
+cargo_bin=$(abs_path "$2")
+rust_std_lib_dir=$(abs_dir "$3")
+rust_library=$(abs_dir "$4")
+target_dir=$(abs_path "$5")
+output_dir=$(abs_path "$6")
+work=$(abs_path "$7")
+target_triple=$8
+sanitizer=$9
+extra_rustflags=${10}
+linker=$(abs_path "${11}")
+shift 11
 crates=("$@")
 
+rust_root=$(dirname "$(dirname "$rustc_bin")")
+
 rm -rf "$target_dir" "$output_dir" "$work"
-mkdir -p "$work/src" "$work/cargo-home" "$output_dir"
+mkdir -p "$work/src" "$work/cargo-home" "$work/sysroot/lib/rustlib/$target_triple/lib" "$output_dir"
+
+# rules_rust splits rustc and rust-std into separate repositories, while Cargo's build scripts
+# expect the prebuilt host standard library under rustc's sysroot. Compose a symlinked sysroot
+# combining both so Cargo and rustc see a standard layout.
+if [[ -d "$rust_root/lib/rustlib/$target_triple/bin" ]]; then
+  ln -s "$rust_root/lib/rustlib/$target_triple/bin" "$work/sysroot/lib/rustlib/$target_triple/bin"
+fi
+if [[ -d "$rust_root/lib/rustlib/$target_triple/lib" ]]; then
+  ln -s "$rust_root/lib/rustlib/$target_triple/lib"/* "$work/sysroot/lib/rustlib/$target_triple/lib/"
+fi
+ln -sf "$rust_std_lib_dir"/* "$work/sysroot/lib/rustlib/$target_triple/lib/"
+
+cat > "$work/rustc" <<EOF
+#!/usr/bin/env bash
+exec "$rustc_bin" --sysroot "$work/sysroot" "\$@"
+EOF
+chmod +x "$work/rustc"
 
 cat > "$work/Cargo.toml" <<'EOF'
 [package]
@@ -67,7 +90,7 @@ directory = "$rust_library/vendor"
 EOF
 
 export PATH="$rust_root/bin:$PATH"
-export RUSTC="$rust_root/bin/rustc"
+export RUSTC="$work/rustc"
 export CARGO_HOME="$work/cargo-home"
 # Cargo also reads config.toml from every ancestor of the working directory, and Bazel's
 # sandbox lives under the developer's home (~/Library/Caches/bazel on macOS, ~/.cache/bazel on
@@ -92,7 +115,7 @@ export "${target_env}_LINKER=$linker"
 BUILD_STD_EXECROOT=$(pwd -P)
 export BUILD_STD_EXECROOT
 
-"$rust_root/bin/cargo" build \
+"$cargo_bin" build \
   --manifest-path "$work/Cargo.toml" \
   --release \
   --target "$target_triple" \

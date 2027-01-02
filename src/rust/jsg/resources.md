@@ -40,6 +40,20 @@ impl MyResource {
 }
 ```
 
+A Rust resource's wrapper is identified by its CppHeap pointer tag, `kRustResourceWrappableTag`
+(`src/workerd/jsg/wrappable-tag.h`). A `#[jsg_method]` is registered with the type's
+`v8::Signature`, which V8 checks before calling it. Callbacks registered without one (accessors,
+inspect properties, wildcard interceptors and `#[jsg_callable]` call handlers) get any value as
+their receiver. So every `&self` callback resolves its receiver with `jsg::v8::resolve_receiver`,
+which accepts any value and returns `None` for one that is not a wrapper of the type: a method
+callback registered without the signature throws `TypeError: Illegal invocation` rather than
+aborting.
+
+The receiver and an argument are unwrapped differently. `this` must be a wrapper of the type
+itself (`Rc::try_from_wrapper`), but a `jsg::Rc<R>` argument (`FromJS`) also accepts an object
+that inherits from one, such as `Object.create(wrapper)`, as C++ JSG's
+`FindInstanceInPrototypeChain()` does (`WrappableRc::from_js_in_prototype_chain` in `v8.rs`).
+
 ### Lifecycle
 
 ```rust
@@ -150,7 +164,9 @@ and `#[jsg_oneof]` derive it when every field or variant has it, so for them it 
 by hand. `#[jsg_no_gc_references]` derives it for a struct or enum that is not `Traced`, such as
 the value of an `IoContext`'s `IoOwned`, which nothing traces and which may hold something GC must
 not drop, such as a `kj_rs::LoopChecked`. `Traced::holds_gc_references()` gives the same answer
-where generic code can't ask for the bound. So a `jsg::Rc` or `TracedGlobal` that leaves a traced
+where generic code can't ask for the bound. It is hidden, true by default and false in every
+`HoldsNoGcReferences` impl; `wrap_opaque` reads it to wrap a value with no strong reference, as
+C++ `wrapOpaque()` does. So a `jsg::Rc` or `TracedGlobal` that leaves a traced
 field of a live resource is strong, unless a hand-written `impl Traced` reaches it through a std
 cell; see [Safety rules](safety.md), rule 2, for the exceptions.
 
@@ -313,10 +329,10 @@ unsafe fn is_my_resource(isolate: *mut ffi::Isolate, value: ffi::Local) -> KjMay
 }
 ```
 
-- The wrapper owns the resource. C++ keeps it alive by holding the wrapper, in a `jsg::JsRef` (or a
-  `v8::Global`). C++ has no typed reference to a Rust resource, such as a `jsg::Ref<T>`, so a C++
-  JSG signature that takes one takes a JavaScript value, and C++ checks its type with a function
-  like `is_my_resource`.
+- The wrapper owns the resource. C++ keeps it alive by holding the wrapper. For a typed reference,
+  C++ holds a `RustRef<Tag>`, which `RustResourceWrapper` lets C++ JSG signatures take and return;
+  see [`../jsg-cpp/AGENTS.md`](../jsg-cpp/AGENTS.md). Without one, C++ holds the wrapper in a
+  `jsg::JsRef` (or a `v8::Global`) and checks its type with a function like `is_my_resource`.
 - `jsg::resource::ffi_is::<R>` returns `kj::none`, as `v8::Maybe<bool>` returns `Nothing`, when an
   exception is pending: the check panicked, leaving an internal error pending and execution
   terminating. C++ propagates it as `jsg::JsExceptionThrown`; throwing a `TypeError` for a
@@ -577,6 +593,7 @@ A callable resource behaves as in C++ JSG:
   are converted as a method's are. An argument error names the method `(called as function)`.
   A type is callable at most one way, though `custom_members` may choose between several by
   compatibility flag. The method may also be a `#[jsg_method]`, to be callable both ways.
+- The method is the call handler of the instance template (V8 `SetCallAsFunctionHandler`).
 - The method runs whether the instance is called with or without `new`. With `new`, V8 16.0.66
   and later throw a `TypeError` after the method returns, unless it returned an object.
 - `this` is always the instance, however the call names it: a callable read from another object
@@ -627,18 +644,19 @@ They behave as in C++ JSG:
   `Symbol.iterator`, installed as a disposer is: not enumerable, unlike the type's other
   methods, and with the type's `v8::Signature`, so it throws `TypeError: Illegal invocation` on
   anything but an instance. It may also be a `#[jsg_method]`, as `entries()` often is; the two
-  are separate functions. A type has at most one.
+  are separate functions. A type has at most one. It is registered as a `Member::Iterable`.
 - The iterator is an object with a `next()` that returns `{ done, value }`; when `value` is
   `None`, a `#[jsg_struct]` leaves it out without `fast_jsg_struct`, and makes it an own
   `undefined` property with it, as C++ JSG does for a `jsg::Optional`. An error that
   `next()` returns is thrown to the code that is iterating, such as the `for...of` loop or an
   iterator helper, which stops.
 - With `inherit_intrinsic = IteratorPrototype`, `Iterator.prototype` is the [[Prototype]] of the
-  type's prototype, for every instance in every context. Instances get the iterator helpers
-  (`map()`, `filter()`, `take()`, `toArray()`, ...), are `instanceof Iterator`, and are returned
-  as they are by `Iterator.from()`. They also inherit `Iterator.prototype[Symbol.iterator]()`,
-  which returns `this`, so such an iterator is iterable without a `#[jsg_iterable]`; C++ JSG
-  iterators register `JSG_ITERABLE(self)` anyway, and a port can keep it.
+  type's prototype (`FunctionTemplate::Inherit`), for every instance in every context. Instances get
+  the iterator helpers (`map()`, `filter()`, `take()`, `toArray()`, ...), are `instanceof Iterator`,
+  and are returned as they are by `Iterator.from()`. They also inherit
+  `Iterator.prototype[Symbol.iterator]()`, which returns `this`, so such an iterator is iterable
+  without a `#[jsg_iterable]`; C++ JSG iterators register `JSG_ITERABLE(self)` anyway, and a port
+  can keep it.
 - Without `set_to_string_tag`, a type has no `Symbol.toStringTag` of its own, so an iterator
   that inherits `Iterator.prototype` reads as `[object Iterator]`.
 - A type inherits from at most one intrinsic. `custom_members` sets it with

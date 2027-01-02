@@ -76,6 +76,13 @@ mod ffi {
         stack: &'a [u8],
     }
 
+    /// What is fixed for one invocation's logs. The fields are as for its spans.
+    struct LogOptions {
+        trace_flags: u32,
+        redact_query_string: bool,
+        omit_timestamps: bool,
+    }
+
     /// An encoded `ExportLogsServiceRequest` and the number of records in it. When there is
     /// nothing to send yet, `request` is empty and `record_count` is zero.
     struct LogBatch {
@@ -160,15 +167,17 @@ mod ffi {
         /// One invocation's logs on their way to a collector. Times are unix nanoseconds.
         type LogBuffer;
 
-        /// `trace_id`, `trace_flags`, `omit_timestamps`, `resource` and `default_attributes` are
-        /// as for the invocation's `SpanBuffer`.
+        /// `trace_id`, `resource` and `default_attributes` are as for the invocation's
+        /// `SpanBuffer`.
         fn new_log_buffer(
             trace_id: &[u8],
-            trace_flags: u32,
-            omit_timestamps: bool,
+            options: LogOptions,
             resource: Box<Attributes>,
             default_attributes: Box<Attributes>,
         ) -> Box<LogBuffer>;
+        /// Sets default attributes for the records added from now on, over earlier ones with the
+        /// same keys. Long strings are cut.
+        fn set_log_default_attributes(buffer: &mut LogBuffer, attributes: Box<Attributes>);
         /// `span_id` is the span that was active, or zero. `message` is the JSON array of the
         /// call's arguments, unless `truncated`. `error_info` has an entry per argument, or none
         /// when no argument was an `Error`.
@@ -359,17 +368,21 @@ fn finish(buffer: &mut SpanBuffer, now: i64) -> ffi::Batch {
 
 fn new_log_buffer(
     trace_id: &[u8],
-    trace_flags: u32,
-    omit_timestamps: bool,
+    options: ffi::LogOptions,
     resource: Box<Attributes>,
     default_attributes: Box<Attributes>,
 ) -> Box<LogBuffer> {
     let options = logs::Options {
         trace_id: trace_id.to_vec(),
-        trace_flags,
-        omit_timestamps,
+        trace_flags: options.trace_flags,
+        omit_timestamps: options.omit_timestamps,
+        redact_query_string: options.redact_query_string,
     };
     Box::new(LogBuffer::new(options, *resource, *default_attributes))
+}
+
+fn set_log_default_attributes(buffer: &mut LogBuffer, attributes: Box<Attributes>) {
+    buffer.set_default_attributes(*attributes);
 }
 
 fn add_log(

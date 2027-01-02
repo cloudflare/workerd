@@ -47,8 +47,7 @@ import {
 } from 'node-internal:validators';
 import { spliceOne } from 'node-internal:internal_utils';
 import { nextTick, emitWarning } from 'node-internal:internal_process';
-import { default as async_hooks } from 'node-internal:async_hooks';
-const { AsyncResource } = async_hooks;
+import { SelectedAsyncResource as AsyncResource } from 'node-internal:async_local_storage';
 
 import { inspect } from 'node-internal:internal_inspect';
 
@@ -959,13 +958,7 @@ function eventTargetAgnosticAddListener(
   } else if (typeof emitter.addEventListener === 'function') {
     // EventTarget does not have `error` event semantics like Node
     // EventEmitters, we do not listen to `error` events here.
-    emitter.addEventListener(
-      name,
-      (arg: unknown) => {
-        (listener as any)(arg);
-      },
-      flags
-    );
+    emitter.addEventListener(name, listener, flags);
   } else {
     throw new ERR_INVALID_ARG_TYPE('emitter', 'EventEmitter', emitter);
   }

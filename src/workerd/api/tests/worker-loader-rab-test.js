@@ -9,14 +9,7 @@
 // returning and the deferred compileDataGlobal() memcpy.
 
 import assert from 'node:assert';
-
-// Minimal valid WASM module that exports an add(i32, i32) -> i32 function.
-const WASM_ADD_BYTES = new Uint8Array([
-  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02,
-  0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x61,
-  0x64, 0x64, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01,
-  0x6a, 0x0b,
-]);
+import { WASM_ADD_BYTES } from 'wasm-add';
 
 // Test that a resizable ArrayBuffer used as a data module body can be
 // resized to zero after load() without crashing the process. Pre-fix
@@ -102,3 +95,56 @@ export let resizableArrayBufferWasmModule = {
     assert.strictEqual(result, 7);
   },
 };
+
+// The loader copies a fixed-length buffer's bytes when it builds the Worker's source, after the
+// whole WorkerCode has been converted, so a write from a getter converted later, here `env`'s, is
+// in the module. A resizable buffer's bytes are copied at conversion, so that write isn't.
+function bufferWrittenDuringConversion(newBuffer, expectWrite) {
+  return {
+    async test(ctrl, env, ctx) {
+      const data = new Uint8Array(newBuffer(1));
+      data[0] = 1;
+      // add() becomes sub() if the write to its opcode lands.
+      const wasm = new Uint8Array(newBuffer(WASM_ADD_BYTES.byteLength));
+      wasm.set(WASM_ADD_BYTES);
+      const opcode = WASM_ADD_BYTES.indexOf(0x6a);
+      let worker = env.loader.load({
+        compatibilityDate: '2025-01-01',
+        mainModule: 'main.js',
+        modules: {
+          'main.js': {
+            js: `
+              import {WorkerEntrypoint} from "cloudflare:workers";
+              import data from "./data.bin";
+              import wasmModule from "./math.wasm";
+              export default class extends WorkerEntrypoint {
+                async run() {
+                  const instance = await WebAssembly.instantiate(wasmModule);
+                  return [new Uint8Array(data)[0], instance.exports.add(5, 3)];
+                }
+              }
+            `,
+          },
+          'data.bin': { data },
+          'math.wasm': { wasm },
+        },
+        get env() {
+          data[0] = 2;
+          wasm[opcode] = 0x6b;
+          return {};
+        },
+      });
+      const result = await worker.getEntrypoint().run();
+      assert.deepStrictEqual(result, expectWrite ? [2, 2] : [1, 8]);
+    },
+  };
+}
+
+export let fixedLengthBufferWrittenDuringConversion =
+  bufferWrittenDuringConversion((length) => new ArrayBuffer(length), true);
+
+export let resizableBufferWrittenDuringConversion =
+  bufferWrittenDuringConversion(
+    (length) => new ArrayBuffer(length, { maxByteLength: length * 2 }),
+    false
+  );

@@ -62,6 +62,8 @@ export {
   cancelSettlesPendingRead,
   abortErrorsBothSides,
   abortReasonIdentity,
+  abortErrorsReadableInsideCall,
+  writesQueuedBeforeCancel,
   writeAfterAbortDiverges,
   nonErrorAbortReasonSurfacing,
   writesAfterQueuedCloseReject,

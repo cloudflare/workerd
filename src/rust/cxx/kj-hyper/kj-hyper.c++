@@ -166,8 +166,9 @@ struct Refusal {
   kj::StringPtr message;
 };
 
-kj::Maybe<Refusal> websocketRefusal(kj::HttpMethod method, const kj::HttpHeaders& headers) {
-  if (method != kj::HttpMethod::GET) {
+// Takes the method's id: kj can't make a kj::HttpMethod from OTHER without the method's name.
+kj::Maybe<Refusal> websocketRefusal(kj::HttpMethod::Known method, const kj::HttpHeaders& headers) {
+  if (method != kj::HttpMethod::Known::GET) {
     return Refusal{400, "Bad Request", "WebSocket must be initiated with a GET request."};
   }
   if (headers.get(kj::HttpHeaderId::SEC_WEBSOCKET_VERSION).orDefault(nullptr) != "13") {
@@ -276,16 +277,54 @@ class ConnectResponseImpl final: public kj::HttpService::ConnectResponse {
 
 }  // namespace
 
+namespace {
+
+// Matches body.rs's is_title_case() so the sizing pass reserves name bytes only for headers whose
+// spelling Head::append() will actually copy into its shared buffer.
+bool isTitleCase(kj::StringPtr name) {
+  bool afterDash = true;
+  for (char c: name) {
+    bool ok = afterDash ? !(c >= 'a' && c <= 'z') : !(c >= 'A' && c <= 'Z');
+    if (!ok) return false;
+    afterDash = (c == '-');
+  }
+  return true;
+}
+
+}  // namespace
+
 void for_each_header(const kj::HttpHeaders& headers, Head& head) {
+  // Sized first, so that the head copies values and non-title-case spellings into one buffer.
+  size_t count = 0;
+  size_t size = 0;
+  headers.forEach([&](kj::StringPtr name, kj::StringPtr value) {
+    ++count;
+    size += value.size() + (isTitleCase(name) ? 0 : name.size());
+  });
+  head.reserve(count, size);
   headers.forEach(
       [&](kj::StringPtr name, kj::StringPtr value) { head.append(bytes(name), bytes(value)); });
 }
 
-kj::Own<kj::HttpHeaders> headers_from_block(const kj::HttpHeaderTable& table,
-    ::rust::Slice<const uint8_t> arena,
-    ::rust::Slice<const uint32_t> lens) {
+kj::Own<kj::HttpHeaders> empty_headers(const kj::HttpHeaderTable& table) {
+  return kj::heap<kj::HttpHeaders>(table);
+}
+
+kj::Own<HeaderArena> new_header_arena(const kj::HttpHeaderTable& table, size_t size) {
+  auto storage = kj::heapArray<char>(size);
+  storage.asPtr().fill(0);
+  return kj::heap<HeaderArena>(HeaderArena{table, kj::mv(storage)});
+}
+
+::rust::Slice<uint8_t> arena_bytes(HeaderArena& arena) {
+  return ::rust::Slice<uint8_t>(
+      reinterpret_cast<uint8_t*>(arena.storage.begin()), arena.storage.size());
+}
+
+kj::Own<kj::HttpHeaders> finish_header_arena(
+    kj::Own<HeaderArena> arena, ::rust::Slice<const uint32_t> lens) {
   KJ_REQUIRE(lens.size() % 2 == 0, "malformed header block");
-  auto owned = kj::heapArray<char>(reinterpret_cast<const char*>(arena.data()), arena.size());
+  kj::Array<char> owned = kj::mv(arena->storage);
   kj::ArrayPtr<const char> rest = owned;
   auto next = [&](uint32_t len) {
     KJ_REQUIRE(len < rest.size() && rest[len] == '\0', "malformed header block");
@@ -293,13 +332,15 @@ kj::Own<kj::HttpHeaders> headers_from_block(const kj::HttpHeaderTable& table,
     rest = rest.slice(len + 1);
     return text;
   };
-  auto headers = kj::heap<kj::HttpHeaders>(table);
+  auto headers = kj::heap<kj::HttpHeaders>(arena->table);
   for (size_t i = 0; i < lens.size(); i += 2) {
     auto name = next(lens[i]);
     auto value = next(lens[i + 1]);
     headers->addPtrPtr(name, value);
   }
-  headers->takeOwnership(kj::mv(owned));
+  if (owned.size() > 0) {
+    headers->takeOwnership(kj::mv(owned));
+  }
   return headers;
 }
 
@@ -319,7 +360,7 @@ kj::Own<kj::HttpService::Response> new_server_response(::rust::Box<ServerRespons
   kj::Maybe<WebSocketRequest> webSocketRequest;
   if (headers.isWebSocket()) {
     webSocketRequest = WebSocketRequest{
-      .refusal = websocketRefusal(kj::HttpMethod(method), headers),
+      .refusal = websocketRefusal(method, headers),
       .offers =
           headers.get(kj::HttpHeaderId::SEC_WEBSOCKET_EXTENSIONS).map([](kj::StringPtr offers) {
       return kj::str(offers);
@@ -352,8 +393,15 @@ kj::Promise<void> pump_websockets(kj::Own<kj::WebSocket> a, kj::Own<kj::WebSocke
 namespace {
 
 kj::Promise<void> pumpThenShutdownWrite(kj::AsyncIoStream& from, kj::AsyncIoStream& to) {
-  co_await from.pumpTo(to);
-  to.shutdownWrite();
+  auto promise = from.pumpTo(to).then([&to](uint64_t) { to.shutdownWrite(); });
+  return promise.catch_([](kj::Exception&& e) -> kj::Promise<void> {
+    // Yield one event-loop turn before propagating a failure to joinPromisesFailFast() so
+    // already-queued continuations on the opposite AsyncPipe pump (such as
+    // BlockedPumpTo::write releasing its canceler after a completed write) get a single turn to
+    // settle before teardown. This is a single-turn allowance, not a guarantee for deeper
+    // continuation chains.
+    return kj::evalLater([e = kj::mv(e)]() mutable -> kj::Promise<void> { return kj::mv(e); });
+  });
 }
 
 }  // namespace

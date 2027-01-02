@@ -6,6 +6,7 @@
 
 #include "data-url.h"
 #include "headers.h"
+#include "js-event-target.h"
 #include "queue.h"
 #include "sockets.h"
 #include "system-streams.h"
@@ -20,8 +21,10 @@
 #include <workerd/jsg/ser.h>
 #include <workerd/jsg/url.h>
 #include <workerd/util/abortable.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/entropy.h>
 #include <workerd/util/mimetype.h>
+#include <workerd/util/sentry.h>
 #include <workerd/util/stream-utils.h>
 #include <workerd/util/strings.h>
 #include <workerd/util/thread-scopes.h>
@@ -351,6 +354,15 @@ bool isFetchNormalizedMethod(kj::HttpMethod method) {
   }
 }
 
+// Parses a method name for new Request(): a method in kj's list or, with the OTHER_HTTP_METHODS
+// autogate, any method kj::HttpMethod::tryParse() accepts.
+kj::Maybe<kj::HttpMethod> tryParseRequestMethod(kj::StringPtr name) {
+  if (util::Autogate::isEnabled(util::AutogateKey::OTHER_HTTP_METHODS)) {
+    return kj::HttpMethod::tryParse(name);
+  }
+  return kj::tryParseHttpMethod(name);
+}
+
 }  // namespace
 
 jsg::Ref<Request> Request::constructor(
@@ -359,7 +371,7 @@ jsg::Ref<Request> Request::constructor(
   kj::HttpMethod method = kj::HttpMethod::GET;
   kj::Maybe<jsg::Ref<Headers>> headers;
   kj::Maybe<ServiceStub> fetcher;
-  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<JsAbortSignal> signal;
   CfProperty cf;
   kj::Maybe<Body::ExtractedBody> body;
   // The body of an `input` Request, when `init` doesn't replace it.
@@ -427,7 +439,7 @@ jsg::Ref<Request> Request::constructor(
       cacheMode = oldRequest->getCacheMode();
       redirect = oldRequest->getRedirectEnum();
       fetcher = oldRequest->getFetcher();
-      signal = oldRequest->getSignal();
+      signal = oldRequest->getSignal(js);
     }
   }
 
@@ -441,7 +453,7 @@ jsg::Ref<Request> Request::constructor(
         }
 
         KJ_IF_SOME(m, initDict.method) {
-          auto fromUpper = kj::tryParseHttpMethod(toUpper(m));
+          auto fromUpper = tryParseRequestMethod(toUpper(m));
 
           kj::Maybe<kj::HttpMethod> parsed;
           KJ_IF_SOME(upper, fromUpper) {
@@ -459,7 +471,7 @@ jsg::Ref<Request> Request::constructor(
               parsed = fromUpper;
             } else {
               // Any other name counts as written.
-              parsed = kj::tryParseHttpMethod(m);
+              parsed = tryParseRequestMethod(m);
             }
           }
           method =
@@ -485,10 +497,7 @@ jsg::Ref<Request> Request::constructor(
         }
 
         KJ_IF_SOME(newCf, initDict.cf) {
-          // TODO(cleanup): When initDict.cf is updated to use jsg::JsRef instead
-          // of jsg::V8Ref, we can clean this up a bit further.
-          auto cloned = newCf.deepClone(js);
-          cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+          cf = CfProperty::cloneFrom(js, jsg::JsObject(newCf.getHandle(js)));
         }
 
         KJ_IF_SOME(b, kj::mv(initDict.body).orDefault(kj::none)) {
@@ -532,7 +541,7 @@ jsg::Ref<Request> Request::constructor(
         cacheMode = otherRequest->cacheMode;
         responseBodyEncoding = otherRequest->responseBodyEncoding;
         fetcher = otherRequest->getFetcher();
-        signal = otherRequest->getSignal();
+        signal = otherRequest->getSignal(js);
         headers = js.alloc<Headers>(js, *otherRequest->headers);
         cf = otherRequest->cf.deepClone(js);
         KJ_IF_SOME(b, otherRequest->getBody(js)) {
@@ -576,7 +585,7 @@ jsg::Ref<Request> Request::clone(jsg::Lock& js) {
   auto bodyClone = Body::clone(js);
 
   return js.alloc<Request>(js, method, url, redirect, kj::mv(headersClone), getFetcher(),
-      /* signal */ getSignal(), kj::mv(cfClone), kj::mv(bodyClone), /* thisSignal */ kj::none,
+      /* signal */ getSignal(js), kj::mv(cfClone), kj::mv(bodyClone), /* thisSignal */ kj::none,
       cacheMode, responseBodyEncoding);
 }
 
@@ -607,8 +616,8 @@ kj::StringPtr Request::getRedirect() {
 kj::Maybe<ServiceStub> Request::getFetcher() {
   return fetcher.map([](ServiceStub& f) { return f.addRef(); });
 }
-kj::Maybe<jsg::Ref<AbortSignal>> Request::getSignal() {
-  return signal.map([](jsg::Ref<AbortSignal>& s) { return s.addRef(); });
+kj::Maybe<JsAbortSignal> Request::getSignal(jsg::Lock& js) {
+  return signal.map([&js](JsAbortSignal& s) { return s.addRef(js); });
 }
 
 jsg::Optional<jsg::JsObject> Request::getCf(jsg::Lock& js) {
@@ -623,21 +632,21 @@ jsg::Optional<jsg::JsObject> Request::getCf(jsg::Lock& js) {
 // that's a bit silly and unnecessary.
 // The name "thisSignal" is derived from the fetch spec, which draws a
 // distinction between the "signal" and "this' signal".
-jsg::Ref<AbortSignal> Request::getThisSignal(jsg::Lock& js) {
+JsAbortSignal Request::getThisSignal(jsg::Lock& js) {
   KJ_IF_SOME(s, signal) {
-    return s.addRef();
+    return s.addRef(js);
   }
   KJ_IF_SOME(s, thisSignal) {
-    return s.addRef();
+    return s.addRef(js);
   }
-  auto newSignal = js.alloc<AbortSignal>(kj::none, kj::none, AbortSignal::Flag::NEVER_ABORTS);
-  thisSignal = newSignal.addRef();
+  auto newSignal = JsAbortSignal::create(js, JsAbortSignal::Flag::NEVER_ABORTS);
+  thisSignal = newSignal.addRef(js);
   return newSignal;
 }
 
 void Request::clearSignalIfIgnoredForSubrequest(jsg::Lock& js) {
   KJ_IF_SOME(s, signal) {
-    if (s->isIgnoredForSubrequests(js)) {
+    if (s.isIgnoredForSubrequests(js)) {
       signal = kj::none;
     }
   }
@@ -848,12 +857,12 @@ void Request::serialize(jsg::Lock& js,
     // Note we have to double-Maybe this, so that if no signal is present, the property is absent
     // instead of `null`.
     .signal =
-        signal.map([&js](jsg::Ref<AbortSignal>& s) -> kj::Maybe<jsg::Ref<AbortSignal>> {
-      if (s->isIgnoredForSubrequests(js)) {
+        signal.map([&js](JsAbortSignal& s) -> kj::Maybe<JsAbortSignal> {
+      if (s.isIgnoredForSubrequests(js)) {
         return kj::none;
       }
 
-      return s.addRef();
+      return s.addRef(js);
     }),
 
     // Only serialize responseBodyEncoding if it's not the default AUTO
@@ -880,8 +889,7 @@ jsg::Ref<Request> Request::deserialize(jsg::Lock& js,
   auto request = Request::constructor(js, kj::mv(url), kj::mv(init));
   KJ_IF_SOME(c, cf) {
     deserializer.afterRead([request = request.addRef(), cf = kj::mv(c)](jsg::Lock& js) mutable {
-      auto cloned = cf.deepClone(js);
-      request->cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+      request->cf = CfProperty::cloneFrom(js, jsg::JsObject(cf.getHandle(js)));
     });
   }
   return request;
@@ -1100,10 +1108,7 @@ jsg::Ref<Response> Response::constructor(jsg::Lock& js,
       }
 
       KJ_IF_SOME(newCf, initDict.cf) {
-        // TODO(cleanup): When initDict.cf is updated to use jsg::JsRef instead
-        // of jsg::V8Ref, we can clean this up a bit further.
-        auto cloned = newCf.deepClone(js);
-        cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+        cf = CfProperty::cloneFrom(js, jsg::JsObject(newCf.getHandle(js)));
       }
 
       KJ_IF_SOME(ws, initDict.webSocket) {
@@ -1496,8 +1501,7 @@ jsg::Ref<Response> Response::deserialize(jsg::Lock& js,
   auto response = Response::constructor(js, kj::mv(body), kj::mv(init));
   KJ_IF_SOME(c, cf) {
     deserializer.afterRead([response = response.addRef(), cf = kj::mv(c)](jsg::Lock& js) mutable {
-      auto cloned = cf.deepClone(js);
-      response->cf = CfProperty(js, jsg::JsObject(cloned.getHandle(js)));
+      response->cf = CfProperty::cloneFrom(js, jsg::JsObject(cf.getHandle(js)));
     });
   }
   return response;
@@ -1530,7 +1534,7 @@ kj::Maybe<jsg::Promise<jsg::Ref<Response>>> FetchEvent::getResponsePromise(jsg::
 void FetchEvent::respondWith(jsg::Lock& js, jsg::Promise<jsg::Ref<Response>> promise) {
   // The runtime uses the canceled flag to skip default handling once a response is provided.
   // A passive listener must still be able to respond, so this bypasses the passive check.
-  forcePreventDefault();
+  JsEvent(JSG_THIS).forcePreventDefault(js);
 
   if (IoContext::current().hasOutputGate()) {
     // Once a Response is returned, we need to apply the output lock.
@@ -1556,7 +1560,7 @@ void FetchEvent::respondWith(jsg::Lock& js, jsg::Promise<jsg::Ref<Response>> pro
     }
   }
 
-  stopImmediatePropagation();
+  JsEvent(JSG_THIS).stopImmediatePropagation(js);
 }
 
 void FetchEvent::passThroughOnException() {
@@ -1754,7 +1758,7 @@ kj::Maybe<kj::Rc<ActorCallRetryState>> makeActorCallRetryState(
 
 template <typename T>
 kj::Promise<ActorFetchAttemptResult<T>> captureActorFetchAttempt(jsg::Lock& js,
-    kj::Maybe<jsg::Ref<AbortSignal>>& signal,
+    kj::Maybe<JsAbortSignal>& signal,
     kj::Promise<T> promise,
     kj::Rc<ActorCallRetryState> retryState) {
   auto result = kj::mv(promise)
@@ -1764,7 +1768,7 @@ kj::Promise<ActorFetchAttemptResult<T>> captureActorFetchAttempt(jsg::Lock& js,
     retryState->maybeStartRetryLatencyTimer(exception);
     return ActorFetchFailure{kj::mv(exception)};
   });
-  return AbortSignal::maybeCancelWrap(js, signal, kj::mv(result))
+  return JsAbortSignal::maybeCancelWrap(js, signal, kj::mv(result))
       .catch_([retryState = kj::mv(retryState)](
                   kj::Exception&& exception) mutable -> kj::Promise<ActorFetchAttemptResult<T>> {
     retryState->recordCanceled();
@@ -1799,7 +1803,7 @@ jsg::Promise<jsg::Ref<Response>> handleWebSocketFetchResponse(jsg::Lock& js,
     jsg::Ref<Request> jsRequest,
     kj::Vector<kj::Url> urlList,
     kj::Own<kj::HttpClient> client,
-    kj::Maybe<jsg::Ref<AbortSignal>> signal,
+    kj::Maybe<JsAbortSignal> signal,
     kj::HttpClient::WebSocketResponse response,
     kj::Maybe<kj::TimePoint> callStart) {
   KJ_SWITCH_ONEOF(response.webSocketOrBody) {
@@ -1812,10 +1816,10 @@ jsg::Promise<jsg::Ref<Response>> handleWebSocketFetchResponse(jsg::Lock& js,
       KJ_ASSERT(response.statusCode == 101);
       webSocket = webSocket.attach(kj::mv(client));
       KJ_IF_SOME(s, signal) {
-        if (s->getAborted(js)) {
-          return js.rejectedPromise<jsg::Ref<Response>>(s->getReason(js));
+        if (s.getAborted(js)) {
+          return js.rejectedPromise<jsg::Ref<Response>>(s.getReason(js));
         }
-        auto cancellation = s->newCanceler(js);
+        auto cancellation = s.newCanceler(js);
         webSocket = kj::refcounted<AbortableWebSocket>(kj::mv(webSocket),
             kj::mv(cancellation.canceler), kj::mv(cancellation.registration));
       }
@@ -1852,9 +1856,9 @@ jsg::Promise<jsg::Ref<Response>> handleHttpFetchResponse(jsg::Lock& js,
 }
 
 kj::Maybe<jsg::JsValue> getAbortReason(jsg::Lock& js, Request& request) {
-  KJ_IF_SOME(signal, request.getSignal()) {
-    if (signal->getAborted(js)) {
-      return signal->getReason(js);
+  KJ_IF_SOME(signal, request.getSignal(js)) {
+    if (signal.getAborted(js)) {
+      return signal.getReason(js);
     }
   }
   return kj::none;
@@ -1881,8 +1885,8 @@ jsg::Promise<jsg::Ref<Response>> retryActorFetch(jsg::Lock& js,
   auto& ioContext = IoContext::current();
   jsRequest->rewindBody(js);
 
-  auto signal = jsRequest->getSignal();
-  auto delayPromise = AbortSignal::maybeCancelWrap(js, signal, ioContext.afterLimitTimeout(delay))
+  auto signal = jsRequest->getSignal(js);
+  auto delayPromise = JsAbortSignal::maybeCancelWrap(js, signal, ioContext.afterLimitTimeout(delay))
                           .catch_([retryState = retryState.addRef()](
                                       kj::Exception&& exception) mutable -> kj::Promise<void> {
     retryState->recordCanceled();
@@ -1901,7 +1905,7 @@ struct WebSocketFetchState {
   jsg::Ref<Request> request;
   kj::Vector<kj::Url> urlList;
   kj::Own<kj::HttpClient> client;
-  kj::Maybe<jsg::Ref<AbortSignal>> signal;
+  kj::Maybe<JsAbortSignal> signal;
   kj::Maybe<kj::Rc<ActorCallRetryState>> retryState;
   kj::Maybe<kj::TimePoint> callStart;
 };
@@ -1935,7 +1939,7 @@ jsg::Promise<jsg::Ref<Response>> awaitWebSocketFetchResponse(jsg::Lock& js,
       });
     }
   }
-  responsePromise = AbortSignal::maybeCancelWrap(js, state.signal, kj::mv(responsePromise));
+  responsePromise = JsAbortSignal::maybeCancelWrap(js, state.signal, kj::mv(responsePromise));
   return ioContext.awaitIo(js, kj::mv(responsePromise),
       [state = kj::mv(state)](jsg::Lock& js, kj::HttpClient::WebSocketResponse&& response) mutable {
     return handleWebSocketFetchResponse(js, kj::mv(state.fetcher), kj::mv(state.request),
@@ -1967,7 +1971,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
 
   auto& ioContext = IoContext::current();
 
-  auto signal = jsRequest->getSignal();
+  auto signal = jsRequest->getSignal(js);
   KJ_IF_SOME(reason, getAbortReason(js, *jsRequest)) {
     KJ_IF_SOME(state, retryState) {
       state->recordCanceled();
@@ -2025,6 +2029,10 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
   auto [headers, url] = prepareFetchRequest(*jsRequest, urlList.asPtr(), traceContext);
 
   if (headers.isWebSocket()) {
+    auto method = jsRequest->getMethodEnum();
+    if (method != kj::HttpMethod::GET) {
+      LOG_WARNING_PERIODICALLY("NOSENTRY fetch() WebSocket upgrade with non-GET method", method);
+    }
     if (!FeatureFlags::get(js).getWebSocketCompression()) {
       // If we haven't enabled the websocket compression compatibility flag, strip the header from the
       // subrequest.
@@ -2092,7 +2100,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
 
       // TODO(someday): Allow deferred proxying for bidirectional streaming.
       ioContext.addWaitUntil(handleCancelablePump(
-          AbortSignal::maybeCancelWrap(js, signal,
+          JsAbortSignal::maybeCancelWrap(js, signal,
               ioContext.waitForDeferredProxy(jsBody.pumpTo(js, kj::mv(stream), EndStream::YES))),
           jsBody.addRef(js)));
     } else {
@@ -2150,7 +2158,7 @@ jsg::Promise<jsg::Ref<Response>> fetchImplNoOutputLockAttempt(jsg::Lock& js,
           });
       }
     }
-    responsePromise = AbortSignal::maybeCancelWrap(js, signal, kj::mv(responsePromise));
+    responsePromise = JsAbortSignal::maybeCancelWrap(js, signal, kj::mv(responsePromise));
     return ioContext.awaitIo(js, kj::mv(responsePromise),
         [fetcher = kj::mv(fetcher), jsRequest = kj::mv(jsRequest), urlList = kj::mv(urlList),
             client = kj::mv(client), traceContext = kj::mv(traceContext), callStart](
@@ -2185,14 +2193,14 @@ jsg::Promise<jsg::Ref<Response>> handleHttpResponse(jsg::Lock& js,
     kj::Vector<kj::Url> urlList,
     kj::HttpClient::Response&& response,
     kj::Maybe<kj::TimePoint> callStart) {
-  auto signal = jsRequest->getSignal();
+  auto signal = jsRequest->getSignal(js);
 
   KJ_IF_SOME(s, signal) {
     // If the AbortSignal has already been triggered, then we need to stop here.
-    if (s->getAborted(js)) {
-      return js.rejectedPromise<jsg::Ref<Response>>(s->getReason(js));
+    if (s.getAborted(js)) {
+      return js.rejectedPromise<jsg::Ref<Response>>(s.getReason(js));
     }
-    auto cancellation = s->newCanceler(js);
+    auto cancellation = s.newCanceler(js);
     response.body = kj::refcounted<AbortableInputStream>(
         kj::mv(response.body), kj::mv(cancellation.canceler), kj::mv(cancellation.registration));
   }
@@ -2372,7 +2380,7 @@ jsg::Ref<Response> makeHttpResponse(jsg::Lock& js,
     kj::Own<kj::AsyncInputStream> body,
     kj::Maybe<jsg::Ref<WebSocket>> webSocket,
     Response::BodyEncoding bodyEncoding,
-    kj::Maybe<jsg::Ref<AbortSignal>> signal) {
+    kj::Maybe<JsAbortSignal> signal) {
   auto responseHeaders = js.alloc<Headers>(js, headers, Headers::Guard::RESPONSE);
   auto& context = IoContext::current();
 
@@ -2529,20 +2537,30 @@ kj::Maybe<jsg::Ref<Fetcher>> Fetcher::cloneForSnapshot() const {
   return kj::none;
 }
 
-void Fetcher::registerOverride(jsg::Lock& js, uint16_t overridePort) {
+void Fetcher::registerOverride(
+    jsg::Lock& js, uint16_t overridePort, IgnoreSocketOptions ignoreSocketOptions) {
   if (target.hasConnectOverride()) {
+    KJ_REQUIRE(ignoreSocketOptions == overrideIgnoresSocketOptions,
+        "virtual host already registered with different socket option handling");
     return;
   }
-  target.registerOverride(js, overridePort, [self = JSG_THIS](jsg::Lock& js) mutable {
+  overrideIgnoresSocketOptions = ignoreSocketOptions;
+  target.registerOverride(js, overridePort,
+      [self = JSG_THIS, ignoreSocketOptions](
+          jsg::Lock& js, jsg::Optional<SocketOptions> options) mutable {
+    if (ignoreSocketOptions) {
+      options = kj::none;
+    }
     return self->connect(js,
         kj::str(KJ_ASSERT_NONNULL(self->target.getHostInternal()), ":",
             KJ_ASSERT_NONNULL(self->target.getPortInternal())),
-        kj::none);
+        kj::mv(options));
   });
 }
 
-kj::String Fetcher::mapVirtualHost(jsg::Lock& js, uint16_t port) {
-  registerOverride(js, port);
+kj::String Fetcher::mapVirtualHost(
+    jsg::Lock& js, uint16_t port, IgnoreSocketOptions ignoreSocketOptions) {
+  registerOverride(js, port, ignoreSocketOptions);
   return kj::str(KJ_ASSERT_NONNULL(target.getHostInternal()), ":",
       KJ_ASSERT_NONNULL(target.getPortInternal()));
 }
@@ -2559,7 +2577,8 @@ kj::Maybe<kj::Own<ExtendedFetcher>> ExtendedFetcher::copyForSnapshot() const {
 kj::StringPtr ExtendedFetcher::getHost(jsg::Lock& js) {
   // Ensures the connect override is registered on the global scope using registerOverride(), then
   // returns the random hostname.
-  registerOverride(js, KJ_ASSERT_NONNULL(getServiceTarget().getPortInternal()));
+  registerOverride(
+      js, KJ_ASSERT_NONNULL(getServiceTarget().getPortInternal()), IgnoreSocketOptions::NO);
   return KJ_ASSERT_NONNULL(getServiceTarget().getHostInternal());
 }
 
@@ -2709,8 +2728,9 @@ jsg::Ref<Fetcher> Fetcher::deserializeImpl(jsg::Lock& js,
       kj::Rc<IoChannelFactory::SubrequestChannel> channel;
 
       if (external.isDelayedSubrequestChannelToken()) {
-        auto promise = ioctx.getExternalPusher()->unwrapDelayedChannelToken(
-            external.getDelayedSubrequestChannelToken());
+        auto pusher = ioctx.getExternalPusher();
+        auto promise = pusher->unwrapDelayedChannelToken(
+            external.getDelayedSubrequestChannelToken()).attach(kj::mv(pusher));
         channel = ioctx.getIoChannelFactory().subrequestChannelFromToken(
             IoChannelFactory::ChannelTokenUsage::RPC, kj::mv(promise));
       } else if (external.isSubrequestChannelToken()) {

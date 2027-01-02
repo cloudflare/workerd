@@ -32,14 +32,9 @@ pub fn limit_bytes() -> Option<u64> {
 }
 
 pub async fn watch() {
-    let Some(budgets) = cgroup_budgets() else {
+    let Some(budgets) = cgroup_budgets().filter(|budgets| !budgets.is_empty()) else {
         return;
     };
-    let Some(budget) = budgets.iter().min_by_key(|budget| budget.bytes) else {
-        return;
-    };
-    let limit_mb = budget.bytes / MIB;
-    tracing::info!("cgroup memory limit: {limit_mb} MiB ({:?})", budget.source);
     let mut last_warning: Option<Instant> = None;
     loop {
         if let Some((budget, used)) = pressure(&budgets, last_warning.map(|last| last.elapsed())) {

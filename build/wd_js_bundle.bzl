@@ -1,6 +1,8 @@
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
-load("@capnp-cpp//src/capnp:cc_capnp_library.bzl", "cc_capnp_library")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@capnp-cpp//src/capnp:capnp_gen.bzl", "capnp_gen")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 CAPNP_TEMPLATE = """@{schema_id};
 
@@ -200,6 +202,69 @@ def _copy_modules(modules, declarations, out_dir = ""):
         result[new_filename] = modules[m]
     return result, declarations_result
 
+def cc_capnp_bundle_library(name, declaration, data, include_prefix):
+    """Compile <name>.capnp, which defines one Modules.Bundle constant, into a C++ library.
+
+    Like cc_capnp_library, except that the header other code includes is generated from a schema
+    that declares the constant without its modules. A generated header declares a constant and
+    holds none of its value, so that header has the same bytes as the full schema's, and it
+    doesn't have to wait for what the modules embed: their sources and their compile caches,
+    which take building and running a tool that links V8. Only the library's object file waits
+    for those.
+
+    Args:
+     name: library name; <name>.capnp is the bundle's schema
+     declaration: text of <name>.capnp without its modules
+     data: the files that <name>.capnp embeds
+     include_prefix: directory under which other code includes <name>.capnp.h
+    """
+    declaration_dir = name + "@declaration"
+    declaration_capnp = declaration_dir + "/" + name + ".capnp"
+    write_file(
+        name = name + "@declaration_capnp",
+        out = declaration_capnp,
+        content = declaration.split("\n"),
+    )
+    capnp_gen(
+        name = name + "@declaration_gen",
+        srcs = [declaration_capnp],
+        outs = [
+            declaration_capnp + ".h",
+            declaration_capnp + ".c++",
+        ],
+        capnpc_plugin = "@capnp-cpp//src/capnp:capnpc-c++",
+        deps = ["@workerd//src/workerd/jsg:modules_capnp_gen"],
+    )
+    capnp_gen(
+        name = name + "_gen",
+        srcs = [name + ".capnp"],
+        outs = [
+            name + ".capnp.h",
+            name + ".capnp.c++",
+        ],
+        capnpc_plugin = "@capnp-cpp//src/capnp:capnpc-c++",
+        data = data,
+        deps = ["@workerd//src/workerd/jsg:modules_capnp_gen"],
+    )
+    cc_library(
+        name = name,
+        srcs = [name + ".capnp.c++"],
+        hdrs = [declaration_capnp + ".h"],
+        # The source file includes the full schema's header, generated next to it. Only this
+        # compile may read that one: listed in hdrs or srcs it would be an input of every compile
+        # that depends on this library, which would then wait for the modules too.
+        additional_compiler_inputs = [name + ".capnp.h"],
+        include_prefix = include_prefix,
+        strip_include_prefix = declaration_dir,
+        # Allows us to avoid building the library archive when using start_end_lib
+        tags = ["off-by-default"],
+        visibility = ["//visibility:public"],
+        deps = [
+            "@capnp-cpp//src/capnp:capnp_runtime",
+            "@workerd//src/workerd/jsg:modules_capnp",
+        ],
+    )
+
 def wd_js_bundle(
         name,
         import_name,
@@ -219,7 +284,7 @@ def wd_js_bundle(
           actual rule usage.
 
     Args:
-     name: cc_capnp_library rule name
+     name: library name
      import_name: The js import specifier. builtin modules are accessible from
                   user code under `<import_name>:<module_name>`, internal modules
                   are accessible from builtin modules under
@@ -303,11 +368,12 @@ def wd_js_bundle(
         deps = deps + [compile_cache]
         data = data + [compile_cache]
 
+    const_name = import_name + "Bundle"
     gen_api_bundle_capnpn(
         name = name + "@gen",
         out = name + ".capnp",
         schema_id = schema_id,
-        const_name = import_name + "Bundle",
+        const_name = const_name,
         builtin_modules = builtin_modules_dict,
         internal_modules = internal_modules_dict,
         internal_wasm_modules = internal_wasm_modules_dict,
@@ -319,13 +385,14 @@ def wd_js_bundle(
         compile_cache = compile_cache,
     )
 
-    cc_capnp_library(
+    cc_capnp_bundle_library(
         name = name,
-        srcs = [name + ".capnp"],
-        strip_include_prefix = "",
-        visibility = ["//visibility:public"],
+        declaration = CAPNP_TEMPLATE.format(
+            schema_id = schema_id,
+            modules = "",
+            const_name = const_name,
+        ),
         data = data,
-        deps = ["@workerd//src/workerd/jsg:modules_capnp"],
         include_prefix = import_name,
     )
 

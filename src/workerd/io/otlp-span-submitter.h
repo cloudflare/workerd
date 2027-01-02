@@ -92,10 +92,11 @@ kj::Array<Span::Tag> makeOtlpIdentityTags(const OtlpServiceInfo& service);
 // `cloudflare.warning.type` of `span_not_ended`.
 //
 // With ExportLogs::YES it also takes the invocation's logs and exceptions as log records carrying
-// the same resource and default tags, and the log tags. They are batched like spans, go out when the root span
-// closes, and one at a time after that. With ExportInvocationLog::YES as well, the root span's
-// close adds a `cloudflare.invocation` record made from the root (see LogBuffer::add_invocation()
-// in src/rust/otlp/logs.rs), the counterpart of the streaming tail's invocation log.
+// the same resource and default tags, and the log tags, to which setLogTags() adds. They are
+// batched like spans, go out when the root span closes, and one at a time after that. With
+// ExportInvocationLog::YES as well, the root span's close adds a `cloudflare.invocation` record
+// made from the root (see LogBuffer::add_invocation() in src/rust/otlp/logs.rs), the counterpart
+// of the streaming tail's invocation log.
 //
 // With ExportSpans::NO only the root span is recorded, and no span is exported: it serves the
 // logs of an invocation whose trace is not sampled, which still go out when it closes and still
@@ -109,7 +110,7 @@ class OtlpSpanSubmitter final: public SpanSubmitter, public InvocationLogSubmitt
     // Applied to every span at close without overriding the span's own tags.
     kj::ArrayPtr<const Span::Tag> defaultTags = nullptr;
     // Applied to every log record, the invocation record included, as the default tags are, after
-    // them. For what describes the logs but not the spans, such as the rate they were sampled at.
+    // them. For what describes the logs but not every span, such as the rate they were sampled at.
     kj::ArrayPtr<const Span::Tag> logTags = nullptr;
     RedactQueryString redactQueryString = RedactQueryString::NO;
     // In predictable mode span ids count up from 1 with this as their top byte, so that tests can
@@ -165,6 +166,9 @@ class OtlpSpanSubmitter final: public SpanSubmitter, public InvocationLogSubmitt
       kj::StringPtr name,
       kj::StringPtr message,
       kj::Maybe<kj::StringPtr> stack) override;
+  // Added to Options::logTags. The query is redacted from a URL among them as from a span's, and
+  // a long string is then cut (see MAX_DEFAULT_STRING_BYTES in src/rust/otlp/logs.rs).
+  void setLogTags(kj::ArrayPtr<const Span::Tag> tags) override;
 
   tracing::SpanId makeSpanId() override;
   tracing::SpanId getRootSpanId() const {

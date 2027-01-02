@@ -6,11 +6,14 @@
 //!
 //! Workers' span submitters (io/otlp-span-submitter.h) hand each encoded
 //! `ExportTraceServiceRequest`, and with `exportLogs` each `ExportLogsServiceRequest`, to the
-//! C++ `OtlpSpanExporter` that `worker_set_otlp_exporter` installs, which passes it to
-//! [`otlp_export`] here. Each signal has its own [`Queue`], shared by every worker of the server:
-//! a queue joins requests by concatenating them, which only works for requests of one message
-//! type. A queue bounds what waits, how many POSTs are in flight and how long each may take; its
-//! [`Transport`] makes the POST.
+//! C++ `RustOtlpSpanExporter` that [`OtlpExporter`] builds, which passes it to [`otlp_export`]
+//! here. The server passes that exporter with each request of a worker whose invocations it
+//! exports.
+//!
+//! Each signal has its own [`Queue`], shared by every worker of the server: a queue joins
+//! requests by concatenating them, which only works for requests of one message type. A queue
+//! bounds what waits, how many POSTs are in flight and how long each may take; its [`Transport`]
+//! makes the POST.
 //!
 //! Submitters may outlive the services, so the C++ side holds only a weak [`OtlpExportHandle`]:
 //! once the server unlinks the exporter (or drops it), exports are dropped and the collector's
@@ -43,6 +46,7 @@ use kj::http::Method;
 use kj::io::AsyncOutputStream;
 use kj_rs::KjMaybe;
 use kj_rs::KjOwn;
+use kj_rs::KjRc;
 
 use crate::Result;
 use crate::bridge::ffi;
@@ -399,8 +403,9 @@ pub async fn post(
 /// it unlinks it.
 pub struct OtlpExporter {
     queues: Rc<Queues>,
-    /// What each worker's invocations are exported with.
-    pub settings: ffi::OtlpExportSettings,
+    /// What workers' span submitters export through, with the settings their invocations are
+    /// exported with.
+    span_exporter: KjRc<ffi::RustOtlpSpanExporter>,
 }
 
 struct Queues {
@@ -447,16 +452,25 @@ impl OtlpExporter {
             )
         };
         let logs = options.export_logs.then(|| queue(true));
-        Self {
-            queues: Rc::new(Queues {
-                traces: queue(false),
-                logs,
-            }),
-            settings: ffi::OtlpExportSettings {
+        let queues = Rc::new(Queues {
+            traces: queue(false),
+            logs,
+        });
+        Self::over(
+            queues,
+            &ffi::OtlpExportSettings {
                 export_logs: options.export_logs,
                 sample_ratio: options.sample_ratio,
                 instance_id: options.instance_id.to_owned(),
             },
+        )
+    }
+
+    fn over(queues: Rc<Queues>, settings: &ffi::OtlpExportSettings) -> Self {
+        let handle = Box::new(OtlpExportHandle(Rc::downgrade(&queues)));
+        Self {
+            queues,
+            span_exporter: ffi::new_rust_otlp_span_exporter(handle, settings),
         }
     }
 
@@ -468,10 +482,11 @@ impl OtlpExporter {
         }
     }
 
-    /// A handle for a worker's span submitters.
+    /// The exporter to pass with a request: another reference to the same one, so starting a
+    /// request allocates nothing.
     #[must_use]
-    pub fn handle(&self) -> Box<OtlpExportHandle> {
-        Box::new(OtlpExportHandle(Rc::downgrade(&self.queues)))
+    pub fn span_exporter(&self) -> KjRc<ffi::RustOtlpSpanExporter> {
+        self.span_exporter.clone()
     }
 }
 
@@ -481,7 +496,7 @@ impl Drop for OtlpExporter {
     }
 }
 
-/// A worker's reference to the server's exporter, which C++ wraps in an `OtlpSpanExporter`.
+/// The C++ `RustOtlpSpanExporter`'s weak reference to the server's export queues.
 pub struct OtlpExportHandle(Weak<Queues>);
 
 /// Exports `request`, an encoded export request of `signal` holding `count` spans or log

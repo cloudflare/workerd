@@ -28,7 +28,9 @@
 // them (all of them without `times`); with `after`, it serves the request
 // first and answers `status` instead of its answer. With `held`, it holds
 // each instead of a delay, until `POST /_faults/open` or the next `reset`,
-// which answers it 503.
+// which answers it 503. A fault with `via` matches only the requests of a
+// client whose endpoint has the path `/_via/<via>`, which is not part of the
+// request's path otherwise.
 // `GET /_faults` lists them, with `hits`, and `delayed`: how many of those
 // have waited out their delay or hold.
 // `GET /_rejected?key=` counts the writes to a key whose precondition failed.
@@ -187,6 +189,8 @@ export class FakeS3Server {
 
   async #handle(req, res) {
     const url = new URL(req.url, 'http://s3');
+    const [, via, rest] = /^\/_via\/([^/]+)(.*)$/.exec(url.pathname) ?? [];
+    if (via !== undefined) url.pathname = rest || '/';
     const headers = { date: new Date().toUTCString() };
     const send = (status, body = null, extra = {}) => {
       res.writeHead(status, { ...headers, ...extra });
@@ -248,6 +252,7 @@ export class FakeS3Server {
       (f) =>
         f.hits < (f.times ?? Infinity) &&
         f.method === req.method &&
+        (f.via === undefined || f.via === via) &&
         key.startsWith(f.prefix) &&
         !(f.except !== undefined && key.endsWith(f.except)) &&
         (f.body === undefined || body?.includes(f.body))

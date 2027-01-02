@@ -66,6 +66,23 @@ import {
 } from 'node-internal:validators';
 import { kNullProtoObject } from 'node-internal:internal_utils';
 
+// The `Object` statics that inspect() calls, captured when this module is first loaded (by the
+// first import of node:util or the first console.log()), so that user code replacing one of them
+// after that can't break util.inspect() or console.log(). Prototype methods such as
+// `Object.prototype.hasOwnProperty` are still looked up when they are called.
+const {
+  keys: ObjectKeys,
+  getOwnPropertyNames: ObjectGetOwnPropertyNames,
+  getOwnPropertySymbols: ObjectGetOwnPropertySymbols,
+  getOwnPropertyDescriptor: ObjectGetOwnPropertyDescriptor,
+  getPrototypeOf: ObjectGetPrototypeOf,
+  setPrototypeOf: ObjectSetPrototypeOf,
+  defineProperty: ObjectDefineProperty,
+  entries: ObjectEntries,
+  assign: ObjectAssign,
+  is: ObjectIs,
+} = Object;
+
 // Simplified assertions to avoid `Assertions require every name in the call target to be
 // declared with an explicit type` TypeScript error
 function assert(value: boolean, message = 'Assertion failed'): asserts value {
@@ -235,6 +252,28 @@ const builtInObjects = new Set(
     (e) => /^[A-Z][a-zA-Z0-9]+$/.exec(e) !== null
   )
 );
+
+const kInternalClass = Symbol.for('cloudflare:internal-class');
+const globalPrototype: object = Object.getPrototypeOf(globalThis);
+
+// Whether `constructor`, the constructor of `proto`, is a global class. The
+// runtime's own classes are on the global's prototype, and on the global too
+// only under spec_compliant_property_attributes. A class implemented in
+// TypeScript, such as the streams under the ts-web-streams autogate, counts
+// in both places, so that its instances print the same with or without the
+// flag. A JSG class counts only on the global, as before those were added.
+function isBuiltInClass(
+  proto: object,
+  constructor: { readonly name: string }
+): boolean {
+  return (
+    builtInObjects.has(constructor.name) ||
+    (Object.hasOwn(proto, kInternalClass) &&
+      !(internal.kResourceTypeInspect in proto) &&
+      Object.getOwnPropertyDescriptor(globalPrototype, constructor.name)
+        ?.value === constructor)
+  );
+}
 
 // https://tc39.es/ecma262/#sec-IsHTMLDDA-internal-slot
 const isUndetectableObject = (v: unknown): boolean =>
@@ -504,8 +543,8 @@ function getUserOptions(
   // the prototype from the returned object itself + the `stylize()` function,
   // and remove all other non-primitives, including non-primitive user options.
   if (isCrossContext) {
-    Object.setPrototypeOf(ret, null);
-    for (const key of Object.keys(ret) as (keyof InspectOptionsStylized)[]) {
+    ObjectSetPrototypeOf(ret, null);
+    for (const key of ObjectKeys(ret) as (keyof InspectOptionsStylized)[]) {
       if (
         (typeof ret[key] === 'object' || typeof ret[key] === 'function') &&
         ret[key] !== null
@@ -513,7 +552,7 @@ function getUserOptions(
         delete ret[key];
       }
     }
-    ret.stylize = Object.setPrototypeOf((value: string, flavour: Style) => {
+    ret.stylize = ObjectSetPrototypeOf((value: string, flavour: Style) => {
       let stylized;
       try {
         stylized = `${ctx.stylize(value, flavour)}`;
@@ -582,7 +621,7 @@ export function inspect(
     if (typeof opts === 'boolean') {
       ctx.showHidden = opts;
     } else if (opts) {
-      const optKeys = Object.keys(opts) as (keyof InspectOptionsStylized)[];
+      const optKeys = ObjectKeys(opts) as (keyof InspectOptionsStylized)[];
       for (let i = 0; i < optKeys.length; ++i) {
         const key = optKeys[i]!;
         // TODO(BridgeAR): Find a solution what to do about stylize. Either make
@@ -614,7 +653,7 @@ Object.defineProperty(inspect, 'defaultOptions', {
   },
   set(options) {
     validateObject(options, 'options');
-    return Object.assign(inspectDefaultOptions, options);
+    return ObjectAssign(inspectDefaultOptions, options);
   },
 });
 
@@ -881,7 +920,7 @@ function getConstructorName(
         return name;
       }
     }
-    const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
+    const descriptor = ObjectGetOwnPropertyDescriptor(obj, 'constructor');
     if (
       descriptor !== undefined &&
       typeof descriptor.value === 'function' &&
@@ -890,7 +929,7 @@ function getConstructorName(
     ) {
       if (
         protoProps !== undefined &&
-        (firstProto !== obj || !builtInObjects.has(descriptor.value.name))
+        (firstProto !== obj || !isBuiltInClass(obj as object, descriptor.value))
       ) {
         addPrototypeProperties(
           ctx,
@@ -903,7 +942,7 @@ function getConstructorName(
       return String(descriptor.value.name);
     }
 
-    obj = Object.getPrototypeOf(obj);
+    obj = ObjectGetPrototypeOf(obj);
     if (firstProto === undefined) {
       firstProto = obj;
     }
@@ -952,17 +991,17 @@ function addPrototypeProperties(
   let keySet: Set<PropertyKey> | undefined;
   do {
     if (depth !== 0 || main === obj) {
-      obj = Object.getPrototypeOf(obj);
+      obj = ObjectGetPrototypeOf(obj);
       // Stop as soon as a null prototype is encountered.
       if (obj === null) {
         return;
       }
       // Stop as soon as a built-in object type is detected.
-      const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
+      const descriptor = ObjectGetOwnPropertyDescriptor(obj, 'constructor');
       if (
         descriptor !== undefined &&
         typeof descriptor.value === 'function' &&
-        builtInObjects.has(descriptor.value.name)
+        isBuiltInClass(obj, descriptor.value)
       ) {
         return;
       }
@@ -985,7 +1024,7 @@ function addPrototypeProperties(
       ) {
         continue;
       }
-      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      const desc = ObjectGetOwnPropertyDescriptor(obj, key);
       if (typeof desc?.value === 'function') {
         continue;
       }
@@ -1034,9 +1073,9 @@ function getPrefix(
 // Look up the keys of the object.
 function getKeys(value: object, showHidden: boolean): PropertyKey[] {
   let keys: PropertyKey[];
-  const symbols = Object.getOwnPropertySymbols(value);
+  const symbols = ObjectGetOwnPropertySymbols(value);
   if (showHidden) {
-    keys = Object.getOwnPropertyNames(value);
+    keys = ObjectGetOwnPropertyNames(value);
     if (symbols.length !== 0) keys.push(...symbols);
   } else {
     // This might throw if `value` is a Module Namespace Object from an
@@ -1045,14 +1084,14 @@ function getKeys(value: object, showHidden: boolean): PropertyKey[] {
     // TODO(devsnek): track https://github.com/tc39/ecma262/issues/1209
     // and modify this logic as needed.
     try {
-      keys = Object.keys(value);
+      keys = ObjectKeys(value);
     } catch (err: any) {
       assert(
         isNativeError(err) &&
           err.name === 'ReferenceError' &&
           isModuleNamespaceObject(value)
       );
-      keys = Object.getOwnPropertyNames(value);
+      keys = ObjectGetOwnPropertyNames(value);
     }
     if (symbols.length !== 0) {
       const filter = (key: PropertyKey) =>
@@ -1252,7 +1291,13 @@ function formatRaw(
     protoProps = undefined;
   }
 
-  let tag = (value as { [Symbol.toStringTag]?: string })[Symbol.toStringTag];
+  let tag: string | undefined;
+  try {
+    tag = (value as { [Symbol.toStringTag]?: string })[Symbol.toStringTag];
+  } catch {
+    // A getter that throws is treated like a missing tag.
+    tag = '';
+  }
   // Only list the tag in case it's non-enumerable / not an own property.
   // Otherwise we'd print this twice.
   if (
@@ -1661,7 +1706,7 @@ function getClassBase(
     base += ` [${tag}]`;
   }
   if (constructor !== null) {
-    const superName = Object.getPrototypeOf(value).name;
+    const superName = ObjectGetPrototypeOf(value).name;
     if (superName) {
       base += ` extends ${superName}`;
     }
@@ -2102,7 +2147,7 @@ function formatNumber(
 ): string {
   if (!numericSeparator) {
     // Format -0 as '-0'. Checking `number === -0` won't distinguish 0 from -0.
-    if (Object.is(number, -0)) {
+    if (ObjectIs(number, -0)) {
       return fn('-0', 'number');
     }
     return fn(`${number}`, 'number');
@@ -2223,7 +2268,7 @@ function formatSpecialArray(
   output: string[],
   i: number
 ): string[] {
-  const keys = Object.keys(value);
+  const keys = ObjectKeys(value);
   let index = i;
   for (; i < keys.length && output.length < maxLength; i++) {
     const key = keys[i]!;
@@ -2536,7 +2581,7 @@ function formatProperty(
   let name: string, str: string;
   let extra = ' ';
   desc = desc ||
-    Object.getOwnPropertyDescriptor(value, key) || {
+    ObjectGetOwnPropertyDescriptor(value, key) || {
       value: (value as Record<PropertyKey, unknown>)[key],
       enumerable: true,
     };
@@ -2561,15 +2606,18 @@ function formatProperty(
       try {
         const tmp = desc.get.call(original);
         ctx.indentationLvl += 2;
-        if (tmp === null) {
-          str = `${s(`[${label}:`, sp)} ${s('null', 'null')}${s(']', sp)}`;
-        } else if (typeof tmp === 'object') {
-          str = `${s(`[${label}]`, sp)} ${formatValue(ctx, tmp, recurseTimes)}`;
-        } else {
-          const primitive = formatPrimitive(s, tmp, ctx);
-          str = `${s(`[${label}:`, sp)} ${primitive}${s(']', sp)}`;
+        try {
+          if (tmp === null) {
+            str = `${s(`[${label}:`, sp)} ${s('null', 'null')}${s(']', sp)}`;
+          } else if (typeof tmp === 'object' || typeof tmp === 'function') {
+            str = `${s(`[${label}]`, sp)} ${formatValue(ctx, tmp, recurseTimes)}`;
+          } else {
+            const primitive = formatPrimitive(s, tmp, ctx);
+            str = `${s(`[${label}:`, sp)} ${primitive}${s(']', sp)}`;
+          }
+        } finally {
+          ctx.indentationLvl -= 2;
         }
-        ctx.indentationLvl -= 2;
       } catch (err) {
         const message = `<Inspection threw (${isError(err) ? err.message : String(err)})>`;
         str = `${s(`[${label}:`, sp)} ${message}${s(']', sp)}`;
@@ -2739,11 +2787,11 @@ function hasBuiltInToString(value: object): boolean {
   // prototype chain.
   let pointer = value;
   do {
-    pointer = Object.getPrototypeOf(pointer);
+    pointer = ObjectGetPrototypeOf(pointer);
   } while (!Object.prototype.hasOwnProperty.call(pointer, 'toString'));
 
   // Check closer if the object is a built-in.
-  const descriptor = Object.getOwnPropertyDescriptor(pointer, 'constructor');
+  const descriptor = ObjectGetOwnPropertyDescriptor(pointer, 'constructor');
   return (
     descriptor !== undefined &&
     typeof descriptor.value === 'function' &&
@@ -3082,7 +3130,7 @@ function isBuiltinPrototype(proto: unknown) {
   ) {
     return false;
   }
-  const descriptor = Object.getOwnPropertyDescriptor(proto, 'constructor');
+  const descriptor = ObjectGetOwnPropertyDescriptor(proto, 'constructor');
   return (
     descriptor !== undefined &&
     typeof descriptor.value === 'function' &&
@@ -3151,7 +3199,7 @@ function formatJsgResourceType(
   let current: object = this;
   do {
     // `Object.getOwnPropertyDescriptor()` throws `Illegal Invocation` for our prototypes here.
-    for (const key of Object.getOwnPropertyNames(current)) {
+    for (const key of ObjectGetOwnPropertyNames(current)) {
       // If this property is unimplemented, don't try to log it
       if (additionalProperties[key] === false) continue;
       const value = this[key];
@@ -3163,13 +3211,13 @@ function formatJsgResourceType(
         continue;
       record[key] = value;
     }
-  } while (!isBuiltinPrototype((current = Object.getPrototypeOf(current))));
+  } while (!isBuiltinPrototype((current = ObjectGetPrototypeOf(current))));
 
   // Add additional inspect-only properties as non-enumerable so they appear in square brackets
-  for (const [key, symbol] of Object.entries(additionalProperties)) {
+  for (const [key, symbol] of ObjectEntries(additionalProperties)) {
     // This is an additional property if it's not an unimplemented marker
     if (symbol !== false) {
-      Object.defineProperty(record, key, {
+      ObjectDefineProperty(record, key, {
         // @ts-expect-error TS2353 Required for __proto__
         __proto__: kNullProtoObject,
         value: this[symbol],

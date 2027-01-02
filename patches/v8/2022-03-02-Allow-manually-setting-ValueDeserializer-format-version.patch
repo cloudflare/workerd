@@ -37,10 +37,10 @@ index c2288e5785ccb088af52130955f3bafe3dd02386..b19de5021168c71ff978b2945e1494d5
     * Reads raw data in various common formats to the buffer.
     * Note that integer types are read in base-128 varint format, not with a
 diff --git a/src/api/api.cc b/src/api/api.cc
-index cd985f4fb3a60197e993a1317c869f967eb62115..ffb23890e70839c1ddb958c83aa804a8545db1ba 100644
+index f6baaf75d14e4f8c1259a42725de817e4c7ea822..9dfeba8873a222f801d3ad43290eb051e8350096 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -3812,6 +3812,10 @@ uint32_t ValueDeserializer::GetWireFormatVersion() const {
+@@ -3802,6 +3802,10 @@ uint32_t ValueDeserializer::GetWireFormatVersion() const {
    return private_->deserializer.GetWireFormatVersion();
  }
  

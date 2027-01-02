@@ -28,23 +28,20 @@ changes unless the user expands the scope.
 
 ## WPT patches
 
-workerd applies the patches under `patches/wpt` to the WPT archive. They are
-listed in the `patches` of the `wpt` entry in `build/deps/shared_deps.jsonc`.
-Unlike patches to other dependencies, maintaining these is in scope for every
-WPT update: they target WPT's own files, so upstream changes can stop them from
-applying or leave them incomplete.
+workerd applies all `patches/wpt/*.patch` files (collected via the `//:wpt_patches`
+glob in `BUILD.bazel`, in sorted filename order) during the `WptRepack` action
+(`//src/wpt:wpt@archive`, implemented in `build/wpt_tool.py`). Unlike patches to
+other dependencies, maintaining these is in scope for every WPT update: they target
+WPT's own files, so upstream changes can stop them from applying or leave them
+incomplete.
 
-If most WPT targets fail during analysis with `Build did NOT complete
-successfully`, run `bazel build` on a single suite to see the root error. A
-patch that no longer applies to the new archive reports
-`CONTENT_DOES_NOT_MATCH_TARGET`. Rebase it onto the new upstream file and keep
-its intent. If you add, remove, or rename a patch, update the patch list and
-regenerate `build/deps/gen/shared_deps.MODULE.bazel` with
-`./build/deps/update-deps.py wpt`, which keeps the pinned `freeze_version`
-and refreshes `MODULE.bazel.lock`.
+Adding, removing, or renaming a patch under `patches/wpt/` is picked up
+automatically by `//:wpt_patches` — do not add a `patches` list to `shared_deps.jsonc`
+or re-run `update-deps.py`.
 
-Bazel deletes the extracted repository when a patch fails, but the archive
-remains in the repository cache at
+If `WptRepack` fails with `hunk at line N did not match` or `Patch target file(s)
+not found`, rebase the patch onto the new upstream file and keep its intent. Both the
+old and new `.tar.gz` archives remain in the repository cache at
 `$(bazel info repository_cache)/content_addressable/sha256/<sha256>/file`,
 using the `sha256` values from the old and new dependency metadata. Extract the
 old and new archives into separate empty directories under `$TMPDIR` to rebase

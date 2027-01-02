@@ -143,13 +143,15 @@ struct MockLimitEnforcer final: public LimitEnforcer {
       kj::Maybe<TestFixture::ActorCallReplayMemoryReserver>& actorCallReplayMemoryReserver,
       kj::Maybe<TestFixture::KvRequestCheck>& kvRequestCheck,
       kj::Maybe<EventOutcome>& limitsExceeded,
-      kj::Maybe<EventOutcome>& limitsExceededOnLeavingJs)
+      kj::Maybe<EventOutcome>& limitsExceededOnLeavingJs,
+      size_t bufferingLimit)
       : checkedSubrequestCount(checkedSubrequestCount),
         topUpCount(topUpCount),
         actorCallReplayMemoryReserver(actorCallReplayMemoryReserver),
         kvRequestCheck(kvRequestCheck),
         limitsExceeded(limitsExceeded),
-        limitsExceededOnLeavingJs(limitsExceededOnLeavingJs) {}
+        limitsExceededOnLeavingJs(limitsExceededOnLeavingJs),
+        bufferingLimit(bufferingLimit) {}
 
   kj::Own<void> enterJs(jsg::Lock& lock, IoContext& context) override {
     return kj::heap(kj::defer([this]() {
@@ -185,7 +187,7 @@ struct MockLimitEnforcer final: public LimitEnforcer {
     return 15 * kj::MINUTES;
   }
   size_t getBufferingLimit() override {
-    return kj::maxValue;
+    return bufferingLimit;
   }
   kj::Maybe<kj::Own<void>> tryReserveActorCallReplayMemory(size_t bytes) override {
     KJ_IF_SOME(reserve, actorCallReplayMemoryReserver) {
@@ -217,6 +219,7 @@ struct MockLimitEnforcer final: public LimitEnforcer {
   kj::Maybe<TestFixture::KvRequestCheck>& kvRequestCheck;
   kj::Maybe<EventOutcome>& limitsExceeded;
   kj::Maybe<EventOutcome>& limitsExceededOnLeavingJs;
+  size_t bufferingLimit;
 };
 
 // The number of startup limit scopes that the calling thread is in.
@@ -457,7 +460,8 @@ TestFixture::TestFixture(SetupParams&& params)
       checkedSubrequestCount(params.checkedSubrequestCount),
       topUpCount(params.topUpCount),
       actorCallReplayMemoryReserver(kj::mv(params.actorCallReplayMemoryReserver)),
-      kvRequestCheck(kj::mv(params.kvRequestCheck)) {
+      kvRequestCheck(kj::mv(params.kvRequestCheck)),
+      bufferingLimit(params.bufferingLimit) {
   KJ_IF_SOME(id, params.actorId) {
     KJ_IF_SOME(provided, params.actorLoopback) {
       savedActorLoopback = kj::mv(provided);
@@ -569,7 +573,7 @@ kj::Own<IoContext> TestFixture::newStatelessIoContext() {
 kj::Own<IoContext> TestFixture::newIoContextFor(kj::Maybe<Worker::Actor&> maybeActor) {
   return kj::refcounted<IoContext>(threadContext, kj::atomicAddRef(*worker), maybeActor,
       kj::heap<MockLimitEnforcer>(checkedSubrequestCount, topUpCount, actorCallReplayMemoryReserver,
-          kvRequestCheck, limitsExceeded, limitsExceededOnLeavingJs));
+          kvRequestCheck, limitsExceeded, limitsExceededOnLeavingJs, bufferingLimit));
 }
 
 kj::Own<IoContext::IncomingRequest> TestFixture::newIncomingRequest() {
@@ -621,7 +625,8 @@ TestFixture::Response TestFixture::runRequest(
   return {.statusCode = response.statusCode, .body = response.body->str()};
 }
 
-kj::Own<WorkerInterface> TestFixture::makeWorkerEntrypoint() {
+kj::Own<WorkerInterface> TestFixture::makeWorkerEntrypoint(
+    kj::Maybe<kj::Rc<BaseTracer>> workerTracer) {
   kj::Rc<IoChannelFactory> channelFactory;
   KJ_IF_SOME(factory, ioChannelFactory) {
     channelFactory = factory(*timerChannel);
@@ -644,9 +649,9 @@ kj::Own<WorkerInterface> TestFixture::makeWorkerEntrypoint() {
   return newWorkerEntrypoint(threadContext, kj::atomicAddRef(*worker), kj::none, Frankenvalue(),
       kj::mv(actorRef),
       kj::heap<MockLimitEnforcer>(kj::none, topUpCount, actorCallReplayMemoryReserver,
-          kvRequestCheck, limitsExceeded, limitsExceededOnLeavingJs),
-      kj::Own<void>(), kj::mv(channelFactory), kj::mv(observer), waitUntilTasks, false, kj::none,
-      kj::none, kj::none);
+          kvRequestCheck, limitsExceeded, limitsExceededOnLeavingJs, bufferingLimit),
+      kj::Own<void>(), kj::mv(channelFactory), kj::mv(observer), waitUntilTasks, false,
+      kj::mv(workerTracer), kj::none, kj::none);
 }
 
 bool TestFixture::isInStartupLimitScope() {

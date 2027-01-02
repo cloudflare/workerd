@@ -9,6 +9,7 @@
 #include <workerd/api/binding-channel.h>
 #include <workerd/api/streams/readable.h>
 #include <workerd/api/worker-rpc.h>
+#include <workerd/io/io-own.h>
 #include <workerd/jsg/jsg.h>
 
 namespace workerd::api {

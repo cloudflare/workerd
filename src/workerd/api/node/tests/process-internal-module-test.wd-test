@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+using TestExtension = import "process-internal-module-extension.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "process-internal-module-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "process-internal-module-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "enable_nodejs_process_v2"],
+      )
+    ),
+    ( name = "process-internal-module-python-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "process-internal-module-test.js")
+        ],
+        compatibilityFlags = ["nodejs_compat", "enable_nodejs_process_v2", "python_workers_development", "experimental"],
+      )
+    ),
+  ],
+  extensions = [ TestExtension.extension ],
+);

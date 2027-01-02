@@ -303,5 +303,84 @@ KJ_TEST("FacetTreeIndex handles truncated files correctly") {
   }
 }
 
+class SyncCountingFile final: public kj::File {
+ public:
+  SyncCountingFile(kj::Own<const kj::File> inner, size_t& datasyncs)
+      : inner(kj::mv(inner)),
+        datasyncs(datasyncs) {}
+
+  Metadata stat() const override {
+    return inner->stat();
+  }
+  void sync() const override {
+    inner->sync();
+  }
+  void datasync() const override {
+    ++datasyncs;
+    inner->datasync();
+  }
+  kj::Own<const FsNode> cloneFsNode() const override {
+    return kj::heap<SyncCountingFile>(inner->clone(), datasyncs);
+  }
+  size_t read(uint64_t offset, kj::ArrayPtr<byte> buffer) const override {
+    return inner->read(offset, buffer);
+  }
+  kj::Array<const byte> mmap(uint64_t offset, uint64_t size) const override {
+    return inner->mmap(offset, size);
+  }
+  kj::Array<byte> mmapPrivate(uint64_t offset, uint64_t size) const override {
+    return inner->mmapPrivate(offset, size);
+  }
+  void write(uint64_t offset, kj::ArrayPtr<const byte> data) const override {
+    inner->write(offset, data);
+  }
+  void zero(uint64_t offset, uint64_t size) const override {
+    inner->zero(offset, size);
+  }
+  void truncate(uint64_t size) const override {
+    inner->truncate(size);
+  }
+  kj::Own<const kj::WritableFileMapping> mmapWritable(
+      uint64_t offset, uint64_t size) const override {
+    return inner->mmapWritable(offset, size);
+  }
+
+ private:
+  kj::Own<const kj::File> inner;
+  size_t& datasyncs;
+};
+
+KJ_TEST("FacetTreeIndex SyncFacetIndex controls datasync") {
+  {
+    auto backing = kj::newInMemoryFile(kj::nullClock());
+    size_t datasyncs = 0;
+    FacetTreeIndex index(
+        kj::heap<SyncCountingFile>(backing->clone(), datasyncs), SyncFacetIndex::YES);
+    KJ_EXPECT(datasyncs == 1);
+    KJ_EXPECT(index.getId(0, "a") == 1);
+    KJ_EXPECT(datasyncs == 2);
+    KJ_EXPECT(index.getId(0, "a") == 1);
+    KJ_EXPECT(datasyncs == 2);
+    KJ_EXPECT(index.getId(0, "b") == 2);
+    KJ_EXPECT(datasyncs == 3);
+  }
+
+  {
+    auto backing = kj::newInMemoryFile(kj::nullClock());
+    size_t datasyncs = 0;
+    {
+      FacetTreeIndex index(
+          kj::heap<SyncCountingFile>(backing->clone(), datasyncs), SyncFacetIndex::NO);
+      KJ_EXPECT(datasyncs == 0);
+      KJ_EXPECT(index.getId(0, "a") == 1);
+      KJ_EXPECT(index.getId(0, "b") == 2);
+      KJ_EXPECT(datasyncs == 0);
+    }
+    FacetTreeIndex reopened(backing->clone(), SyncFacetIndex::NO);
+    KJ_EXPECT(reopened.getId(0, "a") == 1);
+    KJ_EXPECT(reopened.getId(0, "b") == 2);
+  }
+}
+
 }  // namespace
 }  // namespace workerd::server

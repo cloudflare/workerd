@@ -3,7 +3,10 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 #include "abort-bootstrap.h"
+#include "abort-signal-handle.h"
 #include "basics.h"
+#include "js-event-target.h"
+#include "scheduler.h"
 #include "util.h"
 
 #include <workerd/io/promise-wrapper.h>
@@ -29,8 +32,12 @@ struct BasicsContext: public jsg::Object, public jsg::ContextGlobal {
     reg2 = kj::Own<void>();
 
     // A synthetic dispatch of an 'abort' event does not run abort algorithms; only a real
-    // abort does.
-    signal->dispatchEventImpl(js, js.alloc<api::Event>(kj::str("abort")));
+    // abort does. The event is untrusted, as one that user code creates, which no JsEvent
+    // factory makes.
+    api::JsEventTarget::from(js, *signal)
+        .dispatch(
+            // NOLINTNEXTLINE(workerd-legacy-event-dispatch): see above.
+            js, js.alloc<api::Event>(kj::str("abort")));
     KJ_ASSERT(order.empty());
 
     signal->triggerAbort(js, kj::none);
@@ -78,6 +85,14 @@ struct BasicsContext: public jsg::Object, public jsg::ContextGlobal {
     signal->triggerAbort(js, kj::none);
   }
 
+  jsg::Ref<api::AbortSignal> newNeverAbortingSignal(jsg::Lock& js) {
+    return js.alloc<api::AbortSignal>(kj::none, kj::none, api::AbortSignal::Flag::NEVER_ABORTS);
+  }
+
+  void signalAbort(jsg::Lock& js, jsg::JsValue signal, jsg::JsValue reason) {
+    signalAbortForBootstrap(js, signal, reason);
+  }
+
   jsg::JsValue addAbortAlgorithm(jsg::Lock& js, jsg::JsValue signal, jsg::JsValue algorithm) {
     return addAbortAlgorithmForBootstrap(js, signal, algorithm);
   }
@@ -89,6 +104,8 @@ struct BasicsContext: public jsg::Object, public jsg::ContextGlobal {
     JSG_METHOD(newSignal);
     JSG_METHOD(abortSignal);
     JSG_METHOD(addAbortAlgorithm);
+    JSG_METHOD(newNeverAbortingSignal);
+    JSG_METHOD(signalAbort);
   }
 };
 JSG_DECLARE_ISOLATE_TYPE(BasicsIsolate,
@@ -129,6 +146,25 @@ KJ_TEST("Bootstrap abort algorithms reject bad arguments") {
       "TypeError: addAbortAlgorithm() expects an AbortSignal");
   e.expectEval("addAbortAlgorithm(newSignal(), {})", "throws",
       "TypeError: addAbortAlgorithm() expects a function");
+}
+
+KJ_TEST("Bootstrap signalAbort keeps the reason it is given") {
+  jsg::test::Evaluator<BasicsContext, BasicsIsolate, CompatibilityFlags::Reader> e(v8System);
+  e.expectEval("const s = newSignal(); let calls = 0;"
+               "addAbortAlgorithm(s, () => calls++);"
+               "signalAbort(s, undefined);"
+               "signalAbort(s, 'second');"
+               "[s.aborted, s.reason === undefined, calls].join(' ')",
+      "string", "true true 1");
+  e.expectEval("const s = newSignal(); signalAbort(s, 'why'); s.reason", "string", "why");
+}
+
+KJ_TEST("Bootstrap signalAbort rejects bad arguments") {
+  jsg::test::Evaluator<BasicsContext, BasicsIsolate, CompatibilityFlags::Reader> e(v8System);
+  e.expectEval(
+      "signalAbort({}, undefined)", "throws", "TypeError: signalAbort() expects an AbortSignal");
+  e.expectEval("signalAbort(newNeverAbortingSignal(), undefined)", "throws",
+      "TypeError: signalAbort() expects a signal that can abort");
 }
 
 }  // namespace

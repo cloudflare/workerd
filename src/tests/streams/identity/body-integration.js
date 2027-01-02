@@ -10,7 +10,7 @@
 // through body consumption with the ledger #11 error-type divergence.
 
 import { ok, strictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { writePatternedBody, assertPatternedBytes } from 'payload-helpers';
 
 async function feed(writable, text) {
@@ -134,8 +134,10 @@ export const cancelledBodyRejectsConsumption = {
 export const fixedLengthUnderwriteRejectsBodyRead = {
   async test() {
     // Underwrite enforcement surfaces through body consumption, with the
-    // ledger #11 divergence: C++ enforces on the read side with TypeError,
-    // TypeScript eagerly with RangeError; the message is shared.
+    // ledger #11 divergence: C++, and TypeScript without
+    // spec_compliant_streams, enforce on the read side with TypeError,
+    // TypeScript with the flag eagerly with RangeError; the message is
+    // shared.
     const fls = new FixedLengthStream(10);
     const resp = new Response(fls.readable);
     const writer = fls.writable.getWriter();
@@ -144,7 +146,7 @@ export const fixedLengthUnderwriteRejectsBodyRead = {
       await writer.close().catch(() => {});
     })();
     await rejects(resp.text(), (err) => {
-      ok(err instanceof (usingTsImpl ? RangeError : TypeError));
+      ok(err instanceof (tsSpec ? RangeError : TypeError));
       return /did not see all expected bytes/.test(err.message);
     });
     await feedPromise;

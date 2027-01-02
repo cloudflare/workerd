@@ -1,6 +1,7 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Legacy cell for the 2024-12-16..2026-03-24 window (C++ only): fixed
+# Legacy cell for the 2024-12-16..2026-03-24 window (C++; encoding-ts-legacy-hwm
+# runs it against TypeScript without spec_compliant_streams): fixed
 # TransformStream backpressure but encoder_stream_spec_compliant_backpressure
 # off — the readable side has HWM 1, so the first write settles without
 # read demand and later writes park. @all-compat-flags disabled in the

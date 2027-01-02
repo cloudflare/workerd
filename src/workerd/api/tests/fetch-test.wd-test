@@ -15,6 +15,7 @@ const unitTests :Workerd.Config = (
           # when fetch_iterable_type_support is enabled after 2026-01-15.
           "fetch_iterable_type_support_override_adjustment",
           "streams_enable_constructors",
+          "unsafe_module",
         ],
         globalOutbound = "fetch-test",
       )

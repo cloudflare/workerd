@@ -85,6 +85,21 @@ KJ_TEST("nativeOps('globals').getGlobalNestedTypes() throws until the post-snaps
   });
 }
 
+KJ_TEST("jsg-sequence and webstreams/view-extent load in the main phase") {
+  // Neither reads the flags as it loads, nor requires a module that does, such as
+  // webstreams/compat, so a module of the main phase can require them.
+  TestFixture fixture;
+  withOwnContext(fixture, [](jsg::Lock& js, CompatibilityFlags::Reader) {
+    runPerIsolateBootstrap(js);
+    for (auto specifier: {"jsg-sequence"_kj, "webstreams/view-extent"_kj}) {
+      js.tryCatch([&]() { std::ignore = requireBootstrapExport(js, specifier); },
+          [&](jsg::Value exception) {
+        KJ_FAIL_EXPECT(specifier, jsg::JsValue(exception.getHandle(js)).toString(js));
+      });
+    }
+  });
+}
+
 KJ_TEST("main-post installs every class of GlobalNestedTypes") {
   // With these flags and no autogates, main-post installs the C++ class of every name
   // GlobalNestedTypes has, and no TypeScript class replaces one. A class that main-post never

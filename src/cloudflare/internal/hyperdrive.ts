@@ -58,7 +58,16 @@ export class Hyperdrive extends wrappedBinding.WrappedBinding {
     this.#fetcher = env.fetcher;
     this.#scheme = scheme;
     this.#port = PORTS[scheme];
-    const authority = entrypoints.mapVirtualHost(this.#fetcher, this.#port);
+    // Ignore the socket options a driver passes to connect() for this host, as the native
+    // Hyperdrive binding does, so that replacing it with this one changes nothing for drivers.
+    // Forwarded to the Hyperdrive RPC worker, `secureTransport: 'on'` would fail the connection.
+    // A null prototype keeps the worker's changes to Object.prototype out of the options.
+    const options = { __proto__: null, ignoreSocketOptions: true };
+    const authority = entrypoints.mapVirtualHost(
+      this.#fetcher,
+      this.#port,
+      options
+    );
     this.#host = authority.slice(0, authority.lastIndexOf(':'));
 
     // Own, read-only properties, matching the shape of the native Hyperdrive binding.

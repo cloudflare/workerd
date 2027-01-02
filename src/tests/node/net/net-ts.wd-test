@@ -20,6 +20,8 @@ const unitTests :Workerd.Config = (
         modules = NetModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          # Without it, the TypeScript implementation reproduces the C++ behaviors.
+          "spec_compliant_streams",
           "streams_enable_constructors",
           "transformstream_enable_standard_constructor",
           "streams_byob_reader_detaches_buffer",
@@ -34,7 +36,6 @@ const unitTests :Workerd.Config = (
           (name = "NET_TICKER_PORT", fromEnvironment = "NET_TICKER_PORT"),
           (name = "NET_RESET_PORT", fromEnvironment = "NET_RESET_PORT"),
           (name = "NET_TRICKLE_PORT", fromEnvironment = "NET_TRICKLE_PORT"),
-          (name = "NET_UTF8_SPLIT_PORT", fromEnvironment = "NET_UTF8_SPLIT_PORT"),
           (name = "USING_TS_IMPL", json = "true"),
         ],
       )

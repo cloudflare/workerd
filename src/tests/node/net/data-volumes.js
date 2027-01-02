@@ -2,17 +2,24 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-// Data shapes the echo tests do not produce: a peer trickling one byte at
-// a time (many small reads, coalescing allowed, nothing lost or
-// reordered), multi-byte UTF-8 split at every byte boundary by the peer
-// (setEncoding reassembles it exactly), and a burst of many one-byte
-// writes (every byte counted and delivered).
+// Data shapes the basic echo tests do not produce: a peer trickling one
+// byte at a time (many small reads, coalescing allowed, nothing lost or
+// reordered), multi-byte UTF-8 echoed one byte per read (setEncoding
+// reassembles it exactly), and a burst of many one-byte writes (every
+// byte counted and delivered).
 
 import { strictEqual, ok } from 'node:assert';
 import { Buffer } from 'node:buffer';
-import { echo, trickle, utf8Split, UTF8_SPLIT_TEXT, sink, once } from 'servers';
+import { echo, trickle, sink, once, echoSegments } from 'servers';
 
 const PATTERN_MODULUS = 251;
+
+// Two-, three- and four-byte sequences (é, €, 😀) between ASCII letters.
+const UTF8_SPLIT_TEXT = 'a\u00e9b\u20acc\u{1F600}d\u00e9\u20ac\u{1F600}e';
+
+function utf8SplitBytes() {
+  return Array.from(Buffer.from(UTF8_SPLIT_TEXT), (b) => Buffer.from([b]));
+}
 
 function patternChunk(offset, length) {
   const chunk = Buffer.alloc(length);
@@ -47,7 +54,7 @@ export const trickledBytesArriveInOrder = {
 // replacement character for a split sequence.
 export const splitUtf8IsReassembledBySetEncoding = {
   async test(ctrl, env) {
-    const socket = utf8Split(env);
+    const socket = echo(env);
     socket.setEncoding('utf8');
     let text = '';
     let events = 0;
@@ -57,11 +64,18 @@ export const splitUtf8IsReassembledBySetEncoding = {
       text += chunk;
       events++;
     });
-    await once(socket, 'end');
+    await once(socket, 'connect');
+    // Echo one byte at a time, waiting for each read (via bytesRead, since
+    // setEncoding buffers incomplete UTF-8 sequences without emitting
+    // 'data') so TCP cannot coalesce a multi-byte sequence into one read.
+    await echoSegments(socket, utf8SplitBytes(), () => socket.bytesRead);
+    const ended = once(socket, 'end');
+    const closed = once(socket, 'close');
+    socket.end();
+    await ended;
     strictEqual(text, UTF8_SPLIT_TEXT);
     ok(events > 1, 'the text arrived in a single event');
-    socket.end();
-    await once(socket, 'close');
+    await closed;
   },
 };
 
@@ -70,17 +84,23 @@ export const splitUtf8IsReassembledBySetEncoding = {
 // per chunk).
 export const splitUtf8BytesConcatenate = {
   async test(ctrl, env) {
-    const socket = utf8Split(env);
+    const socket = echo(env);
     const chunks = [];
     socket.on('data', (chunk) => chunks.push(chunk));
-    await once(socket, 'end');
+    await once(socket, 'connect');
+    const bytes = utf8SplitBytes();
+    await echoSegments(socket, bytes, () => socket.bytesRead);
+    const ended = once(socket, 'end');
+    const closed = once(socket, 'close');
+    socket.end();
+    await ended;
     strictEqual(Buffer.concat(chunks).toString('utf8'), UTF8_SPLIT_TEXT);
     strictEqual(
       Buffer.concat(chunks).length,
       Buffer.byteLength(UTF8_SPLIT_TEXT)
     );
-    socket.end();
-    await once(socket, 'close');
+    strictEqual(chunks.length, bytes.length);
+    await closed;
   },
 };
 

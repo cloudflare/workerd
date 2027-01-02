@@ -10,7 +10,7 @@
 // legacy-backpressure cell guards the original buggy accounting).
 
 import { strictEqual, ok, rejects, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Tracks a write's settlement without awaiting it: a regression here parks
 // the write, and an await would hang the cell.
@@ -144,7 +144,7 @@ export const backpressureAppliedAtReadableHwm = {
     // The first chunk is transformed and enqueued on both sides.
     strictEqual(w1state, 'fulfilled');
 
-    if (usingTsImpl) {
+    if (tsSpec) {
       // Backpressure holds the second write until the drain (spec).
       strictEqual(w2state, 'pending');
       const reader = ts.readable.getReader();
@@ -156,8 +156,11 @@ export const backpressureAppliedAtReadableHwm = {
       strictEqual(r2.value, 'b');
       await Promise.all([w1, w2]);
     } else {
-      // C++: only the race-independent prefix. The first chunk is
-      // always deliverable; w2's fate is nondeterministic (see above).
+      // C++, and TypeScript without spec_compliant_streams: only the
+      // race-independent prefix. The first chunk is always deliverable;
+      // w2's fate is nondeterministic in C++ (see above). TypeScript does
+      // not pull when the read takes the last chunk (readable ledger #5),
+      // so w2 stays parked until a read finds the queue empty.
       const reader = ts.readable.getReader();
       const r1 = await reader.read();
       strictEqual(r1.value, 'a');
@@ -231,7 +234,7 @@ export const writeReleasedByDequeueSurvivesSameTurnEnqueue = {
     ctl.enqueue('x');
     strictEqual((await read).value, 'A');
     await scheduler.wait(10);
-    strictEqual(write.value, usingTsImpl ? 'fulfilled' : 'pending');
+    strictEqual(write.value, tsSpec ? 'fulfilled' : 'pending');
     strictEqual((await reader.read()).value, 'x');
     strictEqual((await reader.read()).value, 'B');
     await scheduler.wait(1);
@@ -241,10 +244,11 @@ export const writeReleasedByDequeueSurvivesSameTurnEnqueue = {
 
 // The release's turn also errors the controller: the released write finds
 // the writable erroring and rejects without transforming. DIVERGENCE
-// (ledger #15): TS rejects with the writable's stored error (spec); C++ has
-// already dropped its writable reference and cleared the algorithms, so the
-// write takes the identity path into the errored readable and rejects with
-// that enqueue's TypeError.
+// (ledger #15): TypeScript with spec_compliant_streams rejects with the
+// writable's stored error (spec); C++ has already dropped its writable
+// reference and cleared the algorithms, so the write takes the identity
+// path into the errored readable and rejects with that enqueue's
+// TypeError, as TypeScript does without the flag.
 export const writeReleasedByReadThenErroredSameTurn = {
   async test() {
     let ctl;
@@ -270,7 +274,7 @@ export const writeReleasedByReadThenErroredSameTurn = {
     strictEqual((await read).value, 'x');
     await rejects(
       write,
-      usingTsImpl
+      tsSpec
         ? (e) => e === reason
         : {
             name: 'TypeError',

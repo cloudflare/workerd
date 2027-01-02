@@ -165,11 +165,9 @@ use io_channels::SubrequestChannel;
 
 // SAFETY: the shims instantiate cppRefTryUnwrap and cppRefWrap with api::Fetcher.
 unsafe impl jsg_cpp::CppResource for Fetcher {
+    const FULLY_QUALIFIED_NAME: &'static str = "workerd::api::Fetcher";
     fn class_name() -> &'static str {
         "Fetcher"
-    }
-    fn fully_qualified_name() -> &'static str {
-        "workerd::api::Fetcher"
     }
     unsafe fn try_unwrap(
         isolate: *mut v8::ffi::Isolate,
@@ -189,11 +187,9 @@ unsafe impl jsg_cpp::CppResource for Fetcher {
 
 // SAFETY: the shims instantiate cppRefTryUnwrap and cppRefWrap with api::DurableObjectClass.
 unsafe impl jsg_cpp::CppResource for DurableObjectClass {
+    const FULLY_QUALIFIED_NAME: &'static str = "workerd::api::DurableObjectClass";
     fn class_name() -> &'static str {
         "DurableObjectClass"
-    }
-    fn fully_qualified_name() -> &'static str {
-        "workerd::api::DurableObjectClass"
     }
     unsafe fn try_unwrap(
         isolate: *mut v8::ffi::Isolate,

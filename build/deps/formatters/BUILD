@@ -1,5 +1,7 @@
 load("@bazel_skylib//rules:native_binary.bzl", "native_binary")
 load("@npm//:prettier/package_json.bzl", prettier = "bin")
+load("@platforms//host:constraints.bzl", "HOST_CONSTRAINTS")
+load(":tools.bzl", "formatter_tools")
 
 config_setting(
     name = "linux_amd64",
@@ -92,6 +94,21 @@ native_binary(
     }),
     out = "rustfmt",
     tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+formatter_tools(
+    name = "tools",
+    prettier = "@@//:node_modules/prettier",
+    tags = ["manual"],
+    target_compatible_with = HOST_CONSTRAINTS,
+    tools = {
+        ":buildifier@rule": "buildifier",
+        ":clang-format@rule": "clang-format",
+        ":ruff@rule": "ruff",
+        ":rustfmt@rule": "rustfmt",
+        "@nodejs//:node_bin": "node",
+    },
     visibility = ["//visibility:public"],
 )
 

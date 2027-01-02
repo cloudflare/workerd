@@ -4,6 +4,7 @@
 
 #include "worker-factory-impl.h"
 
+#include <workerd/api/actor-call-retry.h>
 #include <workerd/api/sockets.h>
 #include <workerd/api/trace.h>
 #include <workerd/api/worker-rpc.h>
@@ -51,7 +52,8 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
       FromHandoff fromHandoff,
       kj::Maybe<kj::String> forwardedBy,
       kj::Array<kj::String> causedBy,
-      kj::Maybe<tracing::SpanContext> userSpanContext)
+      kj::Maybe<tracing::SpanContext> userSpanContext,
+      kj::Maybe<kj::TimePoint> actorRetryBy)
       : httpOverCapnpFactory(httpOverCapnpFactory),
         service(kj::mv(service)),
         cfBlobJson(kj::mv(cfBlobJson)),
@@ -59,7 +61,8 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
         fromHandoff(fromHandoff),
         forwardedBy(kj::mv(forwardedBy)),
         causedBy(kj::mv(causedBy)),
-        userSpanContext(kj::mv(userSpanContext)) {}
+        userSpanContext(kj::mv(userSpanContext)),
+        actorRetryBy(actorRetryBy) {}
 
   kj::Promise<void> getHttpService(GetHttpServiceContext context) override {
     IoChannelFactory::SubrequestMetadata metadata;
@@ -69,6 +72,7 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
     metadata.forwardedBy = kj::mv(forwardedBy);
     metadata.causedBy = kj::mv(causedBy);
     metadata.userSpanParent = takeUserSpanParent();
+    metadata.actorRetryBy = actorRetryBy;
     context.initResults(capnp::MessageSize{4, 1})
         .setHttp(httpOverCapnpFactory.kjToCapnp(getService()->startRequest(kj::mv(metadata))));
     return kj::READY_NOW;
@@ -135,6 +139,7 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
   kj::Maybe<kj::String> forwardedBy;
   kj::Array<kj::String> causedBy;
   kj::Maybe<tracing::SpanContext> userSpanContext;
+  kj::Maybe<kj::TimePoint> actorRetryBy;
 
   kj::Rc<IoChannelFactory::SubrequestChannel> getService() {
     auto result =
@@ -151,6 +156,7 @@ class WorkerdBootstrapImpl::EventDispatcherImpl final: public rpc::EventDispatch
     metadata.forwardedBy = kj::mv(forwardedBy);
     metadata.causedBy = kj::mv(causedBy);
     metadata.userSpanParent = takeUserSpanParent();
+    metadata.actorRetryBy = actorRetryBy;
     return getService()->startRequest(kj::mv(metadata));
   }
 
@@ -189,12 +195,20 @@ kj::Promise<void> WorkerdBootstrapImpl::startEvent(StartEventContext context) {
       userSpanContext = kj::mv(spanContext);
     }
   }
+  kj::Maybe<kj::TimePoint> actorRetryBy;
+  if (auto within = params.getActorRetryWithinNs(); within > 0) {
+    // No call retries for longer than the longest retry timeout a stub can set.
+    constexpr uint64_t MAX_NS =
+        api::UserDefinedRetryPolicy::MAX_CONFIGURABLE_TIMEOUT / kj::NANOSECONDS;
+    actorRetryBy =
+        kj::systemPreciseMonotonicClock().now() + kj::min(within, MAX_NS) * kj::NANOSECONDS;
+  }
   context.initResults(capnp::MessageSize{4, 1})
       .setDispatcher(
           kj::heap<EventDispatcherImpl>(httpOverCapnpFactory, service->addRef(), kj::mv(cfBlobJson),
               Persistent(params.getFromPersistentStub()), FromHandoff(params.getFromHandoff()),
               kj::mv(forwardedBy), KJ_MAP(object, params.getCausedBy()) { return kj::str(object); },
-              kj::mv(userSpanContext)));
+              kj::mv(userSpanContext), actorRetryBy));
   return kj::READY_NOW;
 }
 
@@ -281,8 +295,9 @@ class ClusterPeerPortImpl final: public rpc::WorkerdDebugPort::Server {
   }
 
   kj::Promise<void> getEntrypoint(GetEntrypointContext context) override {
-    auto target = subrequest_channel_into_kj(
-        server->resolve_peer_cache(*session, toRust(context.getParams().getService())));
+    auto params = context.getParams();
+    auto target = subrequest_channel_into_kj(server->resolve_peer_entrypoint(
+        *session, toRust(params.getService()), toRust(params.getEntrypoint())));
     context.initResults(capnp::MessageSize{4, 1})
         .setEntrypoint(kj::heap<WorkerdBootstrapImpl>(
             kj::mv(target), httpOverCapnpFactory, TrustCallerTrace::YES));
@@ -491,6 +506,15 @@ kj::Own<RpcClient> rpc_client_debug_entrypoint(const RpcClient& session, ::rust:
       impl.factory, kj::addRef(*impl.session), request.send().getEntrypoint()));
 }
 
+kj::Own<RpcClient> rpc_client_debug_system_alarms(const RpcClient& session) {
+  auto& impl = session.getImpl();
+  auto peer = impl.session->bootstrap.castAs<rpc::WorkerdDebugPort>();
+  auto request = peer.getEntrypointRequest();
+  request.setEntrypoint("system-alarms");
+  return kj::heap<RpcClient>(kj::heap<RpcClient::Impl>(
+      impl.factory, kj::addRef(*impl.session), request.send().getEntrypoint()));
+}
+
 kj::Promise<rust::worker::CustomEventResult> rpc_client_custom_event(const RpcClient& client,
     kj::Own<WorkerInterface::CustomEvent> event,
     kj::Maybe<::rust::Str> cfBlobJson) {
@@ -530,6 +554,9 @@ kj::Own<WorkerInterface> startRpcRequest(const RpcClient& client,
   auto causedBy = request.initCausedBy(metadata->causedBy.size());
   for (auto i: kj::indices(metadata->causedBy)) causedBy.set(i, metadata->causedBy[i]);
   setValidUserSpanContext(request, *metadata);
+  if (auto within = request_metadata_actor_retry_within_ns(*metadata); within > 0) {
+    request.setActorRetryWithinNs(within);
+  }
   auto dispatcher = request.send().getDispatcher();
   auto& factory = impl.factory.getImpl();
   return kj::heap<RpcWorkerInterface>(factory.httpOverCapnpFactory, factory.byteStreamFactory,

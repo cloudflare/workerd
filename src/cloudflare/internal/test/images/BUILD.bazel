@@ -8,3 +8,12 @@ wd_test(
     args = ["--experimental"],
     data = glob(["*.js"]) + ["//src/cloudflare/internal/test:instrumentation-test-helper.js"],
 )
+
+wd_test(
+    src = "images-base64-padding-test.wd-test",
+    args = ["--experimental"],
+    data = [
+        "images-base64-padding-test.js",
+        "images-upstream-mock.js",
+    ],
+)

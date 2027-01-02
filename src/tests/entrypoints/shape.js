@@ -13,7 +13,7 @@ import {
   specCompliantPropertyAttributes,
   usingTsImpl,
 } from 'which-impl';
-import { attributesOf } from 'helpers';
+import { attributesOf, caught } from 'helpers';
 
 const kInternalClass = Symbol.for('cloudflare:internal-class');
 
@@ -103,10 +103,51 @@ export function prototypeProperty(entry) {
 // util.inspect() names the class and shows `ctx` and `env`.
 export function inspected(entry, ctx) {
   const instance = new entry.ctor(ctx, { A: 1 });
-  const ctxName =
-    entry.name === 'DurableObject' ? 'DurableObjectState' : 'ExecutionContext';
   strictEqual(
     inspect(instance, { depth: 0 }),
-    `${entry.name} { ctx: [${ctxName}], env: [Object] }`
+    `${entry.name} { ctx: [${entry.ctxClass}], env: [Object] }`
   );
+}
+
+// What tools see: both the constructor and its prototype are extensible,
+// util.inspect() shows the constructor as a function, a subclass as a class
+// and its prototype by its tag, and Object.prototype.toString() calls the
+// constructor a Function. Reading `caller` or `arguments` is ledger row 4.
+export function introspection(entry, ctx) {
+  const C = entry.ctor;
+  ok(Object.isExtensible(C));
+  ok(Object.isExtensible(C.prototype));
+  ok(!Object.isFrozen(C.prototype));
+  strictEqual(Object.prototype.toString.call(C), '[object Function]');
+  strictEqual(inspect(C), `[Function: ${entry.name}]`);
+  strictEqual(
+    inspect(C.prototype),
+    hasToStringTag ? `Object [${entry.cppName}] {}` : '{}'
+  );
+  class Sub extends C {}
+  strictEqual(inspect(Sub), `[class Sub extends ${entry.name}]`);
+  strictEqual(inspect(Object.create(C.prototype)), `${entry.name} {}`);
+
+  const instance = new C(ctx, { A: 1 });
+  instance.extra = 1;
+  strictEqual(
+    inspect(instance, { depth: 0 }),
+    `${entry.name} { ctx: [${entry.ctxClass}], env: [Object], extra: 1 }`
+  );
+  Object.setPrototypeOf(instance, null);
+  delete instance.extra;
+  strictEqual(
+    inspect(instance, { depth: 0 }),
+    `[${entry.name}: null prototype] {\n  ctx: [${entry.ctxClass}],\n  env: [Object]\n}`
+  );
+
+  ok(!Object.hasOwn(C, 'caller'));
+  ok(!Object.hasOwn(C, 'arguments'));
+  for (const key of ['caller', 'arguments']) {
+    if (usingTsImpl) {
+      ok(caught(() => C[key]) instanceof TypeError);
+    } else {
+      strictEqual(C[key], null);
+    }
+  }
 }

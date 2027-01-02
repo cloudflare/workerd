@@ -148,6 +148,13 @@ enum StringHandleOrBool<'s> {
     Bool(bool),
 }
 
+/// `kj::OneOf<kj::Array<kj::byte>, kj::String>`.
+#[jsg_oneof]
+enum BytesOrString {
+    Bytes(jsg::Bytes),
+    String(String),
+}
+
 #[jsg_resource]
 struct VariantContext;
 
@@ -281,6 +288,14 @@ impl VariantContext {
         match value {
             Uint8ArrayOrString::Bytes(bytes) => format!("bytes:{}", bytes.len()),
             Uint8ArrayOrString::String(s) => format!("string:{s}"),
+        }
+    }
+
+    #[jsg_method]
+    pub fn take_bytes_or_string(&self, lock: &mut jsg::Lock<'_>, value: BytesOrString) -> String {
+        match value {
+            BytesOrString::Bytes(bytes) => format!("bytes:{:?}", bytes.into_vec(lock)),
+            BytesOrString::String(s) => format!("string:{s}"),
         }
     }
 
@@ -624,5 +639,27 @@ fn boolean_variant_coerces_in_the_last_pass() {
             "cx.takeStringHandleOrBool(undefined)",
             "bool:false",
         );
+    });
+}
+
+/// A `jsg::Bytes` variant takes an `ArrayBuffer` or any view, as C++ JSG's `kj::Array<kj::byte>`
+/// does, before a string variant would coerce one.
+#[test]
+fn bytes_variant_takes_buffer_sources() {
+    with_context(|lock, ctx| {
+        expect_eval(
+            lock,
+            ctx,
+            "cx.takeBytesOrString(new Uint8Array([1, 2]).buffer)",
+            "bytes:[1, 2]",
+        );
+        expect_eval(
+            lock,
+            ctx,
+            "cx.takeBytesOrString(new DataView(new Uint8Array([3]).buffer))",
+            "bytes:[3]",
+        );
+        expect_eval(lock, ctx, "cx.takeBytesOrString('ab')", "string:ab");
+        expect_eval(lock, ctx, "cx.takeBytesOrString(5)", "string:5");
     });
 }

@@ -25,14 +25,14 @@ export const test = {
       durable_object_storage_put: 18,
       durable_object_storage_get: 19,
       durable_object_storage_transaction: 10,
-      durable_object_subrequest: 52,
+      durable_object_subrequest: 53,
       // Inner spans nested under durable_object_subrequest: jsRpcSession for RPC
       // dispatches (one per call, client-side only -- the server's jsrpc-typed
       // onset is its equivalent), fetch for fetch dispatches.
-      jsRpcSession: 40,
+      jsRpcSession: 41,
       fetch: 12,
-      // jsRpcCall: 40 client-side + 40 server-side.
-      jsRpcCall: 80,
+      // jsRpcCall: 41 client-side + 41 server-side.
+      jsRpcCall: 82,
       durable_object_storage_deleteAll: 1,
       createStringTable: 4,
       runActorFunc: 4,
@@ -43,6 +43,7 @@ export const test = {
       testRollbackAlarmInit: 1,
       testCursorUaf: 1,
       testCursorClose: 1,
+      testCursorReadAfterError: 1,
       stashCursor: 1,
       closeOtherCursor: 1,
       closeStashedCursor: 1,

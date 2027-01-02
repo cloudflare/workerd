@@ -88,7 +88,7 @@
               },
               "file_type": {
                 "type": "string",
-                "enum": ["archive", "executable"]
+                "enum": ["archive", "file", "executable"]
               },
               "freeze_version": {
                 "type": "string"
@@ -251,6 +251,9 @@
                 "type": "string"
               },
               "freeze_version": {
+                "type": "string"
+              },
+              "repo_name": {
                 "type": "string"
               },
               "patches": {

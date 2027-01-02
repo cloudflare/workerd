@@ -11,6 +11,14 @@ import { env } from 'cloudflare:workers';
 // USING_TS_IMPL binding.
 export const usingTsImpl = env.USING_TS_IMPL === true;
 
+// True when the TypeScript implementation follows the spec, under
+// spec_compliant_streams. Without the flag, the TypeScript implementation
+// reproduces the C++ behaviors, so a test of a divergence the flag removes
+// branches on this rather than on usingTsImpl.
+export const tsSpec =
+  usingTsImpl &&
+  globalThis.Cloudflare.compatibilityFlags['spec_compliant_streams'] === true;
+
 // True in the writable-cpp-pedantic cell: the dateless opt-in pedantic_wpt
 // flag aligns several C++ writable behaviors with the spec.
 export const pedanticWpt =

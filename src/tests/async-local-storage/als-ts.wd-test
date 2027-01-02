@@ -1,0 +1,31 @@
+using Workerd = import "/workerd/workerd.capnp";
+using AlsModules = import "als-modules.capnp";
+
+# Runs the AsyncLocalStorage suite against the TypeScript classes
+# (src/node/internal/async_local_storage.ts, under TS_ASYNC_LOCAL_STORAGE).
+#
+# No compatibilityDate: the wd_test variants supply the date axis, and the
+# tests must hold at both extremes (bind_asynclocalstorage_snapshot_to_request
+# and set_tostring_tag are on only at the newer one).
+
+const unitTests :Workerd.Config = (
+  v8Flags = ["--expose-gc"],
+  services = [
+    ( name = "als-ts",
+      worker = (
+        modules = AlsModules.modules,
+        compatibilityFlags = ["nodejs_compat", "enable_weak_ref", "rpc"],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "true"),
+          (name = "SELF", service = "als-ts"),
+          (name = "TERMINATOR", durableObjectNamespace = "Terminator"),
+        ],
+        durableObjectNamespaces = [
+          (className = "Terminator", uniqueKey = "als-suite-terminator"),
+        ],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-async-local-storage"],
+);

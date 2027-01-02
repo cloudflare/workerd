@@ -9,16 +9,17 @@
 // pinned for C++; hard-coded in TypeScript) — the sync-throw side lives in
 // the legacy-throws cell.
 
-import { strictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { deepStrictEqual, strictEqual, rejects } from 'node:assert';
+import { pedanticWpt, tsSpec } from 'which-impl';
 
-// A close() racing an immediate abort(). Under C++ the close hook runs
-// synchronously from writer.close(), so its throw is in flight when the
-// abort arrives: close and abort both reject with the thrown error, and
-// closed rejects with the abort reason (undefined). Under TypeScript the
-// close is still queued at abort time ([[started]] gating), the erroring
-// pass rejects it with the abort reason, the close hook NEVER runs, and
-// the abort fulfills.
+// A close() racing an immediate abort(). Under C++, and TypeScript without
+// spec_compliant_streams, the close hook runs synchronously from
+// writer.close(), so its throw is in flight when the abort arrives: close
+// and abort both reject with the thrown error, and closed rejects with the
+// abort reason (undefined). Under TypeScript with it the close is still
+// queued at abort time ([[started]] gating), the erroring pass rejects it
+// with the abort reason, the close hook NEVER runs, and the abort
+// fulfills.
 export const writableStreamCloseThrowRejectsPromises = {
   async test() {
     let closeCalled = false;
@@ -40,7 +41,7 @@ export const writableStreamCloseThrowRejectsPromises = {
     strictEqual(res[2].status, 'rejected');
     strictEqual(res[2].reason, undefined);
 
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(closeCalled, false);
       strictEqual(res[0].reason, undefined);
       strictEqual(res[1].status, 'fulfilled');
@@ -70,10 +71,11 @@ export const writerDoubleClose = {
 
 // close() while a close queued before an abort waits on the sink's
 // abort(): the stream is already errored, but that close is rejected only
-// once abort() settles, so it is still queued. TypeScript checks the
-// queued close first and rejects with 'Stream is already closing' (spec:
-// both close() methods check it before WritableStreamClose checks the
-// state); C++ rejects with the abort reason. Through the writer and,
+// once abort() settles, so it is still queued. TypeScript with
+// spec_compliant_streams checks the queued close first and rejects with
+// 'Stream is already closing' (spec: both close() methods check it before
+// WritableStreamClose checks the state); C++ rejects with the abort
+// reason. Through the writer and,
 // once it is released, the stream alike (ledger #19). Once abort()
 // settles, the queued close rejects with the abort reason and the abort
 // fulfills (parity).
@@ -108,7 +110,7 @@ export const closeWhileQueuedCloseAwaitsAbort = {
         writer.releaseLock();
         close = ws.close();
       }
-      if (usingTsImpl) {
+      if (tsSpec) {
         await rejects(close, {
           name: 'TypeError',
           message: 'Stream is already closing',
@@ -121,5 +123,58 @@ export const closeWhileQueuedCloseAwaitsAbort = {
       await rejects(queuedClose, (e) => e === reason);
       strictEqual(await abort, undefined);
     }
+  },
+};
+
+// DIVERGENCE (ledger #22): a write while the stream's close is queued or
+// in flight rejects with TypeError, with C++'s text, which names a
+// ReadableStream, except under TypeScript with spec_compliant_streams.
+export const writeWhileClosing = {
+  async test() {
+    const message = tsSpec
+      ? 'Cannot write to a stream that is closing or closed'
+      : 'This ReadableStream is closed.';
+    // The close queued behind a write still in the sink.
+    const queued = new WritableStream({
+      write: () => new Promise(() => {}),
+    }).getWriter();
+    queued.write('a');
+    queued.close();
+    await rejects(queued.write('late'), { name: 'TypeError', message });
+    // The close in flight in the sink.
+    const inFlight = new WritableStream({
+      close: () => new Promise(() => {}),
+    }).getWriter();
+    await inFlight.write('a');
+    inFlight.close();
+    await rejects(inFlight.write('late'), { name: 'TypeError', message });
+  },
+};
+
+// DIVERGENCE (ledger #23): without pedantic_wpt, C++ completes the close of
+// a sink without close() inside the close() call when nothing is queued or
+// in flight. The stream is then closed: desiredSize is 0, and a write
+// rejects with the closed stream's text. Under pedantic_wpt, and in
+// TypeScript with spec_compliant_streams, the close completes a microtask
+// later, and a write meanwhile meets a closing stream (ledger #22).
+export const closeWithoutSinkCloseCompletesAtOnce = {
+  async test() {
+    const atOnce = !tsSpec && !pedanticWpt;
+    const order = [];
+    const writer = new WritableStream({ write() {} }).getWriter();
+    const closing = writer.close();
+    closing.then(() => order.push('close'));
+    writer.closed.then(() => order.push('closed'));
+    strictEqual(writer.desiredSize, atOnce ? 0 : 1);
+    let message = 'This WritableStream has been closed.';
+    if (tsSpec) {
+      message = 'Cannot write to a stream that is closing or closed';
+    } else if (pedanticWpt) {
+      message = 'This ReadableStream is closed.';
+    }
+    await rejects(writer.write('late'), { name: 'TypeError', message });
+    await closing;
+    await writer.closed;
+    deepStrictEqual(order, ['close', 'closed']);
   },
 };

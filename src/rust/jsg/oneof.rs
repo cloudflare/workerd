@@ -39,7 +39,7 @@ use crate::v8;
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnionMember {
-    /// A resource type (`jsg::Rc<R>`).
+    /// A resource type: a Rust resource (`jsg::Rc<R>`) or a C++ one (`jsg_cpp::Ref<T>`).
     Resource,
     /// Any other type that is not a string, numeric or boolean type, such as
     /// an array, a typed array or a struct (C++ JSG's `IsFallibleType`).
@@ -116,9 +116,9 @@ pub struct UnionTypes {
     pub string: u32,
     /// The object type, `jsg::v8::Local<'s, jsg::v8::Object>`.
     pub object: u32,
-    /// Interface-like types: resources. C++ JSG's buffer sources, such as `kj::Array<kj::byte>`,
-    /// have no counterpart: `Vec<u8>` is a sequence, and a typed array handle is in no category,
-    /// as C++ JSG's `v8::Local<v8::Uint8Array>` is.
+    /// Interface-like types: resources (`jsg::Rc<R>`, `jsg_cpp::Ref<T>`) and `jsg::Bytes`, the
+    /// buffer source type, as C++ JSG's `kj::Array<kj::byte>` is. `Vec<u8>` is a sequence, and a
+    /// typed array handle is in no category, as C++ JSG's `v8::Local<v8::Uint8Array>` is.
     pub interface_like: u32,
     /// Dictionary-like types: dictionaries and records (`jsg::Dict<V>`).
     pub dictionary_like: u32,

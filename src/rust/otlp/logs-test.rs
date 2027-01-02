@@ -13,6 +13,7 @@ fn buffer() -> LogBuffer {
             trace_id: (1..=16).collect(),
             trace_flags: 1,
             omit_timestamps: false,
+            redact_query_string: false,
         },
         resource,
         defaults,
@@ -95,6 +96,93 @@ fn logs_are_batched_until_flushed() {
     let records = decode(&late.unwrap());
     assert_eq!(records[0].severity_number(), proto::SeverityNumber::Debug);
     assert!(buffer.flush().is_none());
+}
+
+/// The attributes of a log added to `buffer` now, which is handed out on its own.
+fn log_attributes(buffer: &mut LogBuffer) -> Vec<proto::KeyValue> {
+    buffer.flush();
+    let batch = buffer.add_log(SPAN, T0, Level::Log, r#"["hi"]"#, false, Vec::new());
+    decode(&batch.unwrap()).remove(0).attributes
+}
+
+#[test]
+fn default_attributes_can_be_set_later() {
+    let mut buffer = buffer();
+    let entrypoint = key_value("cloudflare.entrypoint", "MyEntrypoint");
+    assert_eq!(log_attributes(&mut buffer), vec![entrypoint.clone()]);
+
+    let mut trigger = Attributes::default();
+    trigger.push("cloudflare.handler_type", "jsrpc");
+    trigger.push("jsrpc.method", "first");
+    buffer.set_default_attributes(trigger);
+    let mut method = Attributes::default();
+    method.push("jsrpc.method", "second");
+    buffer.set_default_attributes(method);
+    let expected = vec![
+        entrypoint,
+        key_value("cloudflare.handler_type", "jsrpc"),
+        key_value("jsrpc.method", "second"),
+    ];
+    assert_eq!(log_attributes(&mut buffer), expected);
+
+    // An exception gets them after its own.
+    let batch = buffer.add_exception(SPAN, T0, "Error".to_owned(), String::new(), None);
+    let attributes = decode(&batch.unwrap()).remove(0).attributes;
+    assert_eq!(attributes[0], key_value("exception.type", "Error"));
+    assert_eq!(attributes[1..], expected);
+}
+
+/// The `url.full` of a log whose buffer was given `url` when it was made, or later.
+fn logged_url(redact_query_string: bool, url: &str, later: bool) -> proto::KeyValue {
+    let mut defaults = Attributes::default();
+    defaults.push("url.full", url);
+    let (initial, set_later) = if later {
+        (Attributes::default(), Some(defaults))
+    } else {
+        (defaults, None)
+    };
+    let mut resource = Attributes::default();
+    resource.push("service.name", "my-worker");
+    let options = Options {
+        trace_id: (1..=16).collect(),
+        trace_flags: 1,
+        omit_timestamps: false,
+        redact_query_string,
+    };
+    let mut buffer = LogBuffer::new(options, resource, initial);
+    if let Some(defaults) = set_later {
+        buffer.set_default_attributes(defaults);
+    }
+    log_attributes(&mut buffer).remove(0)
+}
+
+#[test]
+fn default_url_is_redacted_when_asked() {
+    let url = "https://user:pw@example.com/path?token=secret#top";
+    for later in [false, true] {
+        assert_eq!(logged_url(false, url, later), key_value("url.full", url));
+        assert_eq!(
+            logged_url(true, url, later),
+            key_value("url.full", "https://example.com/path")
+        );
+    }
+}
+
+#[test]
+fn long_default_strings_are_cut_after_redaction() {
+    let long = "x".repeat(MAX_DEFAULT_STRING_BYTES);
+    let url = format!("https://example.com/path?{long}");
+    for later in [false, true] {
+        assert_eq!(
+            logged_url(false, &url, later),
+            key_value("url.full", &url[..MAX_DEFAULT_STRING_BYTES])
+        );
+        // The query is what made it long.
+        assert_eq!(
+            logged_url(true, &url, later),
+            key_value("url.full", "https://example.com/path")
+        );
+    }
 }
 
 #[test]
@@ -281,6 +369,7 @@ fn an_invocation_gets_the_defaults_its_root_span_lacks() {
             trace_id: (1..=16).collect(),
             trace_flags: 1,
             omit_timestamps: false,
+            redact_query_string: false,
         },
         resource,
         defaults,
@@ -390,6 +479,7 @@ fn timestamps_can_be_omitted() {
             trace_id: vec![0; 16],
             trace_flags: 0,
             omit_timestamps: true,
+            redact_query_string: false,
         },
         Attributes::default(),
         Attributes::default(),

@@ -112,7 +112,7 @@ const services :List(Workerd.Service) = [
         ( name = "cluster-worker.js", esModule = embed "cluster-worker.js" ),
       ],
       compatibilityDate = "2026-01-01",
-      compatibilityFlags = ["nodejs_compat", "allow_irrevocable_stub_storage"],
+      compatibilityFlags = ["nodejs_compat", "allow_irrevocable_stub_storage", "unsafe_module"],
       bindings = [
         ( name = "COUNTER", durableObjectNamespace = "Counter" ),
         ( name = "NODE_ID", fromEnvironment = "NODE_ID" ),

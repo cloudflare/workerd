@@ -19,7 +19,7 @@ timeout and byte-accounting logic around them.
 
 ## Infrastructure
 
-A node sidecar (`tcp-servers.js`) runs eight TCP servers whose ports arrive
+A node sidecar (`tcp-servers.js`) runs seven TCP servers whose ports arrive
 through `fromEnvironment` bindings (plus `SIDECAR_HOSTNAME`):
 
 - **echo** (`NET_ECHO_PORT`): echoes every byte; ends after the client ends.
@@ -34,9 +34,6 @@ through `fromEnvironment` bindings (plus `SIDECAR_HOSTNAME`):
   (RST, no FIN) on the client's first bytes.
 - **trickle** (`NET_TRICKLE_PORT`): writes bytes 0..1999 (`i % 251`) one
   per millisecond, then ends.
-- **utf8-split** (`NET_UTF8_SPLIT_PORT`): writes `UTF8_SPLIT_TEXT`
-  (`servers.js`; 2-, 3- and 4-byte sequences) one byte per millisecond, so
-  every sequence is split at every boundary, then ends.
 
 Both cells need `experimental` (the `connect()` socket) and an `internet`
 network service allowing `private`.

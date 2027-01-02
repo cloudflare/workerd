@@ -1,0 +1,34 @@
+using Workerd = import "/workerd/workerd.capnp";
+using ValueEventModules = import "value-events-modules.capnp";
+
+# The main cell, against the TypeScript implementation
+# (src/per_isolate/events/, under TS_EVENT_TARGET), plus the dateless opt-in
+# flags:
+# - pedantic_wpt: isTrusted is an own property of each event.
+# - spec_compliant_property_attributes: Web IDL's accessor names and
+#   function lengths.
+# - immutable_api_prototypes: the constructors' `prototype` is read-only.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "events-value-events-ts-opt-in",
+      worker = (
+        modules = ValueEventModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "expose_global_message_channel",
+          "workers_api_getters_setters_on_prototype",
+          "set_tostring_tag",
+          "pedantic_wpt",
+          "spec_compliant_property_attributes",
+          "immutable_api_prototypes",
+        ],
+        bindings = [
+          (name = "subrequest", service = "events-value-events-ts-opt-in"),
+          (name = "USING_TS_IMPL", json = "true"),
+        ],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-event-target"],
+);

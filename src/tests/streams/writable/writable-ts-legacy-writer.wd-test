@@ -1,0 +1,25 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# writable-cpp-legacy-writer.wd-test's modules against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate), with the same flags
+# omitted, so spec_compliant_streams, capture_async_api_throws and
+# writable_stream_spec_compliant_writer are off and the TypeScript
+# implementation reproduces C++'s earlier writer behaviors. The BUILD rule
+# disables the @all-compat-flags variant, which would turn the omitted
+# flags back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-writable-ts-legacy-writer",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-writer-main.js"),
+          (name = "legacy-writer", esModule = embed "legacy-writer.js"),
+        ],
+        compatibilityFlags = ["nodejs_compat", "streams_enable_constructors"],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

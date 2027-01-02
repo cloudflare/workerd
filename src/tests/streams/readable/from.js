@@ -9,7 +9,7 @@
 // and ArrayBufferView divergences, and the exact rejection messages.
 
 import { strictEqual, deepStrictEqual, rejects, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 import { drainToArray, rejectionOf } from 'helpers';
 
 export const readableStreamFromAsyncGenerator = {
@@ -218,14 +218,15 @@ export const readableStreamFromCancelResolvesWhenReturnMissing = {
 };
 
 // DIVERGENCE, three ways from the spec (which REJECTS strings as
-// iterables — the WPT from.any expectation): C++ iterates the string,
-// yielding one chunk per code unit; TypeScript adopts it as a single
+// iterables — the WPT from.any expectation): C++, and TypeScript without
+// spec_compliant_streams, iterate the string through its @@iterator, one
+// chunk per code point; TypeScript with the flag adopts it as a single
 // chunk.
 export const fromString = {
   async test() {
     const rs = ReadableStream.from('hi');
     const chunks = await drainToArray(rs);
-    if (usingTsImpl) {
+    if (tsSpec) {
       deepStrictEqual(chunks, ['hi']);
     } else {
       deepStrictEqual(chunks, ['h', 'i']);
@@ -233,8 +234,8 @@ export const fromString = {
   },
 };
 
-// The exact cancel-rejection messages for broken return() differ, on async
-// and sync iterators alike.
+// The cancel-rejection messages for broken return() are C++'s except under
+// TypeScript with spec_compliant_streams, on async and sync iterators alike.
 export const fromReturnValidationMessages = {
   async test() {
     {
@@ -249,7 +250,7 @@ export const fromReturnValidationMessages = {
       });
       await rejects(rs.getReader().cancel('why'), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'Iterator return() is not a function'
           : "Property 'return' is not a function",
       });
@@ -268,9 +269,9 @@ export const fromReturnValidationMessages = {
       });
       await rejects(rs.getReader().cancel('why'), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'The return method must return an object'
-          : /Incorrect type for Promise/,
+          : "Incorrect type for Promise: the Promise did not resolve to 'GeneratorNext'.",
       });
     }
     {
@@ -285,7 +286,7 @@ export const fromReturnValidationMessages = {
       });
       await rejects(rs.getReader().cancel('why'), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'Iterator return() is not a function'
           : "Property 'return' is not a function",
       });
@@ -304,7 +305,7 @@ export const fromReturnValidationMessages = {
       });
       await rejects(rs.getReader().cancel('why'), {
         name: 'TypeError',
-        message: usingTsImpl
+        message: tsSpec
           ? 'The return method must return an object'
           : "Callback returned incorrect type; expected 'Promise'",
       });
@@ -532,14 +533,15 @@ export const fromCancelReturnLookup = {
   },
 };
 
-// DIVERGENCE (ledger #27): an ArrayBufferView is one chunk in TS, as a
-// string is (#12). C++ iterates a typed array element by element and
-// rejects a DataView (the spec does both).
+// DIVERGENCE (ledger #27): an ArrayBufferView is one chunk in TS with
+// spec_compliant_streams, as a string is (#12). C++, and TS without the
+// flag, iterate a typed array element by element and reject a DataView
+// (the spec does both).
 export const fromArrayBufferViewIsOneChunk = {
   async test() {
     const bytes = new Uint8Array([1, 2, 3]);
     const chunks = await drainToArray(ReadableStream.from(bytes));
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(chunks.length, 1);
       strictEqual(chunks[0], bytes);
       const view = new DataView(new ArrayBuffer(2));
@@ -557,16 +559,17 @@ export const fromArrayBufferViewIsOneChunk = {
   },
 };
 
-// DIVERGENCE (ledger #28): the async-from-sync iterator's steps. TS follows
-// the spec's operation order (its schedule is ledger #29): an async
+// DIVERGENCE (ledger #28): the async-from-sync iterator's steps. TS with
+// spec_compliant_streams follows the spec's operation order (its schedule
+// is ledger #29): an async
 // iterator's final result has only `done` read; a sync
 // iterator whose value rejects while not done is closed through return();
 // the value of a sync iterator's final result, and of its return() result,
 // is resolved, so a rejection rejects the read or the cancel (and does not
 // call return() again); a `next` that is not callable rejects the read.
-// C++ reads `value` of the final result too, leaves the sync iterator open,
-// does not resolve the return() result's value, and ends the stream on a
-// non-callable `next`.
+// C++, and TS without the flag, read `value` of the final result too,
+// leave the sync iterator open, do not resolve the return() result's
+// value, and end the stream on a non-callable `next`.
 export const fromIteratorProtocolEdges = {
   async test() {
     {
@@ -594,9 +597,7 @@ export const fromIteratorProtocolEdges = {
       deepStrictEqual(await drainToArray(rs), [0]);
       deepStrictEqual(
         log,
-        usingTsImpl
-          ? ['done', 'value', 'done']
-          : ['done', 'value', 'done', 'value']
+        tsSpec ? ['done', 'value', 'done'] : ['done', 'value', 'done', 'value']
       );
     }
     {
@@ -616,7 +617,7 @@ export const fromIteratorProtocolEdges = {
         },
       });
       strictEqual(await rejectionOf(rs.getReader().read()), valueError);
-      strictEqual(returnCalls, usingTsImpl ? 1 : 0);
+      strictEqual(returnCalls, tsSpec ? 1 : 0);
     }
     {
       const doneError = new Error('done value');
@@ -664,7 +665,7 @@ export const fromIteratorProtocolEdges = {
         },
       });
       const cancelled = rs.cancel('why');
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(await rejectionOf(cancelled), returnError);
       } else {
         await cancelled;
@@ -679,7 +680,7 @@ export const fromIteratorProtocolEdges = {
         },
       });
       const reader = rs.getReader();
-      if (usingTsImpl) {
+      if (tsSpec) {
         await rejects(reader.read(), TypeError);
       } else {
         strictEqual((await reader.read()).done, true);
@@ -707,9 +708,10 @@ async function ticksToSettle(start) {
 // measured against an async iterator whose next()/return() returns an
 // already-settled promise. The spec lands both on the same tick; when
 // next()/return() throws, it settles the sync one two ticks after the async
-// one. TS reacts to the async-from-sync continuation directly: a sync read
-// or cancel settles two ticks before the async one, and a throwing one in
-// the same tick. C++: one tick before, and the same tick.
+// one. TS with spec_compliant_streams reacts to the async-from-sync
+// continuation directly: a sync read or cancel settles two ticks before the
+// async one, and a throwing one in the same tick. C++, and TS without the
+// flag: one tick before, and the same tick.
 export const fromSyncIterableSettlesEarly = {
   async test() {
     const asyncOf = (iterator) =>
@@ -761,7 +763,7 @@ export const fromSyncIterableSettlesEarly = {
     );
     deepStrictEqual(
       { readLead, cancelLead, throwingReadLead, throwingCancelLead },
-      usingTsImpl
+      tsSpec
         ? {
             readLead: 2,
             cancelLead: 2,

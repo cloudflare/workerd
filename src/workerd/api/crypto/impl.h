@@ -27,8 +27,17 @@ using BIGNUM = struct bignum_st;
 
 // Wrap calls to OpenSSL's EVP_* interface (and similar APIs) in this macro to
 // deal with errors.
-#define OSSLCALL(...)                                                                              \
-  if ((__VA_ARGS__) != 1) ::workerd::api::throwOpensslError(__FILE__, __LINE__, #__VA_ARGS__)
+#define OSSLCALL(...) OSSLCALL_IMPL((__VA_ARGS__), #__VA_ARGS__, )
+
+// Like OSSLCALL(), but if the call fails, first runs `onFailure` with the OpenSSL errors still
+// queued. `onFailure` can throw a more specific error.
+#define OSSLCALL_ON_FAILURE(onFailure, ...) OSSLCALL_IMPL((__VA_ARGS__), #__VA_ARGS__, onFailure)
+
+#define OSSLCALL_IMPL(call, code, onFailure)                                                       \
+  if (call != 1) {                                                                                 \
+    onFailure;                                                                                     \
+    ::workerd::api::throwOpensslError(__FILE__, __LINE__, code);                                   \
+  }
 
 #define UNWRAP_JWK_BIGNUM(value, ...)                                                              \
   JSG_REQUIRE_NONNULL(decodeBase64Url(JSG_REQUIRE_NONNULL((value), __VA_ARGS__)), __VA_ARGS__)

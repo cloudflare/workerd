@@ -11,9 +11,32 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env } from 'node:process';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert';
 import { serve } from '../wrangler-serve.mjs';
+
+// Each case starts one or more `workerd` processes, so Bazel runs the cases
+// in shards (`shard_count`): a shard runs every SHARDS-th case declared,
+// starting at its SHARD-th.
+const SHARDS = Number(env.TEST_TOTAL_SHARDS ?? 1);
+const SHARD = Number(env.TEST_SHARD_INDEX ?? 0);
+assert.ok(
+  Number.isInteger(SHARDS) &&
+    SHARDS >= 1 &&
+    Number.isInteger(SHARD) &&
+    SHARD >= 0 &&
+    SHARD < SHARDS,
+  `invalid shard ${env.TEST_SHARD_INDEX}/${env.TEST_TOTAL_SHARDS}`
+);
+if (env.TEST_SHARD_STATUS_FILE !== undefined) {
+  await writeFile(env.TEST_SHARD_STATUS_FILE, '');
+}
+let declared = 0;
+function test(...args) {
+  if (declared++ % SHARDS === SHARD) {
+    nodeTest(...args);
+  }
+}
 
 const WRANGLER = {
   main: 'index.js',
@@ -164,7 +187,7 @@ test(
   }
 );
 
-test('wrangler.jsonc with secrets.required', async (t) => {
+async function secretsProject() {
   const dir = await mkdtemp(join(env.TEST_TMPDIR ?? tmpdir(), 'env-secrets-'));
   await writeFile(
     join(dir, 'wrangler.jsonc'),
@@ -185,11 +208,14 @@ test('wrangler.jsonc with secrets.required', async (t) => {
       },
     };`
   );
+  return dir;
+}
+
+test('secrets.required: missing secret on serve and test', async (t) => {
+  const dir = await secretsProject();
 
   // Without --watch, a missing secret stops serve.
-  const clear = { API_KEY: undefined };
-  const watch = process.platform === 'win32' ? [] : ['--watch'];
-  const missing = await serve(dir, [], clear);
+  const missing = await serve(dir, [], { API_KEY: undefined });
   t.after(() => missing.stop?.());
   assert.strictEqual(missing.code, 1);
   assert.match(missing.stderr, /missing secret: API_KEY.*--env-file/);
@@ -204,6 +230,12 @@ test('wrangler.jsonc with secrets.required', async (t) => {
   );
   assert.strictEqual(tested.status, 0, tested.stderr);
   assert.match(tested.stderr, /warning: missing secret: API_KEY/);
+});
+
+test('secrets.required: --env-file and shell precedence', async (t) => {
+  const dir = await secretsProject();
+  const clear = { API_KEY: undefined };
+  const watch = process.platform === 'win32' ? [] : ['--watch'];
 
   // With secrets declared, --env-file supplies API_KEY and overrides existing
   // vars, while excluding undeclared keys; --watch reloads edits to the secret.

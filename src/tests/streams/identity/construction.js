@@ -19,7 +19,7 @@
 // negative values, Infinity and fractions kept, TypeError for a bigint).
 
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // FixedLengthStream does not expose expectedLength directly, but the coerced
 // value is observable through the highWaterMark cap: the writer's initial
@@ -45,11 +45,12 @@ export const identityBrandChecks = {
     const its = new IdentityTransformStream();
 
     // Intentional divergence: The C++ implementation has IdentityTransformStream
-    // inherit directly from TransformStream, while the TypeScript implementation
-    // does not. The TypeScript impl follows the established convention from
-    // Web Platform Apis like CompressionStream and TextEncoderStream which
-    // are transforms but do not inherit from TransformStream
-    if (usingTsImpl) {
+    // inherit directly from TransformStream, as TypeScript does without
+    // spec_compliant_streams, while TypeScript with the flag does not. That
+    // follows the established convention from Web Platform APIs like
+    // CompressionStream and TextEncoderStream, which are transforms but do not
+    // inherit from TransformStream.
+    if (tsSpec) {
       ok(!(its instanceof TransformStream));
     } else {
       ok(its instanceof TransformStream);
@@ -58,11 +59,18 @@ export const identityBrandChecks = {
     const fls = new FixedLengthStream(10);
     ok(fls instanceof IdentityTransformStream);
 
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(!(fls instanceof TransformStream));
     } else {
       ok(fls instanceof TransformStream);
     }
+
+    // The constructor does not inherit TransformStream's in either
+    // implementation: C++ links only the prototypes.
+    strictEqual(
+      Object.getPrototypeOf(IdentityTransformStream),
+      Function.prototype
+    );
   },
 };
 
@@ -253,12 +261,13 @@ export const highWaterMarkReadAndConvertedOnce = {
   },
 };
 
-// The conversion itself diverges (ledger #24): TypeScript applies the
-// WHATWG writable conversion (NaN or negative is a RangeError; Infinity
-// and fractions are kept; a bigint is a TypeError), the same for both
-// classes; C++ converts to a uint64 (TypeError for non-finite or negative
-// values; fractions truncate; a bigint converts) and narrows desiredSize
-// to a 32-bit int.
+// The conversion itself diverges (ledger #24): TypeScript under
+// spec_compliant_streams applies the WHATWG writable conversion (NaN or
+// negative is a RangeError; Infinity and fractions are kept; a bigint is a
+// TypeError), the same for both classes; C++ converts to a uint64
+// (TypeError for non-finite or negative values; fractions truncate; a
+// bigint converts) and narrows desiredSize to a 32-bit int. TypeScript
+// without the flag converts as C++ does.
 export const highWaterMarkConversionDivergence = {
   test() {
     // [highWaterMark, TS ITS, TS FLS(5), C++ ITS, C++ FLS(5)]
@@ -280,7 +289,7 @@ export const highWaterMarkConversionDivergence = {
           ),
           desiredSizeOrError(() => new FixedLengthStream(5, { highWaterMark })),
         ],
-        usingTsImpl ? [tsIts, tsFls] : [cppIts, cppFls],
+        tsSpec ? [tsIts, tsFls] : [cppIts, cppFls],
         String(highWaterMark)
       );
     }

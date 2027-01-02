@@ -27,7 +27,7 @@
 
 namespace workerd::api {
 
-// A custom allocator to be used by the zlib and brotli libraries.
+// A custom allocator to be used by the zlib, brotli, and zstd libraries.
 // The allocator should not and can not safely hold a reference to the jsg::Lock
 // instance. Therefore, we lookup the current jsg::Lock instance from the
 // isolate pointer and use that to get the external memory adjustment.
@@ -36,10 +36,18 @@ class CompressionAllocator final {
   CompressionAllocator(kj::Arc<const jsg::ExternalMemoryTarget>&& externalMemoryTarget);
 
   static void* AllocForZlib(void* data, uInt items, uInt size);
-  static void* AllocForBrotli(void* data, size_t size);
-  static void FreeForZlib(void* data, void* pointer);
+  static void* Alloc(void* data, size_t size);
+  static void Free(void* data, void* pointer);
 
-  // Reports the live zlib/brotli allocations as one field of the owning resource's node.
+  // Returns true if the current thread has an entered V8 isolate whose execution is terminating.
+  static bool isIsolateTerminating();
+
+  // Throws jsg::JsExceptionThrown if the current V8 isolate is terminating, so callers that would
+  // otherwise surface a catchable JS error after an allocation refusal propagate termination
+  // instead.
+  static void throwIfIsolateTerminating();
+
+  // Reports the live zlib/brotli/zstd allocations as one field of the owning resource's node.
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const;
 
  private:
@@ -286,6 +294,9 @@ class CodecStage final {
   // block by block as it is consumed.
   class OutputBuffer {
    public:
+    explicit OutputBuffer(kj::Maybe<jsg::ExternalMemoryAdjustment> memoryAdjustment)
+        : memoryAdjustment(kj::mv(memoryAdjustment)) {}
+
     void write(kj::ArrayPtr<const kj::byte> chunk);
 
     // Copies up to dest.size() bytes into dest, returning the count copied.
@@ -306,6 +317,10 @@ class CodecStage final {
     // Bytes of blocks.front() already pulled.
     size_t headOffset = 0;
     size_t total = 0;
+    // Accounts the buffered output bytes against V8 external memory so large
+    // unconsumed codec bursts are visible to isolate memory limits.
+    // Present when the COMPRESSION_OUTPUT_EXTERNAL_MEMORY autogate is enabled at construction.
+    kj::Maybe<jsg::ExternalMemoryAdjustment> memoryAdjustment;
   };
 
   void pump(int flush);
@@ -500,8 +515,6 @@ class BrotliDecoderContext final: public BrotliContext {
   kj::Own<BrotliDecoderStateStruct> state;
 };
 
-// zstd allocates its contexts with malloc rather than the CompressionAllocator, so the zstd
-// contexts report their own size in heap snapshots.
 class ZstdContext {
  public:
   explicit ZstdContext(ZlibMode _mode): mode(_mode) {}
@@ -532,6 +545,9 @@ class ZstdContext {
     JSG_STRUCT(flush, finishFlush, chunkSize, params, maxOutputLength, pledgedSrcSize);
   };
 
+  // Zstd allocates through the CompressionAllocator, which its owner reports.
+  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {}
+
  protected:
   ZlibMode mode;
   ZSTD_inBuffer input_{nullptr, 0, 0};
@@ -542,9 +558,8 @@ class ZstdContext {
 class ZstdEncoderContext final: public ZstdContext {
  public:
   static const ZlibMode Mode = ZlibMode::ZSTD_ENCODE;
-  explicit ZstdEncoderContext(ZlibMode _mode);
-  explicit ZstdEncoderContext(CompressionAllocator& _allocator, ZlibMode _mode)
-      : ZstdEncoderContext(_mode) {}
+  // The allocator must outlive this object.
+  explicit ZstdEncoderContext(CompressionAllocator& allocator, ZlibMode _mode);
   KJ_DISALLOW_COPY_AND_MOVE(ZstdEncoderContext);
 
   void work();
@@ -553,10 +568,6 @@ class ZstdEncoderContext final: public ZstdContext {
   kj::Maybe<CompressionError> setParams(int key, int value);
   kj::Maybe<CompressionError> getError() const;
   bool isStreamEnd() const;
-
-  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
-    tracker.trackFieldWithSize("cctx", ZSTD_sizeof_CCtx(cctx_.get()));
-  }
 
  private:
   size_t lastResult = 0;
@@ -570,9 +581,8 @@ class ZstdEncoderContext final: public ZstdContext {
 class ZstdDecoderContext final: public ZstdContext {
  public:
   static const ZlibMode Mode = ZlibMode::ZSTD_DECODE;
-  explicit ZstdDecoderContext(ZlibMode _mode);
-  explicit ZstdDecoderContext(CompressionAllocator& _allocator, ZlibMode _mode)
-      : ZstdDecoderContext(_mode) {}
+  // The allocator must outlive this object.
+  explicit ZstdDecoderContext(CompressionAllocator& allocator, ZlibMode _mode);
   KJ_DISALLOW_COPY_AND_MOVE(ZstdDecoderContext);
 
   void work();
@@ -581,10 +591,6 @@ class ZstdDecoderContext final: public ZstdContext {
   kj::Maybe<CompressionError> setParams(int key, int value);
   kj::Maybe<CompressionError> getError() const;
   bool isStreamEnd() const;
-
-  void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
-    tracker.trackFieldWithSize("dctx", ZSTD_sizeof_DCtx(dctx_.get()));
-  }
 
  private:
   enum class FrameState {

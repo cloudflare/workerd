@@ -204,6 +204,36 @@ faas.trigger = "other"
 cloudflare.handler_type = "onHibernate")"_kj);
 }
 
+// `tags` one per line, strings quoted.
+kj::String describeLogTags(kj::ArrayPtr<const Span::Tag> tags) {
+  return kj::strArray(KJ_MAP(tag, tags) { return describeTag(tag.key, tag.value); }, "\n");
+}
+
+KJ_TEST("makeTriggerLogTags identifies the event") {
+  setPredictableModeForTest();
+  // Neither the headers nor `cf` nor the parts of the URL.
+  auto headers = kj::arr(FetchEventInfo::Header(kj::str("user-agent"), kj::str("test-agent/1.0")));
+  KJ_EXPECT(describeLogTags(makeTriggerLogTags(
+                FetchEventInfo(kj::HttpMethod::POST, kj::str("https://example.com/path?q=1"),
+                    kj::str(R"({"country":"US"})"), kj::mv(headers)))) ==
+      R"(cloudflare.handler_type = "fetch"
+http.request.method = "POST"
+url.full = "https://example.com/path?q=1")"_kj);
+  KJ_EXPECT(describeLogTags(makeTriggerLogTags(ScheduledEventInfo(0, kj::str("* * * * *")))) ==
+      R"(cloudflare.handler_type = "scheduled"
+faas.cron = "* * * * *"
+cloudflare.scheduled_time = "1970-01-01T00:00:00.000Z")"_kj);
+  KJ_EXPECT(describeLogTags(makeTriggerLogTags(QueueEventInfo(kj::str("my-queue"), 12))) ==
+      R"(cloudflare.handler_type = "queue"
+cloudflare.queue.name = "my-queue"
+cloudflare.queue.batch_size = 12)"_kj);
+  // The method of a JS RPC call is not known yet; see makeRpcMethodLogTags().
+  KJ_EXPECT(describeLogTags(makeTriggerLogTags(JsRpcEventInfo(kj::str("placeholder")))) ==
+      R"(cloudflare.handler_type = "jsrpc")"_kj);
+  KJ_EXPECT(
+      describeLogTags(makeRpcMethodLogTags("myMethod"_kj)) == R"(jsrpc.method = "myMethod")"_kj);
+}
+
 KJ_TEST("describeInvocationSpan tags a fetch invocation in a fixed order") {
   auto headers = kj::arr(FetchEventInfo::Header(kj::str("accept-language"), kj::str("pt-PT")),
       FetchEventInfo::Header(kj::str("content-length"), kj::str("abc")),

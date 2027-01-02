@@ -10,7 +10,7 @@
 // pull-timing bookkeeping.
 
 import { strictEqual, ok, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 import { drainToArray } from 'helpers';
 
 // Consuming one branch fully does not disturb the other; both see every
@@ -194,7 +194,7 @@ export const teeErrorPropagatesBothBranches = {
 // TypeScript intentionally passes an AggregateError carrying both
 // reasons (in the order the branches cancelled, by identity), and the
 // FIRST branch's cancel promise stays pending until the second branch
-// cancels. C++ runs the
+// cancels. C++, like TypeScript without spec_compliant_streams, runs the
 // source cancel with only the reason of whichever branch completed the
 // pair, and the first branch's cancel promise fulfills immediately.
 export const teeCancelReasonComposite = {
@@ -213,12 +213,12 @@ export const teeCancelReasonComposite = {
     const c1 = b1.cancel(r1).then(() => (c1State = 'fulfilled'));
     await scheduler.wait(10);
     strictEqual(cancelReason, 'not-called');
-    strictEqual(c1State, usingTsImpl ? 'pending' : 'fulfilled');
+    strictEqual(c1State, tsSpec ? 'pending' : 'fulfilled');
 
     await b2.cancel(r2);
     await c1;
     strictEqual(c1State, 'fulfilled');
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(cancelReason instanceof AggregateError);
       strictEqual(cancelReason.errors.length, 2);
       strictEqual(cancelReason.errors[0], r1);
@@ -246,7 +246,7 @@ export const teeCancelReverseOrder = {
     b2.cancel(r2);
     await b1.cancel(r1);
     await scheduler.wait(10);
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(cancelReason instanceof AggregateError);
       strictEqual(cancelReason.errors.length, 2);
       strictEqual(cancelReason.errors[0], r2);
@@ -376,6 +376,7 @@ export const teeCancelAfterSiblingDrainedToClose = {
 // interop hook (TypeScript only: C++ has no hook). Three consumers: a
 // branch cancelled before the close waits for the source's end, which
 // comes once the errored branch has left and the third has drained.
+// Without spec_compliant_streams it settles at once, as in C++.
 export const teeCancelSettlesWhenErroredBranchLeavesAfterClose = {
   async test() {
     if (!usingTsImpl) return;
@@ -399,7 +400,7 @@ export const teeCancelSettlesWhenErroredBranchLeavesAfterClose = {
     strictEqual((await r1.read()).value, 'x');
     controller.close();
     strictEqual(await settledValue(r1.closed), undefined);
-    strictEqual(await settledValue(cancelA), PENDING);
+    strictEqual(await settledValue(cancelA), tsSpec ? PENDING : undefined);
     // b2 still holds 'x'.
     b2[kErrorHook](new Error('boom'));
     strictEqual(await settledValue(cancelA), undefined);

@@ -30,10 +30,10 @@ index 11de3c94fbc2c80b07d86ecb578f3796fb4fe327..aa8e427c37eaf0a1f6ee77e3a74545cc
     * Write raw data in various common formats to the buffer.
     * Note that integer types are written in base-128 varint format, not with a
 diff --git a/src/api/api.cc b/src/api/api.cc
-index c877d0987840823d6cf4215cebea902c5357121e..d66ef0e0c1a06acf2f357b77af5225453c30724d 100644
+index 75190d78e9f394594c94e1d4b1293c74648854c8..c3cda94cc385ac014aebe53480d9ff40e5f88629 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -3698,6 +3698,10 @@ void ValueSerializer::SetTreatFunctionsAsHostObjects(bool mode) {
+@@ -3688,6 +3688,10 @@ void ValueSerializer::SetTreatFunctionsAsHostObjects(bool mode) {
    private_->serializer.SetTreatFunctionsAsHostObjects(mode);
  }
  
@@ -45,7 +45,7 @@ index c877d0987840823d6cf4215cebea902c5357121e..d66ef0e0c1a06acf2f357b77af522545
                                          Local<Value> value) {
    auto i_isolate = i::Isolate::Current();
 diff --git a/src/objects/value-serializer.cc b/src/objects/value-serializer.cc
-index aea1a31bfb5dae0ce18fa499d90f86a0de8fe275..6c903d5f10d485691d69e0249a0a72807d1ddd76 100644
+index d8c50dbd2187263d72f825449e5d836813b98b4f..e018f9d1d25626f73d0ab5cab991eade5ee421ad 100644
 --- a/src/objects/value-serializer.cc
 +++ b/src/objects/value-serializer.cc
 @@ -419,6 +419,10 @@ void ValueSerializer::SetTreatFunctionsAsHostObjects(bool mode) {

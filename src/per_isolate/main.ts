@@ -103,13 +103,12 @@ require('performance/now').install(
 }
 
 // setTimeout(), clearTimeout(), setInterval(), clearInterval() and
-// queueMicrotask() replace the C++ methods, which global-scope.h then leaves
-// out. Installed where JSG_METHOD installs those, in its order and with the
-// same attributes whatever the flags: on the global scope's prototype, with
-// all three true. main-post.ts gives them the lengths the flags call for, and
-// installs setImmediate() and clearImmediate(), which only nodejs_compat_v2
-// provides.
-if (autogates['ts-timers']) {
+// queueMicrotask(), installed where JSG_METHOD installed the C++ methods they
+// replaced, in its order and with the same attributes whatever the flags: on
+// the global scope's prototype, with all three true. main-post.ts gives them
+// the lengths the flags call for, and installs setImmediate() and
+// clearImmediate(), which only nodejs_compat_v2 provides.
+{
   const {
     setTimeout,
     clearTimeout,

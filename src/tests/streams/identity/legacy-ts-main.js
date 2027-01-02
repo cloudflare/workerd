@@ -3,12 +3,13 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Entry point for the legacy (unflagged) identity streams suite under the
-// TypeScript implementation: the BYOB tests and legacyToStringTag, since of
-// the flags behind the legacy suite's tests, the TypeScript implementation
-// consults only streams_byob_reader_detaches_buffer and set_tostring_tag.
-// See identity-ts-legacy.wd-test.
+// TypeScript implementation without spec_compliant_streams: the tests of
+// the flags behind the legacy suite that it consults as C++ does. See
+// identity-ts-legacy.wd-test.
 
-export { legacyToStringTag } from 'legacy-api-surface';
+export { legacyPropertyPlacement, legacyToStringTag } from 'legacy-api-surface';
+
+export { legacyInvalidChunkThrowsSynchronously } from 'legacy-invalid-chunks';
 
 export {
   legacyByobFillsInPlace,
@@ -17,3 +18,8 @@ export {
   legacyByobDestinationGrownMidRead,
   legacyByobEofReturnsUndefined,
 } from 'legacy-byob';
+
+export {
+  legacyAbortWaitsForPendingWrite,
+  legacyAbortWithPendingReadResolves,
+} from 'legacy-abort';

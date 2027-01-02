@@ -12,6 +12,7 @@ class AsyncIoStream;
 
 namespace workerd::api {
 
+class ConnectSettlement;
 class Socket;
 
 // A Hyperdrive resource for development integrations.
@@ -97,7 +98,7 @@ class Hyperdrive: public jsg::Object {
   // IoContext, so it is done lazily on first access rather than in the constructor.
   void registerConnectOverride();
 
-  kj::Promise<kj::Own<kj::AsyncIoStream>> connectToDb();
+  kj::Promise<kj::Own<kj::AsyncIoStream>> connectToDb(kj::Rc<ConnectSettlement> settlement);
 };
 #define EW_HYPERDRIVE_ISOLATE_TYPES api::Hyperdrive
 

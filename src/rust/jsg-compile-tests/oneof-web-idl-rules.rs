@@ -54,6 +54,13 @@ pub enum ObjectAndResource<'s> {
     Thing(jsg::Rc<Thing>),
 }
 
+// A buffer source is interface-like, as C++ JSG's kj::Array<kj::byte> is.
+#[jsg_oneof] //~ ERROR E0080: an object type only if
+pub enum ObjectAndBytes<'s> {
+    Object(v8::Local<'s, v8::Object>),
+    Bytes(jsg::Bytes),
+}
+
 #[jsg_oneof] //~ ERROR E0080: an object type only if
 pub enum ObjectAndRecord<'s> {
     Object(v8::Local<'s, v8::Object>),

@@ -10,7 +10,7 @@ archive_override(
     module_name = "ada-url",
     build_file = "//:build/BUILD.ada-url",
     remote_file_integrity = {"MODULE.bazel": "sha256-dYHxb5k8VTA9klzm7pSKfP0nWPsK72HUfbOzS4gD0rc="},
-    remote_file_urls = {"MODULE.bazel": ["https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/refs/heads/main/modules/ada-url/4.1.0/MODULE.bazel"]},
+    remote_file_urls = {"MODULE.bazel": ["https://bcr.bazel.build/modules/ada-url/4.1.0/MODULE.bazel"]},
     sha256 = "d87de673260243306f2a20d3a761de7cca8119b9491ac6b4ccdb3c88d731ef5c",
     strip_prefix = "",
     type = "zip",
@@ -18,18 +18,14 @@ archive_override(
 )
 
 # boringssl
-bazel_dep(name = "boringssl", repo_name = "ssl")
-archive_override(
+bazel_dep(name = "boringssl", version = "0.20261208.0", repo_name = "ssl")
+single_version_override(
     module_name = "boringssl",
     patch_strip = 1,
     patches = [
         "//:patches/boringssl/0001-Expose-libdecrepit-so-NodeJS-can-use-it-for-ncrypto.patch",
         "//:patches/boringssl/0002-Export-include-for-bindgen.patch",
     ],
-    sha256 = "b301de6e58c730c36cf64781306c1b576be49f8b2197cb533279667e021e2598",
-    strip_prefix = "google-boringssl-5e7f779",
-    type = "tgz",
-    url = "https://github.com/google/boringssl/tarball/refs/tags/0.20261105.0",
 )
 
 # brotli
@@ -38,10 +34,10 @@ bazel_dep(name = "brotli", version = "1.2.1")
 # capnp-cpp
 http.archive(
     name = "capnp-cpp",
-    sha256 = "7e9c2421f91d891c11b9e3d2923c38c022350469f60ae533ebf36b53dbde533b",
-    strip_prefix = "capnproto-capnproto-628059e/c++",
+    sha256 = "6c1c3f65f7d1cd39f1f417c69b69c878bcaa3e440c2116ca1c819b83331eb802",
+    strip_prefix = "capnproto-capnproto-9845748/c++",
     type = "tgz",
-    url = "https://github.com/capnproto/capnproto/tarball/628059e9954ebd4715fd453ff29d9222419b963a",
+    url = "https://github.com/capnproto/capnproto/tarball/98457486a862a5c3c5220566995370a2468ebc5f",
 )
 use_repo(http, "capnp-cpp")
 
@@ -75,10 +71,10 @@ bazel_dep(name = "fast_float")
 archive_override(
     module_name = "fast_float",
     build_file_content = "load(\"@rules_cc//cc:cc_library.bzl\", \"cc_library\")\ncc_library(name = 'fast_float', hdrs = glob(['include/fast_float/*.h']), visibility = ['//visibility:public'], include_prefix = 'third_party/fast_float/src')",
-    sha256 = "90173492830325e3b4b524d713d4326ab837d0b40a217c1de0a3bfc6da2056d5",
-    strip_prefix = "fastfloat-fast_float-517e6b8",
+    sha256 = "37056bad3072af6f2f6356cbb612b3f7d42ac900dd24dd82c5a7959fb2efe666",
+    strip_prefix = "fastfloat-fast_float-7b54629",
     type = "tgz",
-    url = "https://github.com/fastfloat/fast_float/tarball/517e6b8e008341fc4ebf80cc709d8b51610a888e",
+    url = "https://github.com/fastfloat/fast_float/tarball/7b546290044a3ad1f44ca7a36f42356048cc4f57",
 )
 
 # fp16
@@ -87,7 +83,7 @@ archive_override(
     module_name = "fp16",
     build_file_content = "exports_files(glob(['**']))",
     remote_file_integrity = {"MODULE.bazel": "sha256-2YAHXAyoWo6FapWo2MBLpWyewByY+F4tSWUMbYt8gmg="},
-    remote_file_urls = {"MODULE.bazel": ["https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/refs/heads/main/modules/fp16/0.0.0-20210320-0a92994/MODULE.bazel"]},
+    remote_file_urls = {"MODULE.bazel": ["https://bcr.bazel.build/modules/fp16/0.0.0-20210320-0a92994/MODULE.bazel"]},
     sha256 = "ee835b205fabb4035d2c64a2dda54f2e8ff720f9f77a1945b8fa71ba61290c70",
     strip_prefix = "Maratyszcza-FP16-782eea1",
     type = "tgz",
@@ -126,9 +122,8 @@ http.archive(
 use_repo(http, "ncrypto")
 
 # perfetto
-bazel_dep(name = "perfetto")
-archive_override(
-    module_name = "perfetto",
+http.archive(
+    name = "perfetto",
     patch_strip = 1,
     patches = [
         "//:patches/perfetto/0001-Don-t-attempt-to-use-rules_android.patch",
@@ -140,15 +135,16 @@ archive_override(
     type = "tgz",
     url = "https://github.com/google/perfetto/tarball/refs/tags/v58.2",
 )
+use_repo(http, "perfetto")
 
 # simdutf
 http.archive(
     name = "simdutf",
     build_file = "//:build/BUILD.simdutf",
-    sha256 = "d780c2576f3baeb8e2f24c63a117be90cd130e7ce1a487f5855ac38e1b7f6004",
+    sha256 = "80f15da5e637e1adf215a06771708eefed34924da2df1928b9d121d72e7b01ba",
     strip_prefix = "",
     type = "zip",
-    url = "https://github.com/simdutf/simdutf/releases/download/v9.4.0/singleheader.zip",
+    url = "https://github.com/simdutf/simdutf/releases/download/v9.6.0/singleheader.zip",
 )
 use_repo(http, "simdutf")
 
@@ -167,7 +163,7 @@ bazel_dep(name = "zlib")
 git_override(
     module_name = "zlib",
     build_file = "//:build/BUILD.zlib",
-    commit = "401d1853956d408bfd327ee5e54c1c7b67086f87",
+    commit = "2ca6c6d74020a2b02b80741c68843ff121490186",
     patch_strip = 1,
     patches = [
         "//:patches/zlib/0001-Add-dummy-MODULE.bazel.patch",
@@ -176,4 +172,4 @@ git_override(
 )
 
 # zstd
-bazel_dep(name = "zstd", version = "1.5.7.bcr.3")
+bazel_dep(name = "zstd", version = "1.6.0")

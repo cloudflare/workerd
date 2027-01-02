@@ -1,15 +1,16 @@
 #pragma once
 
-#include <workerd/jsg/jsg.h>
-#include <workerd/jsg/memory.h>
 #include <workerd/io/compatibility-date.capnp.h>
 #include <workerd/io/worker-interface.capnp.h>
+#include <workerd/jsg/jsg.h>
+#include <workerd/jsg/memory.h>
+
 #include <kj/compat/http.h>
 
 namespace workerd::api {
 
 class Headers final: public jsg::Object {
-private:
+ private:
   template <typename T>
   struct IteratorState {
     kj::Array<T> copy;
@@ -18,9 +19,9 @@ private:
     JSG_HOLDS_NO_GC_HANDLES;
   };
 
-public:
+ public:
   static constexpr kj::uint MAX_COMMON_HEADER_ID =
-    static_cast<kj::uint>(capnp::CommonHeaderName::WWW_AUTHENTICATE);
+      static_cast<kj::uint>(capnp::CommonHeaderName::WWW_AUTHENTICATE);
 
   enum class Guard {
     // WARNING: This type is serialized, do not change the numeric values.
@@ -32,26 +33,28 @@ public:
   };
 
   struct DisplayedHeader {
-    kj::String key;   // lower-cased name
-    kj::String value; // comma-concatenation of all values seen
+    kj::String key;    // lower-cased name
+    kj::String value;  // comma-concatenation of all values seen
   };
 
-  Headers(): guard(Guard::NONE) {}
-  explicit Headers(Guard guard): guard(guard) {}
+  Headers();
+  explicit Headers(Guard guard);
   explicit Headers(jsg::Lock& js, jsg::Dict<kj::String, kj::String> dict);
   explicit Headers(jsg::Lock& js, const Headers& other);
   explicit Headers(jsg::Lock& js, const kj::HttpHeaders& other, Guard guard);
+  ~Headers() noexcept(false);
   KJ_DISALLOW_COPY_AND_MOVE(Headers);
 
   // Make a copy of this Headers object, and preserve the guard.
   jsg::Ref<Headers> clone(jsg::Lock& js) const;
 
-  // Deep copy for workers started from a snapshot. Header state is plain C++ data
-  // (no V8 handles), so it can be copied without an isolate lock.
+  // Copy for workers started from a snapshot. Shares the immutable-until-written, atomically
+  // refcounted storage. Header state is plain C++ data (no V8 handles), so it can be copied
+  // without an isolate lock.
   kj::Maybe<kj::Own<jsg::Wrappable>> snapshotClone() const override;
 
   // Fill in the given HttpHeaders with these headers. Note that strings are inserted by
-  // reference, so the output must be consumed immediately.
+  // reference, so the output must be consumed immediately before any mutation of this Headers.
   void shallowCopyTo(kj::HttpHeaders& out);
 
   // Returns headers with lower-case name and comma-concatenated duplicates.
@@ -70,9 +73,8 @@ public:
   // rather than case-preserved. Instead of following the spec exactly here, we
   // choose to special case creating a Header object from another Header object.
   // This is an intentional departure from the spec.
-  using Initializer = kj::OneOf<jsg::Ref<Headers>,
-                                StringPairs,
-                                jsg::Dict<kj::String, kj::String>>;
+  using Initializer =
+      kj::OneOf<jsg::Ref<Headers>, StringPairs, jsg::Dict<kj::String, kj::String>>;
 
   static jsg::Ref<Headers> constructor(jsg::Lock& js, jsg::Optional<Initializer> init);
   kj::Maybe<kj::String> get(jsg::Lock& js, kj::String name);
@@ -84,6 +86,8 @@ public:
 
   // The Set-Cookie header is special in that it is the only HTTP header that
   // is not permitted to be combined into a single instance.
+  // Note: the returned StringPtrs borrow from this Headers' storage and must be consumed before
+  // any mutation of this Headers.
   kj::Array<kj::StringPtr> getSetCookie();
 
   bool has(kj::String name);
@@ -92,11 +96,8 @@ public:
   void append(jsg::Lock& js, kj::String name, kj::String value);
   void delete_(kj::String name);
 
-  // The *Unguarded variations of set/append are used for internal use when we want to
-  // bypass certain checks, such as the guard check. These are not intended for public use and should be used with caution.
+  // Like get(), for internal callers that already have the name as a kj::StringPtr.
   kj::Maybe<kj::String> getPtr(jsg::Lock& js, kj::StringPtr name);
-  void setUnguarded(jsg::Lock& js, kj::String name, kj::String value);
-  void appendUnguarded(jsg::Lock& js, kj::String name, kj::String value);
 
   // The *Common variations of get/has/set/delete are used for internal use when we want to access
   // common headers by their common enum ID. These are not intended for public use and should be
@@ -107,23 +108,15 @@ public:
   void deleteCommon(capnp::CommonHeaderName idx);
 
   void forEach(jsg::Lock& js,
-               jsg::Function<void(kj::StringPtr, kj::StringPtr, jsg::Ref<Headers>)>,
-               jsg::Optional<jsg::Value>);
+      jsg::Function<void(kj::StringPtr, kj::StringPtr, jsg::Ref<Headers>)>,
+      jsg::Optional<jsg::Value>);
 
   bool inspectImmutable();
 
-  JSG_ITERATOR(EntryIterator, entries,
-               kj::Array<kj::String>,
-               IteratorState<DisplayedHeader>,
-               entryIteratorNext)
-  JSG_ITERATOR(KeyIterator, keys,
-               kj::String,
-               IteratorState<kj::String>,
-               keyOrValueIteratorNext)
-  JSG_ITERATOR(ValueIterator, values,
-               kj::String,
-               IteratorState<kj::String>,
-               keyOrValueIteratorNext)
+  JSG_ITERATOR(EntryIterator, entries, kj::Array<kj::String>, IteratorState<DisplayedHeader>,
+      entryIteratorNext)
+  JSG_ITERATOR(KeyIterator, keys, kj::String, IteratorState<kj::String>, keyOrValueIteratorNext)
+  JSG_ITERATOR(ValueIterator, values, kj::String, IteratorState<kj::String>, keyOrValueIteratorNext)
 
   // JavaScript API.
 
@@ -146,7 +139,8 @@ public:
 
     JSG_ITERABLE(entries);
 
-    JSG_TS_DEFINE(type HeadersInit = Headers | Iterable<Iterable<string>> | Record<string, string>);
+    JSG_TS_DEFINE(
+        type HeadersInit = Headers | Iterable<Iterable<string>> | Record<string, string>);
     // All type aliases get inlined when exporting RTTI, but this type alias is included by
     // the official TypeScript types, so users might be depending on it.
 
@@ -168,48 +162,15 @@ public:
 
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const;
 
-  // A header is identified by either a common header ID or an uncommon header name.
-  // The header key name is always identifed in lower-case form, while the original
-  // casing is preserved in the actual Header struct to support case-preserving display.
-  // TODO(perf): We can likely optimize this further by interning uncommon header names
-  // so that we avoid repeated allocations of the same uncommon header name. Unless
-  // it proves to be a performance problem, however, we can leave that for future work.
-  using HeaderKey = kj::OneOf<uint, kj::String>;
+ private:
+  // Compact, atomically refcounted copy-on-write storage (defined out-of-line in headers.c++).
+  // Left empty (kj::none) when the Headers object has zero entries.
+  struct Storage;
 
-private:
-  struct Header final {
-    // The name is only set when the casing of the name differs from the lower-cased key.
-    kj::Maybe<kj::String> name;
-    kj::Vector<kj::String> values;
-    Header() = default;
-    explicit Header(kj::Maybe<kj::String> name): name(kj::mv(name)) {
-      values.reserve(1);
-    }
-
-    kj::Own<Header> clone() const {
-      Header header;
-      header.name = name.map([](const kj::String& s) { return kj::str(s); });
-      header.values = KJ_MAP(v, values) { return kj::str(v); };
-      return kj::heap(kj::mv(header));
-    }
-
-    JSG_MEMORY_INFO(Header) {
-      tracker.trackField("name", name);
-      for (const auto& value : values) {
-        tracker.trackField("value", value);
-      }
-    }
-  };
-
-  // This wastes one slot, but it is a fixed array for fast access.
-  kj::FixedArray<kj::Maybe<kj::Own<Header>>, MAX_COMMON_HEADER_ID + 1> commonHeaders;
-
-  // The key is always lower-case.
-  kj::HashMap<kj::String, kj::Own<Header>> uncommonHeaders;
-
+  kj::Maybe<kj::Own<const Storage>> storage;
   Guard guard;
 
-  kj::Maybe<Header&> tryGetHeader(const HeaderKey& key);
+  Storage& ensureMutableStorage();
 
   void checkGuard() {
     JSG_REQUIRE(guard == Guard::NONE, TypeError, "Can't modify immutable headers.");

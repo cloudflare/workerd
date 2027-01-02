@@ -1,0 +1,43 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The Durable Object namespace suite runs the same test modules under every
+# cell:
+#   do-cpp: the C++ DurableObjectNamespace, LoopbackDurableObjectNamespace and
+#     DurableObjectId;
+#   do-cpp-legacy: the same, with the flags that change their shape turned
+#     off.
+#
+# do-cpp-legacy has no @all-autogates variant: its point is the flags, which
+# do-cpp's @all-autogates variant already crosses with the autogates.
+#
+# The cells are large: each runs hundreds of pins, which take a third of the
+# medium timeout under @all-compat-flags.
+
+do_suite_srcs = glob(
+    ["*.js"],
+    exclude = ["facet-class-order.js"],
+) + ["do-modules.capnp"]
+
+wd_test(
+    size = "large",
+    src = "do-cpp.wd-test",
+    args = ["--experimental"],
+    data = do_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "do-cpp-legacy.wd-test",
+    args = ["--experimental"],
+    data = do_suite_srcs,
+    generate_all_autogates_variant = False,
+)
+
+# The order in which a facet's `class` option tries the kinds of loopback
+# namespace, which needs an ephemeral class in `ctx.exports` that the suite's
+# worker doesn't have.
+wd_test(
+    src = "facet-class-order.wd-test",
+    args = ["--experimental"],
+    data = ["facet-class-order.js"],
+)

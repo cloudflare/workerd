@@ -135,7 +135,8 @@ export function getPathFromURLPosix(url: URL): string {
       const third = pathname.codePointAt(n + 2)! | 0x20;
       if (pathname[n + 1] === '2' && third === 102) {
         throw new ERR_INVALID_FILE_URL_PATH(
-          'must not include encoded / characters'
+          'must not include encoded / characters',
+          url
         );
       }
     }
@@ -156,7 +157,8 @@ export function getPathFromURLWin32(url: URL): string {
       ) {
         // 5c 5C \
         throw new ERR_INVALID_FILE_URL_PATH(
-          'must not include encoded \\ or / characters'
+          'must not include encoded \\ or / characters',
+          url
         );
       }
     }
@@ -181,7 +183,7 @@ export function getPathFromURLWin32(url: URL): string {
     letter > CHAR_LOWERCASE_Z || // a..z A..Z
     sep !== ':'
   ) {
-    throw new ERR_INVALID_FILE_URL_PATH('must be absolute');
+    throw new ERR_INVALID_FILE_URL_PATH('must be absolute', url);
   }
   return pathname.slice(1);
 }
@@ -251,7 +253,7 @@ function getPathBufferFromURLWin32(url: URL): Buffer {
     letter > CHAR_LOWERCASE_Z ||
     pathname[2] !== CHAR_COLON
   ) {
-    throw new ERR_INVALID_FILE_URL_PATH('must be absolute');
+    throw new ERR_INVALID_FILE_URL_PATH('must be absolute', url);
   }
   return Buffer.from(
     pathname.buffer,

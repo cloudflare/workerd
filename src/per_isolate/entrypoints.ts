@@ -34,6 +34,8 @@ const {
   ErrorCaptureStackTrace,
   ObjectDefineProperty,
   ObjectFreeze,
+  ObjectGetPrototypeOf,
+  ObjectSetPrototypeOf,
   ReflectSet,
   TypeError: TypeErrorCtor,
 } = primordials;
@@ -65,6 +67,9 @@ type EntrypointClassSpec = {
   // The name of the type `ctx` must have, in JSG's error.
   ctxTypeName: string;
   isCtx: (value: unknown) => boolean;
+  // The constructor's own `prototype` as created, before user code can
+  // replace it.
+  originalPrototype: object;
 };
 
 // The body of each constructor: the checks JSG makes before it calls the C++
@@ -101,33 +106,46 @@ function construct(
       ctor
     );
   }
-  // An instance of a C++ class without JSG_SERIALIZABLE is not serializable.
-  // Marked first, so that a subclass's setter below cannot serialize it.
-  markUncloneable(self);
+  // V8 makes a JSG instance constructed with the class itself as new.target
+  // from the prototype JSG created, even once user code has replaced the
+  // constructor's `prototype`. Any other new.target's `prototype` is read.
+  const original = spec.originalPrototype;
+  if (newTarget === ctor && ObjectGetPrototypeOf(self) !== original) {
+    ObjectSetPrototypeOf(self, original);
+  }
   // Set, not define, as the C++ constructor's v8::Object::Set() does, so a
   // subclass's accessor runs. Reflect.set() rather than an assignment, which
   // would throw in strict code where the sloppy Set() returns false, as for a
   // getter without a setter.
   ReflectSet(self, 'ctx', ctx);
   ReflectSet(self, 'env', env);
+  // An instance of a C++ class without JSG_SERIALIZABLE is not serializable.
+  // Marked last: JSG attaches the C++ object only once the constructor has
+  // returned, so a subclass's setter above can still copy the instance as a
+  // plain object, and one that throws leaves it unmarked.
+  markUncloneable(self);
 }
 
 const kWorkerEntrypoint: EntrypointClassSpec = {
   errorName: 'WorkerEntrypoint',
   ctxTypeName: 'Object',
   isCtx: isObject,
+  // Function declarations are hoisted, so this is the one V8 created.
+  originalPrototype: WorkerEntrypoint.prototype,
 };
 
 const kDurableObject: EntrypointClassSpec = {
   errorName: 'DurableObjectBase',
   ctxTypeName: 'DurableObjectState',
   isCtx: isDurableObjectState,
+  originalPrototype: DurableObject.prototype,
 };
 
 const kWorkflowEntrypoint: EntrypointClassSpec = {
   errorName: 'WorkflowEntrypoint',
   ctxTypeName: 'ExecutionContext',
   isCtx: isExecutionContext,
+  originalPrototype: WorkflowEntrypoint.prototype,
 };
 
 function WorkerEntrypoint(this: object, ctx: unknown, env: unknown): void {

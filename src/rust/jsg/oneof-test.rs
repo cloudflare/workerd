@@ -154,6 +154,7 @@ fn each_type_has_the_kind_of_its_cpp_counterpart() {
     assert_kind::<i64>(Numeric, UnionTypes::NUMERIC);
     assert_kind::<u64>(Numeric, UnionTypes::NUMERIC);
     assert_kind::<SystemTime>(Fallible, UnionTypes::OTHER);
+    assert_kind::<crate::Bytes>(Fallible, UnionTypes::INTERFACE_LIKE);
     assert_kind::<Vec<String>>(Fallible, UnionTypes::SEQUENCE_LIKE);
     assert_kind::<Vec<u8>>(Fallible, UnionTypes::SEQUENCE_LIKE);
     assert_kind::<Dict<f64>>(Fallible, UnionTypes::RECORD);

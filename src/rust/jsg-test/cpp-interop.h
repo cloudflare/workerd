@@ -46,8 +46,13 @@ class TestCppGreeter final: public jsg::Object {
   // Throws a JavaScript exception, as C++ code that called into JavaScript passes one on.
   void failWithJsError(jsg::Lock& js);
 
+  kj::StringPtr getGreeting() {
+    return greeting;
+  }
+
   JSG_RESOURCE_TYPE(TestCppGreeter) {
     JSG_METHOD(greet);
+    JSG_READONLY_PROTOTYPE_PROPERTY(greeting, getGreeting);
   }
 
  private:
@@ -154,6 +159,90 @@ class TestCppGetter final: public jsg::Object {
   JSG_SERIALIZABLE(SerializationTag::GETTER);
 };
 
+// A struct a union of the parity suite holds, as `ParityName` in cpp_interop.rs.
+struct ParityName {
+  jsg::Optional<kj::String> name;
+  JSG_STRUCT(name);
+};
+
+// A struct of the parity suite whose JavaScript field names C++ and Rust write differently, as
+// `ParityFields` in cpp_interop.rs: `class` is a C++ keyword, which JSG names without its `$`.
+struct ParityFields {
+  jsg::Optional<kj::String> type;
+  jsg::Optional<kj::String> $class;
+  jsg::Optional<kj::String> two_words;
+  JSG_STRUCT(type, $class, two_words);
+};
+
+// A struct of the parity suite with a function field, as `ParityCallbackHolder` in
+// cpp_interop.rs.
+struct ParityCallbackHolder {
+  jsg::Function<jsg::JsRef<jsg::JsValue>()> callback;
+  JSG_STRUCT(callback);
+};
+
+// The C++ JSG side of the parity suite (tests/parity.rs), whose methods Rust's ParityRustProbe
+// mirrors. The `take` methods return what they unwrapped, so JavaScript can tell which object or
+// value that was. The `pick` methods take a union and return `[variant, payload]`: the name of
+// the variant that took the value, and what it holds as a JavaScript value.
+class ParityCppProbe final: public jsg::Object {
+ public:
+  jsg::Ref<TestCppGreeter> newGreeter(jsg::Lock& js, kj::String greeting);
+  jsg::Ref<TestCppGreeter> takeGreeter(jsg::Ref<TestCppGreeter> greeter) {
+    return kj::mv(greeter);
+  }
+  HostRef takeHost(HostRef host) {
+    return kj::mv(host);
+  }
+  kj::Array<kj::String> takeStrings(kj::Array<kj::String> values) {
+    return kj::mv(values);
+  }
+  kj::Array<double> takeNumbers(kj::Array<double> values) {
+    return kj::mv(values);
+  }
+  kj::String takeString(kj::String value) {
+    return kj::mv(value);
+  }
+  jsg::USVString takeUsvString(jsg::USVString value) {
+    return kj::mv(value);
+  }
+  ParityFields takeFields(ParityFields fields) {
+    return kj::mv(fields);
+  }
+  // Call the function with no arguments and return what it returned.
+  jsg::JsValue callFunction(jsg::Lock& js, jsg::Function<jsg::JsRef<jsg::JsValue>()> function);
+  jsg::JsValue callField(jsg::Lock& js, ParityCallbackHolder holder);
+
+  jsg::JsArray pickStringNumberBoolean(jsg::Lock& js, kj::OneOf<kj::String, double, bool> value);
+  jsg::JsArray pickNumberBoolean(jsg::Lock& js, kj::OneOf<double, bool> value);
+  jsg::JsArray pickGreeterOrString(
+      jsg::Lock& js, kj::OneOf<jsg::Ref<TestCppGreeter>, kj::String> value);
+  jsg::JsArray pickHostOrString(jsg::Lock& js, kj::OneOf<HostRef, kj::String> value);
+  jsg::JsArray pickStructOrString(jsg::Lock& js, kj::OneOf<ParityName, kj::String> value);
+  jsg::JsArray pickArrayOrString(jsg::Lock& js, kj::OneOf<kj::Array<kj::String>, kj::String> value);
+  jsg::JsArray pickBytesOrString(jsg::Lock& js, kj::OneOf<kj::Array<kj::byte>, kj::String> value);
+
+  JSG_RESOURCE_TYPE(ParityCppProbe) {
+    JSG_METHOD(newGreeter);
+    JSG_METHOD(takeGreeter);
+    JSG_METHOD(takeHost);
+    JSG_METHOD(takeStrings);
+    JSG_METHOD(takeNumbers);
+    JSG_METHOD(takeString);
+    JSG_METHOD(takeUsvString);
+    JSG_METHOD(takeFields);
+    JSG_METHOD(callFunction);
+    JSG_METHOD(callField);
+    JSG_METHOD(pickStringNumberBoolean);
+    JSG_METHOD(pickNumberBoolean);
+    JSG_METHOD(pickGreeterOrString);
+    JSG_METHOD(pickHostOrString);
+    JSG_METHOD(pickStructOrString);
+    JSG_METHOD(pickArrayOrString);
+    JSG_METHOD(pickBytesOrString);
+  }
+};
+
 // How many TestCppHolders have been destroyed.
 uint32_t holdersDestroyedForTest();
 // How many TestCppHolders have been destroyed on this thread, and how many of those while an
@@ -165,6 +254,7 @@ uint32_t holdersDestroyedOnThisThreadInAnIsolateForTest();
 
 namespace workerd::rust::jsg_test {
 
+using ::workerd::cpp_interop_test::ParityCppProbe;
 using ::workerd::cpp_interop_test::TestCppBase;
 using ::workerd::cpp_interop_test::TestCppDerived;
 using ::workerd::cpp_interop_test::TestCppFinisher;
@@ -209,6 +299,7 @@ jsg_cpp::MaybeLocal test_cpp_greeter_new(v8::Isolate* isolate, ::rust::Str greet
 jsg_cpp::MaybeLocal test_cpp_derived_new(v8::Isolate* isolate);
 jsg_cpp::MaybeLocal test_cpp_holder_new(v8::Isolate* isolate);
 jsg_cpp::MaybeLocal test_cpp_finisher_new(v8::Isolate* isolate, jsg_cpp::Local value);
+jsg_cpp::MaybeLocal test_cpp_parity_probe_new(v8::Isolate* isolate);
 // Creates a Rust `Host` the way C++ creates an `ExecutionContext` for a request (through the
 // crate's `extern "Rust"` constructor), checks its type, and has a new TestCppHolder hold it.
 // Returns the holder's wrapper.

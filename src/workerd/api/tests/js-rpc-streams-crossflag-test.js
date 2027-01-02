@@ -7,6 +7,9 @@
 // to the other implementation and back. The wire protocol is implementation-agnostic; each side
 // constructs received streams with its own implementation, so received streams are always
 // instanceof the receiver's own globals.
+//
+// The -compat configs run the TypeScript side without spec_compliant_streams, so that it
+// reproduces the C++ behaviors.
 
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import * as assert from 'node:assert';
@@ -15,6 +18,12 @@ const enc = new TextEncoder();
 const usingTsImpl =
   globalThis.Cloudflare.compatibilityFlags['typescript_implemented_streams'] ===
   true;
+// Whether this worker runs the TypeScript implementation with
+// spec_compliant_streams. Without the flag, the TypeScript implementation
+// reproduces C++'s behaviors.
+const tsSpec =
+  usingTsImpl &&
+  globalThis.Cloudflare.compatibilityFlags['spec_compliant_streams'] === true;
 
 function makeConstructorBackedEchoPair() {
   let controller;
@@ -65,6 +74,10 @@ async function inspectLength(stream, http) {
 export class Peer extends WorkerEntrypoint {
   usesTypeScriptStreams() {
     return usingTsImpl;
+  }
+
+  usesSpecCompliantStreams() {
+    return tsSpec;
   }
 
   // Receives a caller-created readable; it deserializes as this worker's implementation.
@@ -496,12 +509,17 @@ export const returnedReadableErrorDisconnectsCaller = {
     const writer = writable.getWriter();
     await writer.write(enc.encode('trigger source error'));
     await writer.close();
-    // Result streams surface different transport errors in the two receiving implementations.
+    // The error depends on the implementation that sends the stream. The TypeScript
+    // implementation with spec_compliant_streams starts its pump at once, so a source that
+    // fails at once drops the RPC stream while it is still probing for a shorter path, which
+    // cancels this side's read. C++, and TypeScript without the flag, start a turn later, and
+    // this side reads the end of a stream that was never ended.
+    const senderTsSpec = await env.PEER.usesSpecCompliantStreams();
     await assert.rejects(read, {
       name: 'Error',
-      message: usingTsImpl
-        ? 'ReadableStream received over RPC disconnected prematurely.'
-        : 'Network connection lost.',
+      message: senderTsSpec
+        ? 'Network connection lost.'
+        : 'ReadableStream received over RPC disconnected prematurely.',
     });
   },
 };
@@ -533,7 +551,7 @@ export const lockedStreamsRejected = {
 
     await assert.rejects(async () => env.PEER.writeTo(writable), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'Cannot get a writer for a stream that is locked'
         : 'This WritableStream is currently locked to a writer.',
     });

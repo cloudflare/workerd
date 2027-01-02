@@ -8,14 +8,19 @@ package(default_visibility = ["//src/workerd/server:__subpackages__"])
 # on it, and :worker-factory depends on the bridge library, so the two cannot be one target.
 wd_cc_library(
     name = "worker-factory-hdrs",
-    hdrs = ["worker-factory.h"],
+    hdrs = [
+        "worker-factory.h",
+        "worker-factory-otlp.h",
+    ],
     deps = [
         "//src/rust/cxx/kj-rs",
         "//src/rust/worker:bridge",
         "//src/workerd/api:pyodide",
         "//src/workerd/io",
+        "//src/workerd/io:otlp-span-submitter",
         "//src/workerd/server:channel-token",
         "//src/workerd/util:sqlite",
+        "//src/workerd/util:strong-bool",
         "@capnp-cpp//src/capnp:capnp-rpc",
         "@capnp-cpp//src/kj:kj-async-io",
         "@capnp-cpp//src/kj/compat:kj-http",

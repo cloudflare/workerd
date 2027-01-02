@@ -696,6 +696,16 @@ void BaseTracer::startInvocationSpan(
     invocationLogs = kj::mv(started.logs);
     invocationExportsSpans = started.exportSpans;
     describeInvocationSpan(invocationSpan, info);
+    KJ_IF_SOME(logs, invocationLogs) {
+      logs->setLogTags(makeTriggerLogTags(info));
+    }
+  }
+}
+
+void BaseTracer::describeInvocationRpcMethod(kj::StringPtr methodName) {
+  setInvocationRpcMethod(invocationSpan, methodName);
+  KJ_IF_SOME(logs, invocationLogs) {
+    logs->setLogTags(makeRpcMethodLogTags(methodName));
   }
 }
 
@@ -834,7 +844,7 @@ SpanParent BaseTracer::makeUserRequestSpan(const tracing::InvocationSpanContext&
 void WorkerTracer::setJsRpcInfo(const tracing::InvocationSpanContext& context,
     kj::Date timestamp,
     const kj::ConstString& methodName) {
-  setInvocationRpcMethod(invocationSpan, methodName);
+  describeInvocationRpcMethod(methodName);
   if (pipelineLogLevel == PipelineLogLevel::NONE) {
     return;
   }

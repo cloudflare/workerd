@@ -21,6 +21,7 @@
 #include <workerd/api/performance-bootstrap.h>
 #include <workerd/api/request-io.h>
 #include <workerd/api/scheduler-bootstrap.h>
+#include <workerd/api/scheduler.h>
 #include <workerd/api/url-bootstrap.h>
 #include <workerd/api/urlpattern-bootstrap.h>
 #include <workerd/io/features.h>
@@ -46,6 +47,7 @@ namespace {
   V(ArrayBufferView)                                                                               \
   V(DataView)                                                                                      \
   V(Promise)                                                                                       \
+  V(Proxy)                                                                                         \
   V(SharedArrayBuffer)                                                                             \
   V(Uint8Array)
 
@@ -159,6 +161,25 @@ static void AddAbortAlgorithm(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+// Whether an AbortSignal has aborted, or undefined for anything else (see abort-bootstrap.h).
+// Plain method: it allocates.
+static void GetAborted(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(api::getAbortedForBootstrap(js, jsg::JsValue(args[0])));
+  });
+}
+
+// Aborts an AbortSignal with the reason as given (see abort-bootstrap.h). Plain method: it runs
+// JavaScript and can throw.
+static void SignalAbort(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args.GetIsolate(), [&] {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    js.withinHandleScope(
+        [&] { api::signalAbortForBootstrap(js, jsg::JsValue(args[0]), jsg::JsValue(args[1])); });
+  });
+}
+
 // scheduler.wait() once the TypeScript layer has converted its arguments (see
 // scheduler-bootstrap.h). Plain method: it allocates and can throw.
 static void SchedulerWait(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -215,6 +236,14 @@ static void DispatchEvent(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
+static void ReportListenerError(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    api::EventTargetBootstrap::reportListenerError(js, jsg::JsValue(args[0]));
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
 static void CreateTrustedMessageEvent(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args.GetIsolate(), [&] {
     auto& js = jsg::Lock::from(args.GetIsolate());
@@ -247,6 +276,59 @@ static void CreateTrustedErrorEvent(const v8::FunctionCallbackInfo<v8::Value>& a
     auto& js = jsg::Lock::from(args.GetIsolate());
     return v8::Local<v8::Value>(
         api::EventTargetBootstrap::createTrustedErrorEvent(js, jsg::JsValue(args[0])));
+  });
+}
+
+// The adoption of C++ event targets and events by the TypeScript EventTarget and Event (see
+// event-target-bootstrap.h). Plain methods: they allocate, and nativeListenerCountChanged() can
+// throw.
+static void DescribeNativeTarget(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(
+        api::EventTargetBootstrap::describeNativeTarget(js, jsg::JsValue(args[0])));
+  });
+}
+
+static void NativeListenerCountChanged(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    api::EventTargetBootstrap::nativeListenerCountChanged(
+        js, jsg::JsValue(args[0]), jsg::JsValue(args[1]), jsg::JsValue(args[2]));
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
+static api::ServiceWorkerGlobalScope& currentGlobalScope(jsg::Lock& js) {
+  auto context = js.v8Context();
+  return jsg::extractInternalPointer<api::ServiceWorkerGlobalScope, true>(
+      js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
+}
+
+// Gives the current context's global scope the number of its 'unhandledrejection' and
+// 'rejectionhandled' listeners, together. Throws a TypeError if it is not a uint32.
+static void RejectionListenerCountChanged(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    JSG_REQUIRE(args[0]->IsUint32(), TypeError,
+        "rejectionListenerCountChanged() expects an integer count of zero or more");
+    currentGlobalScope(js).setRejectionListenerCount(args[0].As<v8::Uint32>()->Value());
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
+static void DescribeNativeEvent(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(
+        api::EventTargetBootstrap::describeNativeEvent(js, jsg::JsValue(args[0])));
+  });
+}
+
+static void GetNativeConstructors(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    return v8::Local<v8::Value>(api::EventTargetBootstrap::getNativeConstructors(js));
   });
 }
 
@@ -413,17 +495,47 @@ static void ReadableStreamState(const v8::FunctionCallbackInfo<v8::Value>& args)
   });
 }
 
-// Structured-clones a MessagePort message as postMessage() does: serializes it (which can throw
-// a DataCloneError, and runs any getters on it), rejects a SharedArrayBuffer anywhere in it, and
-// returns the deserialized copy.
+// Returns the first argument as the C++ streams implementation delivers a reason that it passes
+// through a KJ exception, such as an abort or cancel reason that crosses to the other half of an
+// internal stream: re-created by jsg's conversions, which make any value an Error and honor
+// enhanced_error_serialization. With the second argument true, it is a cancel reason, which
+// defaults as reasonToException() in streams/internal.c++ does: undefined becomes an Error "Stream
+// was cancelled.". The TypeScript streams implementation calls it without spec_compliant_streams.
+static void TunnelStreamReason(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto reason = jsg::JsValue(args[0]);
+    if (args[1]->IsTrue() && reason.isUndefined()) {
+      // Not KJ_EXCEPTION, which would add the description's source location to the message.
+      return js
+          .exceptionToJs(kj::Exception(kj::Exception::Type::FAILED, __FILE__, __LINE__,
+              kj::str(JSG_EXCEPTION(Error) ": Stream was cancelled.")))
+          .getHandle(js);
+    }
+    return js.exceptionToJs(js.exceptionToKj(reason)).getHandle(js);
+  });
+}
+
+// Structured-clones a MessagePort message as postMessage() does: transfers the elements of the
+// second argument, an array without holes (the serializer's rules: an ArrayBuffer or a view's
+// buffer transfers, any other object is a DataCloneError, a primitive a TypeError), serializes the
+// message (which can throw a DataCloneError, and runs any getters on it), rejects a
+// SharedArrayBuffer anywhere in it, and returns the deserialized copy.
 static void CloneMessageData(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
+    auto list = JSG_REQUIRE_NONNULL(jsg::JsValue(args[1]).tryCast<jsg::JsArray>(), TypeError,
+        "cloneMessageData() expects an array to transfer.");
+    auto elements = requireElements(js, list, "cloneMessageData"_kj);
     jsg::Serializer ser(js);
+    for (auto element: elements) {
+      ser.transfer(js, jsg::JsValue(element));
+    }
     ser.write(js, jsg::JsValue(args[0]));
-    auto released = ser.release();
-    JSG_REQUIRE(released.sharedArrayBuffers.size() == 0, TypeError,
+    // Checked before release(), so a refused message leaves the transferred buffers attached.
+    JSG_REQUIRE(!ser.hasSharedArrayBuffers(), TypeError,
         "SharedArrayBuffer is unsupported with MessagePort");
+    auto released = ser.release();
     jsg::Deserializer deserializer(js, released);
     return v8::Local<v8::Value>(deserializer.readValue(js));
   });
@@ -445,12 +557,6 @@ static void QueueReaction(const v8::FunctionCallbackInfo<v8::Value>& args) {
     std::ignore = jsg::check(resolver->GetPromise()->Then(context, v8::Local<v8::Function>(fn)));
     return v8::Local<v8::Value>(js.undefined());
   });
-}
-
-static api::ServiceWorkerGlobalScope& currentGlobalScope(jsg::Lock& js) {
-  auto context = js.v8Context();
-  return jsg::extractInternalPointer<api::ServiceWorkerGlobalScope, true>(
-      js.v8Isolate, context, context->Global(), jsg::kNonResourceWrappableTagRange);
 }
 
 static void ReportError(const v8::FunctionCallbackInfo<v8::Value>& args) {
@@ -477,12 +583,22 @@ static void LogWarningOnce(const v8::FunctionCallbackInfo<v8::Value>& args) {
   });
 }
 
-// The timer globals of the per-isolate bootstrap (src/per_isolate/timers.ts), which replace
-// ServiceWorkerGlobalScope's methods under the TS_TIMERS autogate. Each op calls the method of the
-// current context's ServiceWorkerGlobalScope that it stands for, with its arguments made into the
-// jsg::Function and jsg::Arguments that JSG would make of them, so that a timer behaves the same
-// whichever global set it, and both draw ids from the same generator. The bootstrap checks the
-// receiver and converts the arguments, with JSG's messages, before it calls an op, which still
+// Logs the string argument as a warning about the Worker's code, through jsg::Lock::logWarning(),
+// every time, as the C++ EventTarget logs its warnings. Throws a TypeError for a non-string.
+static void LogWarning(const v8::FunctionCallbackInfo<v8::Value>& args) {
+  jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
+    auto& js = jsg::Lock::from(args.GetIsolate());
+    auto string = JSG_REQUIRE_NONNULL(
+        jsg::JsValue(args[0]).tryCast<jsg::JsString>(), TypeError, "logWarning() expects a string");
+    js.logWarning(string.toString(js));
+    return v8::Local<v8::Value>(js.undefined());
+  });
+}
+
+// The timer globals of the per-isolate bootstrap (src/per_isolate/timers.ts). Each op calls the
+// method of the current context's ServiceWorkerGlobalScope that it stands for, with its arguments
+// made into the jsg::Function and jsg::Arguments that JSG would make of them. The bootstrap checks
+// the receiver and converts the arguments, with JSG's messages, before it calls an op, which still
 // checks what it uses. Plain methods: they allocate and can throw.
 
 static jsg::JsFunction requireFunction(jsg::JsValue value, kj::StringPtr op) {
@@ -744,27 +860,17 @@ static void GlobalGetPerformance(const v8::FunctionCallbackInfo<v8::Value>& args
   });
 }
 
-// With the new module registry, a require() at evaluation depth 0 drains the microtask queue, so
-// resolving a module the first time user code reads `Buffer` or `process` during a request would
-// run the Worker's pending microtasks inside the read. The modules these resolve are synchronous
-// built-ins that settle without a drain, so they are resolved as if nested in a module evaluation:
-// this enters `scope` for the caller's duration.
-static void enterNodeGlobalResolution(
-    jsg::Lock& js, kj::Maybe<jsg::Lock::ModuleEvaluationScope>& scope) {
-  if (isNewModuleRegistryEnabled(FeatureFlags::get(js))) {
-    scope.emplace(js);
-  }
-}
-
 // nativeOps('globals').getBuffer(): the value of the `Buffer` global under nodejs_compat_v2, which
 // is node:buffer's Buffer, or undefined without a module registry. Each call resolves the module,
-// which loads it on the first. The global is a lazy data property (src/per_isolate/node-globals.ts),
-// which keeps the result.
+// which loads it on the first. The global is a native data property (`defineNativeDataProperty()`),
+// and `src/per_isolate/node-globals.ts` stores the resolved value if the original property survived
+// evaluation.
 static void GlobalGetBuffer(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
-    kj::Maybe<jsg::Lock::ModuleEvaluationScope> scope;
-    enterNodeGlobalResolution(js, scope);
+    // A property read must not run the Worker's pending microtasks. Resolve as a nested evaluation
+    // in both registries so microtasks wait for the normal checkpoint.
+    jsg::Lock::ModuleEvaluationScope scope(js);
     KJ_IF_SOME(module, js.resolveModule("node:buffer"_kj)) {
       // When requireReturnsDefaultExport is enabled, resolveModule() returns the default export.
       // Otherwise it returns the module namespace.
@@ -784,8 +890,9 @@ static void GlobalGetBuffer(const v8::FunctionCallbackInfo<v8::Value>& args) {
 
 // nativeOps('globals').getProcess(): the value of the `process` global under nodejs_compat_v2,
 // which is the process object, or undefined without a module registry. Each call resolves the
-// module, which loads it on the first. The global is a lazy data property
-// (src/per_isolate/node-globals.ts), which keeps the result.
+// module, which loads it on the first. The global is a native data property
+// (`defineNativeDataProperty()`), and `src/per_isolate/node-globals.ts` stores the resolved value
+// if the original property survived evaluation.
 static void GlobalGetProcess(const v8::FunctionCallbackInfo<v8::Value>& args) {
   jsg::liftKj(args, [&]() -> v8::Local<v8::Value> {
     auto& js = jsg::Lock::from(args.GetIsolate());
@@ -794,8 +901,8 @@ static void GlobalGetProcess(const v8::FunctionCallbackInfo<v8::Value>& args) {
     kj::StringPtr specifier = FeatureFlags::get(js).getEnableNodeJsProcessV2()
         ? "node-internal:public_process"_kj
         : "node-internal:legacy_process"_kj;
-    kj::Maybe<jsg::Lock::ModuleEvaluationScope> scope;
-    enterNodeGlobalResolution(js, scope);
+    // As in GlobalGetBuffer(), a property read must not run the Worker's pending microtasks.
+    jsg::Lock::ModuleEvaluationScope scope(js);
     KJ_IF_SOME(module, js.resolveInternalModule(specifier)) {
       // When requireReturnsDefaultExport is enabled, resolveInternalModule() returns the default
       // export. Otherwise it returns the module namespace.
@@ -891,6 +998,9 @@ void setOp(jsg::Lock& js, jsg::JsObject ops, kj::StringPtr name, v8::Local<v8::V
 // nativeOps('abort'): abort-bootstrap.h.
 void initializeAbort(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "addAbortAlgorithm"_kj, AddAbortAlgorithm);
+  setNativeOp(js, ops, "getAborted"_kj, GetAborted);
+  setNativeOp(js, ops, "signalAbort"_kj, SignalAbort);
+  api::initializeTypeScriptAbortOps(js, ops);
 }
 
 // nativeOps('compression'): compression.h.
@@ -930,6 +1040,12 @@ void initializeEvents(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "createTrustedMessageEvent"_kj, CreateTrustedMessageEvent);
   setNativeOp(js, ops, "createTrustedOpenEvent"_kj, CreateTrustedOpenEvent);
   setNativeOp(js, ops, "createTrustedErrorEvent"_kj, CreateTrustedErrorEvent);
+  setNativeOp(js, ops, "reportListenerError"_kj, ReportListenerError);
+  setNativeOp(js, ops, "describeNativeTarget"_kj, DescribeNativeTarget);
+  setNativeOp(js, ops, "nativeListenerCountChanged"_kj, NativeListenerCountChanged);
+  setNativeOp(js, ops, "rejectionListenerCountChanged"_kj, RejectionListenerCountChanged);
+  setNativeOp(js, ops, "describeNativeEvent"_kj, DescribeNativeEvent);
+  setNativeOp(js, ops, "getNativeConstructors"_kj, GetNativeConstructors);
 }
 
 // nativeOps('filesystem'): filesystem-bootstrap.h.
@@ -980,6 +1096,7 @@ void initializeSerialization(jsg::Lock& js, jsg::JsObject ops) {
 // nativeOps('streams'): what the bootstrap needs to know of either streams implementation.
 void initializeStreams(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "readableStreamState"_kj, ReadableStreamState);
+  setNativeOp(js, ops, "tunnelStreamReason"_kj, TunnelStreamReason);
 }
 
 // nativeOps('timers'): the timer globals, which schedule through ServiceWorkerGlobalScope.
@@ -1022,9 +1139,10 @@ void initializeUrlPattern(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "legacyUrlPatternProcessInit"_kj, LegacyUrlPatternProcessInit);
 }
 
-// nativeOps('warnings'): warnings about the Worker's code, logged once each.
+// nativeOps('warnings'): warnings about the Worker's code.
 void initializeWarnings(jsg::Lock& js, jsg::JsObject ops) {
   setNativeOp(js, ops, "logWarningOnce"_kj, LogWarningOnce);
+  setNativeOp(js, ops, "logWarning"_kj, LogWarning);
 }
 
 // nativeOps('util'): V8 primitives with no JavaScript counterpart.
@@ -1086,6 +1204,15 @@ kj::ArrayPtr<const NativeOps> getPerIsolateNativeOps() {
 void setNativeOp(
     jsg::Lock& js, jsg::JsObject ops, kj::StringPtr name, v8::FunctionCallback callback) {
   setOp(js, ops, name, getMethod(js, callback));
+}
+
+void setNativeOp(jsg::Lock& js,
+    jsg::JsObject ops,
+    kj::StringPtr name,
+    v8::FunctionCallback callback,
+    jsg::JsValue data) {
+  setOp(js, ops, name,
+      makeMethod(js, callback, v8::SideEffectType::kHasSideEffect, nullptr, {}, data));
 }
 
 }  // namespace workerd

@@ -6,10 +6,10 @@ Subject: Enable V8 shared linkage
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 967a083af88ad597f76787efae919b181cf56583..d606bdacf0e640b38dcc45ead36e405986e36b8d 100644
+index 7f3edb3dba2e9280005a6d18f52e9aeee16823e4..8a0375ba275f546a39199f07dab81f9896901f71 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -1664,6 +1664,7 @@ filegroup(
+@@ -1662,6 +1662,7 @@ filegroup(
          "src/builtins/constants-table-builder.cc",
          "src/builtins/constants-table-builder.h",
          "src/builtins/data-view-ops.h",
@@ -18,14 +18,14 @@ index 967a083af88ad597f76787efae919b181cf56583..d606bdacf0e640b38dcc45ead36e4059
          "src/builtins/superspread.h",
          "src/codegen/aligned-slot-allocator.cc",
 @@ -1851,7 +1852,6 @@ filegroup(
-         "src/execution/futex-emulation.h",
+         "src/execution/hole-fuzzing.h",
          "src/execution/interrupts-scope.cc",
          "src/execution/interrupts-scope.h",
 -        "src/execution/isolate.cc",
          "src/execution/isolate.h",
          "src/execution/isolate-data.h",
          "src/execution/isolate-data-fields.h",
-@@ -3484,7 +3484,6 @@ filegroup(
+@@ -3491,7 +3491,6 @@ filegroup(
  filegroup(
      name = "v8_compiler_files",
      srcs = [
@@ -33,7 +33,7 @@ index 967a083af88ad597f76787efae919b181cf56583..d606bdacf0e640b38dcc45ead36e4059
          "src/compiler/access-builder.cc",
          "src/compiler/access-builder.h",
          "src/compiler/access-info.cc",
-@@ -4100,8 +4099,6 @@ filegroup(
+@@ -4050,8 +4049,6 @@ filegroup(
          "src/builtins/growable-fixed-array-gen.cc",
          "src/builtins/growable-fixed-array-gen.h",
          "src/builtins/number-builtins-reducer-inl.h",
@@ -42,7 +42,7 @@ index 967a083af88ad597f76787efae919b181cf56583..d606bdacf0e640b38dcc45ead36e4059
          "src/builtins/setup-builtins-internal.cc",
          "src/builtins/torque-csa-header-includes.h",
          "src/codegen/turboshaft-builtins-assembler-inl.h",
-@@ -4367,6 +4364,7 @@ filegroup(
+@@ -4317,6 +4314,7 @@ filegroup(
          "src/snapshot/snapshot-empty.cc",
          "src/snapshot/static-roots-gen.cc",
          "src/snapshot/static-roots-gen.h",
@@ -50,7 +50,7 @@ index 967a083af88ad597f76787efae919b181cf56583..d606bdacf0e640b38dcc45ead36e4059
      ],
  )
  
-@@ -4477,6 +4475,10 @@ filegroup(
+@@ -4427,6 +4425,10 @@ filegroup(
      name = "noicu/snapshot_files",
      srcs = [
          "src/init/setup-isolate-deserialize.cc",
@@ -61,7 +61,7 @@ index 967a083af88ad597f76787efae919b181cf56583..d606bdacf0e640b38dcc45ead36e4059
      ] + select({
          "@v8//bazel/config:v8_target_arm": [
              "google3/snapshots/arm/noicu/embedded.S",
-@@ -4494,6 +4496,7 @@ filegroup(
+@@ -4444,6 +4446,7 @@ filegroup(
      name = "icu/snapshot_files",
      srcs = [
          "src/init/setup-isolate-deserialize.cc",
@@ -70,7 +70,7 @@ index 967a083af88ad597f76787efae919b181cf56583..d606bdacf0e640b38dcc45ead36e4059
          "@v8//bazel/config:v8_target_arm": [
              "google3/snapshots/arm/icu/embedded.S",
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index 57f84e40bab4c42a03eb8800757711061d70f407..5496531c7f6a5490f96ab5fd29eae1ab4f17e327 100644
+index 09f63da58d724691b6909a669669135d154ba8a0..7d9cc1abd8b8f982fb2ef593066596a0c2d76141 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
 @@ -332,7 +332,6 @@ def v8_library(

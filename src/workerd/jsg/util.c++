@@ -144,16 +144,15 @@ kj::String latin1ToUtf8(kj::ArrayPtr<const char> latin1) {
   // `latin1` may point into the V8 sandbox, where another thread can rewrite it between measuring
   // and converting it, and the conversion would then overrun a buffer sized by the measurement.
   // So measure and convert a copy.
-  kj::String copy = kj::heapString(latin1);
-  size_t utf8Length = simdutf::utf8_length_from_latin1(copy.begin(), copy.size());
-  if (utf8Length == copy.size()) {
-    // Pure ASCII, so latin1 and UTF-8 match.
-    return copy;
-  }
-  kj::String out = kj::heapString(utf8Length);
+  return latin1ToUtf8(kj::heapString(latin1));
+}
+
+kj::String latin1ToUtf8(kj::String latin1) {
+  if (simdutf::validate_ascii(latin1.begin(), latin1.size())) return latin1;
+  kj::String out = kj::heapString(simdutf::utf8_length_from_latin1(latin1.begin(), latin1.size()));
   [[maybe_unused]] size_t actualLength =
-      simdutf::convert_latin1_to_utf8(copy.begin(), copy.size(), out.begin());
-  KJ_DASSERT(actualLength == utf8Length);
+      simdutf::convert_latin1_to_utf8(latin1.begin(), latin1.size(), out.begin());
+  KJ_DASSERT(actualLength == out.size());
   return out;
 }
 
@@ -1089,12 +1088,6 @@ void recursivelyFreeze(v8::Local<v8::Context> context, v8::Local<v8::Value> valu
   } else {
     // Primitive type, nothing to do.
   }
-}
-
-v8::Local<v8::Value> deepClone(v8::Local<v8::Context> context, v8::Local<v8::Value> value) {
-  // This is implemented in the classic JSON restringification way.
-  auto serialized = check(v8::JSON::Stringify(context, value));
-  return check(v8::JSON::Parse(context, serialized));
 }
 
 namespace {

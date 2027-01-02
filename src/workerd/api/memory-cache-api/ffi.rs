@@ -2,14 +2,16 @@
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
 
-//! The bridge through which C++ creates a [`MemoryCache`](crate::MemoryCache), and the C++ it
-//! calls.
+//! The bridge through which C++ creates a [`MemoryCache`](crate::MemoryCache) and registers the
+//! class for the RTTI to describe, and the C++ it calls.
 
 #![allow(
     unsafe_code,
     reason = "the cxx bridge expands to unsafe FFI glue, and memory_cache_new() takes C++'s raw \
               isolate"
 )]
+
+use std::pin::Pin;
 
 pub use bridge::is_predictable_mode_for_test;
 use jsg::ToJS;
@@ -24,6 +26,7 @@ mod bridge {
 
         type Isolate = jsg::v8::ffi::Isolate;
         type MaybeLocal = jsg::v8::ffi::MaybeLocal;
+        type ModuleRegistry = jsg::v8::ffi::ModuleRegistry;
     }
 
     #[namespace = "workerd::rust::memory_cache"]
@@ -48,6 +51,9 @@ mod bridge {
     extern "Rust" {
         /// A new `MemoryCache` for `binding`.
         unsafe fn memory_cache_new(isolate: *mut Isolate, binding: Box<Binding>) -> MaybeLocal;
+
+        /// Registers `MemoryCache`, which no module exports, for the RTTI to describe.
+        fn register_memory_cache_types(registry: Pin<&mut ModuleRegistry>);
     }
 }
 
@@ -65,3 +71,11 @@ unsafe fn memory_cache_new(
         })
     }
 }
+
+fn register_memory_cache_types(registry: Pin<&mut bridge::ModuleRegistry>) {
+    jsg::modules::add_type::<crate::MemoryCache>(registry);
+}
+
+#[cfg(test)]
+#[path = "ffi-test.rs"]
+mod tests;

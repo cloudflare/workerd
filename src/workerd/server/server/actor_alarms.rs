@@ -115,12 +115,14 @@ pub fn ensure_alarm(
     Ok(())
 }
 
-/// Schedules an alarm adopted from a dead peer, unless the actor's own is due no later.
+/// Schedules a due alarm wake hint delivered by the cluster System DO alarm index, unless the
+/// actor's local scheduler already covers it (waiting, running, or retrying).
 ///
-/// The alarm is root actor `actor`'s (created with `name`, if not empty), `at_ms` milliseconds
-/// after the Unix epoch. It only ever moves an alarm earlier: waking an object early is a
-/// no-op, late is a missed alarm.
-pub fn adopt_alarm(
+/// The alarm is root actor `actor`'s (created with `name`, if any), `at_ms` milliseconds
+/// after the Unix epoch. Delegates to [`AlarmScheduler::wake_alarm`] so an alarm already running
+/// or retrying is never double-queued or reset, and any sub-millisecond timestamp difference is
+/// refined in place on open.
+pub fn wake_alarm(
     scheduler: &AlarmScheduler,
     actor: &str,
     name: Option<&[u8]>,
@@ -131,18 +133,12 @@ pub fn adopt_alarm(
     let time = i64::try_from(since_epoch.as_nanos())
         .ok()
         .and_then(|_| SystemTime::UNIX_EPOCH.checked_add(since_epoch))
-        .ok_or_else(|| kj::failed!("the adopted alarm's time ({at_ms} ms) is out of range"))?;
-    if scheduler
-        .get_alarm(actor)
-        .is_some_and(|current| current <= time)
-    {
-        return Ok(());
-    }
+        .ok_or_else(|| kj::failed!("the woken alarm's time ({at_ms} ms) is out of range"))?;
     let actor = ActorKey {
         id: actor.to_owned(),
-        name: name.filter(|n| !n.is_empty()).map(<[u8]>::to_vec),
+        name: name.map(<[u8]>::to_vec),
     };
-    scheduler.set_alarm(&actor, time)?;
+    scheduler.wake_alarm(&actor, time)?;
     Ok(())
 }
 

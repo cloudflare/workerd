@@ -150,6 +150,18 @@ constexpr kj::StringPtr AUDIT_SCRIPT = R"js((function () {
     globalChain[globalChain.length] = { object, path, keys: ownKeys(object) };
   }
 
+  // Whether `object`, at `index` in the global's prototype chain in place of the object recorded
+  // there, is the one change to the chain that a script may make. Under the TS_EVENT_TARGET
+  // autogate, events/install.ts makes WorkerGlobalScope.prototype inherit from the prototype of
+  // the EventTarget it defines on it, in place of the C++ EventTarget prototype that ends the
+  // chain.
+  function isReparentedEventTarget(index, object) {
+    if (index === 0 || index !== globalChain.length - 1) return false;
+    const descriptor = getOwnPropertyDescriptor(globalChain[index - 1].object, 'EventTarget');
+    return descriptor !== undefined && typeof descriptor.value === 'function' &&
+        object === descriptor.value.prototype && getPrototypeOf(object) === ObjectPrototype;
+  }
+
   // A field that a descriptor lacks reads the same in both, even if Object.prototype was given
   // one.
   function sameDescriptor(a, b) {
@@ -214,7 +226,7 @@ constexpr kj::StringPtr AUDIT_SCRIPT = R"js((function () {
     for (let i = 0, object = globalThis; i < globalCount; i++, object = getPrototypeOf(object)) {
       const { path, keys } = globalChain[i];
       if (object !== globalChain[i].object) {
-        report(`${path}: prototype replaced`);
+        if (!isReparentedEventTarget(i, object)) report(`${path}: prototype replaced`);
         break;
       }
       compareKeys(path, keys, ownKeys(object), INSTALLED_GLOBALS, () => {});

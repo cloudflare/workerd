@@ -5,10 +5,10 @@ Subject: bind icu to googlesource
 
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 91241876aab305b24f8b3888aeb2b82861df4102..5500310a13ca1a02513796a33c1b749aa656d23e 100644
+index d0e9e526ee98f67a363f82760d64fd2a01f3e781..13a7e934cde2ce7cf3759a4ea241d8d995262081 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -5048,7 +5048,7 @@ v8_library(
+@@ -4987,7 +4987,7 @@ v8_library(
      copts = ["-Wno-implicit-fallthrough"],
      icu_deps = [
          ":icu/generated_torque_definitions_headers",
@@ -17,7 +17,7 @@ index 91241876aab305b24f8b3888aeb2b82861df4102..5500310a13ca1a02513796a33c1b749a
      ] + select({
          ":is_v8_use_metagen": [
              ":icu/run_metagen_headers",
-@@ -5195,7 +5195,7 @@ v8_binary(
+@@ -5134,7 +5134,7 @@ v8_binary(
      ],
      deps = [
          ":v8_libbase",

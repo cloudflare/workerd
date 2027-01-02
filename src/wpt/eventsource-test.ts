@@ -133,6 +133,7 @@ export default {
   'format-newlines.any.js': {},
   'format-null-character.any.js': {},
   'format-utf-8.any.js': {},
+  'last-event-id-reset.any.js': {},
   'request-accept.any.js': {},
   'request-cache-control.any.js': {
     comment:

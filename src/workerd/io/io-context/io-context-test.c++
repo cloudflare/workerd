@@ -16,6 +16,7 @@
 #include <workerd/rust/jsg/jsg.h>
 #include <workerd/server/workerd-api.h>
 #include <workerd/tests/test-fixture.h>
+#include <workerd/util/strong-bool.h>
 
 #include <v8-inspector.h>
 
@@ -27,6 +28,11 @@
 #include <memory>
 
 namespace workerd::io_context::test {
+
+// Arguments of makeArgReentryCallback().
+WD_STRONG_BOOL(HoldsRequestOpen);
+WD_STRONG_BOOL(TopsUp);
+
 namespace {
 
 uintptr_t isolateOf(const TestFixture::V8Environment& env) {
@@ -4444,11 +4450,13 @@ KJ_TEST("a panic in a reentry callback's function fails the call, terminates exe
 // A reentry callback made in `request` by make_arg_reentry_callback(), which holds the request
 // open if `open`, and tops up before each call if `topUp`. Its function returns its argument with
 // the number of top-ups made by then.
-::rust::Box<HeldArgReentryCallback> makeArgReentryCallback(
-    TestFixture& fixture, IoContext::IncomingRequest& request, bool open, bool topUp) {
+::rust::Box<HeldArgReentryCallback> makeArgReentryCallback(TestFixture& fixture,
+    IoContext::IncomingRequest& request,
+    HoldsRequestOpen open,
+    TopsUp topUp) {
   kj::Maybe<::rust::Box<HeldArgReentryCallback>> callback;
   fixture.enterContext(request, [&](const TestFixture::Environment& env) {
-    callback = make_arg_reentry_callback(isolateOf(env), open, topUp);
+    callback = make_arg_reentry_callback(isolateOf(env), open.toBool(), topUp.toBool());
   });
   return KJ_ASSERT_NONNULL(kj::mv(callback));
 }
@@ -4468,7 +4476,7 @@ KJ_TEST("a reentry callback passes each call's argument to its function, in its 
   TestFixture fixture;
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
-  auto callback = makeArgReentryCallback(fixture, *request, true, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
   KJ_EXPECT(arg_reentry_function_runs() == 0);
 
   awaitContextId = kj::none;
@@ -4491,19 +4499,19 @@ KJ_TEST("a reentry callback made with ReentryTopUp::Yes tops up before each call
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
 
-  auto open = makeArgReentryCallback(fixture, *request, true, true);
+  auto open = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::YES);
   KJ_EXPECT(topUpCount == 0);
   // The function sees the top-up of its own call: it was made before the lock was taken.
   KJ_EXPECT(callArgOutcome(fixture, *open, "a") == "fulfilled: a after 1 top-ups");
   KJ_EXPECT(callArgOutcome(fixture, *open, "b") == "fulfilled: b after 2 top-ups");
 
   // A weak callback tops up too, if asked to.
-  auto weak = makeArgReentryCallback(fixture, *request, false, true);
+  auto weak = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::NO, TopsUp::YES);
   KJ_EXPECT(callArgOutcome(fixture, *weak, "c") == "fulfilled: c after 3 top-ups");
 
   // Without ReentryTopUp::Yes, neither does.
-  auto openNoTopUp = makeArgReentryCallback(fixture, *request, true, false);
-  auto weakNoTopUp = makeArgReentryCallback(fixture, *request, false, false);
+  auto openNoTopUp = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
+  auto weakNoTopUp = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::NO, TopsUp::NO);
   KJ_EXPECT(callArgOutcome(fixture, *openNoTopUp, "d") == "fulfilled: d after 3 top-ups");
   KJ_EXPECT(callArgOutcome(fixture, *weakNoTopUp, "e") == "fulfilled: e after 3 top-ups");
   KJ_EXPECT(topUpCount == 3);
@@ -4522,7 +4530,7 @@ KJ_TEST("in a Durable Object, an open reentry callback keeps its request open un
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
   auto tasks = context->taskCount();
-  auto callback = makeArgReentryCallback(fixture, *request, true, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
   // As C++ makeReentryCallback() does, the callback adds a task, which in an actor is a waitUntil
   // task, where makeReentryCallbackWeak()'s adds none.
   KJ_EXPECT(context->taskCount() == tasks + 1);
@@ -4547,7 +4555,7 @@ KJ_TEST("an open reentry callback does not keep its IoContext alive, and fails o
   // The request is the only owner of its IoContext. Outside an actor, a task does not keep a
   // request from draining, so the request drains while the open callback is held.
   auto request = fixture.newIncomingRequest();
-  auto callback = makeArgReentryCallback(fixture, *request, true, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
   fixture.drainAndDestroy(kj::mv(request));
 
   auto outcome = callArgOutcome(fixture, *callback, "late");
@@ -4568,7 +4576,7 @@ KJ_TEST("in a Durable Object that hibernates, an open reentry callback fails, dr
   });
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
-  auto callback = makeArgReentryCallback(fixture, *request, true, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
 
   request->cancelPendingWorkForHibernation();
   auto outcome = callArgOutcome(fixture, *callback, "asleep");
@@ -4589,7 +4597,7 @@ KJ_TEST("in a Durable Object, destroying the IoContext while an open reentry cal
   });
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
-  auto callback = makeArgReentryCallback(fixture, *request, true, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
 
   // The callback's task keeps the request draining. Canceling the drain destroys the request,
   // which leaves the task to the IoContext.
@@ -4622,7 +4630,7 @@ KJ_TEST("dropping the future of a reentry call before its function runs cancels 
   TestFixture fixture;
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
-  auto callback = makeArgReentryCallback(fixture, *request, true, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
 
   // The call waits for the lock in a later turn, so dropping its future cancels it first, which
   // drops the argument there and then.
@@ -4666,7 +4674,7 @@ KJ_TEST("try_call_with() returns the future of a call that has started, whose fu
   TestFixture fixture;
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
-  auto callback = makeArgReentryCallback(fixture, *request, true, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
 
   auto outcome = tryCallArgOutcome(fixture, *callback, "started", [&]() {
     KJ_EXPECT(arg_reentry_function_runs() == 0);
@@ -4683,7 +4691,7 @@ KJ_TEST("try_call_with() fails as it is called, having dropped the argument, onc
         "gone") {
   TestFixture fixture;
   auto request = fixture.newIncomingRequest();
-  auto callback = makeArgReentryCallback(fixture, *request, false, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::NO, TopsUp::NO);
   fixture.drainAndDestroy(kj::mv(request));
 
   auto outcome = tryCallArgOutcome(fixture, *callback, "late");
@@ -4704,7 +4712,7 @@ KJ_TEST("in a Durable Object, try_call_with() fails as it is called, having drop
   });
   auto context = fixture.newIoContext();
   auto first = fixture.newIncomingRequest(*context);
-  auto callback = makeArgReentryCallback(fixture, *first, false, false);
+  auto callback = makeArgReentryCallback(fixture, *first, HoldsRequestOpen::NO, TopsUp::NO);
   fixture.drainAndDestroy(kj::mv(first));
 
   // Between requests, IoContext::run() throws as it is called.
@@ -4728,7 +4736,7 @@ KJ_TEST("in an aborted IoContext with a current request, try_call_with() returns
   TestFixture fixture;
   auto context = fixture.newIoContext();
   auto request = fixture.newIncomingRequest(*context);
-  auto callback = makeArgReentryCallback(fixture, *request, true, false);
+  auto callback = makeArgReentryCallback(fixture, *request, HoldsRequestOpen::YES, TopsUp::NO);
   context->abort(JSG_KJ_EXCEPTION(FAILED, Error, "the request was aborted"));
 
   // IoContext::run() returns a rejected promise, rather than throwing, and drops its function.

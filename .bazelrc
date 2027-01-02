@@ -117,23 +117,16 @@ build --copt=-Wno-nontrivial-memaccess
 # causing compile errors. Undefine DEBUG to match Linux behavior.
 build:macos --copt=-UDEBUG
 
-# Keep workerd and V8's Perfetto build configurations in sync.
+# Keep workerd and V8's Perfetto build configurations in sync. Both default to enabled on Unix
+# (gated on is_unix / is_posix) and disabled on Windows; V8's other default flags
+# (v8_use_openssl=True, v8_enable_temporal_support=True,
+# v8_temporal_capi=@workerd//deps/rust:temporal_capi, v8_embedder_data_array_size=10) are set
+# directly in V8's BUILD.bazel so default builds pass no --@v8//* Starlark flags and avoid
+# fetching @v8 serially before parallel analysis starts.
 build:perfetto --//src/workerd/util:use_perfetto=True
 build:perfetto --@v8//:v8_use_perfetto=True
 build:no-perfetto --//src/workerd/util:use_perfetto=False
 build:no-perfetto --@v8//:v8_use_perfetto=False
-build:unix --config=perfetto
-
-# V8's OpenSSL API calls for SHA-256 resolve to workerd's pinned BoringSSL via @ssl//:crypto.
-build --@v8//:v8_use_openssl=True
-
-# Build V8's Temporal implementation on the temporal_capi crate from crates_vendor.
-# NOTE: Temporal is still disabled at runtime for now
-build --@v8//:v8_enable_temporal_support=True
-build --@v8//:v8_temporal_capi=//deps/rust:temporal_capi
-
-# Room for every jsg::ContextDataSlot; V8 does not grow a context's embedder-data array.
-build --@v8//:v8_embedder_data_array_size=10
 
 # Increasing the optimization level of V8 significantly speeds up tests using V8 a lot, especially
 # python tests. This is useful for both CI and local development and enabled by default, but still
@@ -150,7 +143,7 @@ build:v8-codegen-opt --per_file_copt=external/boringssl@-O3
 build:v8-codegen-opt --per_file_copt=external/+http+simdutf@-O3
 # ICU and perfetto are generally updated with V8 and rarely need to be updated, optimize them too.
 build:v8-codegen-opt --per_file_copt=external/.*com_googlesource_chromium_icu@-O3
-build:v8-codegen-opt --per_file_copt=external/perfetto@-O3
+build:v8-codegen-opt --per_file_copt=external/.*perfetto@-O3
 
 build:v8-codegen-opt-windows --per_file_copt=v8/src@/O2,/clang:-O3
 build:v8-codegen-opt-windows --per_file_copt=external/abseil-cpp@/O2,/clang:-O3
@@ -158,20 +151,20 @@ build:v8-codegen-opt-windows --per_file_copt=external/zlib@/O2,/clang:-O3
 build:v8-codegen-opt-windows --per_file_copt=external/boringssl@/O2,/clang:-O3
 build:v8-codegen-opt-windows --per_file_copt=external/+http+simdutf@/O2,/clang:-O3
 build:v8-codegen-opt-windows --per_file_copt=external/.*com_googlesource_chromium_icu@/O2,/clang:-O3
-build:v8-codegen-opt-windows --per_file_copt=external/perfetto@/O2,/clang:-O3
+build:v8-codegen-opt-windows --per_file_copt=external/.*perfetto@/O2,/clang:-O3
 
 build:unix --config=v8-codegen-opt
 build:windows  --config=v8-codegen-opt-windows
 
 # In Google projects, exceptions are not used as a rule. Disabling them is more consistent with the
-# canonical V8 build and improves code size. Paths are adjusted for bzlmod mangling – V8 and ICU use
+# canonical V8 build and improves code size. Paths are adjusted for bzlmod mangling – V8, ICU, and Perfetto use
 # a wildcard for this as the prefix is some variation of +_repo_rules3+ where the number can change
 # when refactoring MODULE.bazel – setting this directly would be too brittle
 build:unix --per_file_copt=external/abseil-cpp@-fno-exceptions
 build:unix --per_file_copt=external/protobuf@-fno-exceptions
 build:unix --per_file_copt=external/tcmalloc@-fno-exceptions
 build:unix --per_file_copt=external/.*com_googlesource_chromium_icu@-fno-exceptions
-build:unix --per_file_copt=external/perfetto@-fno-exceptions
+build:unix --per_file_copt=external/.*perfetto@-fno-exceptions
 build:unix --per_file_copt=external/boringssl@-fno-exceptions
 build:unix --per_file_copt=external/.*v8@-fno-exceptions
 build:unix --per_file_copt=external/ada-url@-fno-exceptions
@@ -180,7 +173,7 @@ build:windows --per_file_copt=external/abseil-cpp@/clang:-fno-exceptions
 build:windows --per_file_copt=external/protobuf@/clang:-fno-exceptions
 build:windows --per_file_copt=external/tcmalloc@/clang:-fno-exceptions
 build:windows --per_file_copt=external/.*com_googlesource_chromium_icu@/clang:-fno-exceptions
-build:windows --per_file_copt=external/perfetto@/clang:-fno-exceptions
+build:windows --per_file_copt=external/.*perfetto@/clang:-fno-exceptions
 build:windows --per_file_copt=external/boringssl@/clang:-fno-exceptions
 build:windows --per_file_copt=external/.*v8@/clang:-fno-exceptions
 build:windows --per_file_copt=external/ada-url@/clang:-fno-exceptions
@@ -269,6 +262,9 @@ build --@rules_rust//:rustfmt.toml=//:rustfmt.toml
 # Windows, perhaps due to missing sandbox support.
 build:unix --@rules_rust//rust/settings:pipelined_compilation=True
 
+# Don't add rust crate deps based on proc-macro outputs in dependencies.
+build --@rules_rust//rust/settings:incompatible_do_not_propagate_proc_macro_build_infos
+
 # We default to not enabling debug assertions and unwinding for Rust. For debug builds this is not
 # the right setting, but unfortunately we can't set that directly.
 build:rust-debug --@rules_rust//:extra_rustc_flag=-Cdebug-assertions=y
@@ -305,6 +301,12 @@ build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Zexternal-clangrt
 # debug assertions and overflow checks by default only at opt-level 0, so keep them on.
 build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Copt-level=1
 build:sanitizer-common --@rules_rust//:extra_rustc_flag=-Cdebug-assertions=on
+# A Rust test or binary is linked by the C++ toolchain, for which rules_rust has rustc write the
+# crate as one object file: a single codegen unit, generated on one thread. Optimized and
+# instrumented, the largest unit-test crates then take minutes to compile. With this setting
+# (patches/rules_rust/0005) rustc compiles such a crate as 16 units, its default for a library
+# crate, and writes an object file per unit, all of which are linked.
+build:sanitizer-common --@rules_rust//rust/settings:experimental_cc_common_link_codegen_units=16
 
 # address sanitizer (https://github.com/google/sanitizers/wiki/AddressSanitizer)
 #
@@ -332,6 +334,10 @@ build:asan --per_file_copt='external/.*capnp-cpp/src/kj/exception\.c\+\+@-DKJ_BA
 build:asan --extra_toolchains=//build/rust:asan_toolchain_linux_x86_64,//build/rust:asan_toolchain_linux_aarch64,//build/rust:asan_toolchain_macos_aarch64
 build:asan --extra_toolchains=//build/rust:asan_toolchain_linux_x86_64_cargo,//build/rust:asan_toolchain_linux_aarch64_cargo,//build/rust:asan_toolchain_macos_aarch64_cargo
 build:asan --@rules_rust//:extra_rustc_flag=-Zsanitizer=address
+# workerd-api*.c++ instantiate the JSG templates of every API type, which makes them the slowest
+# compiles of an ASan build, and optimizing them makes that much worse. ASan builds don't need fast
+# API bindings, so leave them unoptimized.
+build:asan --per_file_copt=src/workerd/server/workerd-api@-O0
 
 # thread sanitizer (https://github.com/google/sanitizers/wiki/ThreadSanitizerCppManual)
 #
@@ -423,6 +429,11 @@ build:macos --config=unix
 # for context.
 build:macos --repo_env=BAZEL_USE_LEGACY_MACOS_TOOLCHAIN=0
 
+# Probe only the active Xcode installation instead of letting @local_config_xcode compile
+# xcode-locator and run `xcodebuild -version -sdk` serially across every installed Xcode.
+build:macos --xcode_version_config=@active_xcode//:host_xcodes
+build:macos --@apple_support//xcode:starlark_version_config=@active_xcode//:host_xcodes
+
 # Support macOS 13 as the minimum version. There should be at least a warning when backward
 # compatibility is broken as -Wunguarded-availability-new is enabled by default.
 build:macos --macos_minimum_os=13.5
@@ -486,6 +497,10 @@ build:linux --linkopt="-Wl,--threads=8"
 startup --windows_enable_symlinks
 build:windows --workspace_status_command=./tools/windows/workspace-status.cmd
 build:windows --enable_runfiles
+# Launch js_binary targets through rules_js's native launcher, not bazel_lib's .bat wrapper around a
+# bash script. When the bash script is present next to the .bat, which Bazel 9.4 ensures, the .bat
+# runs it without setting RUNFILES_MANIFEST_FILE, and the script then fails to find its runfiles.
+build:windows --@aspect_rules_js//js:use_hermetic_launcher
 # We use LLVM's MSVC-compatible compiler driver to compile our code on Windows,
 # as opposed to using MSVC directly. This enables us to use the "same" compiler
 # frontend on Linux, macOS, and Windows, massively reducing the effort required
@@ -493,9 +508,10 @@ build:windows --enable_runfiles
 # `#pragma once` when using symlinked virtual includes, `__atomic_*` functions,
 # a standards-compliant preprocessor, support for GNU statement expressions
 # used by some KJ macros, and understands the `.c++` extension by default.
-# As of bazel 7, toolchain resolution is enabled by default, so we need to define a platform for
-# the clang-cl build.
-build:windows --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows-clang-cl
+# Use the Bazel-managed LLVM toolchain (clang-cl, lld-link, llvm-lib) over the host's Visual
+# Studio / Windows SDK headers and libraries, and skip rules_cc's local toolchain auto-detection.
+build:windows --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+build:windows --extra_toolchains=@llvm_windows_x86_64//:cc-toolchain-x64_windows-clang-cl
 build:windows --extra_execution_platforms=//:x64_windows-clang-cl
 
 # Mitigate the large size impact of Windows debug binaries somewhat by applying string merging and
@@ -513,12 +529,13 @@ build:windows --copt='/Zc:dllexportInlines-'
 
 # Configuration for header parsing. Requires bazel toolchain support (available for macOS, Linux).
 # The parsed_headers output group, provided by an aspect, contains all required actions and only
-# covers headers of the requested targets, not those of dependencies.
-build:parse_headers --features=parse_headers
+# covers headers of the requested targets, not those of dependencies. Only toggles an aspect and
+# output group, so toggling --config=parse_headers preserves the analysis cache.
 build:parse_headers --aspects=//:build/parse_headers.bzl%parse_headers_aspect
 build:parse_headers --output_groups=+parsed_headers
-# Silence some capnproto warnings/errors that are not relevant for header parsing
-build:parse_headers --per_file_copt='.*\.h@-Wno-unused-function,-Wno-pragma-system-header-outside-header'
+# Silence some capnproto warnings/errors that are not relevant for header parsing; matches only
+# .h files during parse_headers, so keeping it in default build preserves the analysis cache.
+build --per_file_copt='.*\.h$@-Wno-unused-function,-Wno-pragma-system-header-outside-header'
 
 # optimized configuration
 build:opt -c opt
@@ -609,16 +626,14 @@ build:release_macos_x64 --config=release_macos --config=x64-release
 build:release_macos_cross_x86_64 --config=release_macos --config=x64-cross-release
 build:release_macos_cross_x86_64 --config=macos-cross-x86_64
 
-# On macOS, optionally compile using LLD (19 or higher is compatible with the default flags added by
-# apple_support). Requires Homebrew's lld package to be installed and symlinked into /usr/local/bin.
-# This is less CPU intensive than the system linker, but also slightly slower in terms of wall time
-# since it is less parallel. More importantly, it allows us to enable LLD's ICF pass, which
-# significantly decreases binary sizes. We could use Xcode 16's -Wl,-deduplicate option instead, but
-# LLD's ICF appears to be superior. We also want to enable ICF for Linux, but there it causes
-# warnings when dynamically linking with libc++.
-build:macos_lld --linkopt=-fuse-ld=lld --linkopt=--ld-path=/usr/local/bin/ld64.lld
-build:macos_lld_icf --config=macos_lld
-build:macos_lld_icf --linkopt="-Wl,--icf=safe"
+# On macOS, optionally link using a Bazel-managed ld64.lld (fetched lazily from hermetic-llvm's
+# minimal archive via @llvm_macos_lld). This is less CPU intensive than the system linker, though slightly
+# slower in wall time since it is less parallel. More importantly, it allows us to enable LLD's ICF
+# pass, which significantly decreases binary sizes. We could use Xcode 16's -Wl,-deduplicate option
+# instead, but LLD's ICF appears to be superior. We also want to enable ICF for Linux, but there it
+# causes warnings when dynamically linking with libc++.
+build:macos_lld --//build/config:macos_lld=True --//build/config:macos_lld_binary=@llvm_macos_lld//:bin/ld64.lld
+build:macos_lld_icf --config=macos_lld --//build/config:macos_lld_icf=True
 
 build:release_windows --config=release
 # Windows uses /O2 as its preferred optimization setting and enabled by bazel in the opt
@@ -712,6 +727,7 @@ build:native-arm64 --define=native_arm64_no_op=1
 build:werror --copt='-Werror'
 build:werror --copt='-Wno-error=#warnings'
 build:werror --copt='-Wno-error=deprecated-declarations'
+build:werror --@rules_rust//:extra_rustc_flag=-Dwarnings
 
 #
 # Remote execution on bazelflare (Cloudflare Containers), from a macOS or Linux client. Every

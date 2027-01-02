@@ -747,17 +747,22 @@ fn a_full_queue_warns_once_per_limiter() {
 
 /// An exporter whose traces go to `f.queue` and, with `logs`, logs to `logs`.
 fn exporter(f: &Fixture, logs: Option<Rc<Queue>>, export_logs: bool) -> OtlpExporter {
-    OtlpExporter {
-        queues: Rc::new(Queues {
+    OtlpExporter::over(
+        Rc::new(Queues {
             traces: Rc::clone(&f.queue),
             logs,
         }),
-        settings: ffi::OtlpExportSettings {
+        &ffi::OtlpExportSettings {
             export_logs,
             sample_ratio: 1.0,
             instance_id: String::new(),
         },
-    }
+    )
+}
+
+/// A handle on `exporter`'s queues, as its C++ exporter holds.
+fn export_handle(exporter: &OtlpExporter) -> OtlpExportHandle {
+    OtlpExportHandle(Rc::downgrade(&exporter.queues))
 }
 
 #[test]
@@ -765,7 +770,7 @@ fn traces_and_logs_go_to_their_own_queues() {
     let mut f = Fixture::new(Duration::ZERO);
     let (logs, logs_collector) = f.another_queue();
     let exporter = exporter(&f, Some(logs), true);
-    let handle = exporter.handle();
+    let handle = export_handle(&exporter);
     otlp_export(&handle, OtlpSignal::TRACES, &make_message(0, 0), 1);
     otlp_export(&handle, OtlpSignal::LOGS, &make_message(1, 0), 1);
     f.poll();
@@ -777,7 +782,7 @@ fn traces_and_logs_go_to_their_own_queues() {
 fn logs_are_dropped_unless_exported() {
     let mut f = Fixture::new(Duration::ZERO);
     let exporter = exporter(&f, None, false);
-    let handle = exporter.handle();
+    let handle = export_handle(&exporter);
     otlp_export(&handle, OtlpSignal::LOGS, &make_message(0, 0), 1);
     f.poll();
     assert_eq!(f.requests(), 0);
@@ -791,7 +796,7 @@ fn exports_are_dropped_once_the_exporter_is_unlinked() {
     let mut f = Fixture::new(Duration::ZERO);
     let (logs, logs_collector) = f.another_queue();
     let exporter = exporter(&f, Some(logs), true);
-    let handle = exporter.handle();
+    let handle = export_handle(&exporter);
     exporter.unlink();
     assert!(f.collector.borrow().destroyed);
     assert!(logs_collector.borrow().destroyed);
@@ -808,7 +813,7 @@ fn exports_are_dropped_once_the_exporter_is_dropped() {
     let (logs, logs_collector) = f.another_queue();
     let handle = {
         let exporter = exporter(&f, Some(logs), true);
-        exporter.handle()
+        export_handle(&exporter)
     };
     // Dropping the exporter unlinks its queues.
     assert!(f.collector.borrow().destroyed);

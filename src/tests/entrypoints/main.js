@@ -9,12 +9,15 @@
 // a collision between modules is a load-time SyntaxError instead of a
 // silently dropped test.
 
+import { strictEqual } from 'node:assert';
+import unsafe from 'workerd:unsafe';
 import {
   constructorShape as constructorShapeCheck,
   prototypeShape as prototypeShapeCheck,
   sourceText as sourceTextCheck,
   prototypeProperty as prototypePropertyCheck,
   inspected as inspectedCheck,
+  introspection as introspectionCheck,
 } from 'shape';
 import {
   notConstructed as notConstructedCheck,
@@ -22,6 +25,9 @@ import {
   ctxTypes as ctxTypesCheck,
   errorStacksStartAtTheCaller as errorStacksStartAtTheCallerCheck,
   subclassConstruction as subclassConstructionCheck,
+  newTargets as newTargetsCheck,
+  wrappedConstructors as wrappedConstructorsCheck,
+  unusualArguments as unusualArgumentsCheck,
 } from 'construct';
 import {
   ownProperties as ownPropertiesCheck,
@@ -30,7 +36,20 @@ import {
   newTarget as newTargetCheck,
   notSerializable as notSerializableCheck,
   instanceOf as instanceOfCheck,
+  inheritedProperties as inheritedPropertiesCheck,
+  unfinishedInstance as unfinishedInstanceCheck,
+  prototypeReplaced as prototypeReplacedCheck,
+  ordinaryOperations as ordinaryOperationsCheck,
+  serializationNames as serializationNamesCheck,
+  prototypeChangedLater as prototypeChangedLaterCheck,
+  storedInDurableObject as storedInDurableObjectCheck,
 } from 'instance';
+import {
+  derivedConstructors as derivedConstructorsCheck,
+  classFeatures as classFeaturesCheck,
+  rewiredPrototypes as rewiredPrototypesCheck,
+  hasInstanceOverrides as hasInstanceOverridesCheck,
+} from 'subclass';
 import {
   replacedBuiltins as replacedBuiltinsCheck,
   objectPrototypeAccessors as objectPrototypeAccessorsCheck,
@@ -41,10 +60,23 @@ import {
   statelessEntrypoints as statelessEntrypointsCheck,
   workflowEntrypoints as workflowEntrypointsCheck,
   durableObjects as durableObjectsCheck,
+  instancesOverRpc as instancesOverRpcCheck,
+  unusualExports as unusualExportsCheck,
 } from 'dispatch';
 import { find } from 'helpers';
 
-export { Greeter, IndirectGreeter, Flow, Legacy, Checks } from 'dispatch';
+export {
+  Greeter,
+  IndirectGreeter,
+  Flow,
+  Legacy,
+  Checks,
+  InstanceReturner,
+  RewiredGreeter,
+  BaseWorkerEntrypoint,
+  BaseWorkflowEntrypoint,
+  BaseDurableObject,
+} from 'dispatch';
 
 const kStateless = [find('WorkerEntrypoint'), find('WorkflowEntrypoint')];
 
@@ -104,6 +136,58 @@ export const objectPrototypeAccessors = perClass(
   objectPrototypeAccessorsCheck
 );
 
+export const introspection = perClass('introspection', introspectionCheck);
+export const newTargets = perClass('newTargets', newTargetsCheck);
+export const wrappedConstructors = perClass(
+  'wrappedConstructors',
+  wrappedConstructorsCheck
+);
+export const unusualArguments = perClass(
+  'unusualArguments',
+  unusualArgumentsCheck
+);
+export const inheritedProperties = perClass(
+  'inheritedProperties',
+  inheritedPropertiesCheck
+);
+export const unfinishedInstance = perClass(
+  'unfinishedInstance',
+  unfinishedInstanceCheck
+);
+export const prototypeReplaced = perClass(
+  'prototypeReplaced',
+  prototypeReplacedCheck
+);
+export const ordinaryOperations = perClass(
+  'ordinaryOperations',
+  ordinaryOperationsCheck
+);
+export const serializationNames = perClass(
+  'serializationNames',
+  serializationNamesCheck
+);
+export const prototypeChangedLater = perClass(
+  'prototypeChangedLater',
+  prototypeChangedLaterCheck
+);
+export const storedInDurableObject = perClass(
+  'storedInDurableObject',
+  storedInDurableObjectCheck
+);
+export const derivedConstructors = perClass(
+  'derivedConstructors',
+  derivedConstructorsCheck
+);
+export const classFeatures = perClass('classFeatures', classFeaturesCheck);
+export const rewiredPrototypes = perClass(
+  'rewiredPrototypes',
+  rewiredPrototypesCheck
+);
+export const hasInstanceOverrides = perClass(
+  'hasInstanceOverrides',
+  hasInstanceOverridesCheck
+);
+
 export const statelessEntrypoints = {
   test: (controller, env) => statelessEntrypointsCheck(env),
 };
@@ -112,4 +196,25 @@ export const workflowEntrypoints = {
 };
 export const durableObjects = {
   test: (controller, env) => durableObjectsCheck(env),
+};
+export const instancesOverRpc = {
+  test: (controller, env, ctx) => instancesOverRpcCheck(env, ctx),
+};
+export const unusualExports = {
+  test: (controller, env) => unusualExportsCheck(env),
+};
+
+// Only the @all-autogates variant runs the suite through the startup snapshot,
+// since only it has STARTUP_SNAPSHOT on. A test cannot read that autogate, so
+// this asks for the test autogate, which is also on only in that variant. A
+// Worker that cannot be snapshotted starts without one, logging only why, so
+// this says when it has. Once STARTUP_SNAPSHOT is on by default, this fails in
+// the other variants until it is updated.
+export const startedFromSnapshot = {
+  test() {
+    strictEqual(
+      unsafe.startedFromStartupSnapshot(),
+      unsafe.isTestAutogateEnabled()
+    );
+  },
 };

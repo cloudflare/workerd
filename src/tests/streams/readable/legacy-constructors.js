@@ -9,10 +9,11 @@
 // runtime's own stream classes construct as ever.
 //
 // DIVERGENCE (ledger #39): C++ does not expose
-// ReadableStreamDefaultController without the flag; TypeScript does.
+// ReadableStreamDefaultController without the flag; TypeScript under
+// spec_compliant_streams does.
 
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const legacyConstructorsThrow = {
   test() {
@@ -30,7 +31,7 @@ export const legacyConstructorsThrow = {
     strictEqual(typeof ReadableStream.from, 'function');
     strictEqual(
       typeof ReadableStreamDefaultController,
-      usingTsImpl ? 'function' : 'undefined'
+      tsSpec ? 'function' : 'undefined'
     );
     strictEqual(typeof ReadableStreamDefaultReader, 'function');
   },

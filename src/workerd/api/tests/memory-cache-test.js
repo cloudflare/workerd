@@ -117,9 +117,9 @@ export const valueNotSerializable = {
 
 export const valueGetterThrows = {
   async test(ctrl, env) {
-    // What a getter of the value throws while it is serialized reaches the read as C++ tunnels
-    // it through a kj::Exception: as a copy, which only enhanced_error_serialization builds
-    // from the serialized exception, keeping its own properties.
+    // What a getter of the value throws while it is serialized reaches the read as tunnelling
+    // it through a kj::Exception makes it: as a copy, which only enhanced_error_serialization
+    // builds from the serialized exception, keeping its own properties.
     const enhanced = Cloudflare.compatibilityFlags.enhanced_error_serialization;
     class Custom extends Error {}
     const thrown = Object.assign(new Custom('g'), { code: 7 });
@@ -449,12 +449,11 @@ export const fallbackSettledFromAnotherRequest = {
       env.CACHE.delete('cross');
     } else {
       // They run in the request that resolved it, where the read's fallback is out of reach,
-      // so the read fails, and caches nothing. C++ appends the type its IoOwn holds, as
-      // jsg::typeName() names it on each platform; the Rust MemoryCache has no such type.
+      // so the read fails, and caches nothing.
       await rejects(read, {
         name: 'Error',
         message:
-          /^Cannot perform I\/O on behalf of a different request\. I\/O objects \(such as streams, request\/response bodies, and others\) created in the context of one request handler cannot be accessed from a different request's handler\. This is a limitation of Cloudflare Workers which allows us to improve overall performance\.( \(I\/O type: .*FallbackSpans.*\))?$/,
+          /^Cannot perform I\/O on behalf of a different request\. I\/O objects \(such as streams, request\/response bodies, and others\) created in the context of one request handler cannot be accessed from a different request's handler\. This is a limitation of Cloudflare Workers which allows us to improve overall performance\.$/,
       });
       strictEqual(await env.CACHE.read('cross'), undefined);
     }
@@ -661,7 +660,7 @@ async function microtasksUntilSettled(start) {
 
 export const settlesAfterAsManyMicrotasksAsCpp = {
   async test(ctrl, env) {
-    // The counts are those of memory-cache.c++.
+    // The counts are those of the C++ MemoryCache that the Rust one replaced.
     await env.CACHE.read('microtasksHit', () => ({ value: 1 }));
     for (const read of [
       () => env.CACHE.read('microtasksHit'),

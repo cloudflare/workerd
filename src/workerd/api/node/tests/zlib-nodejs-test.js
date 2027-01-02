@@ -3299,7 +3299,7 @@ export const nullishOptions = {
 
 // Streaming createInflate() and createUnzip() default to windowBits = 0 (auto-size from the zlib
 // header). A mod-31-valid zlib header with CINFO > 7 (> 32 KiB window) must emit Z_DATA_ERROR
-// ("invalid window size") rather than panicking inside zlib-rs (zlib-rs#609).
+// ("invalid window size").
 export const streamingInflateRejectsOversizedHeaderWindow = {
   async test() {
     // CMF = 0x88 (CM = 8 = Z_DEFLATED, CINFO = 8 -> 64 KiB window), FLG = 0x98 (0x8898 % 31 === 0).

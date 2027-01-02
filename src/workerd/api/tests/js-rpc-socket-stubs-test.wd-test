@@ -1,0 +1,92 @@
+# Same as js-rpc-stubs-test.wd-test but sending RPC over a real socket.
+#
+# Note that in the BUILD file we explicitly disable info logging for this test because it's too
+# noisy.
+
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "js-rpc-stubs-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-stubs-test.js"),
+          (name = "js-rpc-test-target.js", esModule = embed "js-rpc-test-target.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = .bindings,
+      )
+    ),
+    ( name = "js-rpc-test-target",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-test-target.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = .bindings,
+        durableObjectNamespaces = [
+          (className = "MyActor", uniqueKey = "foo"),
+        ],
+        durableObjectStorage = (inMemory = void),
+      )
+    ),
+    ( name = "MyService-loop",
+      external = (
+        address = "loopback:MyService-loop",
+        http = (capnpConnectHost = "cappy")
+      )
+    ),
+    ( name = "MyServiceProxy-loop",
+      external = (
+        address = "loopback:MyServiceProxy-loop",
+        http = (capnpConnectHost = "cappy")
+      )
+    ),
+    ( name = "GreeterFactory-loop",
+      external = (
+        address = "loopback:GreeterFactory-loop",
+        http = (capnpConnectHost = "cappy")
+      )
+    ),
+    ( name = "internet", network = ( allow = ["private"] ) ),
+  ],
+  sockets = [
+    ( name = "MyService-loop",
+      address = "loopback:MyService-loop",
+      service = (name = "js-rpc-test-target", entrypoint = "MyService"),
+      http = (capnpConnectHost = "cappy")
+    ),
+    ( name = "MyServiceProxy-loop",
+      address = "loopback:MyServiceProxy-loop",
+      service = (name = "js-rpc-test-target", entrypoint = "MyServiceProxy"),
+      http = (capnpConnectHost = "cappy")
+    ),
+    ( name = "GreeterFactory-loop",
+      address = "loopback:GreeterFactory-loop",
+      service = (name = "js-rpc-test-target", entrypoint = "GreeterFactory"),
+      http = (capnpConnectHost = "cappy")
+    ),
+  ],
+  v8Flags = [ "--expose-gc" ],
+);
+
+const compatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "fetcher_no_get_put_delete",
+  "enable_abortsignal_rpc",
+  "enhanced_error_serialization",
+  "enable_ctx_exports",
+  "experimental",
+  "streams_enable_constructors",
+  "http_headers_getsetcookie",
+  "fetch_legacy_url",
+  "rpc_params_transfer_stubs",
+];
+
+const bindings :List(Workerd.Worker.Binding) = [
+  (name = "MyService", service = "MyService-loop"),
+  (name = "MyServiceProxy", service = "MyServiceProxy-loop"),
+  (name = "MyActor", durableObjectNamespace = (className = "MyActor", serviceName = "js-rpc-test-target")),
+  (name = "twelve", json = "12"),
+  (name = "GreeterFactory", service = "GreeterFactory-loop"),
+];

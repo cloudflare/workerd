@@ -187,11 +187,8 @@ function notView(type) {
   );
 }
 
-// send() lowercases a content type and sends the lowercased one. sendBatch()
-// validates a message's lowercased, but serializes it by the one given, so a
-// content type that isn't lowercase fails there. That is a bug, kept on
-// purpose: a port keeps sendBatch() failing on 'TEXT' until it is fixed on
-// its own. An undefined body fails before the content type is validated.
+// send() and sendBatch() both lowercase a content type and send the lowercased
+// one. An undefined body fails before the content type is validated.
 export const contentTypeErrors = {
   async test() {
     const q = env.QUEUE;
@@ -205,8 +202,8 @@ export const contentTypeErrors = {
       [
         'sendBatch TEXT',
         () => q.sendBatch([{ body: 'a', contentType: 'TEXT' }]),
-        unsupported('TEXT'),
-        [],
+        OK,
+        [batch([{ body: 'a', contentType: 'text' }])],
       ],
       [
         'send xml',

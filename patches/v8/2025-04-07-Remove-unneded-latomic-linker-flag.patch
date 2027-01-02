@@ -6,7 +6,7 @@ Subject: Remove unneded -latomic linker flag
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index 5496531c7f6a5490f96ab5fd29eae1ab4f17e327..8421a30876158889e39c45528e9ec973ef1059cf 100644
+index 7d9cc1abd8b8f982fb2ef593066596a0c2d76141..4b4904d3c49568f6f8c2e9ebd4cf5582e91eb647 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
 @@ -239,7 +239,7 @@ def _default_args():

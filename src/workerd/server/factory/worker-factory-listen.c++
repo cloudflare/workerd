@@ -3,14 +3,16 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // The listeners' shims: the Rust rewriter's edits applied to kj headers, a response whose
-// headers are edited on the way out, the `ConnectResponse` of a raw TCP socket, and a UDP flow as
-// a `DatagramChannel` for `connect()` events. Also the in-process host's: headers rekeyed between
-// the host's header table and the factory's.
+// headers are edited on the way out, the `ConnectResponse` of a raw TCP socket, a UDP flow as a
+// `DatagramChannel` for `connect()` events, and whether listeners pass methods outside kj's list
+// (the OTHER_HTTP_METHODS autogate). Also the in-process host's: headers rekeyed between the
+// host's header table and the factory's.
 
 #include "worker-factory-impl.h"
 
 #include <workerd/api/sockets.h>
 #include <workerd/rust/worker/bridge.h>
+#include <workerd/util/autogate.h>
 #include <workerd/util/stream-utils.h>
 #include <workerd/util/websocket-error-handler.h>
 
@@ -51,10 +53,16 @@ class RewritingResponse final: public kj::HttpService::Response {
       kj::StringPtr statusText,
       const kj::HttpHeaders& headers,
       kj::Maybe<uint64_t> expectedBodySize = kj::none) override {
+    if (edits.size() == 0) {
+      return inner.send(statusCode, statusText, headers, expectedBodySize);
+    }
     return inner.send(statusCode, statusText, rewrite(headers), expectedBodySize);
   }
 
   kj::Own<kj::WebSocket> acceptWebSocket(const kj::HttpHeaders& headers) override {
+    if (edits.size() == 0) {
+      return inner.acceptWebSocket(headers);
+    }
     return inner.acceptWebSocket(rewrite(headers));
   }
 
@@ -202,6 +210,10 @@ class UdpFlowChannel final: public DatagramChannel {
     co_await flow->send(datagram.as<Rust>());
   }
 
+  void close() override {
+    flow->close();
+  }
+
  private:
   ::rust::Box<UdpFlow> flow;
 };
@@ -227,7 +239,8 @@ kj::Own<kj::HttpHeaders> edit_headers(const kj::HttpHeaderTable& table,
     const kj::HttpHeaders& headers,
     ::rust::Slice<const HeaderEdit> edits,
     ::rust::Slice<const HeaderEdit> injected) {
-  auto edited = kj::heap(headers.clone());
+  // Shallow-clone `headers`: the caller (EditedHeaders<'a>) keeps `headers` alive.
+  auto edited = kj::heap(headers.cloneShallow());
   for (auto slice: {edits, injected}) {
     for (auto& edit: resolveEdits(table, slice)) {
       KJ_IF_SOME(value, edit.value) {
@@ -275,6 +288,10 @@ kj::Own<kj::HttpService::ConnectResponse> new_host_connect_response(
 
 kj::Own<kj::WebSocketErrorHandler> new_jsgify_websocket_errors() {
   return kj::heap<JsgifyWebSocketErrors>();
+}
+
+bool other_http_methods_enabled() {
+  return util::Autogate::isEnabled(util::AutogateKey::OTHER_HTTP_METHODS);
 }
 
 kj::Own<WorkerInterface::CustomEvent> new_udp_connect_event(

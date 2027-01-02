@@ -13,6 +13,9 @@
 // the API that uses them, in src/workerd/api, and use C++ JSG as those classes do, so the C++
 // JSG allowlist of src/rust/jsg does not check them (src/rust/jsg/safety.md, rule 3).
 // They go away with the C++ classes.
+//
+// TODO(cleanup): remove once Tracing, AccessContext, currentCacheContext() and
+// restoreCurrentEntrypoint() are ported to Rust.
 
 #include <workerd/rust/jsg-cpp/jsg-cpp.h>
 

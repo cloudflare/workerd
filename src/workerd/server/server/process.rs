@@ -22,7 +22,7 @@ use crate::config::read_words;
     clippy::struct_excessive_bools,
     reason = "one field per command-line flag"
 )]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ServeOrTestOptions {
     pub perfetto_trace_path: Option<String>,
     pub perfetto_trace_categories: Option<String>,
@@ -85,6 +85,11 @@ struct ConfigFlags {
 pub fn config_settings(config: &[u64]) -> Result<ConfigSettings> {
     let message = read_words(config).map_err(capnp_error)?;
     let config: config::Reader<'_> = message.get_root().map_err(capnp_error)?;
+    config_settings_from(config)
+}
+
+/// The settings a decoded `Config` reader gives the process.
+pub(crate) fn config_settings_from(config: config::Reader<'_>) -> Result<ConfigSettings> {
     let structured_logging = if config.has_logging() {
         config
             .get_logging()

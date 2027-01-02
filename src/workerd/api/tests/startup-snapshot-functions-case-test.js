@@ -18,8 +18,16 @@ const MODE = env.MODE;
 const require = MODE === 'create-require' ? createRequire('/worker.js') : null;
 
 // AsyncLocalStorage.bind() returns a jsg::Function too, but its native state holds the bound
-// function and receiver, which cannot be copied.
-const bound = MODE === 'bind' ? AsyncLocalStorage.bind(() => 'bound') : null;
+// function and receiver, which cannot be copied. Under the TS_ASYNC_LOCAL_STORAGE autogate it
+// returns a JavaScript closure instead, which holds the captured async context frame: bound in
+// run(), that frame is not empty and cannot be copied either.
+const als = new AsyncLocalStorage();
+const bound =
+  MODE === 'bind'
+    ? als.run('store', () => AsyncLocalStorage.bind(() => als.getStore()))
+    : null;
+const boundRoot =
+  MODE === 'bind-root' ? AsyncLocalStorage.bind(() => als.getStore()) : null;
 
 // The globals atob() and btoa(), which the top level keeps, calls, and makes throw. They are
 // functions of the per-isolate bootstrap that call into C++.
@@ -52,7 +60,9 @@ function checks() {
       };
     }
     case 'bind':
-      return { called: bound() === 'bound' };
+      return { called: bound() === 'store' };
+    case 'bind-root':
+      return { called: boundRoot() === undefined };
     case 'atob-btoa': {
       // Called without a receiver: the functions accept only the global as one.
       const { atob: keptAtob, btoa: keptBtoa } = base64;
@@ -83,6 +93,8 @@ export default {
     return Response.json({
       mode: MODE,
       snapshotUsed: unsafe.startedFromStartupSnapshot(),
+      // Whether node:async_hooks gives the C++ classes, whose source is native code.
+      nativeAsyncLocalStorage: `${AsyncLocalStorage}`.includes('[native code]'),
       checks: checks(),
     });
   },

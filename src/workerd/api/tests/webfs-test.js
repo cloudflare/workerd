@@ -1,7 +1,7 @@
 // Copyright (c) 2025 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
-import { ok, strictEqual, deepStrictEqual, rejects } from 'node:assert';
+import { ok, strictEqual, deepStrictEqual, rejects, throws } from 'node:assert';
 
 ok(navigator.storage instanceof StorageManager);
 
@@ -261,5 +261,70 @@ export const writableFileStreamRuntimeClassMark = {
         configurable: false,
       }
     );
+  },
+};
+
+// Calls a promise-returning method that is to fail inside JSG: it rejects under
+// capture_async_api_throws and throws without it.
+async function failsAsJsg(call, expected) {
+  if (Cloudflare.compatibilityFlags['capture_async_api_throws']) {
+    const promise = call();
+    ok(promise instanceof Promise);
+    await rejects(promise, expected);
+  } else {
+    throws(call, expected);
+  }
+}
+
+export const writableFailuresFollowCaptureAsyncApiThrows = {
+  async test() {
+    const file = await temp.getFileHandle('failures.txt', { create: true });
+    const bad = Symbol('bad');
+
+    await failsAsJsg(() => file.createWritable(5), TypeError);
+    const thrown = new Error('from the getter');
+    const options = {
+      get keepExistingData() {
+        throw thrown;
+      },
+    };
+    await failsAsJsg(
+      () => file.createWritable(options),
+      (error) => error === thrown
+    );
+
+    const writable = await file.createWritable();
+    await failsAsJsg(() => writable.write(bad), TypeError);
+    await failsAsJsg(() => writable.seek(bad), TypeError);
+    await failsAsJsg(() => writable.truncate(bad), TypeError);
+
+    const writer = writable.getWriter();
+    await failsAsJsg(() => writable.write('x'), {
+      name: 'TypeError',
+      message: 'Cannot write to a stream that is locked to a reader',
+    });
+    writer.releaseLock();
+
+    // None of the failures left the stream locked or errored.
+    strictEqual(writable.locked, false);
+    await writable.write('still works');
+    await writable.close();
+    strictEqual(await (await file.getFile()).text(), 'still works');
+  },
+};
+
+// V8 checks the receiver before JSG's code runs, so a foreign one throws even
+// under capture_async_api_throws.
+export const writableForeignReceiversThrow = {
+  test() {
+    const { createWritable } = FileSystemFileHandle.prototype;
+    const { write, seek, truncate } = FileSystemWritableFileStream.prototype;
+    const { writable } = new IdentityTransformStream();
+    for (const receiver of [{}, null, dir, writable]) {
+      throws(() => createWritable.call(receiver), TypeError);
+      throws(() => write.call(receiver, 'x'), TypeError);
+      throws(() => seek.call(receiver, 0), TypeError);
+      throws(() => truncate.call(receiver, 0), TypeError);
+    }
   },
 };

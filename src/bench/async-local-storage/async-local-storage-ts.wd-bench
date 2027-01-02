@@ -1,0 +1,12 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [(
+    name = "als",
+    worker = (
+      modules = [(name = "worker", esModule = embed "async-local-storage.js")],
+      compatibilityFlags = ["nodejs_compat"],
+    ),
+  )],
+  autogates = ["workerd-autogate-ts-async-local-storage"],
+);

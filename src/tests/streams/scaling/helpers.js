@@ -9,11 +9,19 @@
 // a fraction of `small`, so the small run is not JIT-cold. Both
 // implementations run the same shapes, so the ratio, unlike an absolute
 // bound, does not depend on the machine.
+//
+// The times are wall-clock times, so on a machine that is running other
+// tests too, one run can take many times as long as another of the same
+// size. Other work only ever adds time, so each size counts as its fastest
+// run, and both are timed again, up to `ATTEMPTS` times, while the large one
+// is over the limit. A shape that grows superlinearly is over it every time.
 
 import { ok } from 'node:assert';
 
 // A small run below this is timer noise; treat it as this long.
 const FLOOR_MS = 25;
+
+const ATTEMPTS = 5;
 
 async function timeAt(run, n) {
   const start = performance.now();
@@ -23,10 +31,15 @@ async function timeAt(run, n) {
 
 export async function assertLinearScaling(run, small, factor = 8, slack = 4) {
   await run(small >> 3);
-  const smallMs = await timeAt(run, small);
   const large = small * factor;
-  const largeMs = await timeAt(run, large);
-  const limit = Math.max(smallMs, FLOOR_MS) * factor * slack;
+  let smallMs = Infinity;
+  let largeMs = Infinity;
+  let limit = 0;
+  for (let i = 0; i < ATTEMPTS && largeMs > limit; i++) {
+    smallMs = Math.min(smallMs, await timeAt(run, small));
+    largeMs = Math.min(largeMs, await timeAt(run, large));
+    limit = Math.max(smallMs, FLOOR_MS) * factor * slack;
+  }
   ok(
     largeMs <= limit,
     `${large} entries took ${largeMs.toFixed(0)} ms, over ${limit.toFixed(0)} ms ` +

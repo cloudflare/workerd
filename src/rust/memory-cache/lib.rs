@@ -33,11 +33,11 @@
 //! ```
 //!
 //! A cache miss with fallback elects one caller as the leader. Its [`FallbackPermit`] holds the
-//! fallback gate while C++ computes the value without holding the cache mutex. Other callers become
-//! [`Waiter`] futures. A successful leader publishes one shared [`Bytes`] allocation to the cache
-//! and all waiters. If the leader abandons its permit, the gate opens and exactly one waiter becomes
-//! the next leader. Weak namespace and in-flight fallback indexes avoid keeping otherwise-unused
-//! caches or abandoned work alive.
+//! fallback gate while the leader computes the value without holding the cache mutex. Other
+//! callers become [`Waiter`] futures. A successful leader publishes one shared [`Bytes`]
+//! allocation to the cache and all waiters. If the leader abandons its permit, the gate opens and
+//! exactly one waiter becomes the next leader. Weak namespace and in-flight fallback indexes
+//! avoid keeping otherwise-unused caches or abandoned work alive.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -325,7 +325,7 @@ pub struct Binding {
     id: Option<u64>,
 }
 
-/// An immutable shared cached value returned across the FFI boundary without another byte copy.
+/// An immutable shared cached value, which reads return without another byte copy.
 pub struct Value {
     bytes: SharedValue,
 }
@@ -672,8 +672,9 @@ impl Binding {
 
 impl Drop for Binding {
     fn drop(&mut self) {
-        // C++ normally releases explicitly with its process clock. This fallback is only for
-        // exceptional bridge teardown; negative infinity preserves LRU behavior without guessing a clock.
+        // A MemoryCache releases its binding explicitly, with the request's or the system clock.
+        // This covers a binding dropped without that, such as one never given to a MemoryCache;
+        // negative infinity preserves LRU behavior without guessing a clock.
         self.release(f64::NEG_INFINITY);
     }
 }

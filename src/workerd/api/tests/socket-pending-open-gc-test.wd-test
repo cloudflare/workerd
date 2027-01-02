@@ -15,7 +15,6 @@ const unitTests :Workerd.Config = (
         ],
         bindings = [
           (name = "SELF", service = "socket-pending-open-gc-test"),
-          (name = "openedStateWeak", json = "true"),
           ( name = "REJECTS",
             service = (name = "socket-pending-open-gc-test", entrypoint = "Rejects")),
           ( name = "NEVER_ACCEPTS",
@@ -24,5 +23,4 @@ const unitTests :Workerd.Config = (
       )
     ),
   ],
-  autogates = ["workerd-autogate-socket-opened-state-weak"],
 );

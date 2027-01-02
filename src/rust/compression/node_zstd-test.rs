@@ -207,13 +207,31 @@ fn another_mode_refuses_work() {
 }
 
 #[test]
-fn reports_context_sizes_but_no_external_memory() {
-    let encoder = ZstdEncoderContext::new(Mode::ZstdEncode);
-    assert!(encoder.context_size() > 0);
-    assert_eq!(encoder.live_bytes(), 0);
-    let decoder = ZstdDecoderContext::new(Mode::ZstdDecode);
-    assert!(decoder.context_size() > 0);
-    assert_eq!(decoder.live_bytes(), 0);
+fn reports_allocations() {
+    let mut encoder = ZstdEncoderContext::new(Mode::ZstdEncode);
+    let encoder_before = encoder.live_bytes();
+    assert!(encoder_before > 0);
+    encoder.initialize(zstd::ZSTD_CONTENTSIZE_UNKNOWN).unwrap();
+    let input = b"node zstd allocation".repeat(1024);
+    let compressed = run(&mut encoder, &input, zstd::ZSTD_E_END, input.len() + 64);
+    assert_eq!(encoder.error(), None);
+    assert!(encoder.live_bytes() > encoder_before);
+
+    let mut decoder = ZstdDecoderContext::new(Mode::ZstdDecode);
+    let decoder_before = decoder.live_bytes();
+    assert!(decoder_before > 0);
+    decoder.initialize().unwrap();
+    // Decompress in chunks so zstd allocates its streaming window buffer.
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while !decoder.is_stream_end() {
+        let part = run(&mut decoder, &compressed[pos..], zstd::ZSTD_E_END, 1024);
+        assert_eq!(decoder.error(), None);
+        pos = compressed.len() - decoder.avail_in();
+        out.extend_from_slice(&part);
+    }
+    assert_eq!(out, input);
+    assert!(decoder.live_bytes() > decoder_before);
 }
 
 #[test]

@@ -7,13 +7,14 @@
 // reference like any other value. What the sink OBSERVES for a buffer
 // detached, resized, or mutated after write() therefore follows the
 // startedness model (see AGENTS.md): the C++ sink already ran inside
-// write() and saw the pre-change state; the TypeScript sink runs a
-// microtask later and sees the post-change state. Queue accounting is
+// write() and saw the pre-change state, as does TypeScript's without
+// spec_compliant_streams; with it, the TypeScript sink runs a microtask
+// later and sees the post-change state. Queue accounting is
 // immune on both sides: size() is invoked synchronously inside write(),
 // so later buffer changes cannot disturb the recorded totals.
 
 import { strictEqual, ok } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Chunks travel by reference — no snapshot is taken. Whether a same-turn
 // mutation after write() returns is visible to the sink follows the
@@ -34,7 +35,7 @@ export const chunkMutationVisibility = {
     chunk[0] = 42;
     await write;
     strictEqual(seenSameObject, true);
-    strictEqual(seenValue, usingTsImpl ? 42 : 1);
+    strictEqual(seenValue, tsSpec ? 42 : 1);
   },
 };
 
@@ -57,8 +58,8 @@ export const detachedBufferChunkPassesThrough = {
 };
 
 // Detaching the chunk's buffer after write() returns, same turn: the
-// write fulfills on both sides, but only the TypeScript sink observes
-// the detached (zero-length) view.
+// write fulfills on both sides, but only the spec-compliant TypeScript
+// sink observes the detached (zero-length) view.
 export const detachAfterWriteTiming = {
   async test() {
     let seen;
@@ -73,13 +74,13 @@ export const detachAfterWriteTiming = {
     structuredClone(u8.buffer, { transfer: [u8.buffer] }); // detach
     strictEqual(await write, undefined);
     strictEqual(seen.same, true);
-    strictEqual(seen.byteLength, usingTsImpl ? 0 : 1);
+    strictEqual(seen.byteLength, tsSpec ? 0 : 1);
   },
 };
 
 // A length-tracking view over a resizable ArrayBuffer grown after
-// write(): the C++ sink saw the original length, the TypeScript sink the
-// grown one.
+// write(): the C++ sink saw the original length, the spec-compliant
+// TypeScript sink the grown one.
 export const resizableGrowAfterWrite = {
   async test() {
     let seen;
@@ -97,15 +98,15 @@ export const resizableGrowAfterWrite = {
     const write = writer.write(view);
     rab.resize(8);
     strictEqual(await write, undefined);
-    strictEqual(seen.byteLength, usingTsImpl ? 8 : 2);
-    strictEqual(seen.bufferByteLength, usingTsImpl ? 8 : 2);
+    strictEqual(seen.byteLength, tsSpec ? 8 : 2);
+    strictEqual(seen.bufferByteLength, tsSpec ? 8 : 2);
   },
 };
 
 // A fixed-window view over a resizable ArrayBuffer shrunk out of bounds
 // after write(): the write still fulfills everywhere; the C++ sink saw
-// the in-bounds view, the TypeScript sink an out-of-bounds one
-// (byteLength 0, element reads undefined).
+// the in-bounds view, the spec-compliant TypeScript sink an out-of-bounds
+// one (byteLength 0, element reads undefined).
 export const resizableShrinkOutOfBounds = {
   async test() {
     let seen;
@@ -120,7 +121,7 @@ export const resizableShrinkOutOfBounds = {
     const write = writer.write(view);
     rab.resize(2); // the view's window is now out of bounds
     strictEqual(await write, undefined);
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(seen.byteLength, 0);
       strictEqual(seen.elem, undefined);
     } else {

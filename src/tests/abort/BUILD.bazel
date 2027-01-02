@@ -1,0 +1,48 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The AbortSignal suite runs the same test modules under a cell per
+# implementation and flag combination. See AGENTS.md. The opt-in cells need
+# --experimental for spec_compliant_property_attributes,
+# immutable_api_prototypes and experimental.
+#
+# The C++ cells' @all-autogates variant leaves TS_ABORT_SIGNAL off, since it
+# would swap in the TypeScript implementation under a cell whose
+# USING_TS_IMPL binding says C++. The TypeScript cells enable their autogates
+# themselves.
+
+abort_suite_srcs = glob(["*.js"]) + ["abort-modules.capnp"]
+
+wd_test(
+    src = "abort-cpp.wd-test",
+    all_autogates_variant_excludes = ["ts-abort-signal"],
+    data = abort_suite_srcs,
+)
+
+wd_test(
+    src = "abort-cpp-opt-in.wd-test",
+    all_autogates_variant_excludes = ["ts-abort-signal"],
+    args = ["--experimental"],
+    data = abort_suite_srcs,
+)
+
+wd_test(
+    src = "abort-cpp-legacy.wd-test",
+    all_autogates_variant_excludes = ["ts-abort-signal"],
+    data = abort_suite_srcs,
+)
+
+wd_test(
+    src = "abort-ts.wd-test",
+    data = abort_suite_srcs,
+)
+
+wd_test(
+    src = "abort-ts-opt-in.wd-test",
+    args = ["--experimental"],
+    data = abort_suite_srcs,
+)
+
+wd_test(
+    src = "abort-ts-legacy.wd-test",
+    data = abort_suite_srcs,
+)

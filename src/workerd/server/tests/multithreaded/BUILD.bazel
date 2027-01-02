@@ -19,6 +19,7 @@ wd_js_test(
         "KJ_CLEAN_SHUTDOWN": "1",
         "WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)",
     },
+    shard_count = 5,
     tags = ["js-test"],
 )
 
@@ -83,4 +84,20 @@ wd_js_test(
         "no-coverage",
         "python",
     ],
+)
+
+wd_js_test(
+    name = "cluster-auto-test",
+    size = "medium",
+    args = select({
+        "//build/platforms:sanitizer_thread": ["--tsan"],
+        "//conditions:default": [],
+    }),
+    data = [
+        "//src/workerd/server:workerd",
+        "//src/workerd/server/tests/cluster:fake-s3_js_lib",
+    ],
+    entry_point = "cluster-auto-test.mjs",
+    env = {"WORKERD_BINARY": "$(rootpath //src/workerd/server:workerd)"},
+    tags = ["js-test"],
 )

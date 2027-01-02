@@ -7,6 +7,7 @@
 #include "basics.h"
 
 #include <workerd/io/io-gate.h>
+#include <workerd/io/io-own.h>
 #include <workerd/io/observer.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/util/checked-queue.h>
@@ -402,6 +403,9 @@ class WebSocket: public EventTarget {
   void setPeer(jsg::WeakRef<WebSocket> peer);
 
  private:
+  // Maximum size of a WebSocket attachment.
+  inline static const size_t MAX_ATTACHMENT_SIZE = 1024 * 16;
+
   // The operational implementation. Today this is always a `LegacyWebSocketAdapter` (created
   // in each `WebSocket` constructor below); a follow-up commit introduces a
   // `HibernatableWebSocketAdapter` swapped in at `acceptAsHibernatable()` and on revival.
@@ -418,16 +422,6 @@ class WebSocket: public EventTarget {
           Next  // The list of websocket.h types that are added to worker.c++'s JSG_DECLARE_ISOLATE_TYPE
 
 // Abstract base for the operational implementation of an `api::WebSocket`.
-//
-// The eventual plan: `api::WebSocket` becomes a thin JSG-facing shell that owns a
-// `kj::Own<WebSocketAdapter> impl` and forwards every method to it. The current
-// `WebSocket` body — state machine, outgoing-message queue, pump, auto-response, read
-// loop, couple(), peer-tracking, identity — will move into a `LegacyWebSocketAdapter`
-// implementation in a follow-up commit. A future `HibernatableWebSocketAdapter` will
-// live as a sibling implementation, swapped into the shell's impl slot at
-// `acceptAsHibernatable()` (and on revival from hibernation).
-//
-// This commit just adds the abstract base; no behavior changes.
 class WebSocketAdapter {
  public:
   WebSocketAdapter() = default;
@@ -449,15 +443,13 @@ class WebSocketAdapter {
   };
 
   // -------------------------------------------------------------------------
-  // JSG-exposed surface (what JS code calls). The shell will forward verbatim.
+  // Operations the shell forwards directly from JavaScript.
   // -------------------------------------------------------------------------
 
   virtual void accept(jsg::Lock& js, jsg::Optional<WebSocket::AcceptOptions> options) = 0;
   virtual void send(jsg::Lock& js, kj::OneOf<kj::Array<byte>, kj::String> message) = 0;
   virtual void close(
       jsg::Lock& js, jsg::Optional<int> code, jsg::Optional<jsg::USVString> reason) = 0;
-  virtual void serializeAttachment(jsg::Lock& js, jsg::JsValue attachment) = 0;
-  virtual kj::Maybe<jsg::JsValue> deserializeAttachment(jsg::Lock& js) = 0;
   virtual int getReadyState() = 0;
   virtual double getBufferedAmount() = 0;
   virtual kj::Maybe<kj::StringPtr> getUrl() = 0;
@@ -465,6 +457,10 @@ class WebSocketAdapter {
   virtual kj::Maybe<kj::StringPtr> getExtensions() = 0;
   virtual kj::StringPtr getBinaryType() = 0;
   virtual void setBinaryType(kj::String value) = 0;
+
+  // The shell serializes and deserializes attachments. The adapter owns the bytes.
+  virtual void setSerializedAttachment(kj::Array<byte> attachment) = 0;
+  virtual kj::Maybe<kj::ArrayPtr<const byte>> getSerializedAttachment() = 0;
 
   // -------------------------------------------------------------------------
   // Internal-but-forwarded surface (called from C++ across the codebase).
@@ -548,6 +544,10 @@ class WebSocketAdapter {
 
   virtual void visitForGc(jsg::GcVisitor& visitor) = 0;
   virtual void visitForMemoryInfo(jsg::MemoryTracker& tracker) const = 0;
+
+ protected:
+  static void validateClose(
+      jsg::Lock& js, const jsg::Optional<int>& code, const jsg::Optional<jsg::USVString>& reason);
 };
 
 // LegacyWebSocketAdapter holds the operational implementation of an `api::WebSocket` using the
@@ -588,8 +588,8 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   void accept(jsg::Lock& js, jsg::Optional<WebSocket::AcceptOptions> options) override;
   void send(jsg::Lock& js, kj::OneOf<kj::Array<byte>, kj::String> message) override;
   void close(jsg::Lock& js, jsg::Optional<int> code, jsg::Optional<jsg::USVString> reason) override;
-  void serializeAttachment(jsg::Lock& js, jsg::JsValue attachment) override;
-  kj::Maybe<jsg::JsValue> deserializeAttachment(jsg::Lock& js) override;
+  void setSerializedAttachment(kj::Array<byte> attachment) override;
+  kj::Maybe<kj::ArrayPtr<const byte>> getSerializedAttachment() override;
   int getReadyState() override;
   double getBufferedAmount() override;
   kj::Maybe<kj::StringPtr> getUrl() override;
@@ -648,6 +648,8 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   // ---------------------------------------------------------------------------
 
   enum class BinaryType { BLOB, ARRAYBUFFER };
+
+  class DisconnectHook;
 
   struct AwaitingConnection {
     // A canceler associated with the pending websocket connection for `new WebSocket()`.
@@ -741,7 +743,12 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     kj::Canceler canceler;
   };
 
-  struct Released {};
+  struct Released {
+    // Set when IoContext::prepareForOnHibernate() tore down this non-hibernatable socket.
+    // Suppresses late read-loop/pump/connect JS events and reports CLOSED readyState without
+    // changing readyState semantics for unrelated peer disconnects.
+    bool disconnectedForOnHibernate = false;
+  };
   using NativeState =
       kj::OneOf<AwaitingConnection, AwaitingAcceptanceOrCoupling, Accepted, Released>;
   friend kj::StringPtr KJ_STRINGIFY(const NativeState&);
@@ -798,7 +805,7 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     State state = State::OPEN;
   };
 
-  struct Native {
+  struct Native final: public kj::PtrTarget {
     // A delayed success callback compares its generation with this one to detect a newer pump,
     // even if that pump has already finished. ensurePumping() assigns the generation before
     // calling pump() so capturing it doesn't depend on the coroutine starting synchronously.
@@ -829,6 +836,12 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
       return !incoming.isClosed() || incoming.receivedCloseInHalfOpenMode();
     }
 
+    bool isDisconnectedForOnHibernate() const {
+      KJ_IF_SOME(released, state.tryGet<Released>()) {
+        return released.disconnectedForOnHibernate;
+      }
+      return false;
+    }
     // Payload bytes passed to send() and not yet written. See WebSocket::getBufferedAmount(). As
     // the standard requires, this never goes down for messages that are dropped rather than
     // written, such as when the connection fails, so it keeps growing if the application keeps
@@ -846,6 +859,15 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
     // Lives inside `IoOwn<Native>` so `pump()` has no references into the V8-heap adapter when it
     // continues draining after `cancelPendingWorkForHibernation()`.
     kj::Maybe<kj::Own<WebSocketObserver>> observer;
+
+    // Attached for ordinary (non-hibernatable) WebSockets in Durable Objects so
+    // `IoContext::prepareForOnHibernate()` can disconnect them without destroying the IoContext.
+    // Cleared on `release()` and when transitioning to a hibernatable WebSocket.
+    kj::Maybe<kj::Own<DisconnectHook>> disconnectHook;
+    void attachDisconnectHookIfActor(IoContext& context);
+
+    // Detaches `disconnectHook` and transitions `state` to `Released`.
+    void release();
 
     // Declared last so `Accepted::canceler` cancels any active `pump()` / `receive()` before the
     // fields above are destroyed.
@@ -880,9 +902,6 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
 
   // Maximum allowed size for WebSocket messages
   inline static const size_t SUGGESTED_MAX_MESSAGE_SIZE = 1u << 20;
-
-  // Maximum size of a WebSocket attachment.
-  inline static const size_t MAX_ATTACHMENT_SIZE = 1024 * 16;
 
   // ---------------------------------------------------------------------------
   // Internal helpers (private).
@@ -935,14 +954,14 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   // as isolate external memory. The queue lives outside the V8 heap, so without this a peer that
   // never reads, or a WebSocketPair end that is never returned in a Response, lets it grow without
   // the isolate's memory limit seeing it.
-  kj::Maybe<jsg::ExternalMemoryAdjustment> chargeOutgoing(size_t payloadBytes);
+  jsg::ExternalMemoryAdjustment chargeOutgoing(size_t payloadBytes);
 
   // ---------------------------------------------------------------------------
   // Members retained by the legacy adapter while the EW-10817 refactor is incomplete.
   // ---------------------------------------------------------------------------
 
   // Back-reference to the JSG-visible shell. Used to dispatch events
-  // (`shell.dispatchEventImpl(...)`) and to build a strong `jsg::Ref<WebSocket>` from
+  // (`JsEventTarget::from(js, shell)`) and to build a strong `jsg::Ref<WebSocket>` from
   // within adapter coroutines (`jsg::_jsgThis(&shell)`). The shell strictly outlives
   // this adapter — the adapter is owned by `shell.impl`.
   WebSocket& shell;
@@ -975,7 +994,7 @@ class LegacyWebSocketAdapter final: public WebSocketAdapter {
   kj::Maybe<jsg::JsRef<jsg::JsValue>> error;
 
   // The isolate's external memory, to which queued outgoing messages are charged.
-  kj::Maybe<kj::Arc<const jsg::ExternalMemoryTarget>> outgoingMemory;
+  kj::Arc<const jsg::ExternalMemoryTarget> outgoingMemory;
 
   // Queue of messages to be sent. Wrapped in an IoOwn so the pump loop can safely access
   // the map without locking the isolate.

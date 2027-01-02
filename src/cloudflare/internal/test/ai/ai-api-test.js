@@ -385,6 +385,16 @@ export const tests = {
     }
 
     {
+      // Overlapping calls on one binding each keep their own options
+      const [raw, parsed] = await Promise.all([
+        env.ai.run('rawInputs', { prompt: 'a' }, { returnRawResponse: true }),
+        env.ai.run('rawInputs', { prompt: 'b' }),
+      ]);
+      assert.ok(raw instanceof Response);
+      assert.ok(!(parsed instanceof Response));
+    }
+
+    {
       // Test `returnRawResponse` option is returning a Response object
       const resp = await env.ai.run(
         'rawInputs',

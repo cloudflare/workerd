@@ -27,6 +27,7 @@ export type SocketAddress = {
 export type SocketOptions = {
   secureTransport?: 'off' | 'on' | 'starttls';
   allowHalfOpen?: boolean;
+  protocol?: 'tcp' | 'udp';
 };
 
 export function connect(

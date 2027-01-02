@@ -9,6 +9,13 @@
 #include "filesystem.h"
 #include "http.h"
 #include "performance.h"
+// EW_BASICS_ISOLATE_TYPES names AbortSignalHandle and the C++ Scheduler's types, so the isolate
+// type lists, which include this header, need abort-signal-handle.h and scheduler.h too.
+// include-cleaner doesn't count a symbol that only a macro from another header uses.
+// NOLINTNEXTLINE(misc-include-cleaner)
+#include "abort-signal-handle.h"
+// NOLINTNEXTLINE(misc-include-cleaner)
+#include "scheduler.h"
 
 #include <workerd/api/hibernation-event-params.h>
 #ifdef WORKERD_FUZZILLI
@@ -17,11 +24,11 @@
 #include <workerd/api/fuzzilli.h>
 #endif
 
+#include <workerd/io/io-own.h>
 #include <workerd/io/io-timers.h>
 #include <workerd/io/observer.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/jsg.h>
-#include <workerd/util/autogate.h>
 
 namespace workerd::jsg {
 class DOMException;
@@ -699,8 +706,8 @@ class Immediate final: public jsg::Object {
     JSG_METHOD(hasRef);
     JSG_DISPOSE(dispose);
 
-    // The global scope's nodejs_compat_v2 override names Immediate, but under the TS_TIMERS
-    // autogate no registered method returns one, so it is then a root of the generated types.
+    // The global scope's nodejs_compat_v2 override names Immediate, which none of its registered
+    // methods returns, so it is a root of the generated types.
     if (flags.getNodeJsCompatV2()) {
       JSG_TS_ROOT();
     }
@@ -740,7 +747,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
   // Drop all references to JavaScript objects so that the context can be garbage-collected. Call
   // this when the context will never be used again and should be disposed.
-  void clear();
+  void clear(jsg::Lock& js);
   // TODO(someday): We should instead implement V8's GC visitor interface so that we don't have
   //   to hold persistent references.
 
@@ -756,7 +763,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       kj::Maybe<kj::StringPtr> cfBlobJson,
       Worker::Lock& lock,
       kj::Maybe<ExportedHandler&> exportedHandler,
-      kj::Maybe<jsg::Ref<AbortSignal>> abortSignal);
+      kj::Maybe<JsAbortSignal> abortSignal);
   // TODO(cleanup): Factor out the shared code used between old-style event listeners vs. module
   //   exports and move that code somewhere more appropriate.
 
@@ -835,6 +842,18 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       Worker::Lock& lock,
       kj::Maybe<ExportedHandler&> exportedHandler);
 
+  // Under TS_EVENT_TARGET, the bootstrap, which holds the listeners, calls this whenever the number
+  // of 'unhandledrejection' and 'rejectionhandled' listeners, together, changes.
+  // emitPromiseRejection() runs in a V8 callback for every rejection, so it must not call into
+  // JavaScript to count them.
+  void setRejectionListenerCount(size_t count) {
+    rejectionListenerCount = count;
+  }
+
+  // Counts those listeners in a Worker started from a startup snapshot, which carries the
+  // bootstrap's listeners but not this object's count of them.
+  void restoreRejectionListenerCount(jsg::Lock& js);
+
   void emitPromiseRejection(jsg::Lock& js,
       v8::PromiseRejectEvent event,
       jsg::V8Ref<v8::Promise> promise,
@@ -844,8 +863,9 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
   // overridden via callbacks rather than using the default Socket connect() logic.
   // This is useful for allowing generic client libraries to connect to private local services using
   // just a provided address (rather than requiring them to support being passed a binding to call
-  // binding.connect() on).
-  using ConnectFn = kj::Function<jsg::Ref<api::Socket>(jsg::Lock&)>;
+  // binding.connect() on). The callback receives the options passed to connect().
+  using ConnectFn =
+      kj::Function<jsg::Ref<api::Socket>(jsg::Lock&, jsg::Optional<api::SocketOptions>)>;
   void setConnectOverride(kj::String networkAddress, ConnectFn connectFn);
   kj::Maybe<ConnectFn&> getConnectOverride(kj::StringPtr networkAddress);
 
@@ -883,7 +903,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       jsg::Function<void(jsg::Arguments<jsg::Value>)> function,
       jsg::Optional<double> msDelay,
       jsg::Arguments<jsg::Value> args);
-  void clearInterval(jsg::Lock& js, kj::Maybe<jsg::JsNumber> timeoutId);
 
   jsg::Promise<jsg::Ref<Response>> fetch(jsg::Lock& js,
       kj::OneOf<jsg::Ref<Request>, kj::String> request,
@@ -916,17 +935,13 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // atob() and btoa() are the per-isolate bootstrap's (src/per_isolate/atob-btoa.ts), which
     // main-post.ts installs here, on the prototype. types/defines/atob-btoa.d.ts declares them.
 
-    // Under the TS_TIMERS autogate, the per-isolate bootstrap (src/per_isolate/main.ts) installs
-    // the TypeScript timers instead, which schedule through these methods (nativeOps('timers') in
-    // per-isolate-native-ops.c++). Their types come from the JSG_TS_OVERRIDE below, not from
-    // these methods.
-    if (!util::Autogate::isEnabled(util::AutogateKey::TS_TIMERS)) {
-      JSG_METHOD(setTimeout);
-      JSG_METHOD(clearTimeout);
-      JSG_METHOD(setInterval);
-      JSG_METHOD(clearInterval);
-      JSG_METHOD(queueMicrotask);
-    }
+    // setTimeout(), clearTimeout(), setInterval(), clearInterval() and queueMicrotask() are the
+    // per-isolate bootstrap's (src/per_isolate/timers.ts), which main.ts installs here, on the
+    // prototype, and so are setImmediate() and clearImmediate(), which main-post.ts installs here
+    // under nodejs_compat_v2. They schedule through the methods above (nativeOps('timers') in
+    // per-isolate-native-ops.c++). The comment above the JSG_TS_OVERRIDE below says where their
+    // types are declared.
+
     // structuredClone() is the per-isolate bootstrap's (src/per_isolate/structured-clone.ts),
     // which main.ts installs here, on the prototype. types/defines/structured-clone.d.ts declares
     // it. So is reportError(), which main.ts installs here too, and which calls the reportError()
@@ -939,14 +954,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
       JSG_METHOD(fuzzilli);
     }
 #endif
-
-    if (flags.getNodeJsCompatV2()) {
-      // Under the TS_TIMERS autogate, src/per_isolate/main-post.ts installs the TypeScript ones.
-      if (!util::Autogate::isEnabled(util::AutogateKey::TS_TIMERS)) {
-        JSG_METHOD(setImmediate);
-        JSG_METHOD(clearImmediate);
-      }
-    }
 
     JSG_TS_ROOT();
     // JSG_TS_DEFINE_LITERAL is used here instead of JSG_TS_DEFINE because the TypeScript definition
@@ -1071,8 +1078,7 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
     // setTimeout(), clearTimeout(), setInterval(), clearInterval() and queueMicrotask() are
     // declared in types/defines/timers.d.ts. setImmediate() and clearImmediate(), which only
-    // nodejs_compat_v2 installs, are declared by its override, which a define cannot be. These hold
-    // whether or not the methods are registered, which they are not under the TS_TIMERS autogate.
+    // nodejs_compat_v2 installs, are declared by its override, which a define cannot be.
     //
     // V8 installs DOMException and QuotaExceededError, so no class of this type declares them; the
     // override declares them.
@@ -1101,12 +1107,6 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
     // Each call makes a separate override string.
 #define WORKERD_GLOBAL_SCOPE_TS_OVERRIDE(NAVIGATOR, NODEJS_COMPAT_V2)                              \
   JSG_TS_OVERRIDE({                                                                                \
-    setTimeout: never;                                                                             \
-    clearTimeout: never;                                                                           \
-    setInterval: never;                                                                            \
-    clearInterval: never;                                                                          \
-    queueMicrotask: never;                                                                         \
-                                                                                                   \
     fetch(input: RequestInfo | URL, init?: RequestInit<RequestInitCfProperties>): Promise<Response>; \
                                                                                                    \
     WorkerGlobalScope: typeof WorkerGlobalScope;                                                   \
@@ -1232,6 +1232,8 @@ class ServiceWorkerGlobalScope: public WorkerGlobalScope {
 
  private:
   jsg::UnhandledRejectionHandler unhandledRejections;
+  // Under TS_EVENT_TARGET, the number of 'unhandledrejection' and 'rejectionhandled' listeners.
+  size_t rejectionListenerCount = 0;
 
   // HTML's "in error reporting mode" flag: set while reportError() is dispatching the
   // 'error' event, so that a nested report (e.g. from a throwing 'error' listener) logs
@@ -1298,8 +1300,9 @@ class GlobalNestedTypes final: public jsg::Object {
     JSG_NESTED_TYPE(WebSocketPair);
     JSG_NESTED_TYPE(WebSocketRequestResponsePair);
 
-    JSG_NESTED_TYPE(AbortController);
-    JSG_NESTED_TYPE(AbortSignal);
+    // Registering the global constructors takes the C++ classes, not the JsAbortSignal bridge.
+    JSG_NESTED_TYPE(AbortController);  // NOLINT(workerd-legacy-abort-signal)
+    JSG_NESTED_TYPE(AbortSignal);      // NOLINT(workerd-legacy-abort-signal)
 
     JSG_NESTED_TYPE(TextDecoder);
 

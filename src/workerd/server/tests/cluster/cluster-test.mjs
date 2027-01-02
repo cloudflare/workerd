@@ -35,11 +35,13 @@
 //  12. A node stopping under load hands its DOs to its peers, two at once
 //      too: requests that arrive meanwhile wait for a DO's handoff and follow
 //      it, JS RPC calls and other DOs' calls included, a draining node serves
-//      requests sent to it for its DOs, a peer's request released late is
-//      answered moved rather than sent on, the calls of a handoff's work are
-//      not held, and a DO whose handoff outlasts its deadline moves once the
-//      node left. A rolling restart of the cluster, paced by the nodes'
-//      readiness, fails, loses and replays no request.
+//      requests sent to it for its DOs, and a peer's request that its caller
+//      sends again for longer than a relay would have is answered moved, so it
+//      follows the DO also where taking it over outlasts the stopping node;
+//      any other is sent on, unless released late. The calls of a handoff's
+//      work are not held, and a DO whose handoff outlasts its deadline moves
+//      once the node left. A rolling restart of the cluster, paced by the
+//      nodes' readiness, fails, loses and replays no request.
 //  13. KV: a namespace is seen from every node, its large values are in the
 //      bucket and cached on each node's disk, and it survives its leader.
 //  13a. R2: a bucket is seen from every node, each object is an object in
@@ -74,8 +76,8 @@
 // (`git log -S'facet clones survive'` has the tests that did):
 //   - facet clones, nested deletions and deleteAll() across a takeover:
 //     leader-test.rs, capture-test.rs;
-//   - a dead leader's alarms adopted with its node record gone: only the
-//     orphan scan finds them. alarms-test.rs.
+//   - System DO alarm placement, wake rotation, backoff, and SQLite epoch/seq
+//     ordering: cluster/alarms-test.rs, server/alarm_system-test.rs.
 
 import { execFileSync, spawn } from 'node:child_process';
 import {
@@ -135,10 +137,15 @@ function test(name, ...rest) {
 // costs 1.
 const COSTS = new Map([
   ['cluster: the nodes share one Cache API cache', 11],
+  ['cluster: a directory holding files of its own is refused, not cleared', 10],
   ['cluster: a rolling restart under load loses and replays no request', 9],
   ['cluster: killing the leader allows another node to take over', 9],
   [
     'cluster: a node serves its DOs through its shutdown delay, then hands them off',
+    8,
+  ],
+  [
+    "cluster: a peer's request that waited for a handoff is sent on when its caller retries too briefly",
     8,
   ],
   ["cluster: a killed leader's alarm runs once on a survivor", 7],
@@ -147,6 +154,11 @@ const COSTS = new Map([
   ['cluster: a draining node serves the requests sent to it for its DOs', 7],
   ['cluster: a node whose event loop makes no progress fences', 7],
   ['cluster: a KV namespace survives its leader', 7],
+  ['cluster: a KV namespace is an object, seen from every node', 7],
+  [
+    'cluster: a directory in use by a running node is refused until it exits',
+    7,
+  ],
   [
     "cluster: a stopping node's DOs finish calls to themselves and across nodes",
     7,
@@ -160,6 +172,11 @@ const COSTS = new Map([
     6,
   ],
   [
+    'cluster: facet delete and clone survive abort and takeover when commit is interrupted',
+    6,
+  ],
+  ['cluster: a node opening many DOs at once keeps its lease', 6],
+  [
     'cluster: a gs:// bucket holds the cluster, with tokens from the metadata server',
     5,
   ],
@@ -169,6 +186,10 @@ const COSTS = new Map([
   ],
   [
     "cluster: a peer's request a DO's late handoff releases is answered moved",
+    5,
+  ],
+  [
+    "cluster: a peer's request that waited for a handoff follows the DO to a slow new owner",
     5,
   ],
   ['cluster: a held stub follows its DO once the leader drains', 5],
@@ -181,7 +202,16 @@ const COSTS = new Map([
     5,
   ],
   ['cluster: an R2 bucket is an object, seen from every node', 5],
+  [
+    'cluster: deleteAllDurableObjects persists resets to the bucket across reads and takeover',
+    5,
+  ],
   ["cluster: an alarm runs once on its object's leader", 4],
+  ['cluster: a node starts over the torn files of an earlier process', 4],
+  [
+    'cluster: a broken DO or corrupt dormant file discards dormancy and recovers from the bucket',
+    4,
+  ],
   ['cluster: under structured logging, a fenced node says why on stderr', 4],
   [
     'serve: a SIGTERM while the server starts drains it without the shutdown delay',
@@ -254,6 +284,10 @@ const MULTITHREADED_ARGS = MULTITHREADED ? ['--multithreaded'] : [];
 const SIGTERM_DRAINS = {
   skip: process.platform === 'win32' && 'SIGTERM does not drain on Windows',
 };
+// What a stopping node logs as it answers moved to a peer's request that
+// waited for a DO's handoff.
+const MOVED_AFTER_HANDOFF =
+  /a peer's request that waited for its handoff is answered moved/;
 
 // cluster-test.wd-test divides the times that takeovers and stops wait out by
 // this (`unsafeTimeDivisor`).
@@ -658,6 +692,12 @@ class FakeS3 {
     return this.#server.port;
   }
 
+  // The endpoint of a node whose requests faults armed with `via` match
+  // (fake-s3.mjs).
+  endpointVia(via) {
+    return `http://127.0.0.1:${this.port}/_via/${via}`;
+  }
+
   // The keys under `prefix` in the cluster's bucket, whose layout is under
   // `cluster/v1/`.
   async list(prefix) {
@@ -820,7 +860,8 @@ class FakeS3 {
 // FakeS3.fresh). Node `i` gets the
 // extra environment variables `nodeEnv(i, root, bucket)`, where `root` is the
 // test's temporary directory, and runs the binary that `nodeBinary(i, root)`
-// names (`compiled` when `workerd compile` built it).
+// names (`compiled` when `workerd compile` built it). `prepare` fills a node's
+// directory before it starts.
 async function withCluster(
   numNodes,
   fn,
@@ -833,6 +874,7 @@ async function withCluster(
     disk = 'local',
     before = async () => {},
     dialect = 's3',
+    prepare = async () => {},
   } = {}
 ) {
   // Each test run gets its own bucket and disks, so state doesn't leak
@@ -846,6 +888,7 @@ async function withCluster(
     for (let i = 0; i < numNodes; i++) {
       const localPath = join(root, `node${i}`);
       await mkdir(localPath);
+      await prepare(localPath);
       nodes.push(
         new ClusterNode({
           ...(await nodeBinary(i, root)),
@@ -895,6 +938,38 @@ async function withCluster(
     );
     await rm(root, { recursive: true, force: true });
   }
+}
+
+// Run `fn({ local, start })` with a fresh cluster bucket and one shared local
+// directory. `start(nodeId)` creates a ClusterNode pointing at `local` and
+// registers it for SIGKILL cleanup on exit.
+async function withSharedLocalDir(fn, { configName = 'config' } = {}) {
+  await withCluster(0, async ({ bucket }) => {
+    const local = await mkdtemp(join(tmpdir(), 'workerd-cluster-'));
+    const started = [];
+    const start = (nodeId) => {
+      const node = new ClusterNode({
+        binary: env.WORKERD_BINARY,
+        config: env.WD_TEST_CONFIG,
+        configName,
+        localPath: local,
+        s3Port: bucket.port,
+        nodeId,
+      });
+      started.push(node);
+      return node;
+    };
+    try {
+      await fn({ local, start });
+    } finally {
+      await Promise.all(
+        started.map((node) =>
+          node.stop({ signal: 'SIGKILL', timeoutMs: 5000 }).catch(() => {})
+        )
+      );
+      await rm(local, { recursive: true, force: true });
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -987,9 +1062,12 @@ test('cluster: a DO started by a forwarded request keeps its name', async () => 
     );
     assert.strictEqual(started.body.nodeId, nodes[0].nodeId);
     assert(started.body.name.startsWith('named'), started.body.name);
-    // Breaking it evicts it: dormant on node 0, which still leads it.
-    const broken = await fetchJson(nodes[0].httpPort, '/break?name=named&lone');
-    assert.strictEqual(broken.status, 500, JSON.stringify(broken.body));
+    // Evicting it cleanly drops its container into dormancy on node 0, which still leads it.
+    const evicted = await fetchJson(
+      nodes[0].httpPort,
+      '/evict?name=named&lone'
+    );
+    assert.strictEqual(evicted.status, 200, JSON.stringify(evicted.body));
     const forwarded = await fetchJson(
       nodes[1].httpPort,
       '/identity?name=named&lone'
@@ -1263,29 +1341,37 @@ test(
   'cluster: a DO asked for in the turn that aborts it keeps what it writes next',
   SIGTERM_DRAINS,
   async () => {
-    await withCluster(2, async ({ nodes: [leader, peer] }) => {
-      const count = async (node, path) => {
-        const { status, body } = await fetchJson(
-          node.httpPort,
-          `/on-hibernate/${path}?name=successor`,
-          { timeoutMs: 5_000 }
-        );
-        assert.strictEqual(status, 200, JSON.stringify(body));
-        return body.count;
-      };
-      assert.strictEqual(await count(leader, 'increment'), 1);
+    // Uses `workerd:unsafe`'s `abortAllDurableObjects()`, which is single-threaded only.
+    await withCluster(
+      2,
+      async ({ nodes: [leader, peer] }) => {
+        const count = async (node, path) => {
+          const { status, body } = await fetchJson(
+            node.httpPort,
+            `/on-hibernate/${path}?name=successor`,
+            { timeoutMs: 5_000 }
+          );
+          assert.strictEqual(status, 200, JSON.stringify(body));
+          return body.count;
+        };
+        assert.strictEqual(await count(leader, 'increment'), 1);
 
-      // The successor claims the object while its predecessor is still to be
-      // aborted, whose leadership must not take the successor's with it.
-      assert.strictEqual(await count(leader, 'abort-then-increment'), 2);
-      assert.strictEqual(await count(leader, 'increment'), 3);
+        // The successor claims the object while its predecessor is still to be
+        // aborted, whose leadership must not take the successor's with it.
+        assert.strictEqual(await count(leader, 'abort-then-increment'), 2);
+        assert.strictEqual(await count(leader, 'increment'), 3);
 
-      // What the successor wrote reached the bucket, for the peer the object
-      // is handed off to.
-      const exit = await leader.stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-      assert.deepStrictEqual(exit, { code: 0, signal: null });
-      assert.strictEqual(await count(peer, 'increment'), 4);
-    });
+        // What the successor wrote reached the bucket, for the peer the object
+        // is handed off to.
+        const exit = await leader.stop({
+          signal: 'SIGTERM',
+          timeoutMs: 20_000,
+        });
+        assert.deepStrictEqual(exit, { code: 0, signal: null });
+        assert.strictEqual(await count(peer, 'increment'), 4);
+      },
+      { extraArgs: () => ['--multithreaded=off'] }
+    );
   }
 );
 
@@ -1525,75 +1611,90 @@ async function r2Bucket({ nodes, bucket }, gcs = false) {
 // A node keeps the KV blobs it writes and reads on its disk, so it
 // downloads a value once.
 test('cluster: a node caches KV blobs on its disk', async () => {
-  await withCluster(2, async ({ nodes, bucket }) => {
-    const [a, b] = nodes.map((n) => n.httpPort);
-    const q = (params) => new URLSearchParams(params);
-    const MiB = 1024 * 1024;
-    const put = (port, key, size) =>
-      fetchJson(port, `/kv/put?${q({ key, size: String(size) })}`);
-    const get = async (port, key) =>
-      (await fetchJson(port, `/kv/get?${q({ key })}`)).body.value.length;
-    // Bytes the bucket served of every blob it has held.
-    const seen = new Set();
-    const served = async () => {
-      for (const key of await bucket.list('services/kv/')) seen.add(key);
-      let n = 0;
-      for (const key of seen) n += await bucket.served(key);
-      return n;
-    };
+  // Run single-threaded so node A's overwrite and read share one KV isolate row cache.
+  await withCluster(
+    2,
+    async ({ nodes, bucket }) => {
+      const [a, b] = nodes.map((n) => n.httpPort);
+      const q = (params) => new URLSearchParams(params);
+      const MiB = 1024 * 1024;
+      const put = (port, key, size) =>
+        fetchJson(port, `/kv/put?${q({ key, size: String(size) })}`);
+      const get = async (port, key) =>
+        (await fetchJson(port, `/kv/get?${q({ key })}`)).body.value.length;
+      // Bytes the bucket served of every blob it has held.
+      const seen = new Set();
+      const served = async () => {
+        for (const key of await bucket.list('services/kv/')) seen.add(key);
+        let n = 0;
+        for (const key of seen) n += await bucket.served(key);
+        return n;
+      };
 
-    await put(a, 'k1', 1.5 * MiB);
-    const before = await served();
-    // The writer wrote it through; another node downloads it once.
-    assert.strictEqual(await get(a, 'k1'), 1.5 * MiB);
-    assert.strictEqual(await served(), before);
-    for (let i = 0; i < 2; i++) {
-      assert.strictEqual(await get(b, 'k1'), 1.5 * MiB);
+      await put(a, 'k1', 1.5 * MiB);
+      const before = await served();
+      // The writer wrote it through; another node downloads it once.
+      assert.strictEqual(await get(a, 'k1'), 1.5 * MiB);
+      assert.strictEqual(await served(), before);
+      for (let i = 0; i < 2; i++) {
+        assert.strictEqual(await get(b, 'k1'), 1.5 * MiB);
+        assert.strictEqual(await served(), before + 1.5 * MiB);
+      }
+
+      // An overwrite is a new blob.
+      await put(a, 'k1', 1.25 * MiB);
+      assert.strictEqual(await get(a, 'k1'), 1.25 * MiB);
       assert.strictEqual(await served(), before + 1.5 * MiB);
-    }
-
-    // An overwrite is a new blob.
-    await put(a, 'k1', 1.25 * MiB);
-    assert.strictEqual(await get(a, 'k1'), 1.25 * MiB);
-    assert.strictEqual(await served(), before + 1.5 * MiB);
-  });
+    },
+    { extraArgs: () => ['--multithreaded=off'] }
+  );
 });
 
-// A read whose reply arrives after a newer write from the same node does
-// not replace the write's entry in the node's cache.
+// A read whose reply arrives after a newer write from the same isolate does
+// not replace the write's entry in the isolate's row cache.
 test('cluster: a KV read racing a write keeps the write cached', async () => {
-  await withCluster(1, async ({ nodes }) => {
-    const [a] = nodes.map((n) => n.httpPort);
-    const q = (params) => new URLSearchParams(params);
-    const size = String(2 * 1024 * 1024);
-    await fetchJson(a, `/kv/put?${q({ key: 'race', size })}`);
-    await Promise.all([
-      fetchJson(a, `/kv/get?${q({ key: 'race' })}`),
-      fetchJson(a, `/kv/put?${q({ key: 'race', value: 'new' })}`),
-    ]);
-    const now = (await fetchJson(a, `/kv/get?${q({ key: 'race' })}`)).body;
-    assert.deepStrictEqual([now.value, now.cacheStatus], ['new', 'HIT']);
-  });
+  // Run single-threaded so the concurrent read and write share one KV isolate row cache.
+  await withCluster(
+    1,
+    async ({ nodes }) => {
+      const [a] = nodes.map((n) => n.httpPort);
+      const q = (params) => new URLSearchParams(params);
+      const size = String(2 * 1024 * 1024);
+      await fetchJson(a, `/kv/put?${q({ key: 'race', size })}`);
+      await Promise.all([
+        fetchJson(a, `/kv/get?${q({ key: 'race' })}`),
+        fetchJson(a, `/kv/put?${q({ key: 'race', value: 'new' })}`),
+      ]);
+      const now = (await fetchJson(a, `/kv/get?${q({ key: 'race' })}`)).body;
+      assert.deepStrictEqual([now.value, now.cacheStatus], ['new', 'HIT']);
+    },
+    { extraArgs: () => ['--multithreaded=off'] }
+  );
 });
 
 // A node's cache keeps what it read for the read's cacheTtl; another
 // node's write does not reach it sooner.
 test('cluster: KV reads are stale for at most cacheTtl', async () => {
-  await withCluster(2, async ({ nodes }) => {
-    const [a, b] = nodes.map((n) => n.httpPort);
-    const q = (params) => new URLSearchParams(params);
-    const read = async (port) =>
-      (await fetchJson(port, `/kv/get?${q({ key: 's', cacheTtl: '30' })}`))
-        .body;
-    await fetchJson(b, `/kv/put?${q({ key: 's', value: 'old' })}`);
-    assert.strictEqual((await read(a)).value, 'old');
-    await fetchJson(b, `/kv/put?${q({ key: 's', value: 'new' })}`);
-    assert.strictEqual((await read(b)).value, 'new');
-    const stale = await read(a);
-    assert.deepStrictEqual([stale.value, stale.cacheStatus], ['old', 'HIT']);
-    await fetchJson(a, `/kv/clock?${q({ advance: '31000' })}`);
-    assert.strictEqual((await read(a)).value, 'new');
-  });
+  // Run single-threaded so node A's reads hit the same worker thread's KV row cache.
+  await withCluster(
+    2,
+    async ({ nodes }) => {
+      const [a, b] = nodes.map((n) => n.httpPort);
+      const q = (params) => new URLSearchParams(params);
+      const read = async (port) =>
+        (await fetchJson(port, `/kv/get?${q({ key: 's', cacheTtl: '30' })}`))
+          .body;
+      await fetchJson(b, `/kv/put?${q({ key: 's', value: 'old' })}`);
+      assert.strictEqual((await read(a)).value, 'old');
+      await fetchJson(b, `/kv/put?${q({ key: 's', value: 'new' })}`);
+      assert.strictEqual((await read(b)).value, 'new');
+      const stale = await read(a);
+      assert.deepStrictEqual([stale.value, stale.cacheStatus], ['old', 'HIT']);
+      await fetchJson(a, `/kv/clock?${q({ advance: '31000' })}`);
+      assert.strictEqual((await read(a)).value, 'new');
+    },
+    { extraArgs: () => ['--multithreaded=off'] }
+  );
 });
 
 // KV fails over as any object does: once a namespace's leader dies, the
@@ -2170,6 +2271,156 @@ test('cluster: OTEL_EXPORTER_OTLP_ENDPOINT posts spans and logs to the collector
   }
 });
 
+test('cluster: a directory holding files of its own is refused, not cleared', async () => {
+  await withSharedLocalDir(async ({ local, start }) => {
+    const dir = join(local, 'counter-test-namespace');
+    await mkdir(dir);
+    await writeFile(join(dir, 'notes.txt'), 'keep me');
+    await writeFile(join(dir, 'metadata.sqlite'), '');
+    const refused = start('foreign');
+    await assert.rejects(refused.start(), /exited before listening/);
+    // Its stderr may arrive after its exit.
+    await refused.waitForStderr(
+      /holds files that are not a cluster's.*notes\.txt/,
+      5000
+    );
+    assert.deepStrictEqual((await readdir(dir)).sort(), [
+      'metadata.sqlite',
+      'notes.txt',
+    ]);
+    // Nor a directory of the scheduler database's name, which would go with
+    // what it holds.
+    await rm(join(dir, 'notes.txt'));
+    await rm(join(dir, 'metadata.sqlite'));
+    await mkdir(join(dir, 'metadata.sqlite'));
+    await writeFile(join(dir, 'metadata.sqlite', 'notes.txt'), 'keep me');
+    const nested = start('nested');
+    await assert.rejects(nested.start(), /exited before listening/);
+    await nested.waitForStderr(
+      /holds files that are not a cluster's.*metadata\.sqlite/,
+      5000
+    );
+    assert.deepStrictEqual(await readdir(join(dir, 'metadata.sqlite')), [
+      'notes.txt',
+    ]);
+    // What workerd leaves in a namespace with no objects, it claims.
+    await rm(join(dir, 'metadata.sqlite'), { recursive: true });
+    await writeFile(join(dir, 'metadata.sqlite'), '');
+    const claimed = start('claimed');
+    await claimed.start();
+    await claimed.stop({ signal: 'SIGKILL', timeoutMs: 5000 });
+    assert((await readdir(dir)).includes('.cluster'));
+    // Marked, it is emptied at each start, but never of another namespace's
+    // directory nested in it: the node refuses before it removes anything,
+    // a torn file of its own included.
+    await mkdir(join(dir, 'other-ns'));
+    await writeFile(join(dir, 'other-ns', 'foo.sqlite'), 'keep me');
+    await writeFile(join(dir, 'torn.sqlite'), 'torn');
+    const marked = start('marked');
+    await assert.rejects(marked.start(), /exited before listening/);
+    await marked.waitForStderr(
+      /holds files that are not a cluster's.*other-ns/,
+      5000
+    );
+    assert.deepStrictEqual(await readdir(join(dir, 'other-ns')), [
+      'foo.sqlite',
+    ]);
+    assert((await readdir(dir)).includes('torn.sqlite'));
+    await rm(join(dir, 'other-ns'), { recursive: true });
+
+    // A foreign directory whose name ends with `.sqlite.log` (not a 64-char
+    // hex id) is also refused before anything is deleted.
+    await mkdir(join(dir, 'foo.sqlite.log'));
+    await writeFile(join(dir, 'foo.sqlite.log', 'bar.sqlite'), 'keep me');
+    const foreignSuffix = start('foreign-suffix');
+    await assert.rejects(foreignSuffix.start(), /exited before listening/);
+    await foreignSuffix.waitForStderr(
+      /holds files that are not a cluster's.*foo\.sqlite\.log/,
+      5000
+    );
+    assert.deepStrictEqual(await readdir(join(dir, 'foo.sqlite.log')), [
+      'bar.sqlite',
+    ]);
+    assert((await readdir(dir)).includes('torn.sqlite'));
+    await rm(join(dir, 'foo.sqlite.log'), { recursive: true });
+
+    // Even a 64-char hex `.sqlite.log` directory holding a non-`e<N>` entry
+    // is refused before anything is deleted.
+    const hexLog = `${'a'.repeat(64)}.sqlite.log`;
+    await mkdir(join(dir, hexLog, 'other-ns'), { recursive: true });
+    await writeFile(join(dir, hexLog, 'other-ns', 'bar.sqlite'), 'keep me');
+    const foreignInside = start('foreign-inside');
+    await assert.rejects(foreignInside.start(), /exited before listening/);
+    await foreignInside.waitForStderr(
+      new RegExp(`holds files that are not a cluster's.*${hexLog}`),
+      5000
+    );
+    assert.deepStrictEqual(await readdir(join(dir, hexLog, 'other-ns')), [
+      'bar.sqlite',
+    ]);
+    assert((await readdir(dir)).includes('torn.sqlite'));
+    await rm(join(dir, hexLog), { recursive: true });
+  });
+});
+
+test('cluster: a directory in use by a running node is refused until it exits', async () => {
+  await withSharedLocalDir(
+    async ({ local, start }) => {
+      const dir = join(local, 'counter-test-namespace');
+      // Starting a second node against the same do-storage directory while a
+      // node is running fails cleanly via the `.cluster` lock without deleting
+      // the running node's files; once the first node exits, a new node starts
+      // cleanly over the same directory.
+      const owner = start('lock-owner');
+      await owner.start();
+      const firstInc = await fetchJson(
+        owner.httpPort,
+        '/increment?name=locked'
+      );
+      assert.strictEqual(firstInc.status, 200, JSON.stringify(firstInc.body));
+      const lockedDb = `${firstInc.body.id}.sqlite`;
+      assert((await readdir(dir)).includes(lockedDb));
+
+      const contender = start('lock-contender');
+      await assert.rejects(contender.start(), /exited before listening/);
+      await contender.waitForStderr(
+        /directory is in use by another cluster node/,
+        5000
+      );
+      const entriesWhileRunning = await readdir(dir);
+      assert(entriesWhileRunning.includes(lockedDb));
+      assert(entriesWhileRunning.includes('metadata.sqlite'));
+
+      const secondInc = await fetchJson(
+        owner.httpPort,
+        '/increment?name=locked'
+      );
+      assert.strictEqual(secondInc.status, 200, JSON.stringify(secondInc.body));
+      assert.strictEqual(secondInc.body.count, 2);
+
+      await owner.stop({ signal: 'SIGKILL', timeoutMs: 5000 });
+      const successor = start('lock-successor');
+      await successor.start();
+      let afterRestart;
+      await until(
+        async () => {
+          afterRestart = await fetchJson(
+            successor.httpPort,
+            '/get?name=locked',
+            { timeoutMs: 10_000 }
+          ).catch(() => ({ status: 0 }));
+          return afterRestart.status === 200;
+        },
+        20_000,
+        'successor never took over locked DO after owner SIGKILL'
+      );
+      assert.strictEqual(afterRestart.body.count, 2);
+      await successor.stop({ signal: 'SIGKILL', timeoutMs: 5000 });
+    },
+    { configName: 'shortLease' }
+  );
+});
+
 test('cluster: each running instance holds a lease record', async () => {
   await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
     const records = await bucket.nodes();
@@ -2422,6 +2673,85 @@ test("cluster: an alarm runs once on its object's leader", async () => {
   });
 });
 
+test('cluster: a node starts over the torn files of an earlier process', async () => {
+  // A cluster writes its files with no syncs, so a crash of the machine can
+  // leave any of them torn: the next process starts without them. First the
+  // name of the object's files, its id.
+  let id;
+  await withCluster(1, async ({ nodes: [node] }) => {
+    ({ id } = (
+      await fetchJson(node.httpPort, '/alarms?name=over-garbage')
+    ).body);
+  });
+  const garbage = Buffer.concat([
+    Buffer.from('SQLite format 3\0'),
+    Buffer.alloc(8192, 0xa5),
+  ]);
+  const prepare = async (localPath) => {
+    for (const ns of ['counter-test-namespace', 'kv']) {
+      const dir = join(localPath, ns);
+      await mkdir(dir);
+      await writeFile(join(dir, '.cluster'), '');
+      await writeFile(join(dir, 'metadata.sqlite'), garbage);
+      await writeFile(join(dir, 'metadata.sqlite-wal'), 'not a WAL');
+    }
+    // The object's: a facet index a takeover cannot read, a facet's database
+    // it would not name, the copies of an epoch, and a leftover restore spool.
+    const dir = join(localPath, 'counter-test-namespace');
+    await writeFile(join(dir, `${id}.sqlite`), garbage);
+    await writeFile(join(dir, `${id}.facets`), Buffer.alloc(100, 0xa5));
+    await writeFile(join(dir, `${id}.3.sqlite`), garbage);
+    await mkdir(join(dir, `${id}.sqlite.log`, 'e7'), { recursive: true });
+    await writeFile(join(dir, `${id}.sqlite.log`, 'e7', '1'), garbage);
+    await mkdir(join(dir, `${id}.sqlite.restore`, '4', 'files'), {
+      recursive: true,
+    });
+    await writeFile(
+      join(dir, `${id}.sqlite.restore`, '4', 'files', '0'),
+      garbage
+    );
+    await mkdir(join(dir, `${id}.sqlite.restore`, '4', 'lanes'), {
+      recursive: true,
+    });
+    await writeFile(
+      join(dir, `${id}.sqlite.restore`, '4', 'lanes', '0'),
+      garbage
+    );
+  };
+  await withCluster(
+    1,
+    async ({ nodes: [node] }) => {
+      // Only the marker is left, and the scheduler's new database.
+      for (const ns of ['counter-test-namespace', 'kv']) {
+        const entries = await readdir(join(node.localPath, ns));
+        const left = entries.filter(
+          (name) => name !== '.cluster' && !name.startsWith('metadata.sqlite')
+        );
+        assert.deepStrictEqual(left, [], ns);
+      }
+      const set = await fetchJson(
+        node.httpPort,
+        '/set-alarm?name=over-garbage&ms=200'
+      );
+      assert.strictEqual(set.status, 200, JSON.stringify(set.body));
+      assert.strictEqual(set.body.id, id);
+      assert.strictEqual(await facetAdd(node.httpPort, 'over-garbage', 'a'), 1);
+      // The scheduler's new database holds the alarm, which runs.
+      let res;
+      await until(
+        async () => {
+          res = await fetchJson(node.httpPort, '/alarms?name=over-garbage');
+          return res.body.fired?.length > 0;
+        },
+        10_000,
+        'the alarm never ran'
+      );
+      assert.deepStrictEqual(res.body.fired, [node.nodeId]);
+    },
+    { prepare }
+  );
+});
+
 test("cluster: a killed leader's alarm runs once on a survivor", async () => {
   await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
     // The object's name ends with a lone surrogate, whose bytes are not UTF-8:
@@ -2541,71 +2871,78 @@ test('cluster: a node without a namespace does not adopt its alarms', async () =
 
       // Arm alarms on several objects on nodeB (far enough out that nodeB
       // finishes stopping before they come due, and due by the time nodeC
-      // adopts them) so that under global rendezvous hashing some would hash
-      // to nodeA over nodeC.
+      // joins) so that under global rendezvous hashing some would hash to
+      // nodeA over nodeC.
       const count = 6;
+      const alarmDelayMs = 5000;
+      const dueAt = Date.now() + alarmDelayMs;
       const armed = await Promise.all(
         Array.from({ length: count }, (_, i) =>
-          fetchJson(nodeB.httpPort, `/set-alarm?name=rolling-${i}&ms=10000`)
+          fetchJson(
+            nodeB.httpPort,
+            `/set-alarm?name=rolling-${i}&ms=${alarmDelayMs}`
+          )
         )
       );
       for (const res of armed) {
         assert.strictEqual(res.status, 200, JSON.stringify(res.body));
         assert.strictEqual(res.body.nodeId, 'nodeB');
       }
-      assert.strictEqual((await bucket.list(`alarms/${keyB}/`)).length, count);
+      // Alarms are indexed in the System DO (`system/alarms/`), not under `alarms/`.
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
+      assert(
+        (await bucket.get('system/alarms/leader.json')) !== null,
+        'expected system/alarms/leader.json to exist'
+      );
 
       // Stop nodeB while only nodeA (which has no Counter namespace) is live.
       const stopSignal = process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM';
       await nodeB.stop({ signal: stopSignal, timeoutMs: 10_000 });
 
-      // Wait until nodeA has observed nodeB dead and listed nodeB's alarms in
-      // at least three alarm rounds (so two full rounds have completed before
-      // checking stderr warning deduplication). When nodeB deregistered cleanly
-      // (`expires_ms === 0`), each `list_loop` tick's `GET nodes/<keyB>.json`
-      // also lists `alarms/<keyB>/` to check whether the dead record can be
-      // swept, so subtract those GETs (plus 1 for any in-flight `read_node`).
-      const expiredRecord =
-        JSON.parse(await bucket.get(`nodes/${keyB}.json`)).expires_ms === 0;
-      const listsBefore = await bucket.requests(`alarms/${keyB}/`);
-      const getsBefore = await bucket.requests(`nodes/${keyB}.json`);
+      // Wait until nodeA holds the System DO leader and alarms are past due
+      // while no Counter-serving node is present.
       await until(
         async () => {
-          const lists =
-            (await bucket.requests(`alarms/${keyB}/`)) - listsBefore;
-          if (!expiredRecord) return lists >= 3;
-          const gets =
-            (await bucket.requests(`nodes/${keyB}.json`)) - getsBefore;
-          return lists - gets >= 4;
+          const raw = await bucket.get('system/alarms/leader.json');
+          if (raw === null) return false;
+          const rec = JSON.parse(raw);
+          return rec.node === keyA && rec.from === rec.epoch;
         },
         15_000,
-        'nodeA never ran alarm adoption rounds after nodeB stopped'
+        'nodeA never finished restoring the System DO alarm index'
       );
+      const waitPastDue = dueAt + 500 - Date.now();
+      if (waitPastDue > 0) {
+        await sleep(waitPastDue);
+      }
 
-      const unservedWarning = `leaving ${keyB}'s alarms for namespace ${counterHash} unadopted`;
-      await nodeA.waitForStderr(
-        (stderr) => stderr.includes(unservedWarning),
-        5_000
+      // With zero serving nodes for Counter, nodeA must not hot-loop, write
+      // WAL frames, or wake/claim any Counter DOs across multiple listing rounds.
+      const leaderReqsBefore = await bucket.requests(
+        'system/alarms/leader.json'
+      );
+      const logListBefore = (await bucket.list('system/alarms/log/')).length;
+      const nodeListsBefore = await bucket.requests('nodes/');
+      await until(
+        async () => (await bucket.requests('nodes/')) >= nodeListsBefore + 2,
+        15_000,
+        'nodeA never completed two membership listing rounds'
       );
       assert.strictEqual(
-        nodeA.stderr.split(unservedWarning).length - 1,
-        1,
-        `expected exactly one unserved-alarm warning on nodeA:\n${nodeA.stderr}`
+        await bucket.requests('system/alarms/leader.json'),
+        leaderReqsBefore,
+        'idle System DO leader should not touch leader.json'
       );
-
-      // nodeA must leave nodeB's alarms untouched and stay healthy.
-      assert.deepStrictEqual(await bucket.list(`alarms/${keyA}/`), []);
-      assert.strictEqual((await bucket.list(`alarms/${keyB}/`)).length, count);
+      assert.strictEqual(
+        (await bucket.list('system/alarms/log/')).length,
+        logListBefore,
+        'unserved due alarms must not write WAL frames'
+      );
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
       assert.strictEqual(await readiness(nodeA.clusterPort), 200);
-      assert(
-        !nodeA.stderr.includes(
-          "an adopted alarm's namespace is not configured here"
-        ),
-        `unexpected warning on nodeA:\n${nodeA.stderr}`
-      );
 
       // Now bring up nodeC (which serves Counter) while nodeA stays alive.
-      // nodeC must exclude nodeA and adopt and fire every one of nodeB's alarms.
+      // nodeA's System DO must exclude nodeA and wake nodeC for every alarm.
       const { node: nodeC, key: keyC } = await startNode(
         'nodeC',
         'config',
@@ -2618,11 +2955,6 @@ test('cluster: a node without a namespace does not adopt its alarms', async () =
         `nodeC record missing counter namespace: ${JSON.stringify(recC)}`
       );
 
-      await until(
-        async () => (await bucket.list(`alarms/${keyB}/`)).length === 0,
-        20_000,
-        'nodeC never adopted all of nodeB alarms'
-      );
       for (let i = 0; i < count; i++) {
         await until(
           async () => {
@@ -2639,24 +2971,265 @@ test('cluster: a node without a namespace does not adopt its alarms', async () =
             );
           },
           20_000,
-          `nodeC never fired adopted alarm for rolling-${i}`
+          `nodeC never fired alarm for rolling-${i}`
         );
       }
 
-      // nodeA stayed alive throughout and never adopted Counter's alarms.
-      assert.deepStrictEqual(await bucket.list(`alarms/${keyA}/`), []);
+      // nodeA stayed alive throughout and never created any per-node alarm files.
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
       assert.strictEqual(await readiness(nodeA.clusterPort), 200);
-      assert(
-        !nodeA.stderr.includes(
-          "an adopted alarm's namespace is not configured here"
-        ),
-        `unexpected warning on nodeA:\n${nodeA.stderr}`
-      );
     });
   } finally {
     await rm(dirs, { recursive: true, force: true, maxRetries: 5 });
   }
 });
+
+test('cluster: System DO alarm index survives graceful drain and abrupt crash', async () => {
+  const dirs = await mkdtemp(join(tmpdir(), 'workerd-sys-do-crash-'));
+  try {
+    await withCluster(2, async ({ nodes, bucket, nodeKeys }) => {
+      const readSystemLeader = async () => {
+        const raw = await bucket.get('system/alarms/leader.json');
+        return raw === null ? null : JSON.parse(raw);
+      };
+
+      // Wait for a node to claim the System DO alarm index.
+      let initial;
+      await until(
+        async () => {
+          initial = await readSystemLeader();
+          return initial !== null && initial.node !== '';
+        },
+        10_000,
+        'System DO alarm index never claimed'
+      );
+      const sysLeaderIdx = nodes.findIndex(
+        (n) => nodeKeys.get(n.nodeId) === initial.node
+      );
+      assert(sysLeaderIdx >= 0, `unknown System DO leader ${initial.node}`);
+      const survivor = nodes[1 - sysLeaderIdx];
+      const survivorKey = nodeKeys.get(survivor.nodeId);
+
+      // Arm an alarm via the non-System-DO node (exercises remote mutate RPC).
+      const set = await fetchJson(
+        survivor.httpPort,
+        '/set-alarm?name=sys-failover-1&ms=3000'
+      );
+      assert.strictEqual(set.status, 200, JSON.stringify(set.body));
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
+
+      // Graceful drain (on Unix) or abrupt kill (on Windows) of the System DO leader.
+      const stopSignal = process.platform === 'win32' ? 'SIGKILL' : 'SIGTERM';
+      await nodes[sysLeaderIdx].stop({ signal: stopSignal, timeoutMs: 10_000 });
+
+      // Survivor must take over the System DO at epoch >= 2 and fire the alarm.
+      await until(
+        async () => {
+          const rec = await readSystemLeader();
+          return rec !== null && rec.node === survivorKey && rec.epoch >= 2;
+        },
+        15_000,
+        'survivor never took over the System DO after leader stop'
+      );
+      await until(
+        async () => {
+          const res = await fetchJson(
+            survivor.httpPort,
+            '/alarms?name=sys-failover-1'
+          );
+          return res.status === 200 && res.body.fired.length === 1;
+        },
+        15_000,
+        'alarm never fired after System DO failover'
+      );
+
+      // Now test abrupt SIGKILL of the System DO leader: start a fresh peer,
+      // arm a new alarm, SIGKILL the current System DO leader, and confirm the
+      // survivor both fires the armed alarm and accepts a new setAlarm().
+      const peer = new ClusterNode({
+        binary: env.WORKERD_BINARY,
+        config: env.WD_TEST_CONFIG,
+        configName: 'config',
+        localPath: dirs,
+        disk: 'local',
+        s3Port: bucket.port,
+        nodeId: 'node2',
+      });
+      nodes.push(peer);
+      await peer.start();
+
+      // Wait until peer registers in the bucket.
+      let peerKey;
+      await until(
+        async () => {
+          for (const key of await bucket.nodes()) {
+            if (key === survivorKey || key === initial.node) continue;
+            const raw = await bucket.get(`nodes/${key}.json`);
+            if (raw === null) continue;
+            const rec = JSON.parse(raw);
+            if (rec.address.endsWith(`:${peer.clusterPort}`)) {
+              peerKey = key;
+              return true;
+            }
+          }
+          return false;
+        },
+        10_000,
+        'node2 never registered'
+      );
+
+      // Arm `sys-crash-2` on `survivor` (the node we are about to SIGKILL) so
+      // `peer` has never opened this DO and holds no local alarm for it.
+      const armed2 = await fetchJson(
+        survivor.httpPort,
+        '/set-alarm?name=sys-crash-2&ms=4000'
+      );
+      assert.strictEqual(armed2.status, 200, JSON.stringify(armed2.body));
+      const crash2LeaderPath = `${objectPrefix(armed2.body.id)}/leader.json`;
+
+      // SIGKILL the current System DO leader (survivor).
+      await survivor.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
+
+      // A setAlarm() on node2 during/after SIGKILL failover must retry until
+      // node2 takes over the System DO and succeed cleanly.
+      const armed3 = await fetchJson(
+        peer.httpPort,
+        '/set-alarm?name=sys-crash-3&ms=500',
+        { timeoutMs: 20_000 }
+      );
+      assert.strictEqual(armed3.status, 200, JSON.stringify(armed3.body));
+
+      const afterCrash = await readSystemLeader();
+      assert.strictEqual(afterCrash.node, peerKey);
+      assert(afterCrash.epoch >= 3, JSON.stringify(afterCrash));
+
+      // Wait until the restored System DO wakes the cold `sys-crash-2` actor
+      // on `peer` by itself (without `/alarms` opening it first).
+      await until(
+        async () => {
+          const raw = await bucket.get(crash2LeaderPath);
+          if (raw === null) return false;
+          return JSON.parse(raw).node === peerKey;
+        },
+        20_000,
+        'restored System DO never woke cold sys-crash-2 actor on node2'
+      );
+
+      for (const name of ['sys-crash-2', 'sys-crash-3']) {
+        await until(
+          async () => {
+            const res = await fetchJson(peer.httpPort, `/alarms?name=${name}`);
+            return (
+              res.status === 200 &&
+              res.body.fired.length === 1 &&
+              res.body.fired[0] === 'node2'
+            );
+          },
+          20_000,
+          `${name} never fired on node2 after System DO SIGKILL`
+        );
+      }
+      assert.deepStrictEqual(await bucket.list('alarms/'), []);
+    });
+  } finally {
+    await rm(dirs, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('cluster: re-entrant setAlarm inside alarm() succeeds and idle System DO does zero bucket ops', async () => {
+  await withCluster(2, async ({ nodes, bucket }) => {
+    // Re-entrant alarm chain: fires 3 times total (initial + 2 re-arms).
+    const chain = await fetchJson(
+      nodes[0].httpPort,
+      '/set-alarm?name=reentrant&ms=200&rearmMs=200&rearmCount=2'
+    );
+    assert.strictEqual(chain.status, 200, JSON.stringify(chain.body));
+
+    // A slow alarm handler on a live owner (longer than the divided wake retry
+    // interval, within the healthy-owner lease grace) runs once cleanly.
+    const slow = await fetchJson(
+      nodes[1].httpPort,
+      '/set-alarm?name=slow-healthy&ms=200&workMs=1500'
+    );
+    assert.strictEqual(slow.status, 200, JSON.stringify(slow.body));
+
+    // Also verify deleteAlarm cancels an armed alarm before it fires.
+    const cancelDelayMs = 3000;
+    const cancelledDueAt = Date.now() + cancelDelayMs;
+    const toDelete = await fetchJson(
+      nodes[1].httpPort,
+      `/set-alarm?name=cancelled&ms=${cancelDelayMs}`
+    );
+    assert.strictEqual(toDelete.status, 200, JSON.stringify(toDelete.body));
+    const deleted = await fetchJson(
+      nodes[0].httpPort,
+      '/delete-alarm?name=cancelled'
+    );
+    assert.strictEqual(deleted.status, 200, JSON.stringify(deleted.body));
+
+    let res;
+    await until(
+      async () => {
+        res = await fetchJson(nodes[1].httpPort, '/alarms?name=reentrant');
+        return res.status === 200 && res.body.fired.length === 3;
+      },
+      15_000,
+      're-entrant alarm chain never completed 3 firings'
+    );
+
+    await until(
+      async () => {
+        const slowRes = await fetchJson(
+          nodes[0].httpPort,
+          '/alarms?name=slow-healthy'
+        );
+        return slowRes.status === 200 && slowRes.body.fired.length === 1;
+      },
+      15_000,
+      'slow healthy-owner alarm never completed'
+    );
+
+    // Wait past the cancelled alarm's original due time and verify it never ran.
+    const waitCancelled = cancelledDueAt + 500 - Date.now();
+    if (waitCancelled > 0) {
+      await sleep(waitCancelled);
+    }
+    const cancelledRes = await fetchJson(
+      nodes[0].httpPort,
+      '/alarms?name=cancelled'
+    );
+    assert.deepStrictEqual(cancelledRes.body.fired, []);
+    assert.deepStrictEqual(await bucket.list('alarms/'), []);
+
+    // Once idle, neither the System DO leader nor the follower should touch
+    // `system/alarms/leader.json` or write new `system/alarms/log/` frames
+    // across multiple membership listing rounds.
+    const leaderReqs = await bucket.requests('system/alarms/leader.json');
+    const logCount = (await bucket.list('system/alarms/log/')).length;
+    const nodeLists = await bucket.requests('nodes/');
+    await until(
+      async () => (await bucket.requests('nodes/')) >= nodeLists + 4,
+      15_000,
+      'idle cluster never completed membership listing rounds'
+    );
+    assert.strictEqual(
+      await bucket.requests('system/alarms/leader.json'),
+      leaderReqs,
+      'idle cluster should perform zero system/alarms/leader.json ops'
+    );
+    assert.strictEqual(
+      (await bucket.list('system/alarms/log/')).length,
+      logCount,
+      'idle cluster should write zero system/alarms/log/ frames'
+    );
+  });
+});
+
+async function facetGet(port, name, path) {
+  const r = await fetchJson(port, `/facet-get?name=${name}&path=${path}`);
+  assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+  return r.body.count;
+}
 
 async function facetAdd(port, name, path) {
   const r = await fetchJson(port, `/facet-add?name=${name}&path=${path}`);
@@ -2671,10 +3244,10 @@ test('cluster: a DO reopened where it was closed resumes its epoch', async () =>
     const before = await fetchJson(node.httpPort, '/increment?name=dormant');
     assert.strictEqual(before.body.count, 2, JSON.stringify(before.body));
     const id = before.body.id;
-    // Breaking it drops its container, as expiry does: the database
+    // Evicting it cleanly drops its container, as expiry does: the database
     // closes, and the bucket gets what it lacks.
-    await fetchJson(node.httpPort, '/break?name=dormant');
-    await sleep(500);
+    const evicted = await fetchJson(node.httpPort, '/evict?name=dormant');
+    assert.strictEqual(evicted.status, 200, JSON.stringify(evicted.body));
     const after = await fetchJson(node.httpPort, '/increment?name=dormant');
     assert.strictEqual(after.body.count, 3, JSON.stringify(after.body));
     const prefix = objectPrefix(id);
@@ -2684,6 +3257,430 @@ test('cluster: a DO reopened where it was closed resumes its epoch', async () =>
     assert.deepStrictEqual(await bucket.list(`${prefix}/snapshot/zd/`), []);
     assert.match(node.stderr, /epoch 1 resumes at \d+/);
   });
+});
+
+test('cluster: a broken DO or corrupt dormant file discards dormancy and recovers from the bucket', async () => {
+  await withCluster(1, async ({ nodes: [node], bucket }) => {
+    // 1. A broken DO (/break) must not enter dormancy: the next request
+    //    advances to epoch 2 and restores cleanly from the bucket.
+    await fetchJson(node.httpPort, '/increment?name=broken-discard');
+    const beforeBreak = await fetchJson(
+      node.httpPort,
+      '/increment?name=broken-discard'
+    );
+    assert.strictEqual(
+      beforeBreak.body.count,
+      2,
+      JSON.stringify(beforeBreak.body)
+    );
+    const brokenId = beforeBreak.body.id;
+    const brk = await fetchJson(node.httpPort, '/break?name=broken-discard');
+    assert.strictEqual(brk.status, 500, JSON.stringify(brk.body));
+
+    const afterBreak = await fetchJson(
+      node.httpPort,
+      '/increment?name=broken-discard'
+    );
+    assert.strictEqual(afterBreak.status, 200, JSON.stringify(afterBreak.body));
+    assert.strictEqual(afterBreak.body.count, 3);
+    const brokenRecord = JSON.parse(
+      await bucket.get(`${objectPrefix(brokenId)}/leader.json`)
+    );
+    assert.strictEqual(brokenRecord.epoch, 2, JSON.stringify(brokenRecord));
+
+    // 2. A cleanly evicted dormant DO whose local .sqlite file becomes corrupt
+    //    fails to open on wake, discards dormancy, and recovers cleanly from
+    //    the bucket on the next request at epoch 2.
+    await fetchJson(node.httpPort, '/increment?name=corrupt-dormant');
+    const beforeCorrupt = await fetchJson(
+      node.httpPort,
+      '/increment?name=corrupt-dormant'
+    );
+    assert.strictEqual(
+      beforeCorrupt.body.count,
+      2,
+      JSON.stringify(beforeCorrupt.body)
+    );
+    const corruptId = beforeCorrupt.body.id;
+    const evicted = await fetchJson(
+      node.httpPort,
+      '/evict?name=corrupt-dormant'
+    );
+    assert.strictEqual(evicted.status, 200, JSON.stringify(evicted.body));
+    await node.waitForStderr(
+      new RegExp(`/${corruptId} epoch 1 dormant at \\d+`),
+      5_000
+    );
+
+    const dbPath = join(
+      node.localPath,
+      'counter-test-namespace',
+      `${corruptId}.sqlite`
+    );
+    await writeFile(dbPath, Buffer.alloc(8192, 0xba));
+    const failedWake = await fetchJson(
+      node.httpPort,
+      '/increment?name=corrupt-dormant'
+    );
+    assert.strictEqual(failedWake.status, 500, JSON.stringify(failedWake.body));
+
+    const recovered = await fetchJson(
+      node.httpPort,
+      '/increment?name=corrupt-dormant'
+    );
+    assert.strictEqual(recovered.status, 200, JSON.stringify(recovered.body));
+    assert.strictEqual(recovered.body.count, 3);
+    const corruptRecord = JSON.parse(
+      await bucket.get(`${objectPrefix(corruptId)}/leader.json`)
+    );
+    assert.strictEqual(corruptRecord.epoch, 2, JSON.stringify(corruptRecord));
+
+    // 3. A cleanly evicted dormant DO whose facet `.sqlite` file becomes
+    //    corrupt fails to open the facet on wake, aborts and discards
+    //    dormancy on the root, and recovers both root and facet from the
+    //    bucket on the next request at epoch 2.
+    const facetInit = await fetchJson(
+      node.httpPort,
+      '/increment?name=corrupt-facet'
+    );
+    assert.strictEqual(facetInit.status, 200, JSON.stringify(facetInit.body));
+    const facetRootId = facetInit.body.id;
+    assert.strictEqual(await facetAdd(node.httpPort, 'corrupt-facet', 'a'), 1);
+    assert.strictEqual(await facetAdd(node.httpPort, 'corrupt-facet', 'a'), 2);
+    const evictedFacet = await fetchJson(
+      node.httpPort,
+      '/evict?name=corrupt-facet'
+    );
+    assert.strictEqual(
+      evictedFacet.status,
+      200,
+      JSON.stringify(evictedFacet.body)
+    );
+    await node.waitForStderr(
+      new RegExp(`/${facetRootId} epoch 1 dormant at \\d+`),
+      5_000
+    );
+
+    const facetDbPath = join(
+      node.localPath,
+      'counter-test-namespace',
+      `${facetRootId}.1.sqlite`
+    );
+    await writeFile(facetDbPath, Buffer.alloc(8192, 0xba));
+    const failedFacetWake = await fetchJson(
+      node.httpPort,
+      '/facet-add?name=corrupt-facet&path=a'
+    );
+    assert.strictEqual(
+      failedFacetWake.status,
+      500,
+      JSON.stringify(failedFacetWake.body)
+    );
+
+    assert.strictEqual(await facetAdd(node.httpPort, 'corrupt-facet', 'a'), 3);
+    const facetRecord = JSON.parse(
+      await bucket.get(`${objectPrefix(facetRootId)}/leader.json`)
+    );
+    assert.strictEqual(facetRecord.epoch, 2, JSON.stringify(facetRecord));
+  });
+});
+
+test('cluster: caught invalid facet name error does not abort the root DO', async () => {
+  await withCluster(1, async ({ nodes: [node], bucket }) => {
+    const before = await fetchJson(
+      node.httpPort,
+      '/nonce?name=facet-invalid-do'
+    );
+    assert.strictEqual(before.status, 200, JSON.stringify(before.body));
+    const failed = await fetchJson(
+      node.httpPort,
+      '/facet-invalid?name=facet-invalid-do'
+    );
+    assert.strictEqual(failed.status, 200, JSON.stringify(failed.body));
+    assert(
+      typeof failed.body.error === 'string' && failed.body.error.length > 0,
+      JSON.stringify(failed.body)
+    );
+    assert.strictEqual(failed.body.nonce, before.body.nonce);
+
+    // Follow-up request must still hit the same root DO instance (not aborted
+    // or discarded to a new epoch).
+    const after = await fetchJson(
+      node.httpPort,
+      '/nonce?name=facet-invalid-do'
+    );
+    assert.strictEqual(after.status, 200, JSON.stringify(after.body));
+    assert.strictEqual(after.body.nonce, before.body.nonce);
+    const record = JSON.parse(
+      await bucket.get(`${objectPrefix(before.body.id)}/leader.json`)
+    );
+    assert.strictEqual(record.epoch, 1, JSON.stringify(record));
+  });
+});
+
+test('cluster: deleteAllDurableObjects persists resets to the bucket across reads and takeover', async () => {
+  // Uses `workerd:unsafe`'s `deleteAllDurableObjects()`, which is single-threaded only.
+  await withCluster(
+    2,
+    async ({ nodes, bucket }) => {
+      const ids = {};
+      for (const name of ['deleted-do', 'deleted-do-cold']) {
+        await fetchJson(nodes[0].httpPort, `/increment?name=${name}`);
+        const before = await fetchJson(
+          nodes[0].httpPort,
+          `/increment?name=${name}`
+        );
+        assert.strictEqual(before.body.count, 2, JSON.stringify(before.body));
+        ids[name] = before.body.id;
+        assert.strictEqual(await facetAdd(nodes[0].httpPort, name, 'a'), 1);
+      }
+
+      const coldLogPrefix = `${objectPrefix(ids['deleted-do-cold'])}/log/`;
+      const coldLogsBefore = new Set(await bucket.list(coldLogPrefix));
+
+      const deleted = await fetchJson(nodes[0].httpPort, '/delete-all');
+      assert.strictEqual(deleted.status, 200, JSON.stringify(deleted.body));
+
+      // Immediate read on the same node must see empty state, not stale bucket data:
+      // `resolve` waits for this actor's pending reset flush to finish first.
+      const afterSame = await fetchJson(
+        nodes[0].httpPort,
+        '/get?name=deleted-do'
+      );
+      assert.strictEqual(afterSame.status, 200, JSON.stringify(afterSame.body));
+      assert.strictEqual(
+        afterSame.body.count,
+        0,
+        JSON.stringify(afterSame.body)
+      );
+
+      // `deleted-do-cold` is never reopened on node 0; wait until its background
+      // reset flush uploads a new batch to the bucket before killing node 0.
+      await until(
+        async () =>
+          (await bucket.list(coldLogPrefix)).some(
+            (key) => !coldLogsBefore.has(key)
+          ),
+        5000,
+        'deleted-do-cold reset flush never reached the bucket'
+      );
+
+      // After node 0 exits and node 1 takes over from the bucket once node 0's
+      // lease expires, deleted state (root and facet) must stay gone for both DOs.
+      await nodes[0].stop({ signal: 'SIGKILL', timeoutMs: 5000 });
+      for (const name of ['deleted-do', 'deleted-do-cold']) {
+        let afterTakeover;
+        await until(
+          async () => {
+            afterTakeover = await fetchJson(
+              nodes[1].httpPort,
+              `/get?name=${name}`,
+              { timeoutMs: 10_000 }
+            ).catch(() => ({ status: 0 }));
+            return afterTakeover.status === 200;
+          },
+          20_000,
+          `node 1 never took over ${name}`
+        );
+        assert.strictEqual(afterTakeover.body.nodeId, nodes[1].nodeId);
+        assert.strictEqual(
+          afterTakeover.body.count,
+          0,
+          JSON.stringify(afterTakeover.body)
+        );
+        assert.strictEqual(await facetAdd(nodes[1].httpPort, name, 'a'), 1);
+      }
+    },
+    { configName: 'shortLease', extraArgs: () => ['--multithreaded=off'] }
+  );
+});
+
+test('cluster: facet delete and clone survive abort and takeover when commit is interrupted', async () => {
+  await withCluster(
+    2,
+    async ({ nodes, bucket }) => {
+      // 1. Delete a facet while its commit PUT is held in flight, then abort
+      //    the DO via /break before the commit reaches the bucket. Both an
+      //    immediate read on the same node and a takeover on node 1 must see
+      //    the facet stay deleted rather than resurrecting from the bucket.
+      const delInit = await fetchJson(
+        nodes[0].httpPort,
+        '/identity?name=facet-abort-del'
+      );
+      assert.strictEqual(delInit.status, 200, JSON.stringify(delInit.body));
+      assert.strictEqual(
+        await facetAdd(nodes[0].httpPort, 'facet-abort-del', 'a'),
+        1
+      );
+      assert.strictEqual(
+        await facetAdd(nodes[0].httpPort, 'facet-abort-del', 'a'),
+        2
+      );
+      assert.strictEqual(
+        await facetAdd(nodes[0].httpPort, 'facet-abort-del', 'keep'),
+        1
+      );
+      await bucket.setFaults([
+        {
+          method: 'PUT',
+          prefix: `${objectPrefix(delInit.body.id)}/log/`,
+          held: true,
+          status: 500,
+          times: 1,
+        },
+      ]);
+      const del = fetchJson(
+        nodes[0].httpPort,
+        '/facet-delete?name=facet-abort-del&path=a'
+      );
+      try {
+        await until(
+          async () => (await bucket.faultHits())[0] === 1,
+          5000,
+          'facet-delete commit never reached the bucket'
+        );
+        const brkDel = await fetchJson(
+          nodes[0].httpPort,
+          '/break?name=facet-abort-del'
+        );
+        assert.strictEqual(brkDel.status, 500, JSON.stringify(brkDel.body));
+      } finally {
+        await bucket.openFaults();
+        await bucket.setFaults([]);
+      }
+      assert.strictEqual((await del).status, 500);
+      assert.strictEqual(
+        await facetGet(nodes[0].httpPort, 'facet-abort-del', 'a'),
+        0
+      );
+      assert.strictEqual(
+        await facetGet(nodes[0].httpPort, 'facet-abort-del', 'keep'),
+        1
+      );
+
+      // 2. Clone a facet when a transient bucket 500 breaks the commit and
+      //    aborts the DO. The queued CloneLane record must be flushed before
+      //    discarding dormancy so both an immediate read and takeover see it.
+      const cloneInit = await fetchJson(
+        nodes[0].httpPort,
+        '/identity?name=facet-abort-clone'
+      );
+      assert.strictEqual(cloneInit.status, 200, JSON.stringify(cloneInit.body));
+      assert.strictEqual(
+        await facetAdd(nodes[0].httpPort, 'facet-abort-clone', 'src'),
+        1
+      );
+      assert.strictEqual(
+        await facetAdd(nodes[0].httpPort, 'facet-abort-clone', 'src'),
+        2
+      );
+      await bucket.setFaults([
+        {
+          method: 'PUT',
+          prefix: `${objectPrefix(cloneInit.body.id)}/log/`,
+          status: 500,
+          times: 1,
+        },
+      ]);
+      const cloned = await fetchJson(
+        nodes[0].httpPort,
+        '/facet-clone?name=facet-abort-clone&src=src&dst=dst'
+      );
+      assert.strictEqual(cloned.status, 500, JSON.stringify(cloned.body));
+      await bucket.setFaults([]);
+      assert.strictEqual(
+        await facetGet(nodes[0].httpPort, 'facet-abort-clone', 'dst'),
+        2
+      );
+      assert.strictEqual(
+        await facetGet(nodes[0].httpPort, 'facet-abort-clone', 'src'),
+        2
+      );
+
+      // 3. Delete a facet on a DO whose commit fails with 500 and is never
+      //    reopened on node 0 before failover: its pending DeleteLane record
+      //    still flushes to the bucket and survives takeover by node 1.
+      const coldInit = await fetchJson(
+        nodes[0].httpPort,
+        '/increment?name=facet-abort-cold'
+      );
+      assert.strictEqual(coldInit.status, 200, JSON.stringify(coldInit.body));
+      assert.strictEqual(
+        await facetAdd(nodes[0].httpPort, 'facet-abort-cold', 'gone'),
+        1
+      );
+      assert.strictEqual(
+        await facetAdd(nodes[0].httpPort, 'facet-abort-cold', 'gone'),
+        2
+      );
+      const coldLogPrefix = `${objectPrefix(coldInit.body.id)}/log/`;
+      const coldLogsBefore = new Set(await bucket.list(coldLogPrefix));
+      await bucket.setFaults([
+        {
+          method: 'PUT',
+          prefix: coldLogPrefix,
+          status: 500,
+          times: 1,
+        },
+      ]);
+      const coldDel = await fetchJson(
+        nodes[0].httpPort,
+        '/facet-delete?name=facet-abort-cold&path=gone'
+      );
+      assert.strictEqual(coldDel.status, 500, JSON.stringify(coldDel.body));
+      await until(
+        async () =>
+          (await bucket.list(coldLogPrefix)).some(
+            (key) => !coldLogsBefore.has(key)
+          ),
+        5000,
+        'facet-abort-cold flush never reached the bucket'
+      );
+      await bucket.setFaults([]);
+
+      await nodes[0].stop({ signal: 'SIGKILL', timeoutMs: 5000 });
+      for (const name of [
+        'facet-abort-del',
+        'facet-abort-clone',
+        'facet-abort-cold',
+      ]) {
+        await until(
+          async () => {
+            const res = await fetchJson(
+              nodes[1].httpPort,
+              `/identity?name=${name}`,
+              { timeoutMs: 10_000 }
+            ).catch(() => ({ status: 0 }));
+            return res.status === 200 && res.body.nodeId === nodes[1].nodeId;
+          },
+          20_000,
+          `node 1 never took over ${name}`
+        );
+      }
+
+      assert.strictEqual(
+        await facetGet(nodes[1].httpPort, 'facet-abort-del', 'a'),
+        0
+      );
+      assert.strictEqual(
+        await facetGet(nodes[1].httpPort, 'facet-abort-del', 'keep'),
+        1
+      );
+      assert.strictEqual(
+        await facetGet(nodes[1].httpPort, 'facet-abort-clone', 'dst'),
+        2
+      );
+      assert.strictEqual(
+        await facetGet(nodes[1].httpPort, 'facet-abort-clone', 'src'),
+        2
+      );
+      assert.strictEqual(
+        await facetGet(nodes[1].httpPort, 'facet-abort-cold', 'gone'),
+        0
+      );
+    },
+    { configName: 'shortLease' }
+  );
 });
 
 test('cluster: storing and loading a stub claims nothing', async () => {
@@ -3428,26 +4425,92 @@ test(
   }
 );
 
+test('cluster: a node opening many DOs at once keeps its lease', async () => {
+  await withCluster(1, async ({ nodes: [node], bucket, nodeKeys }) => {
+    const record = async () =>
+      JSON.parse(await bucket.get(`nodes/${nodeKeys.get(node.nodeId)}.json`));
+    // Opening this many at once keeps the node's event loop busy for seconds
+    // in a slow build: its lease is renewed meanwhile.
+    const names = Array.from({ length: 64 }, (_, i) => `many-${i}`);
+    const responses = await Promise.all(
+      names.map((name) =>
+        fetchJson(node.httpPort, `/increment?name=${name}`, {
+          timeoutMs: 20_000,
+        }).catch((e) => ({ status: 0, body: { error: String(e) } }))
+      )
+    );
+    for (const response of responses) {
+      assert.strictEqual(response.status, 200, JSON.stringify(response));
+    }
+    // A renewal past the burst: the lease thread, which fences a node whose
+    // loop stood still too long, has run a round since.
+    const { write } = await record();
+    await until(
+      async () => (await record()).write > write,
+      10 * RENEW_INTERVAL_MS,
+      'the node renewed its lease no more after the burst'
+    );
+    assert.doesNotMatch(
+      node.stderr,
+      /leaving the cluster|renewing the cluster lease failed/
+    );
+    // And it still leads what it opened.
+    const again = await fetchJson(node.httpPort, '/increment?name=many-0');
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    assert.strictEqual(again.body.nodeId, node.nodeId);
+  });
+});
+
 test(
   'cluster: requests to a DO of a stopping node wait for its handoff and follow it',
   SIGTERM_DRAINS,
-  async () => {
+  async (t) => {
     await withCluster(2, async ({ nodes }) => {
-      await fetchJson(nodes[0].httpPort, '/increment?name=waited');
+      const init = await fetchJson(nodes[0].httpPort, '/increment?name=waited');
+      assert.strictEqual(init.body.nodeId, nodes[0].nodeId);
+      // Node 1 learns the route and opens its peer session before the hold starts.
+      const routed = await fetchJson(
+        nodes[1].httpPort,
+        '/increment?name=waited'
+      );
+      assert.strictEqual(routed.body.nodeId, nodes[0].nodeId);
+      // Held some 3 s into the 10 s stop, before its handoff's time for
+      // requests in flight runs out, 5 s in.
       const held = fetchJson(
         nodes[0].httpPort,
-        '/hold-increment?name=waited&ms=2500',
+        '/hold-increment?name=waited&ms=3000',
         { timeoutMs: 20_000 }
       );
-      await sleep(500);
+      await until(
+        async () => {
+          const { body } = await fetchJson(
+            nodes[0].httpPort,
+            '/holding?name=waited'
+          );
+          return body.holding === 1;
+        },
+        10_000,
+        'the held request never ran on node 0'
+      );
       const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-      await sleep(300);
-      // One from a client of the stopping node, one through its peer: each
+      await waitForHandoff(nodes[0], 1);
+      // One from a client of the stopping node, four through its peer: each
       // waits for the request in flight, longer than a retry would, and then
-      // runs where the DO went.
-      const [local, peer] = await Promise.all(
-        [0, 1].map((i) =>
-          fetchJson(nodes[i].httpPort, '/increment?name=waited', {
+      // runs where the DO went. The stopping node sends its client's on there.
+      // It answers the peer's moved, which the peer's stub sends again there,
+      // but for those the stub does not send again, or not for as long as a
+      // relay has until the node exits, 9 s in: one with a streamed body, one
+      // with retries off, and one whose retry timeout ends some 2.5 s after
+      // the wait, 6 s before the node exits. It sends those on too.
+      const responses = await Promise.all(
+        [
+          [0, ''],
+          [1, '&retryTimeoutMs=20000'],
+          [1, '&stream&retryTimeoutMs=20000'],
+          [1, '&maxRetries=0&retryTimeoutMs=20000'],
+          [1, '&retryTimeoutMs=6000'],
+        ].map(([i, query]) =>
+          fetchJson(nodes[i].httpPort, `/increment?name=waited${query}`, {
             timeoutMs: 20_000,
           })
         )
@@ -3456,16 +4519,25 @@ test(
       assert.strictEqual(first.status, 200, JSON.stringify(first.body));
       assert.deepStrictEqual(
         [first.body.nodeId, first.body.count],
-        [nodes[0].nodeId, 2]
+        [nodes[0].nodeId, 3]
       );
-      for (const response of [local, peer]) {
+      for (const response of responses) {
         assert.strictEqual(response.status, 200, JSON.stringify(response.body));
         assert.strictEqual(response.body.nodeId, nodes[1].nodeId);
       }
       assert.deepStrictEqual(
-        [local.body.count, peer.body.count].sort(),
-        [3, 4]
+        responses.map(({ body }) => body.count).sort((a, b) => a - b),
+        [4, 5, 6, 7, 8]
       );
+      const moved =
+        nodes[0].stderr.match(new RegExp(MOVED_AFTER_HANDOFF, 'g'))?.length ??
+        0;
+      assert.ok(moved <= 1, nodes[0].stderr);
+      if (moved === 0) {
+        t.diagnostic(
+          'the retried peer request reached node 0 after the handoff ended'
+        );
+      }
       assert.deepStrictEqual(await exit, { code: 0, signal: null });
     });
   }
@@ -3520,9 +4592,7 @@ test(
         // answered moved without waiting or logging, as when the machine
         // stalls; either way it runs on node 1, which the assertions below
         // check.
-        const waited =
-          /a peer's request that waited for its handoff is answered moved/;
-        if (!waited.test(nodes[0].stderr)) {
+        if (!MOVED_AFTER_HANDOFF.test(nodes[0].stderr)) {
           t.diagnostic(
             `the peer's request, sent ${sentAfter} ms into the stop, did not ` +
               'wait on node 0 for its handoff'
@@ -3538,6 +4608,153 @@ test(
         assert.deepStrictEqual(await exit, { code: 0, signal: null });
       },
       { configName: 'shortStop' }
+    );
+  }
+);
+
+// Runs a 2-node cluster where `name` lives on node 0, node 1 has learned the
+// route to it, an in-flight request holds `name` on node 0 for `holdMs`, node
+// 1's log read during takeover is delayed by `delayMs`, and node 0 is draining.
+// Calls `runPeer` once node 0 begins handing off, then checks that the held
+// request finished on node 0, node 0 exited cleanly, and node 1 hit the delay.
+async function withSlowTakeoverHandoff(
+  { name, holdMs, delayMs, configName },
+  runPeer
+) {
+  await withCluster(
+    2,
+    async ({ nodes, bucket }) => {
+      const first = await fetchJson(
+        nodes[0].httpPort,
+        `/increment?name=${name}`
+      );
+      assert.strictEqual(first.body.nodeId, nodes[0].nodeId);
+      // Node 1 learns the route to node 0.
+      const routed = await fetchJson(
+        nodes[1].httpPort,
+        `/increment?name=${name}`
+      );
+      assert.strictEqual(routed.body.nodeId, nodes[0].nodeId);
+      const held = fetchJson(
+        nodes[0].httpPort,
+        `/hold-increment?name=${name}&ms=${holdMs}`,
+        { timeoutMs: 20_000 }
+      );
+      let heldAt;
+      held.then(
+        () => (heldAt = performance.now()),
+        () => {}
+      );
+      await until(
+        async () => {
+          const { body } = await fetchJson(
+            nodes[0].httpPort,
+            `/holding?name=${name}`
+          );
+          return body.holding === 1;
+        },
+        10_000,
+        'the held request never ran on node 0'
+      );
+      // Only node 1's reads are slow: node 0 may read the log too, to compact
+      // it, and its handoff waits for that.
+      await bucket.setFaults([
+        {
+          method: 'GET',
+          via: 'node1',
+          prefix: `${objectPrefix(first.body.id)}/`,
+          except: '/leader.json',
+          delayMs,
+          times: 1,
+        },
+      ]);
+      const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 30_000 });
+      await waitForHandoff(nodes[0], 1);
+      await runPeer({ nodes, heldAt: () => heldAt });
+      const done = await held;
+      assert.strictEqual(done.status, 200, JSON.stringify(done.body));
+      assert.deepStrictEqual(
+        [done.body.nodeId, done.body.count],
+        [nodes[0].nodeId, 3]
+      );
+      assert.deepStrictEqual(await exit, { code: 0, signal: null });
+      assert.deepStrictEqual(
+        await bucket.faultHits(),
+        [1],
+        'node 1 read nothing of the DO back'
+      );
+    },
+    {
+      ...(configName !== undefined ? { configName } : {}),
+      nodeEnv: (i, _root, bucket) =>
+        i === 1 ? { AWS_ENDPOINT_URL: bucket.endpointVia('node1') } : {},
+    }
+  );
+}
+
+test(
+  "cluster: a peer's request that waited for a handoff follows the DO to a slow new owner",
+  SIGTERM_DRAINS,
+  async (t) => {
+    // Node 1's 3 s log read takes longer than node 0 has from the DO's handoff
+    // (1.5 s into the 4 s stop) to its exit (3.6 s in). Sent on to node 1 then,
+    // a relayed request would still be in flight when node 0 exits, so node 0
+    // answers it moved, and node 1's stub sends it again there.
+    await withSlowTakeoverHandoff(
+      {
+        name: 'slow-takeover',
+        holdMs: 1500,
+        delayMs: 3000,
+        configName: 'shortStop',
+      },
+      async ({ nodes }) => {
+        const peer = await fetchJson(
+          nodes[1].httpPort,
+          '/increment?name=slow-takeover',
+          { timeoutMs: 30_000 }
+        );
+        assert.strictEqual(peer.status, 200, JSON.stringify(peer.body));
+        assert.deepStrictEqual(
+          [peer.body.nodeId, peer.body.count],
+          [nodes[1].nodeId, 4]
+        );
+        if (!MOVED_AFTER_HANDOFF.test(nodes[0].stderr)) {
+          t.diagnostic('the request reached node 0 after the handoff ended');
+        }
+      }
+    );
+  }
+);
+
+test(
+  "cluster: a peer's request that waited for a handoff is sent on when its caller retries too briefly",
+  SIGTERM_DRAINS,
+  async (t) => {
+    // Node 1's 4 s log read starts 3 s into the 10 s stop (2 s before the
+    // in-flight deadline, done 2 s before node 0 exits at 9 s). With a 6.5 s
+    // retry timeout, the caller retries for ~3 s after waiting for the handoff,
+    // which the takeover outlasts while node 0 still has 6 s left; so node 0
+    // relays it instead of answering moved.
+    await withSlowTakeoverHandoff(
+      { name: 'brief-retry', holdMs: 3000, delayMs: 4000 },
+      async ({ nodes, heldAt }) => {
+        const sentAt = performance.now();
+        const peer = await fetchJson(
+          nodes[1].httpPort,
+          '/increment?name=brief-retry&retryTimeoutMs=6500',
+          { timeoutMs: 30_000 }
+        );
+        assert.strictEqual(peer.status, 200, JSON.stringify(peer.body));
+        assert.deepStrictEqual(
+          [peer.body.nodeId, peer.body.count],
+          [nodes[1].nodeId, 4]
+        );
+        if (heldAt() !== undefined && heldAt() < sentAt) {
+          t.diagnostic('the request was sent after the handoff ended');
+        } else {
+          assert.doesNotMatch(nodes[0].stderr, MOVED_AFTER_HANDOFF);
+        }
+      }
     );
   }
 );
@@ -3918,12 +5135,23 @@ test(
   SIGTERM_DRAINS,
   async () => {
     await withCluster(2, async ({ nodes }) => {
-      await fetchJson(nodes[0].httpPort, '/increment?name=evicted');
-      // Breaking it evicts it: dormant on node 0, which still leads it.
-      await fetchJson(nodes[0].httpPort, '/break?name=evicted');
-      await sleep(500);
+      const initial = await fetchJson(
+        nodes[0].httpPort,
+        '/increment?name=evicted'
+      );
+      assert.strictEqual(initial.status, 200, JSON.stringify(initial.body));
+      // Evicting it cleanly drops its container into dormancy on node 0, which still leads it.
+      const evicted = await fetchJson(nodes[0].httpPort, '/evict?name=evicted');
+      assert.strictEqual(evicted.status, 200, JSON.stringify(evicted.body));
+      await nodes[0].waitForStderr(
+        new RegExp(`/${initial.body.id} epoch 1 dormant at \\d+`),
+        5_000
+      );
       const exit = nodes[0].stop({ signal: 'SIGTERM', timeoutMs: 20_000 });
-      await sleep(300);
+      await nodes[0].waitForStderr(
+        /cluster: stopping: handing off Durable Objects:/,
+        10_000
+      );
       // Node 0 still accepts requests, and sends this one where the DO goes.
       const response = await fetchJson(
         nodes[0].httpPort,
@@ -5031,8 +6259,8 @@ test('cluster: a cron trigger runs once a minute, and survives its leader', asyn
     await to(at - 1000);
     const leader = await ran(nodes, at, 10_000);
 
-    // Killed 5 s before the next minute, which a survivor runs once it
-    // adopts the leader's alarm, after the leader's lease runs out.
+    // Killed 5 s before the next minute, which a survivor runs once the
+    // System DO alarm index wakes it after the leader's lease runs out.
     await to(at + 55_000);
     await leader.stop({ signal: 'SIGKILL', timeoutMs: 2000 });
     const survivors = nodes.filter((n) => n !== leader);

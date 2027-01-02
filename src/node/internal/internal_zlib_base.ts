@@ -94,19 +94,16 @@ const FLUSH_BOUND: [[number, number], [number, number], [number, number]] = [
 const kFlushFlag = Symbol('kFlushFlag');
 const kError = Symbol('kError');
 
-function processCallback(this: ZlibHandleType): void {
-  // This callback's context (`this`) is the `_handle` (ZCtx) object. It is
-  // important to null out the values once they are no longer needed since
-  // `_handle` can stay in memory long after the buffer is needed.
-  // eslint-disable-next-line @typescript-eslint/no-this-alias
-  const handle = this;
-  const self = this[owner_symbol];
+function processCallback(handle: ZlibHandleType): void {
+  // It is important to null out the values on `handle` once they are no longer
+  // needed since `_handle` can stay in memory long after the buffer is needed.
+  const self = handle[owner_symbol];
   ok(self, 'Owner symbol should exist');
   const state = self._writeState;
 
   if (self.destroyed) {
-    this.buffer = null;
-    this.cb();
+    handle.buffer = null;
+    handle.cb();
     return;
   }
 
@@ -128,7 +125,7 @@ function processCallback(this: ZlibHandleType): void {
 
   /* eslint-disable-next-line @typescript-eslint/no-unnecessary-condition */
   if (self.destroyed) {
-    this.cb();
+    handle.cb();
     return;
   }
 
@@ -148,10 +145,10 @@ function processCallback(this: ZlibHandleType): void {
     handle.availInBefore = availInAfter;
 
     if (!streamBufferIsFull) {
-      ok(this.buffer, 'Buffer should not have been null');
-      this.write(
+      ok(handle.buffer, 'Buffer should not have been null');
+      handle.write(
         handle.flushFlag,
-        this.buffer, // in
+        handle.buffer, // in
         handle.inOff, // in_off
         handle.availInBefore, // in_len
         self._outBuffer, // out
@@ -162,11 +159,11 @@ function processCallback(this: ZlibHandleType): void {
       // eslint-disable-next-line @typescript-eslint/unbound-method
       const oldRead = self._read;
       self._read = (n): void => {
-        ok(this.buffer, 'Buffer should not have been null');
+        ok(handle.buffer, 'Buffer should not have been null');
         self._read = oldRead;
-        this.write(
+        handle.write(
           handle.flushFlag,
-          this.buffer, // in
+          handle.buffer, // in
           handle.inOff, // in_off
           handle.availInBefore, // in_len
           self._outBuffer, // out
@@ -190,8 +187,8 @@ function processCallback(this: ZlibHandleType): void {
   }
 
   // Finished with the chunk.
-  this.buffer = null;
-  this.cb();
+  handle.buffer = null;
+  handle.cb();
 }
 
 // If a flush is scheduled while another flush is still pending, a way to figure
@@ -234,12 +231,12 @@ for (const flushFlag of kFlushFlagList) {
 }
 
 function zlibOnError(
-  this: ZlibHandleType,
+  handle: ZlibHandleType,
   errno: number,
   code: string,
   message: string
 ): void {
-  const self = this[owner_symbol];
+  const self = handle[owner_symbol];
   ok(self, 'Owner symbol should exist');
   const error = new NodeError(code, message);
   // @ts-expect-error Err number is expected.
@@ -477,7 +474,9 @@ export function ZlibBase(
   this._hadWrites = false;
 
   // Error handler by processCallback() and zlibOnError()
-  handle.setErrorHandler(zlibOnError.bind(handle));
+  handle.setErrorHandler((errno: number, code: string, message: string) => {
+    zlibOnError(handle, errno, code, message);
+  });
   handle[owner_symbol] = this as never;
   this._handle = handle;
   this._outBuffer = Buffer.allocUnsafe(chunkSize);
@@ -761,7 +760,9 @@ export function Zlib(
     writeState,
 
     () => {
-      queueMicrotask(processCallback.bind(handle));
+      queueMicrotask(() => {
+        processCallback(handle);
+      });
     },
     dictionary
   );
@@ -783,10 +784,9 @@ Zlib.prototype.params = function (
   checkRangesOrGetDefault(strategy, 'strategy', Z_DEFAULT_STRATEGY, Z_FIXED);
 
   if (this._level !== level || this._strategy !== strategy) {
-    this.flush(
-      Z_SYNC_FLUSH,
-      paramsAfterFlushCallback.bind(null, this, level, strategy, callback)
-    );
+    this.flush(Z_SYNC_FLUSH, () => {
+      paramsAfterFlushCallback(this, level, strategy, callback);
+    });
   } else {
     queueMicrotask(callback);
   }
@@ -869,11 +869,9 @@ export function Brotli(
   // e.g. ERR_BROTLI_PARAM_SET_FAILED -- it's hard to access them with
   // the current bindings setup, though.
   if (
-    !handle.initialize(
-      brotliInitParamsArray,
-      _writeState,
-      processCallback.bind(handle)
-    )
+    !handle.initialize(brotliInitParamsArray, _writeState, () => {
+      processCallback(handle);
+    })
   ) {
     throw new ERR_ZLIB_INITIALIZATION_FAILED();
   }
@@ -958,7 +956,9 @@ export class Zstd extends ZlibBase {
         initParamsArray,
         _writeState,
         () => {
-          queueMicrotask(processCallback.bind(handle));
+          queueMicrotask(() => {
+            processCallback(handle);
+          });
         },
         pledgedSrcSize
       )

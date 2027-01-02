@@ -170,6 +170,13 @@ size_t EncodedAsyncInputStream::accountRead(size_t amount, size_t minBytes) {
 }
 
 kj::Maybe<ReadableStreamSource::Tee> EncodedAsyncInputStream::tryTee(uint64_t limit) {
+  if (!canceler.isEmpty()) {
+    // An async read is still in flight on `inner`. Moving `inner` into kj::newTee() would
+    // transfer its ownership away while `canceler` still holds a promise referencing it,
+    // causing a use-after-free if both tee branches drop before the read settles.
+    return kj::none;
+  }
+
   // We tee the stream in its original encoding, because chances are highest that we'll be pumped
   // to sinks that are of the same encoding, and only read in identity encoding no more than once.
   //

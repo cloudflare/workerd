@@ -9,15 +9,18 @@
 // - Canceling one branch leaves the writer flowing to the survivor.
 //
 // When a write settles diverges (ledger #23):
-// - C++: once one branch has read it; the sibling's buffered copy is not
-//   counted against the writer's budget.
-// - TypeScript: once the slowest branch has read it, so its bytes stay
-//   counted in the writer's desiredSize until then — or once a branch is
-//   STARVED (it has a pending read and has taken everything delivered). As
-//   in the queue's pull rule, a pending read overrides backpressure, so an
-//   idle branch buffers rather than stalling the writer.
+// - C++, and TypeScript without spec_compliant_streams: once one branch has
+//   read it; the sibling's buffered copy is not counted against the
+//   writer's budget.
+// - TypeScript with the flag: once the slowest branch has read it, so its
+//   bytes stay counted in the writer's desiredSize until then — or once a
+//   branch is STARVED (it has a pending read and has taken everything
+//   delivered). As in the queue's pull rule, a pending read overrides
+//   backpressure, so an idle branch buffers rather than stalling the
+//   writer.
 //
-// Two further aspects deliberately diverge:
+// Two further aspects deliberately diverge, where TypeScript without
+// spec_compliant_streams does as C++ does:
 // - The cancel promise of a single branch: C++ resolves it immediately;
 //   TypeScript follows the WHATWG tee semantics, where both branches share
 //   one cancel promise that settles only once BOTH branches have canceled.
@@ -27,7 +30,7 @@
 //   branches were canceled").
 
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Yields through the event loop (not just the microtask queue) so that any
 // resolution in flight — including one arriving via the C++ event loop —
@@ -45,15 +48,16 @@ export const teeCreatesNoDemand = {
       .then(() => (writeResolved = true));
     await tick();
     strictEqual(writeResolved, false, 'tee alone must not create demand');
-    // A single branch read supplies the demand. Under TypeScript the write
-    // then waits for the sibling (the slower branch) or a starved branch.
+    // A single branch read supplies the demand. Under TypeScript with
+    // spec_compliant_streams the write then waits for the sibling (the
+    // slower branch) or a starved branch.
     const readerA = a.getReader();
     const { value, done } = await readerA.read();
     strictEqual(done, false);
     strictEqual(value[0], 1);
     await tick();
-    strictEqual(writeResolved, !usingTsImpl);
-    if (usingTsImpl) {
+    strictEqual(writeResolved, !tsSpec);
+    if (tsSpec) {
       readerA.read();
       await writePromise;
     }
@@ -74,10 +78,11 @@ export const singleBranchReadDrivesWriter = {
     const readA = await readerA.read();
     strictEqual(readA.value[0], 7);
     await tick();
-    // C++: one branch's consumption completes the write. TypeScript: the
-    // write waits for the unread sibling until branch A is starved — its
-    // next read finds nothing left, which releases the write.
-    strictEqual(writeResolved, !usingTsImpl);
+    // C++, and TypeScript without spec_compliant_streams: one branch's
+    // consumption completes the write. TypeScript with the flag: the write
+    // waits for the unread sibling until branch A is starved — its next
+    // read finds nothing left, which releases the write.
+    strictEqual(writeResolved, !tsSpec);
     const nextA = readerA.read();
     await writePromise;
     // The sibling holds a buffered copy it can read later, with no further
@@ -101,14 +106,15 @@ export const writerDesiredSizeAcrossTee = {
     strictEqual(writer.desiredSize, 10);
     const writePromise = writer.write(new Uint8Array(4));
     strictEqual(writer.desiredSize, 6);
-    // C++: a single branch's read restores the budget in full; the
-    // sibling's buffered copy is not counted. TypeScript: the bytes stay
-    // counted until the sibling, the slower branch, has read them.
+    // C++, and TypeScript without spec_compliant_streams: a single
+    // branch's read restores the budget in full; the sibling's buffered
+    // copy is not counted. TypeScript with the flag: the bytes stay counted
+    // until the sibling, the slower branch, has read them.
     const readerA = a.getReader();
     await readerA.read();
     await tick();
-    strictEqual(writer.desiredSize, usingTsImpl ? 6 : 10);
-    if (usingTsImpl) {
+    strictEqual(writer.desiredSize, tsSpec ? 6 : 10);
+    if (tsSpec) {
       await b.getReader().read();
     }
     await writePromise;
@@ -128,7 +134,7 @@ export const cancelOneBranchKeepsWriterFlowing = {
       () => (cancelASettled = true)
     );
     await tick();
-    if (usingTsImpl) {
+    if (tsSpec) {
       // WHATWG tee semantics: the branches share one cancel promise, which
       // settles only once both branches have canceled.
       strictEqual(cancelASettled, false);
@@ -159,7 +165,8 @@ export const inFlightWriteRejectsWhenBranchesLeaveAfterRead = {
     // slowest consumer, and the last takes the source down before that
     // progress is checked: the write must reject with the composite
     // cancellation (ledger #14), not settle as read. C++ settles the write
-    // once one branch has read it.
+    // once one branch has read it, as does TypeScript without
+    // spec_compliant_streams, whose branches do not cancel the source.
     const its = new IdentityTransformStream();
     const writer = its.writable.getWriter();
     const [a, rest] = its.readable.tee();
@@ -173,7 +180,7 @@ export const inFlightWriteRejectsWhenBranchesLeaveAfterRead = {
     ra.cancel();
     rb.cancel();
     rc.cancel(new Error('c'));
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(writePromise, (err) => {
         strictEqual(err.constructor, AggregateError);
         return /tee branches were canceled/.test(err.message);
@@ -186,11 +193,12 @@ export const inFlightWriteRejectsWhenBranchesLeaveAfterRead = {
 
 export const abortBeforeStarvedReadRejectsInFlightWrite = {
   async test() {
-    // Under TypeScript the write waits for the idle sibling. abort() and
-    // then a read that finds the reading branch starved, in the same turn:
-    // the writable is already erroring, so the write rejects with the
-    // abort reason rather than being released by the starved read. C++
-    // settles the write once one branch has read it.
+    // Under TypeScript with spec_compliant_streams the write waits for the
+    // idle sibling. abort() and then a read that finds the reading branch
+    // starved, in the same turn: the writable is already erroring, so the
+    // write rejects with the abort reason rather than being released by
+    // the starved read. C++, and TypeScript without the flag, settle the
+    // write once one branch has read it.
     const its = new IdentityTransformStream();
     const writer = its.writable.getWriter();
     const [a, _b] = its.readable.tee();
@@ -200,7 +208,7 @@ export const abortBeforeStarvedReadRejectsInFlightWrite = {
     const reason = new Error('abort');
     const abortPromise = writer.abort(reason);
     ra.read().catch(() => {});
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(writePromise, (err) => err === reason);
     } else {
       await writePromise;
@@ -219,7 +227,7 @@ export const writeAfterBothBranchesCancel = {
       b.cancel(new Error('branch b done')),
     ]);
     const writePromise = writer.write(new Uint8Array([43]));
-    if (usingTsImpl) {
+    if (tsSpec) {
       // The composite cancellation propagates to the writable side with an
       // aggregate of the branch reasons.
       await rejects(writePromise, (err) => {

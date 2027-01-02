@@ -17,7 +17,7 @@
 #include <workerd/api/html-rewriter.h>
 #include <workerd/api/hyperdrive.h>
 #include <workerd/api/kv.h>
-#include <workerd/api/memory-cache.h>
+#include <workerd/api/memory-cache-api/ffi.rs.h>
 #include <workerd/api/messagechannel.h>
 #include <workerd/api/modules.h>
 #include <workerd/api/node/node.h>
@@ -26,6 +26,7 @@
 #include <workerd/api/queue.h>
 #include <workerd/api/r2.h>
 #include <workerd/api/scheduled.h>
+#include <workerd/api/scheduler.h>
 #include <workerd/api/snapshot.h>
 #include <workerd/api/sockets.h>
 #include <workerd/api/sql.h>
@@ -60,7 +61,6 @@
   F("http", EW_HTTP_ISOLATE_TYPES)                                                                 \
   F("hyperdrive", EW_HYPERDRIVE_ISOLATE_TYPES)                                                     \
   F("unsafe", EW_UNSAFE_ISOLATE_TYPES)                                                             \
-  F("memory-cache", EW_MEMORY_CACHE_ISOLATE_TYPES)                                                 \
   F("snapshot", EW_SNAPSHOT_ISOLATE_TYPES)                                                         \
   F("pyodide", EW_PYODIDE_ISOLATE_TYPES)                                                           \
   F("kv", EW_KV_ISOLATE_TYPES)                                                                     \
@@ -237,6 +237,14 @@ CompatibilityFlags::Reader compileAllFlags(capnp::MessageBuilder &message) {
   return kj::mv(reader);
 }
 
+// Registers the Rust resources that no module exports, such as the classes of bindings, for the
+// RTTI to describe.
+void registerRustTypes(EncoderModuleRegistryImpl &registry) {
+  ::workerd::rust::jsg::RustModuleRegistry<EncoderModuleRegistryImpl, SuppressIoContextScope>
+      rustRegistry(registry);
+  register_memory_cache_types(rustRegistry);
+}
+
 struct TypesEncoder {
  public:
   TypesEncoder(): compatFlags(kj::heapArray<kj::String>(0)) {}
@@ -257,6 +265,7 @@ struct TypesEncoder {
 
     EncoderModuleRegistryImpl registry(flags);
     registerModules(registry, flags);
+    registerRustTypes(registry);
 
     auto rustBytes = registry.rustTypes->encode("rust");
     KJ_REQUIRE(rustBytes.size() % sizeof(capnp::word) == 0,

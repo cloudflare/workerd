@@ -1,12 +1,12 @@
 'use strict';
 
-// The timer globals, as main.ts and main-post.ts install them under the
-// TS_TIMERS autogate: setTimeout(), clearTimeout(), setInterval(),
-// clearInterval() and queueMicrotask() (HTML's WindowOrWorkerGlobalScope), and
-// Node.js's setImmediate() and clearImmediate(). The receiver and the
-// arguments are checked and converted here, as JSG does for the C++ methods
-// (api/global-scope.h), with its messages; nativeOps('timers') then schedules
-// the timer through those methods, so that it behaves as theirs do.
+// The timer globals, as main.ts and main-post.ts install them: setTimeout(),
+// clearTimeout(), setInterval(), clearInterval() and queueMicrotask() (HTML's
+// WindowOrWorkerGlobalScope), and Node.js's setImmediate() and
+// clearImmediate(). The receiver and the arguments are checked and converted
+// here, as JSG does for a C++ method, with its messages; nativeOps('timers')
+// then schedules the timer through ServiceWorkerGlobalScope's methods
+// (api/global-scope.h).
 //
 // main.ts loads this module, so it reads no compatibility flags as it loads;
 // main-post.ts calls applyCompatFlags() for what JSG does under the flags.
@@ -32,7 +32,8 @@ const kGlobal = globalThis;
 type Callback = (...args: unknown[]) => unknown;
 type GlobalFunction = (this: unknown, ...args: never[]) => unknown;
 
-// JSG names the parameter's type after the C++ one.
+// The messages JSG gave the C++ methods these replaced, which named the
+// parameter's type after its C++ type.
 function notOfType(name: string, type: string): string {
   return (
     `Failed to execute '${name}' on 'ServiceWorkerGlobalScope': ` +

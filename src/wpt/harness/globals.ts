@@ -24,7 +24,7 @@
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import path from 'node:path';
-import { getBindingPath } from './common';
+import { getBindingPath, getWptData, getWptText } from './common';
 
 // @ts-expect-error We're just exposing enough stuff for the tests to pass; it's not a perfect match
 globalThis.self = globalThis;
@@ -77,14 +77,14 @@ globalThis.fetch = async (
   input: RequestInfo | URL,
   init?: RequestInit
 ): Promise<Response> => {
-  // Without a wptserve sidecar, .json and .wasm resource files are served from the bindings. With
+  // Without a wptserve sidecar, .json and .wasm resource files are served from the bundle. With
   // one, the request goes to the sidecar so the test sees a real fetch() response.
   if (globalThis.state.env.HTTP_PORT == null && typeof input === 'string') {
     if (input.endsWith('.json')) {
-      return new Response(JSON.stringify(loadResourceBinding(input)));
+      return new Response(loadResourceText(input));
     }
     if (input.endsWith('.wasm')) {
-      return new Response(loadResourceBinding(input) as ArrayBuffer, {
+      return new Response(loadResourceData(input), {
         headers: { 'Content-Type': 'application/wasm' },
       });
     }
@@ -106,17 +106,30 @@ globalThis.EventSource = class _EventSource extends EventSource {
   }
 };
 
-function loadResourceBinding(input: string): unknown {
+function loadResourceText(input: string): string {
   const relativePath = getBindingPath(
     path.dirname(globalThis.state.testFileName),
     input,
     globalThis.state.wptPath
   );
-  const exports: unknown = globalThis.state.env[relativePath];
-  if (exports === undefined) {
+  const text = getWptText(globalThis.state.env, relativePath);
+  if (text === undefined) {
     throw new Error(`Unable to load resources file ${input} from bindings`);
   }
-  return exports;
+  return text;
+}
+
+function loadResourceData(input: string): ArrayBuffer {
+  const relativePath = getBindingPath(
+    path.dirname(globalThis.state.testFileName),
+    input,
+    globalThis.state.wptPath
+  );
+  const data = getWptData(globalThis.state.env, relativePath);
+  if (data === undefined) {
+    throw new Error(`Unable to load resources file ${input} from bindings`);
+  }
+  return data;
 }
 
 class _Location {

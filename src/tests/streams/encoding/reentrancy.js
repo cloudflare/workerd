@@ -17,7 +17,7 @@
 // served in order — no divergence.
 
 import { ok, strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Installs an Object.prototype.then accessor for the duration of fn(). The
 // getter returns undefined (a non-thenable answer), so intercepted
@@ -134,7 +134,8 @@ export const cancelReadableFromChunkToString = {
     // lives in api/tests/autovuln-63-test.js). The canceling reader's read
     // resolves done and writer.closed rejects with the ORIGINAL reason in
     // both implementations; the in-flight write rejects with a TypeError
-    // whose message diverges (ledger #7).
+    // with C++'s message except under TypeScript with
+    // spec_compliant_streams (ledger #7).
     const tes = new TextEncoderStream();
     const writer = tes.writable.getWriter();
     const reader = tes.readable.getReader();
@@ -142,7 +143,7 @@ export const cancelReadableFromChunkToString = {
     const readPromise = reader.read();
     const closedExpectation = rejects(writer.closed, (err) => err === reason);
     let toStringCalled = false;
-    const expectedMsg = usingTsImpl
+    const expectedMsg = tsSpec
       ? 'Cannot enqueue a chunk into a stream that is closed or has been errored'
       : 'The readable side of this TransformStream is no longer readable.';
     await rejects(

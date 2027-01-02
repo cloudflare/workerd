@@ -5,11 +5,13 @@ Usage: update-deps.py [dep_name]
 
 import base64
 import datetime
+import functools
 import hashlib
 import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -104,10 +106,16 @@ def format_attr_list(attrs, single_line=False):
     if not attrs:
         return ""
 
-    # buildifier (Bazel build file formatter) requires keys to be sorted, except name and module_name go first
-    attr_list = sorted(
-        attrs.items(), key=lambda kv: "" if kv[0] in {"name", "module_name"} else kv[0]
-    )
+    # buildifier (Bazel build file formatter) requires keys to be sorted, except name/module_name
+    # and version go first.
+    def sort_key(kv):
+        if kv[0] in {"name", "module_name"}:
+            return (0, kv[0])
+        if kv[0] == "version":
+            return (1, kv[0])
+        return (2, kv[0])
+
+    attr_list = sorted(attrs.items(), key=sort_key)
     attr_strs = (f"{k} = {format_attr(v)}" for k, v in attr_list)
 
     if single_line:
@@ -157,16 +165,15 @@ class UnsupportedException(Exception):
     pass
 
 
-def github_urlopen(url):
-    """
-    A wrapper around urllib.request.urlopen() which parses GitHub rate limit errors and
-    provides a more human-friendly explanation.
-    """
-    if GITHUB_ACCESS_TOKEN != "":
-        url = urllib.request.Request(url)
-        url.add_header("Authorization", f"Bearer {GITHUB_ACCESS_TOKEN}")
+@functools.cache
+def _github_read(url: str, token: str) -> bytes:
+    req: str | urllib.request.Request = url
+    if token != "":
+        req = urllib.request.Request(url)
+        req.add_header("Authorization", f"Bearer {token}")
     try:
-        return urllib.request.urlopen(url)
+        with urllib.request.urlopen(req) as resp:
+            return resp.read()
     except urllib.error.HTTPError as e:
         reset_ts = e.headers["x-ratelimit-reset"]
         if e.code != 403 or not reset_ts:
@@ -179,13 +186,23 @@ def github_urlopen(url):
 We have been rate-limited by GitHub. We can make API calls again at:
   {reset_iso_utc} UTC ({reset_iso_local} local time).
 """
-            + """
+            + (
+                """
 You can try re-running the script and specifying an access token since authenticated
 GitHub API requests have a higher rate limit.
 """
-            if GITHUB_ACCESS_TOKEN == ""
-            else ""
+                if token == ""
+                else ""
+            )
         ) from e
+
+
+def github_urlopen(url):
+    """
+    A wrapper around urllib.request.urlopen() which caches identical GitHub API calls within a run
+    and parses GitHub rate limit errors with a human-friendly explanation.
+    """
+    return io.BytesIO(_github_read(url, GITHUB_ACCESS_TOKEN))
 
 
 def github_last_commit(repo):
@@ -203,7 +220,7 @@ def get_url_content_sha256(url):
 
 def get_bcr_module_bazel_url(module_name, version):
     """Generate the URL for a MODULE.bazel file from BCR."""
-    return f"https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/refs/heads/main/modules/{module_name}/{version}/MODULE.bazel"
+    return f"https://bcr.bazel.build/modules/{module_name}/{version}/MODULE.bazel"
 
 
 def get_bcr_module_bazel_integrity(module_name, version):
@@ -439,6 +456,17 @@ def gen_github_release(repo):
                 rule_name="archive",
                 attrs=attrs,
             )
+    elif file_type == "file":
+        if repo.get("use_bazel_dep"):
+            raise UnsupportedException(
+                "use_bazel_dep is not supported for file file_type"
+            )
+        return format_ext_dep(
+            repo,
+            ext_name="http",
+            rule_name="file",
+            attrs=dict(url=url, sha256=sha256),
+        )
     elif file_type == "executable":
         if repo.get("use_bazel_dep"):
             raise UnsupportedException(
@@ -622,12 +650,14 @@ def gen_bazel_dep(repo):
         print(latest_version, end="")
         version = latest_version
 
+    bazel_dep_attrs = dict(name=name, version=version)
+    if "repo_name" in repo:
+        bazel_dep_attrs["repo_name"] = repo["repo_name"]
+
     if "patches" in repo:
         return BAZEL_DEP_OVERRIDE_TEMPLATE.format(
             name=name,
-            bazel_dep_attrs=format_attr_list(
-                dict(name=name, version=version), single_line=True
-            ),
+            bazel_dep_attrs=format_attr_list(bazel_dep_attrs, single_line=True),
             override_type="single_version_override",
             override_attrs=format_attr_list(
                 {
@@ -640,7 +670,7 @@ def gen_bazel_dep(repo):
 
     return BAZEL_DEP_TEMPLATE.format(
         name=name,
-        attrs=format_attr_list(dict(name=name, version=version), single_line=True),
+        attrs=format_attr_list(bazel_dep_attrs, single_line=True),
     )
 
 
@@ -799,10 +829,12 @@ def update_lockfile():
 
     Explicitly include rustfmt because its manual target is excluded from `//...`.
     """
+    extra_args = shlex.split(os.environ.get("UPDATE_DEPS_BAZEL_ARGS", ""))
     subprocess.run(
         [
             "bazel",
             "build",
+            *extra_args,
             "--lockfile_mode=update",
             "--nobuild",
             "//...",

@@ -1,0 +1,16 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "wasm-compilation-hints-disabled-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "wasm-compilation-hints-disabled-test.js"),
+          (name = "compilation-hints", wasm = embed "compilation-hints.wasm"),
+        ],
+        compatibilityFlags = ["nodejs_compat"],
+      ),
+    ),
+  ],
+  v8Flags = ["--allow-natives-syntax"],
+);

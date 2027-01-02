@@ -11,12 +11,13 @@
 // capture_async_api_throws, an invalid chunk throws synchronously and the
 // stream survives.
 //
-// DIVERGENCE (ledger #9): the TypeScript classes build their pairs as the
-// implementation's own transforms, which are always standard: without the
-// flag they still encode and decode as with it.
+// DIVERGENCE (ledger #9): with spec_compliant_streams, the TypeScript
+// classes build their pairs as the implementation's own transforms, which
+// are always standard: without the flag they still encode and decode as
+// with it. Without spec_compliant_streams, they fall back as C++'s do.
 
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const legacyEncoderIsIdentityPassThrough = {
   async test() {
@@ -50,10 +51,10 @@ export const legacyEncoderNoSurrogatePairing = {
       () => writer.close()
     );
     await drained;
-    // TypeScript pairs them, as with the flag.
+    // TypeScript with spec_compliant_streams pairs them, as with the flag.
     deepStrictEqual(
       chunks,
-      usingTsImpl
+      tsSpec
         ? [[0xf0, 0x9f, 0x98, 0x80]]
         : [
             [0xef, 0xbf, 0xbd],
@@ -66,7 +67,7 @@ export const legacyEncoderNoSurrogatePairing = {
 export const legacyEncoderReadableSupportsByob = {
   test() {
     const { readable } = new TextEncoderStream();
-    if (usingTsImpl) {
+    if (tsSpec) {
       // A value stream, as with the flag.
       throws(() => readable.getReader({ mode: 'byob' }), TypeError);
     } else {
@@ -84,7 +85,7 @@ export const legacyDecoderDoesNotDecode = {
     const readPromise = reader.read();
     const writePromise = writer.write(Uint8Array.of(0xe4, 0xb8, 0xad));
     const { value } = await readPromise;
-    if (usingTsImpl) {
+    if (tsSpec) {
       // Decoded, as with the flag.
       strictEqual(value, '\u4e2d');
     } else {

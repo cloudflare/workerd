@@ -11,7 +11,7 @@
 // Plain objects carrying a byteLength property are read by BOTH.
 
 import { strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const blqsSize = () => new ByteLengthQueuingStrategy({ highWaterMark: 1 }).size;
 const cqsSize = () => new CountQueuingStrategy({ highWaterMark: 1 }).size;
@@ -59,7 +59,7 @@ export const byteLengthSizeReadsPlainObjects = {
 export const byteLengthSizeNullishDiverges = {
   test() {
     const size = blqsSize();
-    if (usingTsImpl) {
+    if (tsSpec) {
       // The spec's property read throws on nullish input.
       throws(() => size(null), { name: 'TypeError' });
       throws(() => size(undefined), { name: 'TypeError' });
@@ -79,6 +79,6 @@ export const byteLengthSizeShadowingGetterDiverges = {
     const size = blqsSize();
     const view = new Uint8Array(4);
     Object.defineProperty(view, 'byteLength', { value: 999 });
-    strictEqual(size(view), usingTsImpl ? 999 : 4);
+    strictEqual(size(view), tsSpec ? 999 : 4);
   },
 };

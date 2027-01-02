@@ -356,6 +356,10 @@ export default {
       'User-added bogus Authorization header with omit mode',
     ],
   },
+  'credentials/authentication-redirection-stored-credentials.window.js': {
+    comment: 'Requires XMLHttpRequest and browser stored credentials',
+    omittedTests: true,
+  },
   'credentials/authentication-redirection.any.js': {
     comment:
       'Even though the actual bug was fixed (Authorization now stripped), these tests are failing due to certificate problems',

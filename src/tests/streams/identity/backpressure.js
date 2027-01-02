@@ -8,7 +8,7 @@
 // bytes.
 
 import { strictEqual, notStrictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 export const queuedWritesAndCloseBufferUntilRead = {
   async test() {
@@ -65,11 +65,12 @@ export const defaultHighWaterMarkAccounting = {
   async test() {
     // Without an explicit highWaterMark the implementations account
     // differently (ledger #17):
-    // - C++ installs no accounting at all: desiredSize stays 1 no matter
-    //   how many writes are buffered, and ready is never replaced.
-    // - TypeScript counts one unit per buffered chunk against the default
-    //   highWaterMark of 1, so desiredSize dips negative and ready is
-    //   replaced until reads drain the queue.
+    // - C++, and TypeScript without spec_compliant_streams, install no
+    //   accounting at all: desiredSize stays 1 no matter how many writes
+    //   are buffered, and ready is never replaced.
+    // - TypeScript with the flag counts one unit per buffered chunk
+    //   against the default highWaterMark of 1, so desiredSize dips
+    //   negative and ready is replaced until reads drain the queue.
     // Both converge again once everything is consumed.
     const its = new IdentityTransformStream();
     const writer = its.writable.getWriter();
@@ -78,17 +79,17 @@ export const defaultHighWaterMarkAccounting = {
     const firstReady = writer.ready;
     await writer.ready;
     const w1 = writer.write(new Uint8Array(1));
-    strictEqual(writer.desiredSize, usingTsImpl ? 0 : 1);
+    strictEqual(writer.desiredSize, tsSpec ? 0 : 1);
     const w2 = writer.write(new Uint8Array(9));
-    strictEqual(writer.desiredSize, usingTsImpl ? -1 : 1);
-    if (usingTsImpl) {
+    strictEqual(writer.desiredSize, tsSpec ? -1 : 1);
+    if (tsSpec) {
       notStrictEqual(firstReady, writer.ready);
     } else {
       strictEqual(firstReady, writer.ready);
     }
     await reader.read();
     await w1;
-    strictEqual(writer.desiredSize, usingTsImpl ? 0 : 1);
+    strictEqual(writer.desiredSize, tsSpec ? 0 : 1);
     await reader.read();
     await w2;
     strictEqual(writer.desiredSize, 1);

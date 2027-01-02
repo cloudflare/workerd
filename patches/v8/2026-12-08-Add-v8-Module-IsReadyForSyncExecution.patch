@@ -16,6 +16,7 @@ is false for a graph that reaches an evaluating or async-evaluating
 module, or an unevaluated module with top-level await.
 
 diff --git a/include/v8-script.h b/include/v8-script.h
+index a955d75c15dd5977e78f351b52a795715c5efdfd..468433cb60993830cac6e92edb36a24a5a93ea85 100644
 --- a/include/v8-script.h
 +++ b/include/v8-script.h
 @@ -341,6 +341,21 @@ class V8_EXPORT Module : public Data {
@@ -41,9 +42,10 @@ diff --git a/include/v8-script.h b/include/v8-script.h
     * Returns whether the module is a SourceTextModule.
     */
 diff --git a/src/api/api.cc b/src/api/api.cc
+index 87be844688b24dc8f5a7452b06b55c27a38b6e92..58cedbdba488214af17cf2a991f7a6ffb9d52be3 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -2421,6 +2421,21 @@ bool Module::IsGraphAsync() const {
+@@ -2398,6 +2398,21 @@ bool Module::IsGraphAsync() const {
    return self->IsGraphAsync(i_isolate);
  }
  

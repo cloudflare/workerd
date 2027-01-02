@@ -5,8 +5,10 @@
 // Pre-flag invalid chunk handling, as seen by workers predating
 // capture_async_api_throws (2022-10-31): write() of an invalid chunk type
 // THROWS synchronously (and emits a console warning) instead of returning a
-// rejected promise. The stream itself is unaffected. Legacy suite: C++
-// implementation only; see identity-cpp-legacy.wd-test.
+// rejected promise. The stream itself is unaffected. Runs in
+// identity-cpp-legacy.wd-test and, against TypeScript without
+// spec_compliant_streams, identity-ts-legacy.wd-test. (The console warning
+// is not checked, and TypeScript logs none.)
 
 import { strictEqual, throws } from 'node:assert';
 

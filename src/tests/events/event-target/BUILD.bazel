@@ -1,0 +1,47 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The EventTarget suite runs the same test modules under a cell per
+# implementation and flag combination. See AGENTS.md. The opt-in cells need
+# --experimental for spec_compliant_property_attributes and
+# immutable_api_prototypes.
+#
+# The C++ cells' @all-autogates variant leaves TS_EVENT_TARGET off, since it
+# would swap in the TypeScript implementation under a cell whose
+# USING_TS_IMPL binding says C++. The TypeScript cells enable it themselves.
+
+event_target_suite_srcs = glob(["*.js"]) + ["event-target-modules.capnp"]
+
+wd_test(
+    src = "event-target-cpp.wd-test",
+    all_autogates_variant_excludes = ["ts-event-target"],
+    data = event_target_suite_srcs,
+)
+
+wd_test(
+    src = "event-target-cpp-opt-in.wd-test",
+    all_autogates_variant_excludes = ["ts-event-target"],
+    args = ["--experimental"],
+    data = event_target_suite_srcs,
+)
+
+wd_test(
+    src = "event-target-cpp-legacy.wd-test",
+    all_autogates_variant_excludes = ["ts-event-target"],
+    data = event_target_suite_srcs,
+)
+
+wd_test(
+    src = "event-target-ts.wd-test",
+    data = event_target_suite_srcs,
+)
+
+wd_test(
+    src = "event-target-ts-opt-in.wd-test",
+    args = ["--experimental"],
+    data = event_target_suite_srcs,
+)
+
+wd_test(
+    src = "event-target-ts-legacy.wd-test",
+    data = event_target_suite_srcs,
+)

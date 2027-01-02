@@ -22,3 +22,12 @@ wd_test(
     args = ["--experimental"],
     data = r2_patterns_suite_srcs,
 )
+
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "r2-patterns-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = r2_patterns_suite_srcs,
+)

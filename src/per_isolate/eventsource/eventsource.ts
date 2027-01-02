@@ -25,8 +25,8 @@
 //
 // HOW IT FITS TOGETHER
 //
-// The EventSource extends the C++ EventTarget through
-// events/event-target-internals. An 'open' or 'message' listener exception
+// The EventSource extends the EventTarget events/event-target-internals
+// gives. An 'open' or 'message' listener exception
 // errors the EventSource out (fail fast) and an 'error' listener's is only
 // reported. Its I/O goes through a RequestIo (nativeOps('io')), bound to the
 // request that created it: every continuation first checks that it runs in that
@@ -39,6 +39,7 @@
 // read resumes through IoContext::run(), which takes the input lock, and a
 // JavaScript stream's chunks are enqueued under it already.
 
+import type { AbortInternals } from '../abort/abort-internals';
 import type { EventTargetInternals } from '../events/event-target-internals';
 import type { MimeTypeModule } from '../mime/mime-type';
 import type { RuntimeClassHelpers } from '../runtime-class';
@@ -79,9 +80,6 @@ const {
 const { encode: encodeUtf8 } = nativeOps('encoding').TextEncoderUtil;
 
 const {
-  AbortController,
-  AbortControllerAbort,
-  AbortControllerSignalGet,
   ResponseBodyGet,
   ResponseHeadersGet,
   ResponseOkGet,
@@ -110,6 +108,8 @@ const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 
 const { MimeType } = require('mime/mime-type') as MimeTypeModule;
+const { newAbortController, AbortControllerAbort, AbortControllerSignalGet } =
+  require('abort/abort-internals') as AbortInternals;
 
 // Whichever streams implementation the bootstrap installed before
 // main-post.ts loads this module, before any user code runs; a Response body
@@ -161,10 +161,14 @@ const kEventStreamMimeType = 'text/event-stream';
 
 // What a draining read of each streams implementation throws for a chunk
 // that is not bytes; a non-byte chunk fails the EventSource with it.
+// cpp-compat (OP-U1): the TypeScript implementation throws the C++ text
+// without spec_compliant_streams. This module loads per context, from
+// main-post, where the flags are known.
+const kCompatFlags = nativeOps('bootstrap').getCompatFlags();
 const kNotBytes =
-  autogates['ts-web-streams'] === true ||
-  nativeOps('bootstrap').getCompatFlags()['typescript_implemented_streams'] ===
-    true
+  (autogates['ts-web-streams'] === true ||
+    kCompatFlags['typescript_implemented_streams'] === true) &&
+  kCompatFlags['spec_compliant_streams'] === true
     ? 'This ReadableStream did not return bytes.'
     : 'Draining read encountered a value that cannot be converted to bytes';
 
@@ -365,7 +369,7 @@ class EventSource extends EventTarget {
   #url: string | undefined = undefined;
   #origin: string | null = null;
   #fetcher: unknown = undefined;
-  #controller: AbortController = new AbortController();
+  #controller: AbortController = newAbortController();
   // The reader of the stream being read, if any.
   #reader: Reader | undefined = undefined;
   #lastEventId = '';
@@ -611,7 +615,7 @@ class EventSource extends EventTarget {
     this.#io.requireCurrent();
     if (this.#readyState === CLOSED) return;
     this.#readyState = CONNECTING;
-    this.#controller = new AbortController();
+    this.#controller = newAbortController();
     PromisePrototypeThen(
       this.#io.wait(
         this.#reconnectionTime,

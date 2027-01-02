@@ -1,0 +1,313 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dan Lapid <dlapid@cloudflare.com>
+Date: Fri, 25 Dec 2026 10:00:00 +0000
+Subject: Add v8::Object::TryGetOrdinaryProperty
+
+An embedder that converts an options object to a native struct reads each
+member the struct can have, and most of them are absent. Get() enters a
+scope, converts the key and runs a LookupIterator over the prototype chain
+for each of them.
+
+TryGetOrdinaryProperty() looks a unique name up directly in the
+descriptors or dictionaries of the object and its prototypes. It returns
+undefined for a missing property, and an empty handle for whatever isn't
+an ordinary object with data properties, for which the embedder calls
+Get(). It caches nothing beyond what LookupIterator does, so there is
+nothing to invalidate.
+
+diff --git a/include/v8-object.h b/include/v8-object.h
+index cf29a8c7c3b3e6fd5b9ac2089386ef5a90595ce4..1450ffb19c76be0879ffe18a6469bc4e64e85849 100644
+--- a/include/v8-object.h
++++ b/include/v8-object.h
+@@ -356,6 +356,24 @@ class V8_EXPORT Object : public Value {
+   V8_WARN_UNUSED_RESULT MaybeLocal<Value> TryGetWithNoSideEffects(
+       Local<Context> context, Local<Name> key);
+ 
++  /**
++   * A faster Get() for ordinary objects, for embedders that read many
++   * properties, most of them absent, such as the members of an options object.
++   *
++   * Returns the value that Get() would return, undefined included if there is
++   * no such property, if |key| is a symbol or an internalized string and the
++   * lookup meets nothing but ordinary objects and data properties. Returns an
++   * empty handle without throwing otherwise, in which case the caller has to
++   * use Get(): there may be an accessor, an interceptor, a Proxy or an access
++   * check in the way, |key| may be an integer index, or the value may have to
++   * be allocated.
++   *
++   * Runs no script and no embedder callbacks, and does not allocate on the V8
++   * heap.
++   */
++  V8_WARN_UNUSED_RESULT MaybeLocal<Value> TryGetOrdinaryProperty(
++      Isolate* isolate, Local<Name> key);
++
+   /**
+    * Gets the property attributes of a property which can be None or
+    * any combination of ReadOnly, DontEnum and DontDelete. Returns
+diff --git a/src/api/api.cc b/src/api/api.cc
+index 2ccd1443c6e2e3b92b0001e9fb6c835aceb5ea01..bf5c53954bccd6ce377a8eb9afa2df2ad2516d06 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -5144,6 +5144,18 @@ MaybeLocal<Value> v8::Object::TryGetWithNoSideEffects(Local<Context> context,
+   return api_scope.EscapeMaybe(i::JSReceiver::TryGetDataProperty(&it));
+ }
+ 
++MaybeLocal<Value> v8::Object::TryGetOrdinaryProperty(Isolate* isolate,
++                                                     Local<Name> key) {
++  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
++  i::DisallowGarbageCollection no_gc;
++  std::optional<i::Tagged<i::Object>> value =
++      i::JSReceiver::TryGetOrdinaryProperty(i_isolate,
++                                            *Utils::OpenDirectHandle(this),
++                                            Utils::OpenDirectHandle(*key));
++  if (!value.has_value()) return {};
++  return Utils::ToLocal(i::direct_handle(*value, i_isolate));
++}
++
+ MaybeLocal<Value> v8::Object::GetPrivate(Local<Context> context,
+                                          Local<Private> key) {
+   return Get(context, key.UnsafeAs<Value>());
+diff --git a/src/objects/js-objects.cc b/src/objects/js-objects.cc
+index 7dec1f2af11290a672f0f106c785bdc74d3b7a3a..6c774b8c79434c916c90f23074a7b8d50eee0b03 100644
+--- a/src/objects/js-objects.cc
++++ b/src/objects/js-objects.cc
+@@ -244,6 +244,60 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
+   }
+ }
+ 
++// static
++std::optional<Tagged<Object>> JSReceiver::TryGetOrdinaryProperty(
++    Isolate* isolate, Tagged<JSReceiver> receiver,
++    DirectHandle<Name> name_handle) {
++  DisallowGarbageCollection no_gc;
++  Tagged<Name> name = *name_handle;
++  // A unique name's hash is always computed, so its hash field tells whether it
++  // is an index.
++  if (!IsUniqueName(name) || Name::IsIntegerIndex(name->raw_hash_field()) ||
++      name->IsAnyPrivate()) {
++    return std::nullopt;
++  }
++
++  Tagged<JSReceiver> holder = receiver;
++  while (true) {
++    Tagged<Map> map = holder->map();
++    // Typed arrays have no properties named by canonical numeric strings,
++    // wherever on their prototype chain those are.
++    if (IsSpecialReceiverMap(map) || IsJSTypedArrayMap(map)) {
++      return std::nullopt;
++    }
++    if (map->is_dictionary_map()) {
++      Tagged<NameDictionary> dictionary = holder->property_dictionary();
++      InternalIndex entry = dictionary->FindEntry(isolate, name_handle);
++      if (entry.is_found()) {
++        if (dictionary->DetailsAt(entry).kind() != PropertyKind::kData) {
++          return std::nullopt;
++        }
++        return dictionary->ValueAt(entry);
++      }
++    } else {
++      Tagged<DescriptorArray> descriptors = map->instance_descriptors();
++      InternalIndex entry = descriptors->SearchWithCache(isolate, name, map);
++      if (entry.is_found()) {
++        PropertyDetails details = descriptors->GetDetails(entry);
++        if (details.kind() != PropertyKind::kData ||
++            details.representation().IsDouble()) {
++          return std::nullopt;
++        }
++        if (details.location() == PropertyLocation::kDescriptor) {
++          return descriptors->GetStrongValue(entry);
++        }
++        return Cast<JSObject>(holder)->RawFastPropertyAt(
++            FieldIndex::ForDetails(map, details));
++      }
++    }
++    Tagged<JSPrototype> prototype = map->prototype();
++    if (IsNull(prototype)) {
++      return ReadOnlyRoots(isolate).undefined_value();
++    }
++    holder = Cast<JSReceiver>(prototype);
++  }
++}
++
+ // static
+ MaybeHandle<Object> JSReceiver::TryGetDataProperty(LookupIterator* it) {
+   Isolate* isolate = it->isolate();
+diff --git a/src/objects/js-objects.h b/src/objects/js-objects.h
+index 3ce17a0d8a535d95b139a3350f7f90f50b5b55f0..e9063895ea424a039b975621ef4023f20ead3d64 100644
+--- a/src/objects/js-objects.h
++++ b/src/objects/js-objects.h
+@@ -347,6 +347,15 @@ V8_OBJECT class JSReceiver : public HeapObject {
+   // side-effect free AccessorInfo getter.
+   static MaybeHandle<Object> TryGetDataProperty(LookupIterator* it);
+ 
++  // Looks up |name| on |receiver| and its prototype chain without a
++  // LookupIterator, and returns the value, or undefined if it is not there.
++  // Returns nothing if |name| is a string that is not internalized or is an
++  // index, or a private symbol, or if the lookup meets a special receiver, a
++  // typed array or an accessor, or a double field, whose value has to be
++  // allocated.
++  static std::optional<Tagged<Object>> TryGetOrdinaryProperty(
++      Isolate* isolate, Tagged<JSReceiver> receiver, DirectHandle<Name> name);
++
+   // Retrieves a permanent object identity hash code. The undefined value might
+   // be returned in case no hash was created yet.
+   V8_EXPORT_PRIVATE Tagged<Object> GetIdentityHash();
+diff --git a/test/unittests/api/v8-object-unittest.cc b/test/unittests/api/v8-object-unittest.cc
+index 14bd5b5721fef1f24233f146948b06b29d505f7a..0230289856e0607e90f76b92ba84ac8928681e19 100644
+--- a/test/unittests/api/v8-object-unittest.cc
++++ b/test/unittests/api/v8-object-unittest.cc
+@@ -702,5 +702,154 @@ TEST_F(TryGetWithNoSideEffectsTest, PreservesPendingExceptionAndMessage) {
+   EXPECT_NE(nullptr, strstr(*msg, "outer scheduled error"));
+ }
+ 
++class TryGetOrdinaryPropertyTest : public TestWithContext {
++ protected:
++  MaybeLocal<Value> TryGet(Local<Object> object, Local<Name> key) {
++    TryCatch try_catch(isolate());
++    Isolate::DisallowJavascriptExecutionScope no_script(
++        isolate(), Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
++    MaybeLocal<Value> result = object->TryGetOrdinaryProperty(isolate(), key);
++    EXPECT_FALSE(try_catch.HasCaught());
++    return result;
++  }
++
++  Local<String> Internalized(const char* name) {
++    return String::NewFromUtf8(isolate(), name, NewStringType::kInternalized)
++        .ToLocalChecked();
++  }
++
++  // Expects TryGetOrdinaryProperty() to return what Get() does.
++  void ExpectSame(const char* source, const char* key) {
++    Local<Object> object = RunJS(source).As<Object>();
++    Local<Value> value;
++    ASSERT_TRUE(TryGet(object, Internalized(key)).ToLocal(&value))
++        << source << " " << key;
++    EXPECT_TRUE(value->StrictEquals(
++        object->Get(context(), Internalized(key)).ToLocalChecked()))
++        << source << " " << key;
++  }
++
++  void ExpectEmpty(const char* source, const char* key) {
++    EXPECT_TRUE(TryGet(RunJS(source).As<Object>(), Internalized(key)).IsEmpty())
++        << source << " " << key;
++  }
++};
++
++TEST_F(TryGetOrdinaryPropertyTest, OrdinaryObjects) {
++  for (const char* source : {
++           "({a: 1, b: 'x', c: undefined, d: null, e: {}})",
++           "Object.freeze({a: 1, b: 'x'})",
++           "Object.seal({a: 1})",
++           "Object.assign(Object.create(null), {a: 1})",
++           "Object.create({a: 1, b: 2}, {b: {value: 3}})",
++           "Object.create(Object.create({a: 1}))",
++           "var slow = {a: 1, b: 2, x: 3}; delete slow.a; slow",
++           "Object.create(slow)",
++           // Doubles that aren't mutable in place. An object that becomes a
++           // prototype becomes slow.
++           "var slowDouble = {a: 1.5, b: 1}; delete slowDouble.b; slowDouble",
++           "Object.create({a: 1.5})",
++           "globalThis.A = class { a = 1; method() {} }; new A()",
++           "new (class extends A { b = 1; })",
++           "[1, 2]",
++           "(function f() {})",
++           "new Map()",
++           "new Date(0)",
++           "var many = {}; for (var i = 0; i < 2000; i++) many['p' + i] = i;"
++           "many",
++       }) {
++    for (const char* key : {"a", "b", "c", "d", "e", "method", "constructor",
++                            "toString", "p0", "p1999", "missing"}) {
++      ExpectSame(source, key);
++    }
++  }
++}
++
++TEST_F(TryGetOrdinaryPropertyTest, SeesChanges) {
++  RunJS("var object = {a: 1}; var proto = Object.getPrototypeOf(object);");
++  const auto check = [&](const char* change) {
++    RunJS(change);
++    ExpectSame("object", "a");
++    ExpectSame("object", "b");
++  };
++  check("");
++  check("proto.b = 'inherited'");
++  check("object.b = 'own'");
++  check("delete object.b");
++  check("delete proto.b");
++  check("Object.setPrototypeOf(object, {b: 'other'})");
++  check("Object.setPrototypeOf(object, null)");
++  RunJS("Object.defineProperty(object, 'b', {get() { return 1; }})");
++  ExpectEmpty("object", "b");
++}
++
++TEST_F(TryGetOrdinaryPropertyTest, LeavesTheRestToGet) {
++  // Accessors, on the object and inherited, in both kinds of maps.
++  ExpectEmpty("({get a() { return 1; }})", "a");
++  ExpectEmpty("({set a(value) {}})", "a");
++  ExpectEmpty("Object.create({get a() { return 1; }})", "a");
++  ExpectEmpty("({})", "__proto__");
++  ExpectEmpty("var slow = {get a() { return 1; }, b: 1}; delete slow.b; slow",
++              "a");
++  ExpectEmpty("[1, 2]", "length");
++  // Special receivers, wherever they are.
++  ExpectEmpty("new Proxy({a: 1}, {})", "a");
++  ExpectEmpty("Object.create(new Proxy({a: 1}, {}))", "a");
++  ExpectEmpty("globalThis", "Object");
++  ExpectEmpty("Object.create(globalThis)", "missing");
++  // Typed arrays have no property of this name to inherit.
++  ExpectEmpty("Object.prototype['-0'] = 1; new Uint8Array(1)", "-0");
++  // Indices.
++  ExpectEmpty("({0: 1})", "0");
++  // The largest array index, whose value doesn't fit in the hash field.
++  ExpectEmpty("({4294967294: 1})", "4294967294");
++  // Larger integers are marked as indices only on 64-bit hosts.
++  if (sizeof(void*) == 8) {
++    ExpectEmpty("({4294967296: 1})", "4294967296");
++  }
++  // Doubles in the fields of a fast object, which are mutable in place.
++  ExpectEmpty("({a: 1.5})", "a");
++}
++
++TEST_F(TryGetOrdinaryPropertyTest, UniqueNames) {
++  Local<Object> object =
++      RunJS("({[Symbol.for('s')]: 1, 'a name': 2})").As<Object>();
++  Local<Value> value;
++  ASSERT_TRUE(
++      TryGet(object, Symbol::For(isolate(), NewString("s"))).ToLocal(&value));
++  EXPECT_EQ(1, value.As<Int32>()->Value());
++  ASSERT_TRUE(TryGet(object, Symbol::GetIterator(isolate())).ToLocal(&value));
++  EXPECT_TRUE(value->IsUndefined());
++  ASSERT_TRUE(TryGet(RunJS("[]").As<Object>(), Symbol::GetIterator(isolate()))
++                  .ToLocal(&value));
++  EXPECT_TRUE(value->StrictEquals(RunJS("Array.prototype[Symbol.iterator]")));
++
++  EXPECT_TRUE(TryGet(object, NewString("a name")).IsEmpty());
++}
++
++TEST_F(TryGetOrdinaryPropertyTest, InterceptorsAndAccessChecks) {
++  static int calls;
++  calls = 0;
++  Local<ObjectTemplate> intercepted = ObjectTemplate::New(isolate());
++  intercepted->SetHandler(NamedPropertyHandlerConfiguration(
++      [](Local<Name>, const PropertyCallbackInfo<Value>&) {
++        ++calls;
++        return Intercepted::kNo;
++      }));
++  Local<ObjectTemplate> checked = ObjectTemplate::New(isolate());
++  checked->SetAccessCheckCallback(
++      [](Local<Context>, Local<Object>, Local<Value>) {
++        ++calls;
++        return true;
++      });
++  for (Local<ObjectTemplate> object_template : {intercepted, checked}) {
++    SetGlobalProperty("special",
++                      object_template->NewInstance(context()).ToLocalChecked());
++    ExpectEmpty("special", "a");
++    ExpectEmpty("Object.create(special)", "a");
++  }
++  EXPECT_EQ(0, calls);
++}
++
+ }  // namespace
+ }  // namespace v8

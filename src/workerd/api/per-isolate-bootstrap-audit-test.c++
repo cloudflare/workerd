@@ -14,10 +14,10 @@
 namespace workerd {
 namespace {
 
-void runScript(jsg::Lock& js, kj::StringPtr code) {
+jsg::JsValue runScript(jsg::Lock& js, kj::StringPtr code) {
   auto context = js.v8Context();
   auto script = jsg::check(v8::Script::Compile(context, jsg::v8Str(js.v8Isolate, code)));
-  jsg::check(script->Run(context));
+  return jsg::JsValue(jsg::check(script->Run(context)));
 }
 
 // Runs `func` in a new context, which no bootstrap script has run in.
@@ -31,8 +31,9 @@ void inNewContext(jsg::Lock& js, const Worker::Api& api, kj::FunctionParam<void(
 }
 
 // Runs `func` in a context of the test's own, which no bootstrap script has run in.
-void withFreshContext(kj::Function<void(jsg::Lock&, const Worker::Api&)> func) {
-  TestFixture fixture;
+void withFreshContext(
+    kj::Function<void(jsg::Lock&, const Worker::Api&)> func, TestFixture::SetupParams params = {}) {
+  TestFixture fixture(kj::mv(params));
   fixture.enterWorkerLockSynchronously([&](Worker::Lock& lock) {
     auto& js = jsg::Lock::from(lock.getIsolate());
     auto& api = lock.getWorker().getIsolate().getApi();
@@ -68,6 +69,59 @@ KJ_TEST("the per-isolate bootstrap leaves the built-ins and the undeclared globa
     // from C++.
     KJ_EXPECT(KJ_ASSERT_NONNULL(audit.findChanges(js)) ==
         "globalThis.FinalizationRegistry: removed\nglobalThis.WeakRef: removed");
+  });
+}
+
+KJ_TEST("the per-isolate bootstrap leaves them alone under TS_EVENT_TARGET too") {
+  withFreshContext([](jsg::Lock& js, const Worker::Api& api) {
+    PerIsolateBootstrapAudit audit(js);
+    runPerIsolateBootstrap(js);
+    KJ_EXPECT(audit.findChanges(js) == kj::none);
+
+    // main-post.ts runs events/install.ts, which re-parents WorkerGlobalScope.prototype, which the
+    // audit allows.
+    runPostSnapshotBootstrap(js, api.getFeatureFlags());
+    KJ_EXPECT(runScript(js, "globalThis instanceof EventTarget"_kj).toString(js) == "true");
+    KJ_EXPECT(KJ_ASSERT_NONNULL(audit.findChanges(js)) ==
+        "globalThis.FinalizationRegistry: removed\nglobalThis.WeakRef: removed");
+  }, {.autogateKeys = kj::arr(util::AutogateKey::TS_EVENT_TARGET)});
+}
+
+KJ_TEST("PerIsolateBootstrapAudit allows only the re-parenting of WorkerGlobalScope.prototype") {
+  withFreshContext([](jsg::Lock& js, const Worker::Api&) {
+    PerIsolateBootstrapAudit audit(js);
+    // What main-post.ts and events/install.ts do: EventTarget goes on WorkerGlobalScope.prototype,
+    // and the end of the global's chain becomes its prototype.
+    runScript(js, R"js(
+      const workerGlobalScope = Object.getPrototypeOf(Object.getPrototypeOf(globalThis));
+      Object.defineProperty(workerGlobalScope, 'EventTarget', {
+        value: class EventTarget {},
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+      Object.setPrototypeOf(workerGlobalScope, workerGlobalScope.EventTarget.prototype);
+    )js"_kj);
+    KJ_EXPECT(audit.findChanges(js) == kj::none);
+
+    // The same prototype anywhere else in the chain is a change.
+    runScript(js, R"js(
+      const serviceWorkerGlobalScope = Object.getPrototypeOf(globalThis);
+      Object.setPrototypeOf(serviceWorkerGlobalScope, workerGlobalScope.EventTarget.prototype);
+    )js"_kj);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(audit.findChanges(js)) ==
+        "globalThis.__proto__.__proto__: prototype replaced");
+  });
+
+  withFreshContext([](jsg::Lock& js, const Worker::Api&) {
+    PerIsolateBootstrapAudit audit(js);
+    // So is any other object at the end of the chain.
+    runScript(js, R"js(
+      const workerGlobalScope = Object.getPrototypeOf(Object.getPrototypeOf(globalThis));
+      Object.setPrototypeOf(workerGlobalScope, Object.prototype);
+    )js"_kj);
+    KJ_EXPECT(KJ_ASSERT_NONNULL(audit.findChanges(js)) ==
+        "globalThis.__proto__.__proto__.__proto__: prototype replaced");
   });
 }
 

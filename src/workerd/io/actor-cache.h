@@ -273,6 +273,10 @@ class ActorCacheInterface: public ActorCacheOps, public kj::PtrTarget {
     // cancelDeferredAlarmDeletion() are called.  Caller should attach it to a promise
     // representing the alarm handler's execution.
     kj::Own<void> deferredDelete;
+    // When set, overrides the scheduler's timestamp as the `scheduledTime` delivered to the
+    // alarm handler (used when an overdue stored alarm runs despite a scheduler timestamp
+    // mismatch).
+    kj::Maybe<kj::Date> scheduledTime = kj::none;
   };
 
   // Call when entering the alarm handler.

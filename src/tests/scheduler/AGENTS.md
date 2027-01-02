@@ -7,7 +7,7 @@ modules (`scheduler-modules.capnp`):
 
 | Cell | Implementation | Flags |
 | --- | --- | --- |
-| `scheduler-cpp` | `Scheduler` in `api/basics.{h,c++}` | those the variant's date gives, so `set_tostring_tag` differs between `@` and `@all-compat-flags` |
+| `scheduler-cpp` | `Scheduler` in `api/scheduler.{h,c++}` | those the variant's date gives, so `set_tostring_tag` differs between `@` and `@all-compat-flags` |
 | `scheduler-opt-in-cpp` | the same | also `set_tostring_tag` at either date, `spec_compliant_property_attributes` and `immutable_api_prototypes` (`--experimental`) |
 | `scheduler-ts`, `scheduler-opt-in-ts` | `src/per_isolate/scheduler.ts`, under the `TS_SCHEDULER` autogate | as the C++ cell of the same name |
 

@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -13,12 +14,25 @@ use std::time::Duration;
 use cluster_logic::lease::Timing;
 use serde::Deserialize;
 use serde::Serialize;
+use tokio::sync::watch;
 
 use crate::Bucket;
 use crate::Error;
 use crate::Guard;
 use crate::Result;
 use crate::Version;
+
+/// Which Durable Object namespaces are currently advertised by at least one live
+/// non-draining cluster node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServedNamespaces {
+    /// At least one live non-draining legacy node omits `namespaces` and may
+    /// serve any namespace.
+    All,
+    /// Exact sorted, deduplicated set of `namespace_hash` values advertised
+    /// across all live non-draining nodes.
+    Only(Vec<String>),
+}
 
 /// One instance's record in `nodes/<node>.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,8 +84,6 @@ struct PeerTable {
     list_seq: u64,
     list_ok_seq: u64,
     list_err_seq: u64,
-    /// Dead peers whose records remain, as of the last listing.
-    dead: Vec<String>,
     /// This instance left the cluster: it renews its record no more.
     left: bool,
     /// This instance drains, which its record says from its next renewal.
@@ -84,14 +96,30 @@ struct PeerTable {
 /// Shareable handle to a [`Registry`]'s peer table so multiple threads in one process share the
 /// coordinator's `nodes/` listings, `draining` state, and `left` flag without duplicating bucket
 /// list loops.
-#[derive(Clone, Default)]
-pub struct SharedPeers(Arc<Mutex<PeerTable>>);
+#[derive(Clone)]
+pub struct SharedPeers {
+    table: Arc<Mutex<PeerTable>>,
+    membership: watch::Sender<u64>,
+}
+
+impl Default for SharedPeers {
+    fn default() -> Self {
+        Self {
+            table: Arc::new(Mutex::new(PeerTable::default())),
+            membership: watch::channel(0).0,
+        }
+    }
+}
 
 impl SharedPeers {
     fn lock(&self) -> MutexGuard<'_, PeerTable> {
-        self.0
+        self.table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn notify_membership(&self) {
+        self.membership.send_modify(|v| *v = v.wrapping_add(1));
     }
 }
 
@@ -322,9 +350,8 @@ impl Registry {
     }
 
     /// Expire this instance's record on a clean shutdown, so peers stop
-    /// routing to it before its lease would have run out and adopt its
-    /// alarms. The record goes once they have. A renewal of ours that lands
-    /// first is expired too; no renewal starts after this.
+    /// routing to it before its lease would have run out. A renewal of ours
+    /// that lands first is expired too; no renewal starts after this.
     pub async fn deregister(&self) -> Result<()> {
         self.leave();
         let Some(mut version) = self.own.take() else {
@@ -411,26 +438,19 @@ impl Registry {
         self.fetch(node, now_ms).await
     }
 
-    /// Reads a peer's record from the bucket (and sweeps long-dead records with no alarms) without
+    /// Reads a peer's record from the bucket (and sweeps long-dead records) without
     /// mutating the shared peer table.
     async fn read_node(&self, node: &str, now_ms: u64) -> Result<FetchedNode> {
         let Some((body, _)) = self.bucket.get(&node_key(node)).await? else {
             return Ok(FetchedNode::Absent);
         };
         let record: NodeRecord = serde_json::from_slice(&body)?;
-        if record.expires_ms + DEAD_RECORD_TTLS * self.ttl_ms < now_ms
-            && self
-                .bucket
-                .list(&format!("alarms/{node}/"))
-                .await?
-                .is_empty()
-        {
+        if record.expires_ms + DEAD_RECORD_TTLS * self.ttl_ms < now_ms {
             // A fenced or crashed instance leaves its record, every restart
             // adds one, and every listing read them all: 40 after an
             // afternoon of fleet tests. One this long expired belongs to a
             // process that fenced long ago; were it still running, its next
-            // renewal's conditional write would fail and fence it. It stays
-            // while it has alarms, so that survivors find them. No process
+            // renewal's conditional write would fail and fence it. No process
             // takes its node id again, so a late copy of this deletion
             // (`http::Repeat::Delete`) deletes nothing written since.
             self.bucket.delete(&node_key(node)).await?;
@@ -543,23 +563,31 @@ impl Registry {
         }
         let listed_map: BTreeMap<_, _> =
             peers.iter().map(|p| (p.node.clone(), p.clone())).collect();
-        let dead: Vec<_> = nodes
-            .into_iter()
-            .filter(|n| !listed_map.contains_key(*n))
-            .map(str::to_owned)
-            .collect();
         let mut live: Vec<_> = peers.iter().map(|p| p.node.clone()).collect();
         live.sort();
-        let mut table = self.shared.lock();
-        // Listings overlap (`Leadership::successor` lists too): the latest
-        // started is kept. `now_ms` is when this one started, or earlier.
-        if table.listing.as_ref().is_none_or(|(at, _)| *at <= now_ms) {
-            table.listed = listed_map;
-            table.dead = dead;
-            table.listing = Some((now_ms, live));
+        let changed = {
+            let mut table = self.shared.lock();
+            // Listings overlap (`Leadership::successor` lists too): the latest
+            // started is kept. `now_ms` is when this one started, or earlier.
+            if table.listing.as_ref().is_none_or(|(at, _)| *at <= now_ms) {
+                let changed = membership_changed(&table.listed, &listed_map);
+                table.listed = listed_map;
+                table.listing = Some((now_ms, live));
+                changed
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.shared.notify_membership();
         }
-        drop(table);
         Ok(peers)
+    }
+
+    /// Subscribes to changes in the live peer set, draining flags, or
+    /// advertised namespaces observed by [`Registry::peers`].
+    pub fn subscribe_membership(&self) -> watch::Receiver<u64> {
+        self.shared.membership.subscribe()
     }
 
     /// Whether the most recently started listing whose outcome is known
@@ -595,15 +623,54 @@ impl Registry {
         self.serving_where(now_ms, |_| true)
     }
 
-    /// The live, non-draining nodes as of the last listing that may adopt
-    /// alarms for `namespace`: those advertising `namespace`, plus legacy
-    /// nodes whose record omits `namespaces` (`None`).
+    /// Whether `node` held a non-draining lease past `now_ms` at the last listing.
+    pub fn listed_serving(&self, node: &str, now_ms: u64) -> bool {
+        self.shared
+            .lock()
+            .listed
+            .get(node)
+            .is_some_and(|r| r.expires_ms > now_ms && !r.draining)
+    }
+
+    /// Where `node` listens, while the last listing has it live and not draining.
+    pub fn serving_address(&self, node: &str, now_ms: u64) -> Option<String> {
+        self.shared
+            .lock()
+            .listed
+            .get(node)
+            .filter(|r| r.expires_ms > now_ms && !r.draining)
+            .map(|r| r.address.clone())
+    }
+
+    /// The live, non-draining nodes as of the last listing that serve `namespace`:
+    /// those advertising `namespace`, plus legacy nodes whose record omits
+    /// `namespaces` (`None`).
     pub fn serving_nodes_for(&self, namespace: &str, now_ms: u64) -> Vec<String> {
         self.serving_where(now_ms, |r| {
             r.namespaces
                 .as_ref()
                 .is_none_or(|ns| ns.iter().any(|n| n == namespace))
         })
+    }
+
+    /// The union of `namespace_hash` values advertised by live non-draining
+    /// nodes as of the last listing, or [`ServedNamespaces::All`] if any live
+    /// non-draining legacy node omits `namespaces`.
+    pub fn served_namespaces(&self, now_ms: u64) -> ServedNamespaces {
+        let table = self.shared.lock();
+        let mut union = BTreeSet::new();
+        for record in table
+            .listed
+            .values()
+            .filter(|r| r.expires_ms > now_ms && !r.draining)
+        {
+            match &record.namespaces {
+                None => return ServedNamespaces::All,
+                Some(namespaces) => union.extend(namespaces.iter().cloned()),
+            }
+        }
+        drop(table);
+        ServedNamespaces::Only(union.into_iter().collect())
     }
 
     fn serving_where(&self, now_ms: u64, mut keep: impl FnMut(&NodeRecord) -> bool) -> Vec<String> {
@@ -615,16 +682,24 @@ impl Registry {
             .map(|r| r.node.clone())
             .collect()
     }
+}
 
-    /// Whether `node` has a record, live or not.
-    pub async fn recorded(&self, node: &str) -> Result<bool> {
-        Ok(self.bucket.get(&node_key(node)).await?.is_some())
+/// Whether `next` differs from `prev` in live node IDs, draining flags,
+/// addresses, or advertised namespaces (ignoring routine `expires_ms` / `write`
+/// lease renewals so steady-state listings do not wake observers).
+fn membership_changed(
+    prev: &BTreeMap<String, NodeRecord>,
+    next: &BTreeMap<String, NodeRecord>,
+) -> bool {
+    if prev.len() != next.len() {
+        return true;
     }
-
-    /// Dead nodes whose records remain, as of the last listing.
-    pub fn dead(&self) -> Vec<String> {
-        self.shared.lock().dead.clone()
-    }
+    prev.iter().zip(next.iter()).any(|((ka, a), (kb, b))| {
+        ka != kb
+            || a.address != b.address
+            || a.draining != b.draining
+            || a.namespaces != b.namespaces
+    })
 }
 
 /// How many lease lifetimes past its expiry a node record is deleted.

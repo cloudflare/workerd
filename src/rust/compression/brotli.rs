@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! brotli's encoder and decoder, from the C library (`@brotli`), allocating through an
-//! [`Allocator`].
+//! [`alloc::Allocator`].
 
 #![allow(unsafe_code, reason = "brotli's C API")]
 
@@ -11,10 +11,9 @@ use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_void;
-use std::ptr::NonNull;
 
 use crate::alloc;
-use crate::alloc::Allocator;
+use crate::alloc::AllocatedHandle;
 use crate::output::Output;
 
 pub const BROTLI_OPERATION_PROCESS: c_int = 0;
@@ -95,12 +94,19 @@ pub struct Step<R> {
     pub produced: usize,
 }
 
+unsafe fn free_encoder(state: *mut BrotliEncoderState) {
+    // SAFETY: `AllocatedHandle::drop` passes the live state once.
+    unsafe { BrotliEncoderDestroyInstance(state) };
+}
+
+unsafe fn free_decoder(state: *mut BrotliDecoderState) {
+    // SAFETY: `AllocatedHandle::drop` passes the live state once.
+    unsafe { BrotliDecoderDestroyInstance(state) };
+}
+
 /// A brotli encoder instance.
 pub struct BrotliEncoder {
-    state: NonNull<BrotliEncoderState>,
-    // Boxed because brotli reaches it through its opaque pointer. Declared after `state`, and
-    // `Drop` destroys the state first in any case.
-    allocator: Box<Allocator>,
+    state: AllocatedHandle<BrotliEncoderState>,
 }
 
 // SAFETY: the encoder's state is reachable only through this value, and brotli keeps no
@@ -111,20 +117,17 @@ impl BrotliEncoder {
     /// A new encoder, or `None` if brotli could not allocate it.
     #[must_use]
     pub fn new() -> Option<Self> {
-        let mut allocator = Box::<Allocator>::default();
-        // SAFETY: the allocator is boxed and moves into the encoder, which destroys the state
-        // before dropping it.
+        // SAFETY: `BrotliEncoderCreateInstance` allocates through `opaque`, and `free_encoder`
+        // releases all of those allocations before returning.
         let state = unsafe {
-            BrotliEncoderCreateInstance(
-                Some(alloc::brotli_alloc),
-                Some(alloc::brotli_free),
-                (&raw mut *allocator).cast(),
-            )
+            AllocatedHandle::try_new(
+                |opaque| {
+                    BrotliEncoderCreateInstance(Some(alloc::c_alloc), Some(alloc::c_free), opaque)
+                },
+                free_encoder,
+            )?
         };
-        Some(Self {
-            state: NonNull::new(state)?,
-            allocator,
-        })
+        Some(Self { state })
     }
 
     /// `BrotliEncoderSetParameter()`: whether brotli accepted the parameter.
@@ -170,22 +173,13 @@ impl BrotliEncoder {
 
     #[must_use]
     pub fn live_bytes(&self) -> usize {
-        self.allocator.live_bytes()
-    }
-}
-
-impl Drop for BrotliEncoder {
-    fn drop(&mut self) {
-        // SAFETY: the state is live, and is not used again.
-        unsafe { BrotliEncoderDestroyInstance(self.state.as_ptr()) };
+        self.state.live_bytes()
     }
 }
 
 /// A brotli decoder instance.
 pub struct BrotliDecoder {
-    state: NonNull<BrotliDecoderState>,
-    // As in BrotliEncoder.
-    allocator: Box<Allocator>,
+    state: AllocatedHandle<BrotliDecoderState>,
 }
 
 // SAFETY: as for BrotliEncoder.
@@ -195,19 +189,17 @@ impl BrotliDecoder {
     /// A new decoder, or `None` if brotli could not allocate it.
     #[must_use]
     pub fn new() -> Option<Self> {
-        let mut allocator = Box::<Allocator>::default();
-        // SAFETY: as in BrotliEncoder::new().
+        // SAFETY: `BrotliDecoderCreateInstance` allocates through `opaque`, and `free_decoder`
+        // releases all of those allocations before returning.
         let state = unsafe {
-            BrotliDecoderCreateInstance(
-                Some(alloc::brotli_alloc),
-                Some(alloc::brotli_free),
-                (&raw mut *allocator).cast(),
-            )
+            AllocatedHandle::try_new(
+                |opaque| {
+                    BrotliDecoderCreateInstance(Some(alloc::c_alloc), Some(alloc::c_free), opaque)
+                },
+                free_decoder,
+            )?
         };
-        Some(Self {
-            state: NonNull::new(state)?,
-            allocator,
-        })
+        Some(Self { state })
     }
 
     /// `BrotliDecoderSetParameter()`: whether brotli accepted the parameter.
@@ -253,14 +245,7 @@ impl BrotliDecoder {
 
     #[must_use]
     pub fn live_bytes(&self) -> usize {
-        self.allocator.live_bytes()
-    }
-}
-
-impl Drop for BrotliDecoder {
-    fn drop(&mut self) {
-        // SAFETY: the state is live, and is not used again.
-        unsafe { BrotliDecoderDestroyInstance(self.state.as_ptr()) };
+        self.state.live_bytes()
     }
 }
 

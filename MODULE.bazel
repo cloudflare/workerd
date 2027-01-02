@@ -33,6 +33,10 @@ base_target_platform = use_repo_rule(
 
 base_target_platform(name = "base_target_platform")
 
-# Make local_config_cc available, used for retrieving Windows clang-cl toolchain
-cc_configure = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
-use_repo(cc_configure, "local_config_cc")
+# Single-Xcode configuration for macOS (see //:build/active_xcode.bzl).
+active_xcode = use_repo_rule(
+    "//:build/active_xcode.bzl",
+    "active_xcode",
+)
+
+active_xcode(name = "active_xcode")

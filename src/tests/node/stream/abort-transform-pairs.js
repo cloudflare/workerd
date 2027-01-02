@@ -12,10 +12,17 @@
 // In Node the other half never learns of it and its pending operations stay
 // pending. The C++ streams carry no hook and refuse the registration up
 // front (ledger #5).
+// Without spec_compliant_streams, a pair built on TransformStream lets go
+// of its writable when it errors it, as C++'s controller.error() does, so a
+// write that the readable half's hook releases from backpressure passes its
+// chunk on to the errored readable and rejects with enqueue()'s TypeError.
+// And the internal pairs (`internal`) detach the writer of their writable
+// once it errors, as C++ does, so a later write through it rejects with
+// C++'s TypeError for a closed stream.
 
 import { addAbortSignal, finished } from 'node:stream';
 import { strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 const unsupported = {
   name: 'TypeError',
@@ -55,9 +62,21 @@ function assertRejectsWithAbortError(settled, cause) {
 
 let transformerCancelCalls = 0;
 
+// Without spec_compliant_streams, the encoding transforms give their
+// readable a high-water mark of 1, as C++ does, unless
+// encoder_stream_spec_compliant_backpressure is on, so their first write
+// settles without waiting for a read.
+const encoderParks =
+  tsSpec ||
+  globalThis.Cloudflare.compatibilityFlags[
+    'encoder_stream_spec_compliant_backpressure'
+  ] === true;
+
 // Every transform pair the runtime provides, with a chunk its writable
 // accepts. The identity, encoding and default transforms park a write until
-// a read arrives; the codec pairs settle it at once (`parks`).
+// a read arrives; the codec pairs settle it at once (`parks`). The encoding
+// and default transforms are built on TransformStream (`transformBased`);
+// C++ implements the others as internal streams (`internal`).
 const gzipHeader = new Uint8Array([
   0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
 ]);
@@ -66,31 +85,37 @@ const pairs = {
     make: () => new IdentityTransformStream(),
     chunk: new Uint8Array([1, 2, 3]),
     parks: true,
+    internal: true,
   },
   FixedLengthStream: {
     make: () => new FixedLengthStream(3),
     chunk: new Uint8Array([1, 2, 3]),
     parks: true,
+    internal: true,
   },
   CompressionStream: {
     make: () => new CompressionStream('gzip'),
     chunk: new Uint8Array([1, 2, 3]),
     parks: false,
+    internal: true,
   },
   DecompressionStream: {
     make: () => new DecompressionStream('gzip'),
     chunk: gzipHeader,
     parks: false,
+    internal: true,
   },
   TextEncoderStream: {
     make: () => new TextEncoderStream(),
     chunk: 'abc',
-    parks: true,
+    parks: encoderParks,
+    transformBased: true,
   },
   TextDecoderStream: {
     make: () => new TextDecoderStream(),
     chunk: new Uint8Array([0x61, 0x62, 0x63]),
-    parks: true,
+    parks: encoderParks,
+    transformBased: true,
   },
   TransformStream: {
     make: () =>
@@ -104,11 +129,13 @@ const pairs = {
       }),
     chunk: 'a',
     parks: true,
+    transformBased: true,
   },
   'TransformStream (no transformer)': {
     make: () => new TransformStream(),
     chunk: 'a',
     parks: true,
+    transformBased: true,
   },
 };
 
@@ -118,7 +145,8 @@ const pairs = {
 export const addAbortSignalOnPairReadableErrorsWritable = {
   async test() {
     transformerCancelCalls = 0;
-    for (const [name, { make, chunk, parks }] of Object.entries(pairs)) {
+    for (const [name, entry] of Object.entries(pairs)) {
+      const { make, chunk, parks, transformBased, internal } = entry;
       const pair = make();
       const ac = new AbortController();
       if (!usingTsImpl) {
@@ -138,9 +166,30 @@ export const addAbortSignalOnPairReadableErrorsWritable = {
       );
       const reason = new Error(`abandon ${name}`);
       ac.abort(reason);
-      if (parks) assertRejectsWithAbortError(await outcome(write), reason);
+      if (parks && transformBased && !tsSpec) {
+        const settled = await outcome(write);
+        strictEqual(settled.status, 'rejected', name);
+        strictEqual(settled.reason.name, 'TypeError', name);
+        strictEqual(
+          settled.reason.message,
+          'The readable side of this TransformStream is no longer readable.'
+        );
+      } else if (parks) {
+        assertRejectsWithAbortError(await outcome(write), reason);
+      }
       assertRejectsWithAbortError(await outcome(writer.closed), reason);
-      assertRejectsWithAbortError(await outcome(writer.write(chunk)), reason);
+      const later = await outcome(writer.write(chunk));
+      if (internal && !tsSpec) {
+        strictEqual(later.status, 'rejected', name);
+        strictEqual(later.reason.name, 'TypeError', name);
+        strictEqual(
+          later.reason.message,
+          'This WritableStream has been closed.',
+          name
+        );
+      } else {
+        assertRejectsWithAbortError(later, reason);
+      }
       const settled = await outcome(finishedWritable);
       strictEqual(settled.status, 'fulfilled', name);
       assertAbortError(settled.value, reason);

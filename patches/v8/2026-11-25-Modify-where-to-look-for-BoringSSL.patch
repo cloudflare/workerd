@@ -6,10 +6,10 @@ Subject: Modify where to look for BoringSSL
 workerd names its BoringSSL repository @ssl.
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index e36a7f03c421c5f112f44ce3a483551ca566a9ba..fa5b26b4cdafdb25f40af0ce1861b519cb38af46 100644
+index a91203297fbeafcb426d029b2bc34d493e387034..f5842f05b23bedee174418f9d34689071fb692ab 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -5167,7 +5167,7 @@ v8_library(
+@@ -5107,7 +5107,7 @@ v8_library(
          "@zlib",
          "@zlib//:compression_utils_portable",
      ] + select({

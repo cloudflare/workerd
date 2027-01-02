@@ -10,7 +10,7 @@
 // class-strategy side).
 
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 // A writer.write() issued from inside size() lands in the sink FIRST:
 // the re-entrant write's chunk is enqueued while the outer chunk is
@@ -61,7 +61,7 @@ export const releaseLockInsideSize = {
     writer = ws.getWriter();
     await rejects(writer.write('x'), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'This writer has been released'
         : 'This WritableStream writer has been released.',
     });
@@ -163,7 +163,7 @@ export const sizeConsultedForWriteInsideSinkClose = {
       const close = writer.close();
       await scheduler.wait(0);
       strictEqual(sizeCalls, 1);
-      if (throws && !usingTsImpl) {
+      if (throws && !tsSpec) {
         await rejects(inner, { message: 'size' });
       } else {
         // The close in flight is checked before the erroring state, so

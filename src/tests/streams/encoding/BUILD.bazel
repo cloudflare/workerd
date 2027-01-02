@@ -23,12 +23,30 @@ wd_test(
     data = encoding_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "encoding-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = encoding_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag, pinning the
 # spec-aligned sides of pedantic-gated behaviors.
 wd_test(
     size = "large",
     src = "encoding-cpp-pedantic.wd-test",
     all_autogates_variant_excludes = ["ts-web-streams"],
+    data = encoding_suite_srcs,
+)
+
+# The TypeScript cell without spec_compliant_streams plus pedantic_wpt,
+# which that mode consults where C++ does.
+wd_test(
+    size = "large",
+    src = "encoding-ts-compat-pedantic.wd-test",
+    args = ["--experimental"],
     data = encoding_suite_srcs,
 )
 
@@ -52,6 +70,15 @@ wd_test(
     generate_all_compat_flags_variant = False,
 )
 
+# The TypeScript legacy cell with spec_compliant_streams.
+wd_test(
+    size = "large",
+    src = "encoding-ts-legacy-spec.wd-test",
+    args = ["--experimental"],
+    data = encoding_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
 wd_test(
     size = "large",
     src = "encoding-cpp-legacy-bp.wd-test",
@@ -64,6 +91,20 @@ wd_test(
     size = "large",
     src = "encoding-cpp-legacy-hwm.wd-test",
     all_autogates_variant_excludes = ["ts-web-streams"],
+    data = encoding_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "encoding-ts-legacy-bp.wd-test",
+    data = encoding_suite_srcs,
+    generate_all_compat_flags_variant = False,
+)
+
+wd_test(
+    size = "large",
+    src = "encoding-ts-legacy-hwm.wd-test",
     data = encoding_suite_srcs,
     generate_all_compat_flags_variant = False,
 )

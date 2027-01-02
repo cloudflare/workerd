@@ -7,7 +7,7 @@
 // Both take USVStrings, so encoding to UTF-8 never meets a lone surrogate.
 
 import type { SearchParamsEntry } from './backend';
-import type { InternalArrayHelpers } from './internal-array';
+import type { InternalArrayHelpers } from '../internal-array';
 
 const {
   StringPrototypeCharCodeAt,
@@ -31,7 +31,7 @@ const TextDecoderDecode: (
   options?: TextDecodeOptions
 ) => string = uncurryThis(TextDecoder.prototype.decode);
 
-const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
+const { internalArray } = require('internal-array') as InternalArrayHelpers;
 
 // UTF-8 decode without BOM: a leading U+FEFF is kept.
 const kDecoder = new TextDecoder('utf-8', {

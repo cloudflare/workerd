@@ -128,6 +128,14 @@ class InputGate {
   // actor should be shut down in this case. This promise never resolves, only rejects.
   kj::Promise<void> onBroken();
 
+  bool isBroken() const {
+    return brokenException != kj::none;
+  }
+
+  bool isLocked() const {
+    return lockCount > 0;
+  }
+
  private:
   Hooks& hooks;
 

@@ -1,0 +1,22 @@
+using Workerd = import "/workerd/workerd.capnp";
+using EventsModules = import "events-modules.capnp";
+
+# Runs the events benchmarks against the C++ EventTarget and Event
+# (api/basics.h), with byte-for-byte the same modules as
+# events-ts.wd-bench.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "events-cpp",
+      worker = (
+        modules = EventsModules.modules,
+        bindings = [(name = "serviceWorker", service = "events-service-worker-cpp")],
+      )
+    ),
+    ( name = "events-service-worker-cpp",
+      worker = (
+        serviceWorkerScript = embed "service-worker.js",
+      )
+    ),
+  ],
+);

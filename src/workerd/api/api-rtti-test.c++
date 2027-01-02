@@ -163,5 +163,29 @@ KJ_TEST("RTTI export discovers Rust modules and their referenced structs without
   KJ_EXPECT(foundModule);
 }
 
+KJ_TEST("RTTI export describes the Rust MemoryCache, which no module exports") {
+  auto module = jsg::alloc<RTTIModule>();
+  auto bytes = module->exportTypes(kj::str("2026-01-01"), kj::heapArray<kj::String>(0));
+  auto words = kj::heapArray<capnp::word>(bytes.size() / sizeof(capnp::word));
+  words.asBytes().copyFrom(bytes);
+  capnp::FlatArrayMessageReader reader(words);
+  auto root = reader.getRoot<jsg::rtti::StructureGroups>();
+
+  bool foundCache = false;
+  for (auto group: root.getGroups()) {
+    for (auto structure: group.getStructures()) {
+      if (structure.getTsName() != "MemoryCache") continue;
+      foundCache = true;
+      KJ_EXPECT(!structure.getTsRoot());
+      bool foundRead = false;
+      for (auto member: structure.getMembers()) {
+        if (member.isMethod() && member.getMethod().getName() == "read") foundRead = true;
+      }
+      KJ_EXPECT(foundRead);
+    }
+  }
+  KJ_EXPECT(foundCache);
+}
+
 }  // namespace
 }  // namespace workerd::api

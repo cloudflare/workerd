@@ -9,7 +9,7 @@
 // to content verification).
 
 import { strictEqual, ok, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 function filledSabView(length, byte) {
   const sab = new SharedArrayBuffer(length);
@@ -57,20 +57,19 @@ function assertAllBytes(bytes, expectedLength, expectedByte) {
 }
 
 // A SAB-backed view piped through CompressionStream. DIVERGENCE: C++
-// copies the shared bytes and round-trips them; the TypeScript
-// CompressionStream write path REJECTS SharedArrayBuffer-backed views
-// per spec ('The provided value is not of type (ArrayBuffer or
-// ArrayBufferView)') even though its identity stream accepts them (see
-// the next test; the compression suite's sharedArrayBufferChunkDiverges
-// pins the direct-write shape). The shared buffer is untouched either
-// way.
+// copies the shared bytes and round-trips them, as TypeScript does without
+// spec_compliant_streams; with the flag, the TypeScript CompressionStream
+// write path REJECTS SharedArrayBuffer-backed views per spec, even though
+// its identity stream accepts them (see the next test; the compression
+// suite's sharedArrayBufferChunkDiverges pins the direct-write shape). The
+// shared buffer is untouched either way.
 export const sabViewThroughCompressionRoundTrip = {
   async test() {
     const view = filledSabView(100, 0x41);
     const compressed = streamOf(view).pipeThrough(
       new CompressionStream('gzip')
     );
-    if (usingTsImpl) {
+    if (tsSpec) {
       await rejects(
         drainToBytes(compressed.pipeThrough(new DecompressionStream('gzip'))),
         {

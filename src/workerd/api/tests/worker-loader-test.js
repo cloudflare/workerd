@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 import { WorkerEntrypoint, DurableObject } from 'cloudflare:workers';
 import assert from 'node:assert';
+import { WASM_ADD_BYTES } from 'wasm-add';
 // This module itself, to find its test cases (see the end of the file).
 import * as cases from 'worker';
 
@@ -639,15 +640,6 @@ export let moduleTypes = {
 // Test WASM module support
 export let wasmModules = {
   async test(ctrl, env, ctx) {
-    // Create a simple WASM module that exports an add function
-    // (module (func (export "add") (param i32 i32) (result i32) (local.get 0) (local.get 1) (i32.add)))
-    const wasmBytes = new Uint8Array([
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60,
-      0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01,
-      0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20,
-      0x00, 0x20, 0x01, 0x6a, 0x0b,
-    ]);
-
     let worker = env.loader.get('wasmModules', () => {
       return {
         compatibilityDate: '2025-01-01',
@@ -667,7 +659,7 @@ export let wasmModules = {
             `,
           },
           'math.wasm': {
-            wasm: wasmBytes,
+            wasm: WASM_ADD_BYTES,
           },
         },
       };
@@ -1336,6 +1328,56 @@ export let doStubAsTail = {
 
     let event = await tailReceiver.wait();
     assert.strictEqual(event[0].logs[0].message[0], 'hello from tailed worker');
+  },
+};
+
+// A stub that one request loaded, which another request then uses.
+let storedStub;
+
+export class StoredStubUser extends WorkerEntrypoint {
+  getEntrypoint() {
+    storedStub.getEntrypoint();
+  }
+  getDurableObjectClass() {
+    storedStub.getDurableObjectClass();
+  }
+}
+
+// A stub belongs to the request that loaded it, as other I/O objects do.
+export let stubFromAnotherRequest = {
+  async test(ctrl, env, ctx) {
+    storedStub = env.loader.load({
+      compatibilityDate: '2025-01-01',
+      mainModule: 'foo.js',
+      modules: {
+        'foo.js': `
+          import {DurableObject} from "cloudflare:workers";
+          export default { greet(name) { return "Hello, " + name; } }
+          export class Actor extends DurableObject {}
+        `,
+      },
+    });
+    const error = {
+      name: 'Error',
+      message:
+        'Cannot perform I/O on behalf of a different request. I/O objects (such as streams, ' +
+        'request/response bodies, and others) created in the context of one request handler ' +
+        "cannot be accessed from a different request's handler. This is a limitation of " +
+        'Cloudflare Workers which allows us to improve overall performance. ' +
+        '(I/O type: WorkerStubChannel)',
+    };
+    await assert.rejects(
+      () => ctx.exports.StoredStubUser.getEntrypoint(),
+      error
+    );
+    await assert.rejects(
+      () => ctx.exports.StoredStubUser.getDurableObjectClass(),
+      error
+    );
+
+    // It still works in the request that loaded it.
+    let result = await storedStub.getEntrypoint().greet('Alice');
+    assert.strictEqual(result, 'Hello, Alice');
   },
 };
 

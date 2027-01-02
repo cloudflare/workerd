@@ -11,16 +11,7 @@ export default {
   },
   'blob/Blob-array-buffer.any.js': {},
   'blob/Blob-bytes.any.js': {},
-  'blob/Blob-constructor-detached-buffer.any.js': {
-    comment:
-      'The tests detach buffers with a structured-clone transfer list, which workerd rejects with "Transfer list is not supported"',
-    expectedFailures: [
-      'Blob from a detached ArrayBufferView should be empty',
-      'Blob from a detached ArrayBufferView with offset should be empty',
-      'Blob from a detached ArrayBuffer should be empty',
-      'Blob from a detached ArrayBufferView mixed with string, detached part ignored',
-    ],
-  },
+  'blob/Blob-constructor-detached-buffer.any.js': {},
   'blob/Blob-constructor-dom.window.js': {
     comment: 'Uses DOM platform objects (document, window, HTMLCollection)',
     omittedTests: true,
@@ -137,6 +128,10 @@ export default {
   },
   'reading-data-section/filereader_abort.any.js': {
     comment: 'FileReader is not implemented',
+    omittedTests: true,
+  },
+  'reading-data-section/filereader_detach_in_event.window.js': {
+    comment: 'FileReader and document/iframes are not implemented',
     omittedTests: true,
   },
   'reading-data-section/filereader_error.any.js': {

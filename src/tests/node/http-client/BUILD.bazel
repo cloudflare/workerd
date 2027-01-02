@@ -45,3 +45,14 @@ wd_test(
     sidecar = "http-servers",
     sidecar_port_bindings = http_client_ports,
 )
+
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = http_client_size,
+    src = "http-client-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = http_client_suite_srcs,
+    sidecar = "http-servers",
+    sidecar_port_bindings = http_client_ports,
+)

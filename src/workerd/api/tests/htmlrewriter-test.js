@@ -10,10 +10,11 @@ import {
 } from 'node:assert';
 
 // Whether a TransformStream takes all of a test's writes before anything reads them. The
-// TypeScript streams' one holds at most one chunk until it is read, so their tests start reading
+// TypeScript streams' one, under spec_compliant_streams, holds at most one chunk until it is read, so their tests start reading
 // before they write.
 const transformStreamBuffers =
-  !globalThis.Cloudflare.compatibilityFlags['typescript_implemented_streams'];
+  !globalThis.Cloudflare.compatibilityFlags['typescript_implemented_streams'] ||
+  !globalThis.Cloudflare.compatibilityFlags['spec_compliant_streams'];
 
 const arrayIterator = [][Symbol.iterator]();
 const arrayIteratorPrototype = Object.getPrototypeOf(

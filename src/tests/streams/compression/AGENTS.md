@@ -13,9 +13,9 @@ behind the `TS_WEB_STREAMS` autogate) are covered. The TS pair drives
 codec output is parity by construction and divergences live in the stream
 wrappers. With it on, the factory still validates its arguments in C++ but
 returns the Rust `CompressionCodec` (`src/rust/compression-codec`, over the
-`compression` crate's `CodecStage`, which deflates with zlib-rs whatever
-`COMPRESSION_RS` says), while the C++ classes keep the C++ CodecStage:
-codec parity then holds only as far as this suite and WPT pin it. So the
+`compression` crate's `CodecStage`), while the C++ classes keep the C++
+CodecStage: codec parity then holds only as far as this suite and WPT pin
+it. So the
 `compression-ts` cell's `@all-autogates` variant runs the suite against the
 Rust codec; the C++ cells, in every variant, exercise the C++ one.
 
@@ -42,16 +42,18 @@ interface DecompressionStream {
 };
 ```
 
-- **Inheritance divergence (ledger #5):** C++ subclasses `TransformStream`;
-  TypeScript is standalone. `readable`/`writable` placement and
+- **Inheritance divergence (ledger #5):** C++ subclasses `TransformStream`,
+  as TypeScript does without `spec_compliant_streams`; TypeScript with the
+  flag is standalone. `readable`/`writable` placement and
   `constructor.length` (0 vs 1) follow (#5, #6).
 - The format is ToString-coerced exactly once (an object's `toString` runs
   once, both impls); a coerced string outside the four formats throws
   `TypeError` "The compression format must be either 'deflate',
   'deflate-raw', 'gzip' or 'brotli'." — but non-string arguments diverge (#7):
-  TypeScript coerces `undefined` into that same validation failure, while
-  the C++ jsg layer rejects it at the type boundary ("constructor parameter
-  1 is not of type 'string'."). `null` coerces to `"null"` in both.
+  TypeScript with `spec_compliant_streams` coerces `undefined` into that
+  same validation failure, while the C++ jsg layer, and TypeScript without
+  the flag, reject it at the type boundary ("constructor parameter 1 is not
+  of type 'string'."). `null` coerces to `"null"` in both.
 - The internal codec factory (`nativeOps('compression').newCompressionCodec`)
   is never a
   JS-visible surface.
@@ -67,13 +69,14 @@ interface DecompressionStream {
   (for deflate: the 2-byte zlib header from the first write, the rest at
   close-time flush).
 - **Delivery (#16):** a default read receives a bounded piece of a write's
-  output — at most 64 KiB under TypeScript (the size of the chunks the sink
-  queues), the internal-stream read buffer under C++ (4 KiB; 16 KiB under
-  the `updated-auto-allocate-chunk-size` autogate) — and a BYOB read fills
-  its view in both. A write's output is never a single JS chunk, however
+  output — at most 64 KiB under TypeScript, with or without
+  `spec_compliant_streams` (the size of the chunks the sink queues), 4 KiB
+  under C++ (the internal-stream read buffer) — and
+  a BYOB read fills its view in both. A write's output is never a single JS chunk, however
   large. Output produced before a trailing-junk error goes to the waiting
-  reads first under TypeScript (one piece each; WPT
-  decompression-extra-input); C++ rejects the waiting read (#17).
+  reads first under TypeScript with `spec_compliant_streams` (one piece
+  each; WPT decompression-extra-input); C++, and TypeScript without the
+  flag, reject the waiting read (#17).
 - **Teardown from a read's `then` getter:** under TypeScript resolving a
   read runs inside the write or close that queues the output, so a getter
   that cancels the reader there leaves the rest of the output undelivered.
@@ -91,13 +94,15 @@ interface DecompressionStream {
   are never consulted.
 - **Chunks:** ArrayBuffer, any view (offsets honored), empty and detached
   inputs are accepted by both. Strings (#1) and SharedArrayBuffers incl.
-  SAB-backed views (#2) are accepted and encoded/copied by C++ but rejected
-  by TypeScript per spec (Web IDL BufferSource without [AllowShared]).
+  SAB-backed views (#2) are accepted and encoded/copied by C++, and by
+  TypeScript without `spec_compliant_streams`, but rejected by TypeScript
+  with the flag per spec (Web IDL BufferSource without [AllowShared]).
   Everything else rejects with TypeError (#3 message) — after which the C++
-  stream SURVIVES (later writes flow, clean close) while TypeScript errors
-  both sides, the spec's transform-time error propagation (#4). The
-  TypeScript pair passes WPT's bad-chunks files; the C++ configuration
-  disables compression-bad-chunks.
+  stream SURVIVES (later writes flow, clean close), as without the flag,
+  while TypeScript with the flag errors both sides, the spec's
+  transform-time error propagation (#4). The TypeScript pair passes WPT's
+  bad-chunks files with the flag; the C++ configuration disables
+  compression-bad-chunks.
 - **Corrupt input** (DecompressionStream): the WRITE rejects (TypeError
   "Decompression failed.") and both sides error, in both implementations;
   the failure propagates through downstream pipes to consumers.
@@ -109,7 +114,8 @@ interface DecompressionStream {
   `brotli` always gets these checks, with or without the flag (brotli.js
   runs in the legacy cell too).
 - **Backpressure accounting (#8):** the C++ writer's `desiredSize` is inert
-  (always 1); TypeScript counts the in-flight chunk against the default
+  (always 1), as is TypeScript's without `spec_compliant_streams`;
+  TypeScript with the flag counts the in-flight chunk against the default
   HWM 1 and recovers. `writer.ready` is settled in both (no sustained
   backpressure signal under eager settlement).
 - **BYOB:** the readable is byte-capable in both (legacy parity; WHATWG
@@ -118,13 +124,17 @@ interface DecompressionStream {
   receives the reason re-created across kj under C++ (same type/message
   with `enhanced_error_serialization` pinned, different instance) vs the
   original instance under TS (#9); `writer.closed` gets the ORIGINAL
-  instance in both. Writes after abort: C++ closed-TypeError vs TS original
-  reason (#10). Non-Error reasons are Error-ized by C++, delivered raw by
-  TS (#11). The canceling reader's parked read: C++ rejects with the
-  reason, TS resolves done (#12). `readable.cancel()` errors the writable
-  under TS; C++ leaves it untouched — `writer.closed` stays pending (#13).
+  instance in both. Writes after abort: C++ closed-TypeError (TS without
+  `spec_compliant_streams` too, detaching the writer as C++ does) vs TS
+  original reason (#10). Non-Error reasons are Error-ized by C++, delivered raw by
+  TS (#11). The canceling reader's parked read: C++ (and TS without the
+  flag) rejects with the reason, TS resolves done (#12). `readable.cancel()` errors the writable
+  under TS with `spec_compliant_streams`; C++, and TS without the flag,
+  leave it untouched — `writer.closed` stays pending until the next write,
+  which rejects with the re-created reason (#13).
 - **Reads:** a second concurrent default read rejects under C++ ("single
-  pending read request") and parks under TS (#14); the thenable check runs
+  pending read request"), as under TS without `spec_compliant_streams`,
+  and parks under TS with the flag (#14); the thenable check runs
   once per read (#15). Under TS it runs inside the write delivering the
   chunk; a reader cancel from there stops the delivery, dropping the rest
   of the output, and the write resolves (the writable then errors per
@@ -177,8 +187,12 @@ the tests.
 
 ## Legacy (unflagged) behaviors
 
-Guarded by `compression-cpp-legacy.wd-test` (C++ only,
-`generate_all_compat_flags_variant = False`):
+Guarded by `compression-cpp-legacy.wd-test` (C++,
+`generate_all_compat_flags_variant = False`). `compression-ts-legacy.wd-test`
+runs `legacyInvalidChunkThrowsSynchronously` and
+`legacyAttributesAreOwnProperties` against TypeScript without
+`spec_compliant_streams`, which consults `capture_async_api_throws` and
+`workers_api_getters_setters_on_prototype`:
 
 | Behavior | Asserted by |
 | --- | --- |
@@ -186,7 +200,8 @@ Guarded by `compression-cpp-legacy.wd-test` (C++ only,
 | close() with no data tolerated (empty output) | `legacyCloseWithoutDataTolerated` |
 | close() mid-member tolerated | `legacyTruncatedMemberCloseTolerated` |
 | Invalid chunk throws synchronously; the stream survives | `legacyInvalidChunkThrowsSynchronously` |
+| `readable` and `writable` are own read-only data properties of each instance, writable first, and no prototype has them (no `workers_api_getters_setters_on_prototype`) | `legacyAttributesAreOwnProperties` |
 
-Generic pre-flag internal-stream behaviors (BYOB in-place fills, property
-placement, `[object Object]` stringification) are guarded by the identity
-suite's legacy cell and not repeated here.
+Generic pre-flag internal-stream behaviors (BYOB in-place fills,
+`[object Object]` stringification) are guarded by the identity suite's
+legacy cell and not repeated here.

@@ -140,6 +140,7 @@ jobs:
         env:
           WANTS_BAZELFLARE: ${{ inputs.bazelflare }}
           USE_DISK_CACHE: ${{ inputs.use_disk_cache }}
+          MACOS_USE_LLD: ${{ inputs.macos_use_lld }}
           DEVELOPER_FLAGS: ${{ inputs.developer_flags }}
           EXTRA_BAZEL_ARGS: ${{ inputs.extra_bazel_args }}
           RUNNER_DEVELOPER_FLAGS: ${{ inputs.runner_developer_flags }}
@@ -170,7 +171,27 @@ jobs:
             # entries that will neither be restored nor uploaded.
             echo "build:ci --disk_cache=" >> .local/bazelrc
           fi
+          if [ "$MACOS_USE_LLD" = true ] && [ "${{ runner.os }}" = "macOS" ]; then
+            # Enable Bazel-managed ld64.lld with identical code folding to reduce binary size.
+            echo "build:macos --config=macos_lld_icf" >> .local/bazelrc
+          fi
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # With 200 connections to the remote cache (build/ci.bazelrc), the burst of transfers when
+            # the tests start fills macOS's 128 MiB of network buffers. It then drops packets even on
+            # the loopback interface, and when that lasts 18 seconds, the connection between the Bazel
+            # client and its server breaks in a way the client doesn't notice, so it waits forever.
+            # 32 connections use at most half of the buffers, and builds take no longer.
+            echo "build:ci --remote_max_connections=32" >> .local/bazelrc
+          fi
+          BAZEL_WRAPPER=
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # Fail a build that has hung well before the job's timeout, which has to allow for a cold
+            # cache. While building, none of about 270 builds that passed was quiet for more than 75
+            # seconds.
+            BAZEL_WRAPPER="python3 .github/scripts/stop_when_silent.py 300"
+          fi
           {
+            echo "BAZEL_WRAPPER=$BAZEL_WRAPPER"
             echo "BAZELFLARE=$BAZELFLARE"
             echo "BAZEL_REMOTE_ARGS=$BAZEL_REMOTE_ARGS"
             echo "DEVELOPER_FLAGS=$DEVELOPER_FLAGS"
@@ -195,16 +216,6 @@ jobs:
         uses: ./.github/actions/setup-runner
         with:
           GOOGLESOURCE_COOKIE: ${{ secrets.GOOGLESOURCE_COOKIE }}
-      - name: Setup lld on macOS
-        if: runner.os == 'macOS' && inputs.macos_use_lld
-        run: |
-          # Install lld and link it to /usr/local/bin. We overwrite any existing link, which may
-          # exist from an older pre-installed LLVM version on the runner image.
-          brew update
-          brew install lld@23
-          sudo ln -s -f $(brew --prefix lld@23)/bin/ld64.lld /usr/local/bin/ld64.lld
-          # Enable lld identical code folding to significantly reduce binary size.
-          echo "build:macos --config=macos_lld_icf" >> .bazelrc
       - name: Configure download mirrors
         shell: bash
         run: |
@@ -224,7 +235,7 @@ jobs:
         # built, rather than after the whole build.
         if: ${{ !inputs.lint && (!inputs.run_tests || inputs.build_target != inputs.test_target) }}
         run: |
-          bazel build ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.build_target }}
+          ${{ env.BAZEL_WRAPPER }} bazel build ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.build_target }}
       - name: Lint
         if: inputs.lint
         run: |
@@ -232,7 +243,7 @@ jobs:
       - name: Bazel test
         if: inputs.run_tests
         run: |
-          bazel test ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.test_target }}
+          ${{ env.BAZEL_WRAPPER }} bazel test ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} ${{ inputs.test_target }}
       - name: Parse headers
         # The parse_headers config adds an aspect that only parses the headers of the requested
         # targets, so dependencies need no header parsing support. Only the parsing actions run.
@@ -241,13 +252,15 @@ jobs:
           bazel build --config=parse_headers ${{ env.BAZEL_REMOTE_ARGS }} ${{ env.DEVELOPER_FLAGS }} --config=ci ${{ env.EXTRA_BAZEL_ARGS }} \
             --output_groups=parsed_headers //src/...
       - name: Upload test logs
-        if: always() && inputs.upload_test_logs
+        if: ${{ !cancelled() && inputs.upload_test_logs }}
         uses: actions/upload-artifact@v7
         with:
           name: test-logs-${{ inputs.os_name }}-${{ inputs.arch_name }}${{ inputs.suffix }}.zip
           path: bazel-testlogs/**/test.xml
       - name: Report disk usage (in MB)
-        if: always() && runner.os != 'Windows'
+        if: ${{ !cancelled() && inputs.use_disk_cache && runner.os != 'Windows' }}
+        # Bazel's server may still be busy if stop_when_silent.py killed its client.
+        timeout-minutes: 5
         shell: bash
         run: |
           BAZEL_OUTPUT_BASE=$(bazel info output_base)
@@ -260,7 +273,7 @@ jobs:
           echo "Workspace usage statistics"
           du -ms -t 1 $GITHUB_WORKSPACE
       - name: Report disk usage (in MB)
-        if: always() && runner.os == 'Windows'
+        if: ${{ !cancelled() && inputs.use_disk_cache && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           function Get-SizeMB($path) {
@@ -288,14 +301,14 @@ jobs:
           path: bazel-bin/src/workerd/server/workerd${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
       - name: Upload build statistics
-        if: always() && inputs.run_tests
+        if: ${{ !cancelled() && inputs.run_tests }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.os_name }}${{ inputs.arch_name }}${{ inputs.suffix }}-bazel-profile
           path: '*.bazel-profile.gz'
 
       - name: Drop large Bazel cache files
-        if: always()
+        if: ${{ !cancelled() }}
         # Github has a nominal 10GB of storage for all cached builds associated with a project.
         # Drop large files (>100MB) in our cache to improve shared build cache efficiency. This is
         # particularly helpful for asan and debug builds that produce larger executables. Also
@@ -312,14 +325,15 @@ jobs:
           fi
 
       - name: Bazel shutdown
-        if: always()
+        if: ${{ !cancelled() }}
         # Check that there are no .bazelrc issues that prevent shutdown.
+        timeout-minutes: 5
         run: bazel shutdown
       - name: Drop unused bazelflare cache entries
         # Bazel refreshes the mtime of every disk and repository cache entry it stores or reads, and
         # the cache keeps mtimes, so an entry more than a week old is one that no job saving the
         # cache has used in that time.
-        if: always() && env.BAZELFLARE == 'true'
+        if: ${{ !cancelled() && env.BAZELFLARE == 'true' }}
         shell: bash
         run: |
           find ~/bazel-disk-cache ~/bazel-repository-cache/content_addressable -type f -mtime +7 -delete 2>/dev/null || true

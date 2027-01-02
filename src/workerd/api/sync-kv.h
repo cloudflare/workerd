@@ -6,6 +6,7 @@
 
 #include "actor-state.h"
 
+#include <workerd/io/io-own.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/iterator.h>
 #include <workerd/util/sqlite-kv.h>

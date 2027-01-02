@@ -1,0 +1,28 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# readable-byte-cpp-no-auto-allocate.wd-test against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate), without
+# spec_compliant_streams: the implementation reproduces the C++ behaviors,
+# including the 16 KiB buffer of a default read under the experimental
+# streams_no_default_auto_allocate_chunk_size flag.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-readable-byte-ts-no-auto-allocate",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "flag-no-auto-allocate-main.js"),
+          (name = "flag-no-auto-allocate", esModule = embed "flag-no-auto-allocate.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          "streams_no_default_auto_allocate_chunk_size",
+          "experimental",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

@@ -282,7 +282,8 @@ Encoding getEncodingForLabel(kj::StringPtr label) {
 
 }  // namespace
 
-kj::Maybe<IcuDecoder> IcuDecoder::create(Encoding encoding, bool fatal, bool ignoreBom) {
+kj::Maybe<IcuDecoder> IcuDecoder::create(
+    Encoding encoding, DecoderFatal fatal, DecoderIgnoreBom ignoreBom) {
   UErrorCode status = U_ZERO_ERROR;
   // Per the WHATWG encoding spec (section 10.1.1), GBK's decoder is gb18030's decoder.
   // https://encoding.spec.whatwg.org/#gbk-decoder
@@ -488,7 +489,8 @@ jsg::Ref<TextDecoder> TextDecoder::constructor(jsg::Lock& js,
   }
 
   return js.alloc<TextDecoder>(
-      JSG_REQUIRE_NONNULL(IcuDecoder::create(encoding, fatal, options.ignoreBOM.orDefault(false)),
+      JSG_REQUIRE_NONNULL(IcuDecoder::create(encoding, DecoderFatal(fatal),
+                              DecoderIgnoreBom(options.ignoreBOM.orDefault(false))),
           RangeError, errorMessage(getEncodingId(encoding))),
       options);
 }
@@ -544,7 +546,9 @@ kj::Maybe<kj::Own<jsg::Wrappable>> TextDecoder::snapshotClone() const {
           LegacyDecoder(dec.getEncoding(), DecoderFatal(getFatal())), ctorOptions));
     }
     KJ_CASE_ONEOF(dec, IcuDecoder) {
-      KJ_IF_SOME(fresh, IcuDecoder::create(dec.getEncoding(), getFatal(), getIgnoreBom())) {
+      KJ_IF_SOME(fresh,
+          IcuDecoder::create(
+              dec.getEncoding(), DecoderFatal(getFatal()), DecoderIgnoreBom(getIgnoreBom()))) {
         return ownAsWrappable(kj::refcounted<TextDecoder>(kj::mv(fresh), ctorOptions));
       }
       return kj::none;

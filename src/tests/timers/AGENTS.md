@@ -2,36 +2,35 @@
 
 An informal specification of the globals `setTimeout()`, `clearTimeout()`,
 `setInterval()`, `clearInterval()`, `queueMicrotask()`, `setImmediate()` and
-`clearImmediate()` as implemented in workerd, kept in lockstep with the test
-suite in this directory. **The tests are the normative artifact.** The cells
-run the same modules (`timers-modules.capnp`):
+`clearImmediate()` as implemented in workerd (`src/per_isolate/timers.ts`),
+kept in lockstep with the test suite in this directory. **The tests are the
+normative artifact.** The cells run the same modules
+(`timers-modules.capnp`):
 
-| Cell | Implementation | Flags the suite branches on |
-| --- | --- | --- |
-| `timers-cpp` | `api/global-scope.{h,c++}` | `nodejs_compat_v2` |
-| `timers-opt-in-cpp` | the same, with the dateless WebIDL opt-in | also `spec_compliant_property_attributes` (`--experimental`); `nodejs_compat`, which implies `nodejs_compat_v2` only at the newest date |
-| `timers-ts`, `timers-opt-in-ts` | `src/per_isolate/timers.ts`, under the `TS_TIMERS` autogate | as the C++ cell of the same name |
+| Cell | Flags the suite branches on |
+| --- | --- |
+| `timers` | `nodejs_compat_v2` |
+| `timers-opt-in` | also `spec_compliant_property_attributes` (`--experimental`); `nodejs_compat`, which implies `nodejs_compat_v2` only at the newest date |
 
-`which-impl.js` reads the flags; a cell's `USING_TS_IMPL` binding says which
-implementation it means to run. Every cell sets `no_nodejs_global_timers`,
-since at newer dates `nodejs_compat` replaces the globals with node:timers'.
-The C++ cells have no `@all-autogates` variant, since enabling every
-autogate enables `TS_TIMERS`.
+`flags.js` reads the flags. Every cell sets `no_nodejs_global_timers`, since
+at newer dates `nodejs_compat` replaces the globals with node:timers'.
 
-The TypeScript functions check the receiver and convert the arguments, then
-schedule through the C++ methods (`nativeOps('timers')` in
-`api/per-isolate-native-ops.c++`), so a timer set by either implementation
-behaves the same, and both draw ids from the global scope's generator.
+The functions check the receiver and convert the arguments, then schedule
+through the global scope's C++ methods (`nativeOps('timers')` in
+`api/per-isolate-native-ops.c++`), which also back node:timers'
+`setImmediate()` and `clearImmediate()`.
 
 ## Core semantics
 
 - **Placement:** writable, enumerable, configurable data properties of the
   global scope's prototype, whatever the flags; not own properties of the
   global (`api-surface.js`). `setImmediate()` and `clearImmediate()` are
-  there only under `nodejs_compat_v2`.
+  there only under `nodejs_compat_v2`. They follow the properties JSG
+  registers there, so `for...in` over the global visits them after those.
 - **Shape:** ordinary functions with their names, not constructors, with no
   `prototype`. `length` is 0, or 1 under
-  `spec_compliant_property_attributes`.
+  `spec_compliant_property_attributes`. `Function.prototype.toString()`
+  gives their source.
 - **Receiver:** `undefined`, `null` or the global; anything else throws
   JSG's illegal-invocation `TypeError`, before any argument is looked at
   (`arguments.js`).
@@ -41,7 +40,10 @@ behaves the same, and both draw ids from the global scope's generator.
   before the delay is converted.
 - **Delays:** converted with ToNumber, once, so a Symbol or a BigInt throws
   `TypeError` and what an object's conversion throws propagates as it is.
-  `undefined`, `NaN` and negative delays are 0 (`scheduling.js`).
+  Code the conversion runs (`valueOf()`, `Symbol.toPrimitive`) has frames of
+  `workerd:per-isolate/timers` between it and the caller, which the stack of
+  an error thrown there shows (`errors.js`). `undefined`, `NaN` and negative
+  delays are 0 (`scheduling.js`).
 - **Ids:** `setTimeout()` and `setInterval()` return consecutive positive
   integers from one sequence. `clearTimeout()` and `clearInterval()` require
   an argument, convert it with ToNumber unless it is `null` or `undefined`,
@@ -68,13 +70,3 @@ behaves the same, and both draw ids from the global scope's generator.
   replace (`pollution.js`). What user code supplies runs as JSG runs it: the
   conversion of a delay or an id, and the callbacks.
 
-## Ledger
-
-Where the TypeScript implementation differs from the C++. Each row is pinned
-on both sides with a `usingTsImpl` branch.
-
-| # | Area | C++ | TypeScript | Test |
-| --- | --- | --- | --- | --- |
-| 1 | `Function.prototype.toString()` | `function setTimeout() { [native code] }` | the function's source | `api-surface.js` |
-| 2 | Code run by the conversion of an argument (`valueOf()`, `Symbol.toPrimitive`) | called from the caller's frame | frames of `workerd:per-isolate/timers` in between, which the stack of an error thrown there shows | `errors.js` |
-| 3 | Position among the properties of the global scope's prototype, which `for...in` over the global follows | where `global-scope.h` registers them, before `fetch` | after the properties JSG registers | `api-surface.js` |

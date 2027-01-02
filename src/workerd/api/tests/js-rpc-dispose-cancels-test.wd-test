@@ -11,7 +11,7 @@ const unitTests :Workerd.Config = (
     ( name = "js-rpc-dispose-cancels",
       worker = (
         modules = .modules,
-        compatibilityFlags = ["nodejs_compat", "rpc", "rpc_dispose_cancels_call"],
+        compatibilityFlags = ["nodejs_compat", "rpc", "enable_weak_ref", "rpc_dispose_cancels_call"],
         bindings = [
           (name = "SELF", service = (name = "js-rpc-dispose-cancels", entrypoint = "Callee")),
           (name = "UNFLAGGED", service = (name = "js-rpc-dispose-legacy", entrypoint = "Callee")),
@@ -22,7 +22,7 @@ const unitTests :Workerd.Config = (
     ( name = "js-rpc-dispose-legacy",
       worker = (
         modules = .modules,
-        compatibilityFlags = ["nodejs_compat", "rpc", "no_rpc_dispose_cancels_call"],
+        compatibilityFlags = ["nodejs_compat", "rpc", "enable_weak_ref", "no_rpc_dispose_cancels_call"],
         bindings = [
           (name = "SELF", service = (name = "js-rpc-dispose-legacy", entrypoint = "Callee")),
           (name = "UNFLAGGED", service = (name = "js-rpc-dispose-legacy", entrypoint = "Callee")),
@@ -43,6 +43,7 @@ const unitTests :Workerd.Config = (
       )
     ),
   ],
+  v8Flags = ["--expose-gc"],
 );
 
 const modules :List(Workerd.Worker.Module) = [

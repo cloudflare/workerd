@@ -70,6 +70,10 @@ const SetCtor = Set;
 const StringCtor = String;
 const SymbolCtor = Symbol;
 const TypeErrorCtor = TypeError;
+const EvalErrorCtor = EvalError;
+const ReferenceErrorCtor = ReferenceError;
+const SyntaxErrorCtor = SyntaxError;
+const URIErrorCtor = URIError;
 const Uint8ArrayCtor = Uint8Array;
 const WeakMapCtor = WeakMap;
 const WeakRefCtor = WeakRef;
@@ -93,6 +97,10 @@ const ObjectHasOwn = Object.hasOwn;
 const ObjectKeys = Object.keys;
 const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
+
+// The global object itself, captured before user code can overwrite the
+// `globalThis` property.
+const GlobalThis = globalThis as object;
 
 // The global scope's prototype (ServiceWorkerGlobalScope.prototype), which
 // holds the global methods.
@@ -222,6 +230,7 @@ const ArrayPrototypeMap = uncurryThis(Array.prototype.map);
 const ArrayPrototypeFilter = uncurryThis(Array.prototype.filter);
 const ArrayPrototypeIncludes = uncurryThis(Array.prototype.includes);
 const ArrayPrototypeIndexOf = uncurryThis(Array.prototype.indexOf);
+const ArrayPrototypePop = uncurryThis(Array.prototype.pop);
 const ArrayPrototypePush = uncurryThis(Array.prototype.push);
 const ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
 const ArrayPrototypeSlice = uncurryThis(Array.prototype.slice);
@@ -310,11 +319,14 @@ const ErrorCaptureStackTrace = (
   }
 ).captureStackTrace;
 
-// Math / Number (statics - plain value captures)
+// Math / Number / BigInt (statics - plain value captures)
 const MathMax = Math.max;
 const MathMin = Math.min;
+const MathTrunc = Math.trunc;
 const NumberIsFinite = Number.isFinite;
 const NumberIsNaN = Number.isNaN;
+const BigIntAsIntN = BigInt.asIntN;
+const BigIntAsUintN = BigInt.asUintN;
 
 // JSON
 const JSONParse = JSON.parse;
@@ -359,15 +371,22 @@ const SetIteratorPrototypeNext: (iter: any) => IteratorResult<any> =
 
 // ArrayBuffer
 const ArrayBufferPrototypeSlice = uncurryThis(ArrayBuffer.prototype.slice);
+const ArrayBufferPrototypeTransfer = uncurryThis(
+  ArrayBuffer.prototype.transfer
+);
 const ArrayBufferPrototypeTransferToFixedLength = uncurryThis(
   ArrayBuffer.prototype.transferToFixedLength
 );
+const ArrayBufferPrototypeResize = uncurryThis(ArrayBuffer.prototype.resize);
 const ArrayBufferPrototypeByteLengthGet = getProtoGetter<
   (buffer: ArrayBuffer) => number
 >(ArrayBuffer.prototype, 'byteLength');
 const ArrayBufferPrototypeDetachedGet = getProtoGetter<
   (buffer: ArrayBuffer) => boolean
 >(ArrayBuffer.prototype, 'detached');
+const ArrayBufferPrototypeResizableGet = getProtoGetter<
+  (buffer: ArrayBuffer) => boolean
+>(ArrayBuffer.prototype, 'resizable');
 
 // TypedArray - instance methods live on %TypedArray%.prototype, the shared
 // prototype of all typed array types. Capturing via Uint8Array.prototype
@@ -679,6 +698,10 @@ module.exports = ObjectFreeze({
   String: StringCtor,
   Symbol: SymbolCtor,
   TypeError: TypeErrorCtor,
+  EvalError: EvalErrorCtor,
+  ReferenceError: ReferenceErrorCtor,
+  SyntaxError: SyntaxErrorCtor,
+  URIError: URIErrorCtor,
   Uint8Array: Uint8ArrayCtor,
   WeakMap: WeakMapCtor,
   WeakRef: WeakRefCtor,
@@ -700,6 +723,7 @@ module.exports = ObjectFreeze({
   ObjectKeys,
   ObjectGetPrototypeOf,
   ObjectSetPrototypeOf,
+  GlobalThis,
   GlobalScopePrototype,
 
   // %IteratorPrototype% / %AsyncIteratorPrototype%
@@ -720,6 +744,7 @@ module.exports = ObjectFreeze({
   // Array
   ArrayIsArray,
   ArrayFrom,
+  ArrayPrototypePop,
   ArrayPrototypeForEach,
   ArrayPrototypeMap,
   ArrayPrototypeFilter,
@@ -781,17 +806,23 @@ module.exports = ObjectFreeze({
   // Error
   ErrorCaptureStackTrace,
 
-  // Math / Number
+  // Math / Number / BigInt
   MathMax,
   MathMin,
+  MathTrunc,
   NumberIsFinite,
   NumberIsNaN,
+  BigIntAsIntN,
+  BigIntAsUintN,
 
   // ArrayBuffer
   ArrayBufferPrototypeSlice,
+  ArrayBufferPrototypeTransfer,
   ArrayBufferPrototypeTransferToFixedLength,
+  ArrayBufferPrototypeResize,
   ArrayBufferPrototypeByteLengthGet,
   ArrayBufferPrototypeDetachedGet,
+  ArrayBufferPrototypeResizableGet,
 
   // TypedArray
   TypedArrayPrototype,

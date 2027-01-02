@@ -8,7 +8,7 @@
 // streams-byob-edge-cases-test.js (all parity).
 
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Helper to create a byte stream that responds with data
 function createByteStreamWithData(data) {
@@ -274,7 +274,8 @@ export const byobAutoAllocateSizes = {
 // head chunk, uncopied (spec PullSteps); only an empty queue allocates a
 // buffer for the source's byobRequest. The read settles before closed
 // when it drains the queue (parity). DIVERGENCE (ledger #31): C++ copies
-// every queued chunk into one autoAllocateChunkSize buffer.
+// every queued chunk into one autoAllocateChunkSize buffer, as TypeScript
+// does without spec_compliant_streams.
 export const autoAllocateDefaultReadTakesQueuedChunk = {
   async test() {
     let controller;
@@ -289,7 +290,7 @@ export const autoAllocateDefaultReadTakesQueuedChunk = {
     controller.enqueue(new Uint8Array([4, 5]));
     const reader = rs.getReader();
     const r1 = (await reader.read()).value;
-    if (usingTsImpl) {
+    if (tsSpec) {
       deepStrictEqual([...r1], [1, 2, 3]);
       strictEqual(r1.buffer.byteLength, 3);
       const r2 = (await reader.read()).value;
@@ -558,8 +559,9 @@ export const byobreaderRegression = {
 // A BYOB read consumes part of an enqueued chunk; a later DEFAULT read
 // picks up the remainder (WPT 'enqueue(), read(view) partially, then
 // read()'). DIVERGENCE (ledger #20): C++ copies the remainder into a
-// fresh auto-allocated buffer; TypeScript returns a view into the
-// original enqueued buffer (spec).
+// fresh 4096-byte buffer, as TypeScript does without
+// spec_compliant_streams; with the flag, TypeScript returns a view into
+// the original enqueued buffer (spec).
 export const partialViewThenDefaultRead = {
   async test() {
     const rs = new ReadableStream({
@@ -582,14 +584,11 @@ export const partialViewThenDefaultRead = {
     strictEqual(second.done, false);
     strictEqual(second.value.constructor, Uint8Array);
     strictEqual(Array.from(second.value).join(','), '3');
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(second.value.buffer.byteLength, 3);
       strictEqual(second.value.byteOffset, 2);
     } else {
-      ok(
-        second.value.buffer.byteLength === 4096 ||
-          second.value.buffer.byteLength === 16384
-      );
+      strictEqual(second.value.buffer.byteLength, 4096);
       strictEqual(second.value.byteOffset, 0);
     }
   },
@@ -597,7 +596,8 @@ export const partialViewThenDefaultRead = {
 
 // DIVERGENCE (ledger #28): read(view) with a multi-byte view on a native
 // body. C++ resolves Uint8Array views of whatever bytes arrive, partial
-// elements included. TypeScript resolves views of the read's own type
+// elements included, as TypeScript does without spec_compliant_streams.
+// With the flag, TypeScript resolves views of the read's own type
 // holding whole elements, carries a partial element into the next read,
 // and errors the stream with a TypeError if one is left at EOF — as a JS
 // byte source's close() mid-element does (spec).
@@ -608,7 +608,7 @@ export const nativeByobMultiByteViews = {
     });
     const first = await aligned.read(new Uint16Array(4));
     strictEqual(first.done, false);
-    ok(first.value instanceof (usingTsImpl ? Uint16Array : Uint8Array));
+    ok(first.value instanceof (tsSpec ? Uint16Array : Uint8Array));
     strictEqual(first.value.byteLength, 4);
     const end = await aligned.read(new Uint16Array(4));
     strictEqual(end.done, true);
@@ -627,10 +627,10 @@ export const nativeByobMultiByteViews = {
         break;
       }
       if (result.done) break;
-      ok(result.value instanceof (usingTsImpl ? Uint16Array : Uint8Array));
+      ok(result.value instanceof (tsSpec ? Uint16Array : Uint8Array));
       text += new TextDecoder().decode(result.value);
     }
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(text, 'foobarba');
       ok(error instanceof TypeError);
       strictEqual(
@@ -655,7 +655,7 @@ export const nativeByobMultiByteViews = {
     ).body.getReader({ mode: 'byob' });
     const word = await odd.read(new Uint32Array(2));
     strictEqual(word.done, false);
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(word.value instanceof Uint32Array);
       deepStrictEqual(
         [...new Uint8Array(word.value.buffer, word.value.byteOffset, 4)],
@@ -698,7 +698,9 @@ const erroredStream = (source = {}) =>
 const byteSource = { type: 'bytes' };
 const notByteSource = {
   name: 'TypeError',
-  message: 'BYOB reader can only be used on a stream with a byte source',
+  message: tsSpec
+    ? 'BYOB reader can only be used on a stream with a byte source'
+    : 'This ReadableStream does not support BYOB reads.',
 };
 
 async function byobReadsDone(stream) {
@@ -760,15 +762,16 @@ export const byobReaderOnSettledBranchOrDetachedBody = {
 
 // DIVERGENCE (ledger #37): a BYOB reader on a closed or errored default
 // stream, or on a branch of its tee(), which shares its controller. C++
-// gives any closed or errored stream a BYOB reader. TypeScript gives one
-// only to such a stream with no controller (ledger #36), and refuses one
-// here, as the spec does in any state, because the controller is not a
-// byte stream controller.
+// gives any closed or errored stream a BYOB reader, as TypeScript does
+// without spec_compliant_streams. With the flag, TypeScript gives one only
+// to such a stream with no controller (ledger #36), and refuses one here,
+// as the spec does in any state, because the controller is not a byte
+// stream controller.
 export const byobReaderOnSettledDefaultStream = {
   async test() {
     const closed = [closedStream(), ...closedStream().tee()];
     const errored = [erroredStream(), ...erroredStream().tee()];
-    if (usingTsImpl) {
+    if (tsSpec) {
       for (const stream of [...closed, ...errored]) {
         throws(() => stream.getReader({ mode: 'byob' }), notByteSource);
       }

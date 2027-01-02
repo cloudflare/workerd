@@ -41,10 +41,10 @@ index f351cb0fb0a75ab7639b56d0e4f8c0dc10e935e8..9795025976d26792bcc16c0f7120949c
    indexed_interceptor: InterceptorInfo;
    // This prototype validity cell guards modifications of the interceptor's
 diff --git a/src/objects/map.h b/src/objects/map.h
-index 4169ca8ac42310954017b60930800056b90f8c51..ebc853010e5ebcf5dd32bad87657b62311844670 100644
+index ffe431cadc2e7c9c115e02aed06be0b37a5830cf..3e5a24ae9ae008699205596e293a458307bdf5fd 100644
 --- a/src/objects/map.h
 +++ b/src/objects/map.h
-@@ -1260,7 +1260,7 @@ static_assert(offsetof(Map, instance_type_) ==
+@@ -1280,7 +1280,7 @@ static_assert(offsetof(Map, instance_type_) ==
                Internals::kMapInstanceTypeOffset);
  
  // Base class for Maps with extra fields. Subclasses must be defined with
@@ -53,7 +53,7 @@ index 4169ca8ac42310954017b60930800056b90f8c51..ebc853010e5ebcf5dd32bad87657b623
  V8_ABSTRACT_OBJECT class ExtendedMap : public Map {
    V8_IT_REUSE_PARENT;
  
-@@ -1293,7 +1293,10 @@ V8_ABSTRACT_OBJECT class ExtendedMap : public Map {
+@@ -1313,7 +1313,10 @@ V8_ABSTRACT_OBJECT class ExtendedMap : public Map {
    static const int kStartOfStrongExtendedFieldsOffset;
  
    std::atomic<BitsEx> bit_field_ex_;

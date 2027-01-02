@@ -12,9 +12,11 @@ behaves identically on either.
 The suite rules are those of `src/tests/streams/AGENTS.md`, applied
 verbatim: one file per behavior; `main.js` with explicit named re-exports;
 the module list defined once in `<name>-modules.capnp` and shared by the
-`<name>-cpp.wd-test` and `<name>-ts.wd-test` cells; compatibility flags
-pinned by name, never a `compatibilityDate`; divergences branched on
-`usingTsImpl` from `which-impl.js` and asserted exactly on each side;
+`<name>-cpp.wd-test`, `<name>-ts.wd-test` and `<name>-ts-compat.wd-test`
+cells; compatibility flags pinned by name, never a `compatibilityDate`;
+divergences branched on `usingTsImpl` (or `tsSpec`, where
+`spec_compliant_streams` decides the TypeScript side) from `which-impl.js`
+and asserted exactly on each side;
 legacy cells (`generate_all_compat_flags_variant = False`) for pre-flag
 behaviors; each suite's `AGENTS.md` is the index of behaviors to
 tests plus the divergence ledger. Read that file first.

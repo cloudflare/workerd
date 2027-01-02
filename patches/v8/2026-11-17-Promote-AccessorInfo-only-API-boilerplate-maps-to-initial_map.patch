@@ -38,22 +38,9 @@ To keep the invariant sound across the rest of V8:
 - Controlled by `--promote-accessor-only-api-initial-map` (enabled by
   default; excluded from FlagList::Hash() because it does not affect
   generated code or code cache layout).
----
- src/api/api-natives.cc             | 243 +++++++++++++++++++++++++++++++++++--
- src/compiler/heap-refs.h           |  27 +++--
- src/compiler/node-properties.cc    |   4 +
- src/flags/flag-definitions.h       |   4 +
- src/flags/flags.cc                 |   5 +
- src/maglev/maglev-graph-builder.cc |   1 +
- src/objects/js-objects.cc          |  14 ++-
- src/objects/templates-inl.h        |   8 ++
- src/objects/templates.h            |   5 +
- src/objects/templates.tq           |   1 +
- test/unittests/api/api-unittest.cc | 190 +++++++++++++++++++++++++++++
- 11 files changed, 477 insertions(+), 25 deletions(-)
 
 diff --git a/src/api/api-natives.cc b/src/api/api-natives.cc
-index f3a0102..675d1ae 100644
+index adac0c818ceebcbd56d1a56494ad39069a68e22d..42001aea03e85c9c283200e3e027c2d1d80b1c4c 100644
 --- a/src/api/api-natives.cc
 +++ b/src/api/api-natives.cc
 @@ -4,6 +4,8 @@
@@ -148,7 +135,7 @@ index f3a0102..675d1ae 100644
    Tagged<Object> maybe_property_list = data->property_list();
    if (IsUndefined(maybe_property_list)) return obj;
    DirectHandle<ArrayList> properties(Cast<ArrayList>(maybe_property_list),
-@@ -296,6 +328,175 @@ bool IsSimpleInstantiation(Isolate* isolate, Tagged<ObjectTemplateInfo> info,
+@@ -296,6 +328,176 @@ bool IsSimpleInstantiation(Isolate* isolate, Tagged<ObjectTemplateInfo> info,
    return fun->native_context() == isolate->raw_native_context();
  }
  
@@ -200,7 +187,8 @@ index f3a0102..675d1ae 100644
 +    for (Tagged<ObjectTemplateInfo> t = *info; !t.is_null();
 +         t = t->GetParent(isolate)) {
 +      Tagged<Object> props = t->property_list();
-+      if (!IsUndefined(props) && Cast<ArrayList>(props)->length() != 0) {
++      if (!IsUndefined(props) &&
++          Cast<ArrayList>(props)->length().value() != 0) {
 +        reject_template();
 +        return;
 +      }
@@ -248,7 +236,7 @@ index f3a0102..675d1ae 100644
 +      reject_template();
 +      return;
 +    }
-+    if (result->elements()->ulength().value() != 0 ||
++    if (result->elements()->length().value() != 0 ||
 +        result_map->NumberOfFields(ConcurrencyMode::kSynchronous) != 0) {
 +      reject_template();
 +      return;
@@ -285,7 +273,7 @@ index f3a0102..675d1ae 100644
 +        Tagged<Object> props = t->property_accessors();
 +        if (IsUndefined(props)) continue;
 +        Tagged<ArrayList> list = Cast<ArrayList>(props);
-+        for (int j = static_cast<int>(list->ulength().value()) - 1; j >= 0;
++        for (int j = static_cast<int>(list->length().value()) - 1; j >= 0;
 +             --j) {
 +          Tagged<AccessorInfo> candidate = Cast<AccessorInfo>(list->get(j));
 +          if (candidate->name() == name) return candidate;
@@ -302,7 +290,7 @@ index f3a0102..675d1ae 100644
 +      Tagged<Object> props = t->property_accessors();
 +      if (IsUndefined(props)) continue;
 +      Tagged<ArrayList> list = Cast<ArrayList>(props);
-+      for (uint32_t j = 0; j < list->ulength().value(); ++j) {
++      for (uint32_t j = 0; j < list->length().value(); ++j) {
 +        Tagged<AccessorInfo> accessor = Cast<AccessorInfo>(list->get(j));
 +        DCHECK(
 +            descriptors->Search(Cast<Name>(accessor->name()), own_descriptors)
@@ -324,7 +312,7 @@ index f3a0102..675d1ae 100644
  MaybeHandle<JSObject> InstantiateObject(Isolate* isolate,
                                          DirectHandle<ObjectTemplateInfo> info,
                                          DirectHandle<JSReceiver> new_target,
-@@ -318,6 +519,18 @@ MaybeHandle<JSObject> InstantiateObject(Isolate* isolate,
+@@ -318,6 +520,18 @@ MaybeHandle<JSObject> InstantiateObject(Isolate* isolate,
              isolate, isolate->native_context(), info,
              TemplateInfo::CachingMode::kLimited)
              .ToHandle(&result)) {
@@ -343,7 +331,7 @@ index f3a0102..675d1ae 100644
        return isolate->factory()->CopyJSObject(result);
      }
    }
-@@ -366,6 +579,14 @@ MaybeHandle<JSObject> InstantiateObject(Isolate* isolate,
+@@ -366,6 +580,14 @@ MaybeHandle<JSObject> InstantiateObject(Isolate* isolate,
        TemplateInfo::CacheTemplateInstantiation(
            isolate, isolate->native_context(), info,
            TemplateInfo::CachingMode::kLimited, result);
@@ -359,10 +347,10 @@ index f3a0102..675d1ae 100644
      }
    }
 diff --git a/src/compiler/heap-refs.h b/src/compiler/heap-refs.h
-index d0717e2..ef582d1 100644
+index c0b6b74f3d5d3ba2e1529d5a8f03302569d325f4..2fc8e837c890fe7d9b70685a3a29145bd2bb5dc7 100644
 --- a/src/compiler/heap-refs.h
 +++ b/src/compiler/heap-refs.h
-@@ -1250,19 +1250,20 @@ class ScopeInfoRef : public HeapObjectRef {
+@@ -1300,19 +1300,20 @@ class ScopeInfoRef : public HeapObjectRef {
    ScopeInfoRef OuterScopeInfo(JSHeapBroker* broker) const;
  };
  
@@ -397,7 +385,7 @@ index d0717e2..ef582d1 100644
  
  class V8_EXPORT_PRIVATE SharedFunctionInfoRef : public HeapObjectRef {
 diff --git a/src/compiler/node-properties.cc b/src/compiler/node-properties.cc
-index ca6f888..1992918 100644
+index ca6f8880f845b6c774cbc9449954052a98855f16..199291837229f10d8689012c26603b85c8260214 100644
 --- a/src/compiler/node-properties.cc
 +++ b/src/compiler/node-properties.cc
 @@ -388,6 +388,10 @@ OptionalMapRef NodeProperties::GetJSCreateMap(JSHeapBroker* broker,
@@ -412,10 +400,10 @@ index ca6f888..1992918 100644
      if (newtarget.has_initial_map(broker)) {
        MapRef initial_map = newtarget.initial_map(broker);
 diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
-index 184797d..d278b93 100644
+index c75fbac5e2560b6d8e7e5db2bc7043f7bb9f6776..06e024e5cb8d24c7bff2b631e56516dd0fa939f7 100644
 --- a/src/flags/flag-definitions.h
 +++ b/src/flags/flag-definitions.h
-@@ -2904,6 +2904,10 @@ DEFINE_BOOL(
+@@ -2888,6 +2888,10 @@ DEFINE_BOOL(
      "reclaim otherwise unreachable unmodified wrapper objects when possible")
  DEFINE_BOOL(parallel_reclaim_unmodified_wrappers, true,
              "reclaim wrapper objects in parallel")
@@ -427,10 +415,10 @@ index 184797d..d278b93 100644
  DEFINE_BOOL(concurrent_marking_high_priority_threads, false,
              "use high priority threads for concurrent Marking")
 diff --git a/src/flags/flags.cc b/src/flags/flags.cc
-index 9ff49e8..a7d752d 100644
+index c1421b7d71e6308ca4f82a56cdf28033f55660ec..c7000cae8520be3f45c56e00fa0c42b1df87bd7e 100644
 --- a/src/flags/flags.cc
 +++ b/src/flags/flags.cc
-@@ -664,6 +664,11 @@ uint32_t ComputeFlagListHash() {
+@@ -729,6 +729,11 @@ uint32_t ComputeFlagListHash() {
      // code caching.
      if (flag.PointsTo(&v8_flags.random_seed)) continue;
      if (flag.PointsTo(&v8_flags.predictable)) continue;
@@ -443,10 +431,10 @@ index 9ff49e8..a7d752d 100644
      // These flags are not relevant for code caching and are often set by
      // embedders to tune memory usage.
 diff --git a/src/maglev/maglev-graph-builder.cc b/src/maglev/maglev-graph-builder.cc
-index f8a77ca..d30705c 100644
+index 2cd85f9d17980c7417fefb1a3bc1935b6508a107..f4b1db42a741bd0fc72fc016e228c884a6b6cd16 100644
 --- a/src/maglev/maglev-graph-builder.cc
 +++ b/src/maglev/maglev-graph-builder.cc
-@@ -7387,6 +7387,7 @@ ReduceResult MaglevGraphBuilder::VisitGetSuperConstructor() {
+@@ -7486,6 +7486,7 @@ ReduceResult MaglevGraphBuilder::VisitGetSuperConstructor() {
  
  bool MaglevGraphBuilder::HasValidInitialMap(
      compiler::JSFunctionRef new_target, compiler::JSFunctionRef constructor) {
@@ -455,10 +443,10 @@ index f8a77ca..d30705c 100644
    if (!new_target.has_initial_map(broker())) return false;
    compiler::MapRef initial_map = new_target.initial_map(broker());
 diff --git a/src/objects/js-objects.cc b/src/objects/js-objects.cc
-index 1c3fa5c..cb95c73 100644
+index 70f1700e33326e987dcbf968db311df5b9b56900..7dec1f2af11290a672f0f106c785bdc74d3b7a3a 100644
 --- a/src/objects/js-objects.cc
 +++ b/src/objects/js-objects.cc
-@@ -3333,7 +3333,19 @@ bool JSObject::IsUnmodifiedApiObject(FullObjectSlot o) {
+@@ -3368,7 +3368,19 @@ bool JSObject::IsUnmodifiedApiObject(FullObjectSlot o) {
    if (!IsUndefined(js_object->GetIdentityHash())) return false;
  
    Tagged<JSFunction> constructor = Cast<JSFunction>(maybe_constructor);
@@ -480,7 +468,7 @@ index 1c3fa5c..cb95c73 100644
  
  // static
 diff --git a/src/objects/templates-inl.h b/src/objects/templates-inl.h
-index 2cac7ac..db01707 100644
+index 2cac7ac1ce0752e2d8da49d8dc6fc294fbd0ad7d..db017071dec4af099338a092462191f0b117c9ec 100644
 --- a/src/objects/templates-inl.h
 +++ b/src/objects/templates-inl.h
 @@ -364,6 +364,14 @@ void ObjectTemplateInfo::set_code_like(bool is_code_like) {
@@ -499,7 +487,7 @@ index 2cac7ac..db01707 100644
    return IsTemplateFor(object->map());
  }
 diff --git a/src/objects/templates.h b/src/objects/templates.h
-index 82251f6..88df973 100644
+index 6d214ec821708888e70881771c88bac520799795..2293a488d7addd926b0354f73152c567f470c73c 100644
 --- a/src/objects/templates.h
 +++ b/src/objects/templates.h
 @@ -486,6 +486,7 @@ V8_OBJECT class ObjectTemplateInfo : public TemplateInfoWithProperties {
@@ -526,7 +514,7 @@ index 82251f6..88df973 100644
  
    inline Flags data() const;
 diff --git a/src/objects/templates.tq b/src/objects/templates.tq
-index 390d077..5fd0542 100644
+index 390d07732d740b460066596de27d595d4bd844f4..5fd054222306bbe6a67054d45cb123f54a154897 100644
 --- a/src/objects/templates.tq
 +++ b/src/objects/templates.tq
 @@ -114,6 +114,7 @@ bitfield struct ObjectTemplateInfoFlags extends uint31 {
@@ -538,10 +526,10 @@ index 390d077..5fd0542 100644
  
  @cppObjectLayoutDefinition
 diff --git a/test/unittests/api/api-unittest.cc b/test/unittests/api/api-unittest.cc
-index e08e1c0..53f5219 100644
+index 603fe6e44e0869b2dcfa91e8901f1021e97f312d..cc228aeb1abd901d9b4879649150e51a153b0c27 100644
 --- a/test/unittests/api/api-unittest.cc
 +++ b/test/unittests/api/api-unittest.cc
-@@ -33179,5 +33179,195 @@ TEST_F(ApiTest, MaglevFastProxyCheckTrapResultLazyDeopt) {
+@@ -34305,5 +34305,195 @@ TEST_F(ApiTest, MaglevFastProxyCheckTrapResultLazyDeopt) {
  }
  #endif  // V8_ENABLE_MAGLEV
  

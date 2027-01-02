@@ -24,7 +24,7 @@
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import { default as diagnosticsChannel } from 'node-internal:diagnostics_channel';
-import { default as asyncHooks } from 'node-internal:async_hooks';
+import { SelectedAsyncLocalStorage } from 'node-internal:async_local_storage';
 
 import type {
   Channel as ChannelType,
@@ -37,7 +37,7 @@ import { validateObject } from 'node-internal:validators';
 
 type TransformCallback = (value: unknown) => unknown;
 type ChannelName = string | symbol;
-type AsyncLocalStorage = InstanceType<typeof asyncHooks.AsyncLocalStorage>;
+type AsyncLocalStorage = InstanceType<typeof SelectedAsyncLocalStorage>;
 
 const hasSubscribersGetter =
   !!Cloudflare.compatibilityFlags['diagnostics_channel_has_subscribers_getter'];
@@ -45,7 +45,7 @@ const hasSubscribersGetter =
 // Called directly, so that a subclass overriding them changes nothing.
 // eslint-disable-next-line @typescript-eslint/unbound-method
 const { getStore: alsGetStore, run: alsRun } =
-  asyncHooks.AsyncLocalStorage.prototype;
+  SelectedAsyncLocalStorage.prototype;
 
 function illegalInvocation(): TypeError {
   return new TypeError(

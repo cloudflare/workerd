@@ -3,15 +3,15 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // A writer after releaseLock(): every member but releaseLock() fails with
-// the released-writer TypeError, whose text differs by implementation
-// (ledger #12).
+// the released-writer TypeError, whose text is C++'s except under
+// TypeScript with spec_compliant_streams (ledger #12).
 
 import { strictEqual, rejects, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const releasedWriterError = {
   name: 'TypeError',
-  message: usingTsImpl
+  message: tsSpec
     ? 'This writer has been released'
     : 'This WritableStream writer has been released.',
 };

@@ -1,0 +1,49 @@
+using Workerd = import "/workerd/workerd.capnp";
+using NetModules = import "net-modules.capnp";
+
+# Runs the same modules as net-ts.wd-test against the TypeScript streams
+# implementation with spec_compliant_streams off, where the TypeScript
+# implementation reproduces the C++ implementation's behaviors. The cell names
+# the flag's disable name, legacy_streams, so the flag stays off at every
+# compatibility date, including in the @all-compat-flags variant.
+#
+# Its flags are those of net-ts.wd-test plus the ones net-cpp.wd-test pins
+# beyond them, so that where a test branches on tsSpec, the C++ expectation
+# this cell asserts holds under the C++ cell's flags.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "node-net-ts-compat",
+      worker = (
+        modules = NetModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "streams_byob_reader_detaches_buffer",
+          "experimental",
+          # Pinned by net-cpp.wd-test.
+          "internal_stream_byob_return_view",
+        ],
+        bindings = [
+          (name = "SIDECAR_HOSTNAME", fromEnvironment = "SIDECAR_HOSTNAME"),
+          (name = "NET_ECHO_PORT", fromEnvironment = "NET_ECHO_PORT"),
+          (name = "NET_END_PORT", fromEnvironment = "NET_END_PORT"),
+          (name = "NET_GREET_PORT", fromEnvironment = "NET_GREET_PORT"),
+          (name = "NET_SINK_PORT", fromEnvironment = "NET_SINK_PORT"),
+          (name = "NET_TICKER_PORT", fromEnvironment = "NET_TICKER_PORT"),
+          (name = "NET_RESET_PORT", fromEnvironment = "NET_RESET_PORT"),
+          (name = "NET_TRICKLE_PORT", fromEnvironment = "NET_TRICKLE_PORT"),
+          (name = "USING_TS_IMPL", json = "true"),
+        ],
+      )
+    ),
+    ( name = "internet",
+      network = (
+        allow = ["private"],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

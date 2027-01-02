@@ -121,12 +121,15 @@ def _rust_build_std_impl(ctx):
     ]
 
     output_dir = outputs[0].dirname
+    std_lib_dir = ctx.files.rust_std[0].dirname
     ctx.actions.run(
         mnemonic = "RustBuildStd",
         progress_message = "Building the Rust standard library with {} instrumentation".format(ctx.attr.sanitizer),
         executable = ctx.executable._build_std,
         arguments = [
-            ctx.executable.rustc.dirname.removesuffix("/bin"),
+            ctx.executable.rustc.path,
+            ctx.executable.cargo.path,
+            std_lib_dir,
             ctx.file.rust_src_manifest.dirname,
             output_dir + "-target",
             output_dir,
@@ -137,7 +140,7 @@ def _rust_build_std_impl(ctx):
             linker.path,
         ] + _STDLIB_CRATES,
         inputs = depset(
-            ctx.files.rust_src + ctx.files.rust_toolchain_files,
+            ctx.files.rust_src + ctx.files.rust_std + ctx.files.rust_toolchain_files,
             transitive = [cc_toolchain.all_files] + [
                 files[DefaultInfo].default_runfiles.files
                 for files in ctx.attr.rust_toolchain_files
@@ -154,10 +157,11 @@ rust_build_std = rule(
     implementation = _rust_build_std_impl,
     attrs = {
         "cargo": attr.label(mandatory = True, executable = True, allow_files = True, cfg = "exec"),
-        "rustc": attr.label(mandatory = True, executable = True, allow_files = True, cfg = "exec"),
         "rust_src": attr.label(mandatory = True, allow_files = True),
         "rust_src_manifest": attr.label(mandatory = True, allow_single_file = True),
+        "rust_std": attr.label(mandatory = True, allow_files = True),
         "rust_toolchain_files": attr.label_list(mandatory = True, allow_files = True),
+        "rustc": attr.label(mandatory = True, executable = True, allow_files = True, cfg = "exec"),
         "rustflags": attr.string_list(),
         "sanitizer": attr.string(mandatory = True),
         "target_triple": attr.string(mandatory = True),
@@ -176,7 +180,9 @@ def instrumented_rust_std(
         name,
         sanitizer,
         target_triple,
-        rust_tools,
+        rust_rustc,
+        rust_cargo,
+        rust_std,
         rust_src,
         rustflags = [],
         tags = None,
@@ -188,17 +194,16 @@ def instrumented_rust_std(
     """
     rust_build_std(
         name = name + "_build",
-        cargo = rust_tools + "//:cargo",
-        rustc = rust_tools + "//:rustc",
+        cargo = rust_cargo + "//:cargo",
         rust_src = rust_src + "//:rust_src",
         rust_src_manifest = rust_src + "//:library/Cargo.toml",
-        # rustc's libraries, and the prebuilt standard library and self-contained linker that the
-        # build scripts link with.
+        rust_std = rust_std + "//:rust_std-" + target_triple,
+        # rustc's libraries and self-contained linker that the build scripts link with.
         rust_toolchain_files = [
-            rust_tools + "//:rustc_lib",
-            rust_tools + "//:rust-lld",
-            rust_tools + "//:rust_std-" + target_triple,
+            rust_rustc + "//:rustc_lib",
+            rust_rustc + "//:rust-lld",
         ],
+        rustc = rust_rustc + "//:rustc",
         rustflags = rustflags,
         sanitizer = sanitizer,
         target_triple = target_triple,

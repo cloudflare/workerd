@@ -15,19 +15,15 @@ export const PerformanceResourceTiming = perfHooks.PerformanceResourceTiming;
 
 export const kResourceTypeInspect: unique symbol;
 
-// MIME types for internal_mime.ts. `params` holds `paramCount` names and values:
+// MIME types for internal_mime.ts. `params` holds parameter names and values:
 // the name of parameter `i` at index `2 * i`, its value next.
 export function parseMimeType(input: string): string[] | undefined;
 export function serializeMimeType(
   type: string,
   subtype: string,
-  params: Record<number, string>,
-  paramCount: number
+  params: string[]
 ): string;
-export function serializeMimeParams(
-  params: Record<number, string>,
-  paramCount: number
-): string;
+export function serializeMimeParams(params: string[]): string;
 export function isMimeToken(s: string): boolean;
 export function isMimeParamValue(s: string): boolean;
 
@@ -65,6 +61,16 @@ export function isStringOneByteRepresentation(content: string): boolean;
 
 // Makes serializing `value` throw DataCloneError.
 export function markUncloneable(value: object): void;
+// The per-isolate bootstrap's runtime-class and serialization helpers
+// (src/per_isolate/runtime-class.ts and serialization.ts).
+export const runtimeClass: {
+  readonly kIllegalInvocation: string;
+  markAsRuntimeClass: (proto: object, name: string) => void;
+  removeToStringTagUnlessFlagged: (proto: object) => void;
+};
+export const serialization: {
+  markUncloneable: (instance: object) => void;
+};
 
 export function isArrayBufferView(value: unknown): value is ArrayBufferView;
 export function isArgumentsObject(value: unknown): value is IArguments;
@@ -116,4 +122,5 @@ export function isAnyArrayBuffer(
 export function isBoxedPrimitive(
   value: unknown
 ): value is number | string | boolean | bigint | symbol;
+// Skips frame 0, expecting to be called through a single JS wrapper frame.
 export function getCallSites(frames?: number): Record<string, string>[];

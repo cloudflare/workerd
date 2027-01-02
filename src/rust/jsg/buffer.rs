@@ -416,6 +416,17 @@ impl<'s> crate::FromJS<'s> for BufferSource<'s> {
     }
 }
 
+/// A `#[jsg_oneof]` variant, as `kj::Array<kj::byte>` is one of a `kj::OneOf`.
+impl crate::Type for Bytes {
+    // A Web IDL buffer source type, which is interface-like, as C++ JSG's `kj::Array<kj::byte>`.
+    const UNION_TYPES: crate::UnionTypes = crate::UnionTypes::INTERFACE_LIKE;
+    const UNION_NAMES: &'static [&'static str] = &["jsg::Bytes"];
+
+    fn class_name() -> &'static str {
+        Self::TYPE_NAME
+    }
+}
+
 impl crate::TypeInfo for Bytes {
     fn describe(_cx: &mut crate::rtti::Context) -> crate::rtti::Type {
         crate::rtti::Type::Bytes

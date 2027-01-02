@@ -162,7 +162,8 @@ fn use_service_name_as_service_worker_origin() {
     compatibilityDate = "2022-08-17",
     serviceWorkerScript =
         `addEventListener("fetch", event => {
-        `  event.respondWith(new Response(new Error("Doh!").stack));
+        `  const [message, frame] = new Error("Doh!").stack.split("\n");
+        `  event.respondWith(new Response(message + "\n" + frame));
         `})
   )"#,
         ));
@@ -174,7 +175,7 @@ fn use_service_name_as_service_worker_origin() {
             &blockquote(
                 r"
     Error: Doh!
-        at hello:2:34",
+        at hello:2:28",
             ),
         );
     });

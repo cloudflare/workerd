@@ -194,8 +194,11 @@ struct JsCapnpConverter {
               }
             } else if (jsValue->IsObject()) {
               // We were given a raw object, which we will treat as a server implementation.
-              auto cap = IoContext::current().getLocalCapSet().add(
-                  kj::heap<CapnpServer>(js, schema, js.v8Ref(jsValue.As<v8::Object>()), wrapper));
+              auto cap = IoContext::current()
+                             .getLocalCapSet()
+                             .add(kj::heap<CapnpServer>(
+                                 js, schema, js.v8Ref(jsValue.As<v8::Object>()), wrapper))
+                             .castAs<capnp::DynamicCapability>(schema);
               return orphanage.newOrphanCopy(kj::mv(cap));
             }
           }
@@ -526,7 +529,7 @@ CapnpServer::CapnpServer(jsg::Lock& js,
     capnp::InterfaceSchema schema,
     jsg::V8Ref<v8::Object> objectParam,
     CapnpTypeWrapperBase& wrapper)
-    : capnp::DynamicCapability::Server(schema),
+    : dispatcher(schema, addPtrToThis()),
       ioContext(IoContext::current().getWeakRef()),
       object(kj::mv(objectParam)),
       closeMethod(getCloseMethod(js)),
@@ -556,6 +559,20 @@ CapnpServer::~CapnpServer() noexcept(false) {
       }));
     });
   }
+}
+
+capnp::Capability::Server::DispatchCallResult CapnpServer::dispatchCall(uint64_t interfaceId,
+    uint16_t methodId,
+    capnp::CallContext<capnp::AnyPointer, capnp::AnyPointer> context) {
+  if (!ioContext->isValid()) {
+    return {
+      .promise =
+          KJ_EXCEPTION(DISCONNECTED, "jsg.Error: Called to event context that is no longer live."),
+      .isStreaming = false,
+      .allowCancellation = true,
+    };
+  }
+  return dispatcher.dispatchCall(interfaceId, methodId, kj::mv(context));
 }
 
 kj::Promise<void> CapnpServer::call(capnp::InterfaceSchema::Method method,
@@ -722,9 +739,8 @@ jsg::Promise<kj::Maybe<jsg::V8Ref<v8::Object>>> CapnpCapability::unwrap(jsg::Loc
   auto promise = ioContext.getLocalCapSet().getLocalServer(*capHolder);
 
   return ioContext.awaitIo(js, kj::mv(promise),
-      [capHolder = kj::mv(capHolder)](
-          jsg::Lock& js, kj::Maybe<capnp::DynamicCapability::Server&> server) {
-    return server.map([&](capnp::DynamicCapability::Server& s) {
+      [capHolder = kj::mv(capHolder)](jsg::Lock& js, kj::Maybe<capnp::Capability::Server&> server) {
+    return server.map([&](capnp::Capability::Server& s) {
       return kj::downcast<CapnpServer>(s).object.addRef(js);
     });
   });

@@ -20,6 +20,7 @@ const unitTests :Workerd.Config = (
           "fixup-transform-stream-backpressure",
           "writable_stream_spec_compliant_writer",
           "pipe_to_backward_propagation",
+          "unhandled_rejection_after_microtask_checkpoint",
           "pedantic_wpt",
         ],
         bindings = [

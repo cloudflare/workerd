@@ -96,10 +96,11 @@ jsg::Ref<JsRpcPromise> Fetcher::callRpcMethodInternal(
   return method->callInternal(js, args);
 }
 
-kj::String Fetcher::mapVirtualHost(jsg::Lock& js, uint16_t port) {
+kj::String Fetcher::mapVirtualHost(
+    jsg::Lock& js, uint16_t port, IgnoreSocketOptions ignoreSocketOptions) {
   KJ_SWITCH_ONEOF(impl) {
     KJ_CASE_ONEOF(cpp, jsg::Ref<api::Fetcher>) {
-      return cpp->mapVirtualHost(js, port);
+      return cpp->mapVirtualHost(js, port, ignoreSocketOptions);
     }
   }
   KJ_UNREACHABLE;

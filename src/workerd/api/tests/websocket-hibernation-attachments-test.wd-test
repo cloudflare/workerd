@@ -1,0 +1,20 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    (name = "main", worker = (
+      compatibilityFlags = ["experimental", "nodejs_compat"],
+      modules = [
+        (name = "worker", esModule = embed "websocket-hibernation-attachments-test.js"),
+      ],
+      durableObjectNamespaces = [
+        (className = "AttachmentTest", uniqueKey = "d1a57421f98145c596eff6fa13c5fa72"),
+      ],
+      durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+      bindings = [
+        (name = "ns", durableObjectNamespace = "AttachmentTest"),
+      ],
+    )),
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+  ],
+);

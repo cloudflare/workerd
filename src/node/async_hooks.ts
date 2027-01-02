@@ -3,7 +3,10 @@
 //     https://opensource.org/licenses/Apache-2.0
 //
 
-import { default as async_hooks } from 'node-internal:async_hooks';
+import {
+  SelectedAsyncLocalStorage as AsyncLocalStorage,
+  SelectedAsyncResource as AsyncResource,
+} from 'node-internal:async_local_storage';
 
 class AsyncHook {
   enable(): this {
@@ -15,7 +18,7 @@ class AsyncHook {
   }
 }
 
-export const { AsyncLocalStorage, AsyncResource } = async_hooks;
+export { AsyncLocalStorage, AsyncResource };
 
 // Async wrap provider type constants matching Node.js's ProviderType enum in
 // async_wrap.h. While we don't use most of these internally, they are exported

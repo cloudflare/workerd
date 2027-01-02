@@ -22,6 +22,7 @@
 namespace workerd::api {
 
 class Socket;
+struct SocketOptions;
 
 // Whether a Fetcher is exempt from the `fetcher_rpc` compatibility gate that Fetcher::getRpcMethod
 // applies, so its JSRPC wildcard resolves regardless of the worker's compatibility date.
@@ -264,9 +265,9 @@ class ServiceTarget {
   // which includes a target that registered its connect override.
   kj::Maybe<ServiceTarget> copyForSnapshot() const;
 
-  // Opens a socket to the connection string override's `host:port`, for the global scope's
-  // connect overrides.
-  using ConnectFn = kj::Function<jsg::Ref<Socket>(jsg::Lock&)>;
+  // Opens a socket to the connection string override's `host:port` with the options passed to
+  // connect(), for the global scope's connect overrides.
+  using ConnectFn = kj::Function<jsg::Ref<Socket>(jsg::Lock&, jsg::Optional<SocketOptions>)>;
 
   // Set up a connection string override for a random `.workers.alt` host and the given port.
   // `connect` is what cloudflare:sockets's connect() calls for that address.

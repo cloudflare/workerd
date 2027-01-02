@@ -8,7 +8,7 @@
 // Requires --expose-gc (set in all cell configs).
 
 import { strictEqual, ok, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 import { rejectionOf } from 'helpers';
 
 async function collectGarbage() {
@@ -326,7 +326,8 @@ export const pendingByobReadRejectsOnErrorAfterGc = {
 
 // A pending BYOB read collected over, then canceled through the reader,
 // resolves done, and the source sees the reason. The value is undefined
-// under TypeScript and an empty view under C++ (ledger #22).
+// under TypeScript with spec_compliant_streams, and an empty view under
+// C++ and TypeScript without the flag (ledger #22).
 export const pendingByobReadSettlesOnCancelAfterGc = {
   async test() {
     const { reader, read, cancelReason } = pendingByobReadOnDroppedStream();
@@ -334,7 +335,7 @@ export const pendingByobReadSettlesOnCancelAfterGc = {
     await reader.cancel('bye');
     const { value, done } = await read;
     ok(done);
-    if (usingTsImpl) {
+    if (tsSpec) {
       strictEqual(value, undefined);
     } else {
       strictEqual(value.byteLength, 0);

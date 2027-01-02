@@ -54,6 +54,8 @@ export {
   controllerNotConstructable,
   getReaderBadModeThrows,
   defaultStreamNoByobReader,
+  lockedStreamMessages,
+  streamClassesOnGlobal,
   getReaderOptionsShapes,
   lockedLifecycle,
   runtimeClassMark,
@@ -93,6 +95,7 @@ export {
   closeTerminality,
   closeDrainsQueue,
   errorAfterCloseWithQueuedChunk,
+  cancelAfterCloseWithQueuedChunk,
   controllerType,
 } from 'controller';
 
@@ -104,6 +107,7 @@ export {
   closedRejectsWithUndefinedError,
   readerCancelResolvesReadsAndClosed,
   queuedChunksSurviveReaderSwap,
+  doneReadResultShape,
 } from 'reader';
 
 export {
@@ -127,6 +131,7 @@ export {
   queueMathResidueClampedAtDequeue,
   queueMathPositiveResidueKept,
   queueMathResidueClampedPerTeeBranch,
+  desiredSizeNarrowsToInt,
 } from 'queue-math';
 
 export {
@@ -192,6 +197,7 @@ export {
   nextFromEarlierContinuationReadsAhead,
   nextFromEarlierContinuationBeatsReturn,
   nextAfterRejectedNextIsDone,
+  iteratorResultShape,
 } from 'async-iteration';
 
 export {
@@ -266,6 +272,7 @@ export {
   disturbedStreamIntoResponse,
   lockedStreamIntoResponse,
   bodyIdentityAndLockCoupling,
+  settledStreamConsumedWithoutLock,
   teedStreamIntoResponse,
   bodyUsedAfterBodyTee,
 } from 'integration-locked-disturbed';

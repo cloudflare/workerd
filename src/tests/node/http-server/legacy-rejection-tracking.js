@@ -5,19 +5,20 @@
 // Without unhandled_rejection_after_microtask_checkpoint, the unhandled-
 // rejection tracker reports a promise the moment it rejects, before a
 // handler attached later in the same checkpoint can run. The C++
-// implementation settles a read pending at cancel() through such a promise
-// — the read rejects with the cancel reason, adopted by the read() promise
-// a tick later — so req.destroy() with the body pump's read pending
-// underneath (the handler paused the message and primed a read; the body
-// arrives across the service binding, a stream the runtime provides)
-// surfaces a spurious 'unhandledrejection' carrying "Stream was cancelled."
-// even though the IncomingMessage catches the read's rejection. The message
-// itself aborts as usual and the response is still sent.
+// implementation settles a read pending at cancel() through a promise that
+// rejects with the cancel reason and that the read() promise adopts a tick
+// later. That intermediate promise is marked as handled, so req.destroy()
+// with the body pump's read pending underneath (the handler paused the
+// message and primed a read; the body arrives across the service binding, a
+// stream the runtime provides) surfaces no 'unhandledrejection': the
+// IncomingMessage catches the read's rejection. This guards against the
+// spurious "Stream was cancelled." the earlier tracker used to report. The
+// message itself aborts as usual and the response is still sent.
 
 import { strictEqual, deepStrictEqual } from 'node:assert';
 import { withServer, collectUncaught } from 'harness';
 
-export const legacyPendingReadCancelMisfiresAsUnhandledRejection = {
+export const legacyPendingReadCancelIsNotAnUnhandledRejection = {
   async test(ctrl, env) {
     // An IdentityTransformStream needs no constructor flag; its readable is
     // the upload, held open until the exchange is done.
@@ -51,7 +52,9 @@ export const legacyPendingReadCancelMisfiresAsUnhandledRejection = {
         }
       )
     );
-    strictEqual(leaked.length, 1);
-    strictEqual(leaked[0].message, 'Stream was cancelled.');
+    deepStrictEqual(
+      leaked.map((e) => e.message),
+      []
+    );
   },
 };

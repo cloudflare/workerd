@@ -34,6 +34,7 @@ use futures::StreamExt;
 use futures::future::Either;
 use futures::future::LocalBoxFuture;
 use kj_rs::KjOwn;
+use workerd_capnp::config;
 
 use crate::Result;
 use crate::bench;
@@ -42,13 +43,20 @@ use crate::config::DeploymentLog;
 use crate::config::Deployments;
 use crate::config::Factory;
 use crate::config::Reporter;
+use crate::config::capnp_error;
+use crate::config::read_words;
 use crate::log::Severity;
 use crate::multithread::MultithreadHost;
+use crate::multithread::auto_choice_message;
+use crate::multithread::find_node_obstacle;
+use crate::multithread::thread_cap_for;
 use crate::process::BenchOptions;
+use crate::process::ConfigSettings;
 use crate::process::ServeOrTestOptions;
 use crate::process::TestOptions;
 use crate::process::command_options;
 use crate::process::config_settings;
+use crate::process::config_settings_from;
 use crate::run::PreReload;
 use crate::run::RunOptions;
 
@@ -62,9 +70,17 @@ pub type Watch = LocalBoxFuture<'static, Result<Reload>>;
 /// Whether an error was reported (`error`): the exit status is then 1.
 static HAD_ERRORS: AtomicBool = AtomicBool::new(false);
 
-/// Threading mode for `workerd serve`.
+/// CLI threading setting (`--multithreaded[=on|off|auto]` and hidden `--loops`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServeMode {
+pub enum Multithreaded {
+    Off,
+    Auto,
+    On { loops: Option<usize> },
+}
+
+/// Resolved threading execution mode for `workerd serve`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServeMode {
     SingleThreaded,
     /// `--multithreaded` was requested without `--loops`, and cgroup CPU/memory sizing resolved to
     /// one loop. Runs on a single event loop (skipping worker pool startup) while still enforcing
@@ -82,29 +98,250 @@ enum CommandMode {
     Bench(BenchOptions),
 }
 
+/// Error reason when an option incompatible with multithreaded serving is active.
+#[must_use]
+pub fn unsupported_multithreaded_flag(
+    inspector: bool,
+    options: &ServeOrTestOptions,
+) -> Option<&'static str> {
+    if inspector {
+        Some("--inspector-addr is not supported in multithreaded mode.")
+    } else if options.python_save_snapshot {
+        Some("--python-save-snapshot is not supported in multithreaded mode.")
+    } else if options.python_save_baseline_snapshot {
+        Some("--python-save-baseline-snapshot is not supported in multithreaded mode.")
+    } else {
+        None
+    }
+}
+
+fn auto_fallback_reason(
+    options: &ServeOrTestOptions,
+    inspector: bool,
+    watching: bool,
+    build_fallback: Option<&'static str>,
+) -> Option<&'static str> {
+    if let Some(reason) = build_fallback {
+        Some(reason)
+    } else if let Some(reason) = unsupported_multithreaded_flag(inspector, options) {
+        Some(reason)
+    } else if watching {
+        Some("Automatic multithreading is disabled with --watch.")
+    } else if options.async_trace_path.is_some()
+        || options.async_trace_stacks.is_some()
+        || options.async_trace_promises
+    {
+        Some("Automatic multithreading is disabled with --async-trace.")
+    } else if options.perfetto_trace_path.is_some() {
+        Some("Automatic multithreading is disabled with --perfetto-trace.")
+    } else {
+        None
+    }
+}
+
+/// Only a harness with a control channel can override the CPU count for pool sizing.
+fn available_cpus(has_control_fd: bool) -> Option<usize> {
+    available_cpus_from(
+        has_control_fd,
+        std::env::var("WORKERD_TEST_AUTO_CPUS").ok().as_deref(),
+    )
+}
+
+fn available_cpus_from(has_control_fd: bool, override_value: Option<&str>) -> Option<usize> {
+    if has_control_fd
+        && let Some(value) = override_value
+        && let Ok(cpus) = value.parse::<std::num::NonZeroUsize>()
+    {
+        return Some(cpus.get().min(1024));
+    }
+    std::thread::available_parallelism()
+        .ok()
+        .map(std::num::NonZeroUsize::get)
+}
+
+/// Only a harness with a control channel can override the cgroup memory limit (`"none"` or bytes).
+fn memory_limit_bytes(has_control_fd: bool) -> Option<u64> {
+    memory_limit_from(
+        has_control_fd,
+        std::env::var("WORKERD_TEST_AUTO_MEMORY_BYTES")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn memory_limit_from(has_control_fd: bool, override_value: Option<&str>) -> Option<u64> {
+    if has_control_fd && let Some(value) = override_value {
+        if value == "none" {
+            return None;
+        }
+        if let Ok(bytes) = value.parse::<u64>() {
+            return Some(bytes);
+        }
+    }
+    crate::cgroup_memory_limit_bytes()
+}
+
+/// Resolves the CLI threading setting, host/cgroup resources, and node-owned config obstacles into
+/// the execution mode and an optional startup log line.
+fn resolve_serve_mode(
+    setting: Multithreaded,
+    auto_eligible: bool,
+    cpus: Option<usize>,
+    memory_limit_bytes: Option<u64>,
+    auto_fallback: Option<&'static str>,
+    node_obstacle: impl FnOnce() -> Result<Option<String>>,
+) -> Result<(ServeMode, Option<(Severity, String)>)> {
+    match setting {
+        Multithreaded::Off => Ok((ServeMode::SingleThreaded, None)),
+        Multithreaded::On { loops: Some(loops) } => Ok((ServeMode::Multithreaded { loops }, None)),
+        Multithreaded::On { loops: None } => {
+            let cap = thread_cap_for(cpus.unwrap_or(4), memory_limit_bytes);
+            if cap <= 1 {
+                let cpus_reported = cpus.unwrap_or(1);
+                let message = if let Some(bytes) = memory_limit_bytes {
+                    let mib = bytes / (1024 * 1024);
+                    format!(
+                        "--multithreaded resolved to single-threaded mode \
+                         (cpus={cpus_reported}, cgroup_memory_limit={mib} MiB); \
+                         lazy isolate eviction remains enabled"
+                    )
+                } else {
+                    format!(
+                        "--multithreaded resolved to single-threaded mode (cpus={cpus_reported}); \
+                         lazy isolate eviction remains enabled"
+                    )
+                };
+                Ok((
+                    ServeMode::SingleThreadedAuto,
+                    Some((Severity::Warning, message)),
+                ))
+            } else {
+                Ok((ServeMode::Multithreaded { loops: cap }, None))
+            }
+        }
+        Multithreaded::Auto => {
+            if !auto_eligible {
+                return Ok((ServeMode::SingleThreaded, None));
+            }
+            let Some(cpus) = cpus.filter(|&n| n > 1) else {
+                return Ok((ServeMode::SingleThreaded, None));
+            };
+            let cap = thread_cap_for(cpus, memory_limit_bytes);
+            if cap <= 1 {
+                let log = memory_limit_bytes.map(|bytes| {
+                    let mib = bytes / (1024 * 1024);
+                    let limit = if mib > 0 {
+                        format!("{mib} MiB")
+                    } else {
+                        format!("{bytes} bytes")
+                    };
+                    (
+                        Severity::Info,
+                        format!(
+                            "Serving single-threaded: cgroup memory limit ({limit}) is below 512 MiB."
+                        ),
+                    )
+                });
+                return Ok((ServeMode::SingleThreaded, log));
+            }
+            if let Some(reason) = auto_fallback {
+                return Ok((
+                    ServeMode::SingleThreaded,
+                    Some((Severity::Info, format!("Serving single-threaded: {reason}"))),
+                ));
+            }
+            if let Some(obstacle) = node_obstacle()? {
+                return Ok((
+                    ServeMode::SingleThreaded,
+                    Some((
+                        Severity::Warning,
+                        format!("Serving single-threaded: {obstacle}"),
+                    )),
+                ));
+            }
+            Ok((
+                ServeMode::Multithreaded { loops: cap },
+                Some((
+                    Severity::Info,
+                    auto_choice_message(cap, cpus, memory_limit_bytes),
+                )),
+            ))
+        }
+    }
+}
+
 /// Runs `workerd serve` (see the module doc); the exit status, if the process is to go on.
 pub fn serve(
     verbose: bool,
     config: Vec<u64>,
     options: ServeOrTestOptions,
     mut run_options: RunOptions,
-    mode: ServeMode,
+    multithreaded: Multithreaded,
     watch: Option<Watch>,
 ) -> Result<i32> {
-    let lazy_single_thread = matches!(mode, ServeMode::SingleThreadedAuto);
-    run_options.python_save_snapshot_flag = if options.python_save_snapshot {
-        Some("--python-save-snapshot")
-    } else if options.python_save_baseline_snapshot {
-        Some("--python-save-baseline-snapshot")
-    } else {
-        None
+    if matches!(multithreaded, Multithreaded::On { .. })
+        && let Some(reason) =
+            unsupported_multithreaded_flag(run_options.inspector.is_some(), &options)
+    {
+        return Err(kj::failed!("--multithreaded: {reason}"));
+    }
+    let (settings, mode, startup_log) = {
+        let message = read_words(&config).map_err(capnp_error)?;
+        let root: config::Reader<'_> = message.get_root().map_err(capnp_error)?;
+        let settings = config_settings_from(root)?;
+        let has_control_fd = run_options.control.is_some();
+        let build_fallback = if cfg!(windows) {
+            Some("Automatic multithreading is disabled on Windows.")
+        } else if ffi::thread_sanitizer_build() {
+            Some("Automatic multithreading is disabled under ThreadSanitizer.")
+        } else {
+            None
+        };
+        let auto_fallback = auto_fallback_reason(
+            &options,
+            run_options.inspector.is_some(),
+            watch.is_some(),
+            build_fallback,
+        );
+        let (mode, startup_log) = resolve_serve_mode(
+            multithreaded,
+            root.has_cluster() && options.experimental,
+            available_cpus(has_control_fd),
+            memory_limit_bytes(has_control_fd),
+            auto_fallback,
+            || {
+                // Deployment obstacles are isolated per deployment while the node serves
+                // multithreaded; only a node-owned obstacle falls back to single-threaded.
+                Ok(
+                    find_node_obstacle(&config, options.experimental, &run_options.deployments)?
+                        .map(|obstacle| obstacle.message),
+                )
+            },
+        )?;
+        (settings, mode, startup_log)
     };
+    let lazy_single_thread = matches!(mode, ServeMode::SingleThreadedAuto);
     let command = move |factory, structured, host| {
+        crate::log::install();
+        if let Some((severity, message)) = startup_log {
+            match severity {
+                Severity::Info => tracing::info!("{message}"),
+                Severity::Warning => tracing::warn!("{message}"),
+                Severity::Error | Severity::Dbg => tracing::error!("{message}"),
+            }
+        }
         run_options.multithread_host = host;
         run_options.lazy_single_thread = lazy_single_thread;
         server_serve(factory, run_options, watch, structured)
     };
-    run(verbose, config, options, CommandMode::Serve(mode), command)
+    run(
+        verbose,
+        config,
+        settings,
+        options,
+        CommandMode::Serve(mode),
+        command,
+    )
 }
 
 /// Runs `workerd test` (see the module doc); the exit status, if the process is to go on.
@@ -118,10 +355,18 @@ pub fn test(
     patterns: (String, String),
     watch: Option<Watch>,
 ) -> Result<i32> {
+    let settings = config_settings(&config)?;
     let command = move |factory, structured, _| {
         server_test(factory, run_options, patterns, watch, structured)
     };
-    run(verbose, config, options, CommandMode::Test(test), command)
+    run(
+        verbose,
+        config,
+        settings,
+        options,
+        CommandMode::Test(test),
+        command,
+    )
 }
 
 /// Runs `workerd bench` (see the module doc); the exit status, if the process is to go on.
@@ -135,6 +380,7 @@ pub fn bench(
     patterns: (String, String),
     watch: Option<Watch>,
 ) -> Result<i32> {
+    let settings = config_settings(&config)?;
     let dates = bench.compat_dates()?;
     let process = bench.process(&dates);
     let command = move |factory, structured, _| {
@@ -150,6 +396,7 @@ pub fn bench(
     run(
         verbose,
         config,
+        settings,
         options,
         CommandMode::Bench(process),
         command,
@@ -189,11 +436,11 @@ pub fn run_pending_command(command: Box<PendingCommand>) -> Result<i32> {
 fn run<Fut: Future<Output = Result<()>> + 'static>(
     verbose: bool,
     config: Vec<u64>,
+    settings: ConfigSettings,
     options: ServeOrTestOptions,
     mode: CommandMode,
     command: impl FnOnce(KjOwn<ffi::WorkerFactory>, bool, Option<MultithreadHost>) -> Fut + 'static,
 ) -> Result<i32> {
-    let settings = config_settings(&config)?;
     let structured = settings.structured_logging;
     let command = move || {
         crate::log::set_structured(structured);
@@ -369,23 +616,6 @@ async fn server_serve(
     mut watch: Option<Watch>,
     structured: bool,
 ) -> Result<()> {
-    crate::log::install();
-    if options.lazy_single_thread && options.multithread_host.is_none() {
-        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        let mem_mib = crate::cgroup_memory_limit_bytes().map(|b| b / (1024 * 1024));
-        if let Some(mib) = mem_mib {
-            tracing::warn!(
-                "--multithreaded resolved to single-threaded mode \
-                 (cpus={cpus}, cgroup_memory_limit={mib} MiB); \
-                 lazy isolate eviction remains enabled"
-            );
-        } else {
-            tracing::warn!(
-                "--multithreaded resolved to single-threaded mode (cpus={cpus}); \
-                 lazy isolate eviction remains enabled"
-            );
-        }
-    }
     let deployments = std::mem::take(&mut options.deployments);
     options.announce = Some(Box::new(move |line| {
         report(structured, Severity::Info, line);
@@ -514,3 +744,7 @@ async fn server_bench(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "entry-test.rs"]
+mod tests;

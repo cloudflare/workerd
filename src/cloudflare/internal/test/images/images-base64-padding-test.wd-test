@@ -1,0 +1,33 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "images-base64-padding-test",
+      worker = (
+        modules = [
+          ( name = "worker", esModule = embed "images-base64-padding-test.js" )
+        ],
+        compatibilityFlags = ["nodejs_compat", "nodejs_compat_v2", "fetcher_no_get_put_delete", "streams_enable_constructors", "transformstream_enable_standard_constructor", "formdata_parser_supports_files"],
+        bindings = [
+          ( name = "images",
+            wrapped = (
+              moduleName = "cloudflare-internal:images-api",
+              innerBindings = [(
+                name = "fetcher",
+                service = (name = "images-upstream-mock", entrypoint = "ServiceEntrypoint")
+              )],
+            )
+          )
+        ],
+      )
+    ),
+    ( name = "images-upstream-mock",
+      worker = (
+        modules = [
+          ( name = "worker", esModule = embed "images-upstream-mock.js" )
+        ],
+        compatibilityFlags = ["nodejs_compat", "nodejs_compat_v2", "fetcher_no_get_put_delete", "streams_enable_constructors", "transformstream_enable_standard_constructor", "formdata_parser_supports_files"],
+      )
+    ),
+  ]
+);

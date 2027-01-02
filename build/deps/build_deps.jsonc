@@ -80,11 +80,14 @@
     {
       "name": "rules_rust",
       "type": "bazel_dep",
+      // Frozen because local rules_rust patches must be rebased on each bump, and repositories
+      // embedding workerd may need to move their own rules_rust pin together.
+      "freeze_version": "0.76.2",
       "patches": [
         "//:patches/rules_rust/0001-Propagate-coverage-info-through-link_deps.patch",
         "//:patches/rules_rust/0002-Keep-tools-that-Rustc-doesnt-run-out-of-its-inputs.patch",
-        "//:patches/rules_rust/0003-Place-sysroot-symlinks-by-each-files-repository.patch",
-        "//:patches/rules_rust/0004-Add-a-flag-that-adds-inputs-to-every-Rustc-action.patch"
+        "//:patches/rules_rust/0004-Add-a-flag-that-adds-inputs-to-every-Rustc-action.patch",
+        "//:patches/rules_rust/0005-Add-a-flag-for-codegen-units-in-cc_common.link-crates.patch"
       ]
     },
     {
@@ -94,7 +97,7 @@
     {
       "name": "rust_nightly",
       "type": "rust_nightly",
-      "freeze_version": "2026-10-15",
+      "freeze_version": "2026-11-12",
       // Applied to the standard library's sources, for the sanitizer-instrumented std (build/rust).
       "patches": [
         "//patches/rust:0001-teach-tsan-about-fcntl-file-descriptor-duplication.patch"
@@ -201,6 +204,61 @@
         "libcxxabi",
         "libunwind",
         "runtimes"
+      ]
+    },
+    // workers-sdk test suites (Miniflare, Wrangler, Vite plugin, Vitest plugin)
+    {
+      "name": "workers_sdk",
+      "type": "github_tarball",
+      "owner": "cloudflare",
+      "repo": "workers-sdk",
+      "branch": "main",
+      "build_file": "@workerd//build/workers_sdk:BUILD.workers_sdk",
+      "patches": [
+        "//:patches/workers_sdk/0001-Don-t-report-inspector-errors-once-the-runtime-stops.patch"
+      ]
+    },
+    {
+      "name": "workers_sdk_pnpm_linux_x64",
+      "type": "github_release",
+      "owner": "pnpm",
+      "repo": "pnpm",
+      "file_regex": "^pnpm-linux-x64\\.tar\\.gz$",
+      "build_file_content": "exports_files([\"pnpm\"])"
+    },
+    {
+      "name": "workers_sdk_pnpm_linux_arm64",
+      "type": "github_release",
+      "owner": "pnpm",
+      "repo": "pnpm",
+      "file_regex": "^pnpm-linux-arm64\\.tar\\.gz$",
+      "build_file_content": "exports_files([\"pnpm\"])"
+    },
+    {
+      "name": "workers_sdk_pnpm_darwin_arm64",
+      "type": "github_release",
+      "owner": "pnpm",
+      "repo": "pnpm",
+      "file_regex": "^pnpm-darwin-arm64\\.tar\\.gz$",
+      "build_file_content": "exports_files([\"pnpm\"])"
+    },
+    // The git that the workers-sdk tests run, and the libcurl it links (see build/workers_sdk).
+    // curl is listed because git alone would select a much older version.
+    {
+      "name": "curl",
+      "type": "bazel_dep",
+      // Fixed in curl 8.24.0.
+      "patches": [
+        "//:patches/curl/0001-Use-BoringSSL-s-ASN1_STRING_get_length.patch"
+      ]
+    },
+    {
+      "name": "git",
+      "type": "bazel_dep",
+      // So that git links the same BoringSSL as everything else, and a zlib it can compile with:
+      // Chromium's prefix macros rename git's own identifiers.
+      "patches": [
+        "//:patches/git/0001-Use-BoringSSL-and-unprefixed-zlib.patch"
       ]
     }
   ]

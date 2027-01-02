@@ -11,6 +11,7 @@ export {
   controllerNotConstructable,
   newWritableStream,
   runtimeClassMark,
+  lockedStreamMessages,
 } from 'api-surface';
 
 export {
@@ -38,6 +39,7 @@ export {
   secondWriteRejectionErrorsStream,
   sinkHooksNotCalledAfterStartThrow,
   startPromiseSettledInNewPromise,
+  startSettlementSettlesReady,
 } from 'sink-algorithms';
 
 export {
@@ -46,6 +48,8 @@ export {
   writableStreamWriteAny,
   writableStreamPromisesResolvedInOrder,
   cancelWriteOnReleaseLock,
+  writeWithoutSinkWriteCompletesAtOnce,
+  queuedWritesWithoutSinkWriteComplete,
 } from 'write-semantics';
 
 export {
@@ -61,6 +65,8 @@ export {
   writableStreamCloseThrowRejectsPromises,
   writerDoubleClose,
   closeWhileQueuedCloseAwaitsAbort,
+  writeWhileClosing,
+  closeWithoutSinkCloseCompletesAtOnce,
 } from 'close-semantics';
 
 export {
@@ -143,3 +149,8 @@ export {
 export { writerPromisesAreMarkedHandled } from 'unhandled-rejection';
 
 export { releasedWriterMembers } from 'released-writer';
+
+export {
+  internalCloseAfterEnd,
+  internalReadyAcrossRelease,
+} from 'internal-streams';

@@ -114,6 +114,41 @@ interface NativeOpsByName {
       signal: AbortSignal,
       algorithm: () => void
     ): AbortAlgorithmHandle;
+    // Whether `signal` has aborted, read from its state rather than its
+    // `aborted` property; undefined if `signal` is not an AbortSignal.
+    getAborted(signal: unknown): boolean | undefined;
+
+    // The DOM's "signal abort" with `reason` as given, undefined included,
+    // where AbortController.abort() replaces undefined with an AbortError.
+    signalAbort(signal: AbortSignal, reason: unknown): void;
+
+    // The rest are the TypeScript AbortSignal's (abort/abort-signal.ts), under
+    // TS_ABORT_SIGNAL.
+
+    // The reason of an abort without one, a new AbortError with no stack,
+    // which the caller captures with Error.captureStackTrace().
+    newDefaultReason(): DOMException;
+    // The first step of an abort with `reason`: records the exception native
+    // consumers see, derived from the reason, which can run its getters. An
+    // abort without a reason records none.
+    settle(signal: object, reason: unknown): void;
+    // Gives `signal` the exception of `source`, which has aborted.
+    adoptSettled(source: object, signal: object): void;
+    // Runs the native consumers of a signal that has aborted, and sends its
+    // reason to its RPC clones.
+    runNativeSteps(signal: object): void;
+    // Whether an abort reason has arrived over RPC, and the reason, or
+    // undefined. They take the signal's handle, which it keeps under
+    // workerd:abortSignalHandle.
+    hasPendingReason(handle: object): boolean;
+    pendingReason(handle: object): unknown;
+    // Arms the RPC subscription of a signal received over RPC.
+    observe(signal: object): void;
+    // Aborts `signal` with a TimeoutError after `delay` milliseconds.
+    scheduleTimeout(signal: object, delay: number): void;
+    // For AbortSignal's test-only methods.
+    getNativeRegistrationCount(signal: object): number;
+    dropRpcTriggers(signal: object): void;
   };
 
   // The bootstrap's own state and modules (per-isolate-bootstrap.h).
@@ -129,6 +164,14 @@ interface NativeOpsByName {
     // bootstrap module specifier, required when the property is first read
     // (V8's lazy data property). A read that throws leaves it lazy.
     defineLazyDataProperty(
+      target: object,
+      key: string | symbol,
+      specifier: string,
+      enumerable: boolean
+    ): void;
+    // Like defineLazyDataProperty, but V8 does not automatically replace the
+    // property after a read; use when reading the export can change the property.
+    defineNativeDataProperty(
       target: object,
       key: string | symbol,
       specifier: string,
@@ -227,6 +270,36 @@ interface NativeOpsByName {
     ): MessageEvent;
     createTrustedOpenEvent(): Event;
     createTrustedErrorEvent(error: unknown): ErrorEvent;
+    // Reports an exception a listener threw, as a C++ dispatch that reports
+    // listener exceptions does: through the global scope's reportError()
+    // inside a request, and to the console outside one. Does not throw.
+    reportListenerError(exception: unknown): void;
+    // For the TypeScript EventTarget's adoption of a C++ target: if `value`
+    // is itself the wrapper of a C++ EventTarget, rather than an object that
+    // inherits from one, the types whose listener counts it wants (see
+    // nativeListenerCountChanged()). Otherwise undefined.
+    describeNativeTarget(value: object): readonly string[] | undefined;
+    // Tells an adopted C++ target that it now has `count` listeners of
+    // `type`, one of its observed types. Runs no JavaScript.
+    nativeListenerCountChanged(
+      target: object,
+      type: string,
+      count: number
+    ): void;
+    // Tells the C++ global scope how many 'unhandledrejection' and
+    // 'rejectionhandled' listeners it now has, together, so that a promise
+    // rejection need not ask the bootstrap. Runs no JavaScript.
+    rejectionListenerCountChanged(count: number): void;
+    // For the TypeScript Event's adoption of a C++ event: if `value` is
+    // itself the wrapper of a C++ Event, its type and a number whose bits
+    // (EventTargetBootstrap::NativeEventFlag) give the rest of its state.
+    // Otherwise undefined.
+    describeNativeEvent(
+      value: object
+    ): readonly [type: string, flags: number] | undefined;
+    // The constructors of EventTarget, Event and the C++ classes that extend
+    // either directly and that install.ts re-parents, by class name.
+    getNativeConstructors(): NativeEventConstructors;
   };
 
   // filesystem-bootstrap.h.
@@ -291,9 +364,11 @@ interface NativeOpsByName {
   // Structured cloning (jsg/ser.h).
   serialization: {
     // Structured-clones a MessagePort message (CloneMessageData in
-    // per-isolate-native-ops.c++): serializes it, throwing on a
+    // per-isolate-native-ops.c++): transfers the elements of `transfer`, a
+    // dense array the caller built, by the native serializer's rules (as
+    // structuredClone() below), serializes the message, throwing on a
     // SharedArrayBuffer, and returns the deserialized copy.
-    cloneMessageData(data: unknown): unknown;
+    cloneMessageData(data: unknown, transfer: unknown[]): unknown;
     // The structured clone of `value` (jsg::structuredClone), transferring
     // the objects in `transfer`, a dense array the caller built. The native
     // serializer's rules apply: an ArrayBuffer or a view's buffer is
@@ -309,6 +384,10 @@ interface NativeOpsByName {
     readableStreamState(
       value: unknown
     ): 'locked' | 'disturbed' | 'readable' | undefined;
+    // `reason` re-created as the C++ implementation delivers a reason it
+    // passes through a KJ exception; for a cancel, undefined becomes an Error
+    // "Stream was cancelled.".
+    tunnelStreamReason(reason: unknown, isCancel: boolean): unknown;
   };
 
   // The timer globals of timers.ts, which checks and converts the arguments
@@ -346,6 +425,7 @@ interface NativeOpsByName {
     isArrayBufferView(value: unknown): value is ArrayBufferView;
     isDataView(value: unknown): value is DataView;
     isPromise(value: unknown): value is Promise<unknown>;
+    isProxy(value: unknown): boolean;
     isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer;
     isUint8Array(value: unknown): value is Uint8Array;
     isAnyArrayBuffer(value: unknown): value is ArrayBuffer | SharedArrayBuffer;
@@ -435,6 +515,9 @@ interface NativeOpsByName {
     // request it logs nothing, as the C++ streams implementation's warnings
     // do. Throws a TypeError for a non-string.
     logWarningOnce(message: string): void;
+    // Logs `message` every time (jsg::Lock::logWarning()), inside a request
+    // or not. Throws a TypeError for a non-string.
+    logWarning(message: string): void;
   };
 
   globals: {
@@ -530,6 +613,16 @@ declare interface RequestIo {
 // this one.
 declare interface Fetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+// nativeOps('events').getNativeConstructors(): the C++ classes.
+declare interface NativeEventConstructors {
+  readonly EventTarget: Function;
+  readonly AbortSignal: Function;
+  readonly WebSocket: Function;
+  readonly Performance: Function;
+  readonly Event: Function;
+  readonly ExtendableEvent: Function;
 }
 
 // An abort algorithm registration. Obtained only from

@@ -1,0 +1,40 @@
+using Workerd = import "/workerd/workerd.capnp";
+using AbortModules = import "abort-modules.capnp";
+
+# The opt-in cell of the AbortSignal suite (see AGENTS.md), against the
+# TypeScript AbortSignal and AbortController (src/per_isolate/abort/, under
+# TS_ABORT_SIGNAL, which takes effect with TS_EVENT_TARGET).
+#
+# The main cell's flags, plus the dateless opt-in ones:
+# - spec_compliant_property_attributes: Web IDL's lengths, named accessors,
+#   and the classes own properties of the global.
+# - immutable_api_prototypes: the constructors' `prototype` is read-only.
+# - experimental: AbortSignal.prototype's test-only methods.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "abort-ts-opt-in",
+      worker = (
+        modules = AbortModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_prototype",
+          "set_tostring_tag",
+          "set_event_target_this",
+          "spec_compliant_dispatch_exceptions",
+          "enable_abortsignal_rpc",
+          "spec_compliant_property_attributes",
+          "immutable_api_prototypes",
+          "experimental",
+        ],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "true"),
+          (name = "HANG", service = (name = "abort-ts-opt-in", entrypoint = "Hang")),
+        ],
+      )
+    ),
+  ],
+  # For gc.js.
+  v8Flags = ["--expose-gc"],
+  autogates = ["workerd-autogate-ts-event-target", "workerd-autogate-ts-abort-signal"],
+);

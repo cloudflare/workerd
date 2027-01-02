@@ -628,11 +628,16 @@ impl EgressConnection {
             hostname,
             protocol,
         });
+        // Methods outside kj's list reach the Worker only with the OTHER_HTTP_METHODS autogate.
+        let settings = Rc::new(ServerSettings {
+            allow_other_methods: ffi::other_http_methods_enabled(),
+            ..ServerSettings::default()
+        });
         kj_hyper::server::serve_connection(
             tunnel,
             hangup,
             header_table(&self.factory),
-            Rc::new(ServerSettings::default()),
+            settings,
             handler,
             &Shutdown::default(),
         )

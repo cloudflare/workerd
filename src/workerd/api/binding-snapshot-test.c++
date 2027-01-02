@@ -9,6 +9,9 @@
 // bindings a config produces). Each test copies an object as the zygote does (snapshotClone() on
 // the original), then copies the copy as each Worker started from the snapshot does. See
 // docs/startup-snapshot.md.
+//
+// A config does bind a plain Durable Object namespace, but always with an ID factory that copies
+// itself; the plain namespace case is here for a factory that refuses.
 
 #include <workerd/api/export-loopback.h>
 #include <workerd/api/http.h>
@@ -121,7 +124,7 @@ KJ_TEST("a Fetcher bound to a channel transfers, one with a connect override doe
     KJ_EXPECT(copyTwice(*fetcher) != kj::none);
     KJ_EXPECT(fetcher->cloneForSnapshot() != kj::none);
 
-    fetcher->mapVirtualHost(env.js, PORT);
+    fetcher->mapVirtualHost(env.js, PORT, IgnoreSocketOptions::NO);
     KJ_EXPECT(fetcher->snapshotClone() == kj::none);
     KJ_EXPECT(fetcher->cloneForSnapshot() == kj::none);
   });
@@ -162,7 +165,7 @@ KJ_TEST("a Fetcher on a cross-context factory transfers if the factory copies it
     KJ_EXPECT(uncopyable->cloneForSnapshot() == kj::none);
 
     // A cross-context Fetcher that registered a connect override does not transfer either.
-    fetcher->mapVirtualHost(env.js, PORT);
+    fetcher->mapVirtualHost(env.js, PORT, IgnoreSocketOptions::NO);
     KJ_EXPECT(fetcher->snapshotClone() == kj::none);
   });
 }
@@ -193,8 +196,25 @@ KJ_TEST("a WrappedBinding whose fetcher cannot transfer as itself does not trans
     KJ_EXPECT(subclass->snapshotClone() == kj::none);
 
     auto overridden = env.js.alloc<Fetcher>(CHANNEL, Fetcher::RequiresHostAndProtocol::YES);
-    overridden->mapVirtualHost(env.js, PORT);
+    overridden->mapVirtualHost(env.js, PORT, IgnoreSocketOptions::NO);
     KJ_EXPECT(wrap(env.js, kj::mv(overridden))->snapshotClone() == kj::none);
+  });
+}
+
+KJ_TEST("a Durable Object namespace transfers if its ID factory copies itself") {
+  TestFixture fixture;
+  fixture.runInIoContext([&](const TestFixture::Environment& env) {
+    CopyCount count;
+    auto ns = env.js.alloc<DurableObjectNamespace>(CHANNEL,
+        kj::Own<ActorIdFactory>(kj::heap<TestActorIdFactory>(Copyable::YES, count)),
+        ActorCallRetriesAllowed::YES, Persistent::NO);
+    KJ_EXPECT(copyTwice(*ns) != kj::none);
+    KJ_EXPECT(count.copies == 2);
+
+    auto uncopyable = env.js.alloc<DurableObjectNamespace>(CHANNEL,
+        kj::Own<ActorIdFactory>(kj::heap<TestActorIdFactory>(Copyable::NO, count)),
+        ActorCallRetriesAllowed::YES, Persistent::NO);
+    KJ_EXPECT(uncopyable->snapshotClone() == kj::none);
   });
 }
 

@@ -13,12 +13,13 @@
 // NaN and infinities throw TypeError — common.h StreamQueuingStrategy)
 // and then narrows the ssize_t desiredSize through `int`, so totals past
 // 2^31 wrap (WritableStreamJsController::getDesiredSize). These are the
-// three WPT floating-point expectedFailures. TypeScript follows the spec
-// exactly, including RangeError("Invalid chunk size") for invalid size
-// returns.
+// three WPT floating-point expectedFailures. TypeScript with
+// spec_compliant_streams follows the spec exactly, including
+// RangeError("Invalid chunk size") for invalid size returns; without it,
+// TypeScript converts, counts and narrows as C++ does.
 
 import { strictEqual, ok, rejects, deepStrictEqual } from 'node:assert';
-import { usingTsImpl, pedanticWpt } from 'which-impl';
+import { tsSpec, pedanticWpt } from 'which-impl';
 
 // desiredSize decrements per queued write and recovers; ready is replaced
 // once the queue drains.
@@ -186,24 +187,24 @@ export const floatingPointQueueTotals = {
         sizes: [2, Number.MAX_SAFE_INTEGER],
         // ts: -(2 + MAX_SAFE_INTEGER) rounded in double arithmetic; cpp:
         // the true total exceeds 2^31 and the int narrowing wraps to -1.
-        during: usingTsImpl ? 0 - 2 - Number.MAX_SAFE_INTEGER : -1,
+        during: tsSpec ? 0 - 2 - Number.MAX_SAFE_INTEGER : -1,
         after: 0,
       },
       {
         sizes: [1e-16, 1],
-        during: usingTsImpl ? 0 - 1e-16 - 1 : -1,
+        during: tsSpec ? 0 - 1e-16 - 1 : -1,
         after: 0,
       },
       {
         sizes: [1e-16, 1, 2e-16],
-        during: usingTsImpl ? 0 - 1e-16 - 1 - 2e-16 : -1,
+        during: tsSpec ? 0 - 1e-16 - 1 - 2e-16 : -1,
         // ts: the spec's incremental subtraction leaves a residue that is
         // not clamped (the WPT "positive, and not clamped" case).
-        after: usingTsImpl ? 0 - 1e-16 - 1 - 2e-16 + 1e-16 + 1 + 2e-16 : 0,
+        after: tsSpec ? 0 - 1e-16 - 1 - 2e-16 + 1e-16 + 1 + 2e-16 : 0,
       },
       {
         sizes: [2e-16, 1],
-        during: usingTsImpl ? 0 - 2e-16 - 1 : -1,
+        during: tsSpec ? 0 - 2e-16 - 1 : -1,
         after: 0,
       },
     ];
@@ -227,7 +228,7 @@ export const fractionalSizeTruncation = {
     const { writer, release } = gatedFpStream();
     const write = writer.write(0.5);
     await scheduler.wait(1);
-    strictEqual(writer.desiredSize, usingTsImpl ? -0.5 : 0);
+    strictEqual(writer.desiredSize, tsSpec ? -0.5 : 0);
     release();
     await write;
     strictEqual(writer.desiredSize, 0);
@@ -255,7 +256,7 @@ export const invalidSizeReturnRejects = {
         }
       );
       const writer = ws.getWriter();
-      const expected = usingTsImpl
+      const expected = tsSpec
         ? { name: 'RangeError', message: 'Invalid chunk size' }
         : { name: 'TypeError', message: cppMessage };
       await rejects(writer.write('x'), expected);
@@ -308,7 +309,7 @@ export const invalidSizeAfterCloseRejectsOnlyTheWrite = {
         // Spec WritableStreamDefaultWriterWrite step 4: size() runs before
         // the closing-state check rejects the write.
         strictEqual(lateSizeCalls, 1);
-        if (usingTsImpl) {
+        if (tsSpec) {
           await rejects(late, {
             name: 'TypeError',
             message: 'Cannot write to a stream that is closing or closed',
@@ -338,7 +339,8 @@ export const invalidSizeAfterCloseRejectsOnlyTheWrite = {
 
 // DIVERGENCE: while the stream is ERRORING (in-flight write outstanding,
 // controller.error() already called) the spec reports desiredSize null;
-// TypeScript and C++ with pedantic_wpt do that, while C++ otherwise still
+// TypeScript with spec_compliant_streams and C++ with pedantic_wpt do
+// that, while C++ (and TypeScript without either flag) otherwise still
 // reports the queue accounting value. Once fully errored, everyone
 // reports null.
 export const desiredSizeWhileErroring = {
@@ -358,7 +360,7 @@ export const desiredSizeWhileErroring = {
     const write = writer.write('x');
     await scheduler.wait(1); // the write is in flight; erroring can begin
     controller.error(new Error('e'));
-    strictEqual(writer.desiredSize, usingTsImpl || pedanticWpt ? null : 0);
+    strictEqual(writer.desiredSize, tsSpec || pedanticWpt ? null : 0);
     resolveWrite();
     await write;
     strictEqual(writer.desiredSize, null);
@@ -370,8 +372,9 @@ export const desiredSizeWhileErroring = {
 // suite's queue-math pins; the WPT writable floating-point file's
 // shapes). Sizes accumulate against the writer's desiredSize while the
 // first write is parked in flight; abort() winds the queue down without
-// processing the outsized chunks. DIVERGENCE (ledger #9): TypeScript
-// tracks the queue total as a double, per spec; C++ narrows it.
+// processing the outsized chunks. DIVERGENCE (ledger #9): TypeScript with
+// spec_compliant_streams tracks the queue total as a double, per spec;
+// C++ narrows it.
 export const writableFloatQueueTotal = {
   async test() {
     let release;
@@ -395,8 +398,8 @@ export const writableFloatQueueTotal = {
     // to 2^53, so desiredSize is 3 - 2^53 = -9007199254740989, one more
     // than the exact -9007199254740990. C++: the exact total in uint64,
     // and the int narrowing of 3 - (2^53 + 1) wraps to 2.
-    const expected = usingTsImpl ? 3 - (2 + Number.MAX_SAFE_INTEGER) : 2;
-    if (usingTsImpl) strictEqual(expected, -9007199254740989);
+    const expected = tsSpec ? 3 - (2 + Number.MAX_SAFE_INTEGER) : 2;
+    if (tsSpec) strictEqual(expected, -9007199254740989);
     strictEqual(writer.desiredSize, expected);
     const w3 = writer.write(1e-16); // queued
     // TypeScript: 2^53 + 1e-16 rounds back to 2^53. C++: 1e-16 truncates

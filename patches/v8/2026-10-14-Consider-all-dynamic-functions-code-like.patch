@@ -8,15 +8,15 @@ Some userland code relies on `new Function("")` throwing to figure out if they c
 create functions, so we need to keep the old behavior of `new Function("")` throwing.
 
 diff --git a/src/builtins/builtins-function.cc b/src/builtins/builtins-function.cc
-index fdfecf07f5f996ae962eb9d87b5fa18f6d319e80..3a71e60e0644cf0452a23b067f3252d3c4b61a01 100644
+index 3f19af3e51d23fef7e575fa82b72699b797ab475..b0f4f17a37187e09f2d212869f1a7c2c233b45e1 100644
 --- a/src/builtins/builtins-function.cc
 +++ b/src/builtins/builtins-function.cc
-@@ -86,7 +86,7 @@ MaybeDirectHandle<Object> CreateDynamicFunction(Isolate* isolate,
- 
-   // A call with no arguments has nothing trustworthy to base "code-like"
-   // on, so it starts false instead of true.
+@@ -106,7 +106,7 @@ MaybeDirectHandle<Object> CreateDynamicFunction(Isolate* isolate,
+   // code-like, for use by Compiler::GetFunctionFromString below. A call with no
+   // arguments has nothing trustworthy to base "code-like" on, so it starts
+   // false instead of true.
 -  bool is_code_like = argc > 0;
 +  bool is_code_like = true;
+   DirectHandle<Object> body_arg = isolate->factory()->empty_string();
    DirectHandle<String> body_string = isolate->factory()->empty_string();
    for (int i = 1; i <= argc; ++i) {
-     DirectHandle<Object> arg = args.at(i);

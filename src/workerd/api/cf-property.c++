@@ -39,6 +39,27 @@ static void handleDefaultBotManagement(jsg::Lock& js, jsg::JsObject handle) {
   }
 }
 
+static constexpr kj::StringPtr kNotAnObjectMessage =
+    "The 'cf' property must serialize to a JSON object, but its JSON representation is not an "
+    "object."_kjc;
+
+// Returns `object` as JSON, or none if its JSON value isn't an object. The application may have
+// made or changed `object`, so its JSON can be anything that toJSON() returns.
+static kj::Maybe<kj::String> trySerializeObject(jsg::Lock& js, jsg::JsObject object) {
+  auto json = jsg::JsValue(object).toJson(js);
+  // Only the JSON text of an object or an array starts with one of these.
+  if (!json.startsWith("{") && !json.startsWith("[")) return kj::none;
+  return kj::mv(json);
+}
+
+static kj::String serializeObject(jsg::Lock& js, jsg::JsObject object) {
+  return JSG_REQUIRE_NONNULL(trySerializeObject(js, object), TypeError, kNotAnObjectMessage);
+}
+
+static jsg::JsObject parseObject(jsg::Lock& js, kj::StringPtr json) {
+  return KJ_ASSERT_NONNULL(jsg::JsValue::fromJson(js, json).tryCast<jsg::JsObject>());
+}
+
 CfProperty::CfProperty(kj::Maybe<kj::StringPtr> unparsed) {
   value = unparsed.clone();
 }
@@ -64,8 +85,7 @@ jsg::Optional<jsg::JsRef<jsg::JsObject>> CfProperty::getRef(jsg::Lock& js) {
         return parsed.addRef(js);
       }
       KJ_CASE_ONEOF(unparsed, kj::String) {
-        auto parsed = jsg::JsValue::fromJson(js, unparsed);
-        auto object = KJ_ASSERT_NONNULL(parsed.tryCast<jsg::JsObject>());
+        auto object = parseObject(js, unparsed);
 
         if (!FeatureFlags::get(js).getNoCfBotManagementDefault()) {
           handleDefaultBotManagement(js, object);
@@ -77,6 +97,9 @@ jsg::Optional<jsg::JsRef<jsg::JsObject>> CfProperty::getRef(jsg::Lock& js) {
         this->value = object.addRef(js);
         return jsg::JsRef(js, object);
       }
+      KJ_CASE_ONEOF(_, NotAnObject) {
+        JSG_FAIL_REQUIRE(TypeError, kNotAnObjectMessage);
+      }
     }
   }
 
@@ -87,17 +110,19 @@ kj::Maybe<kj::String> CfProperty::serialize(jsg::Lock& js) {
   KJ_IF_SOME(cf, value) {
     KJ_SWITCH_ONEOF(cf) {
       KJ_CASE_ONEOF(parsed, jsg::JsRef<jsg::JsObject>) {
-        return jsg::JsValue(parsed.getHandle(js)).toJson(js);
+        return serializeObject(js, parsed.getHandle(js));
       }
       KJ_CASE_ONEOF(unparsed, kj::String) {
         if (!FeatureFlags::get(js).getNoCfBotManagementDefault()) {
           // we mess up with the value on this code path,
           // need to parse it, fix it and serialize back
-          jsg::JsValue handle = KJ_ASSERT_NONNULL(getRef(js)).getHandle(js);
-          return handle.toJson(js);
+          return serializeObject(js, KJ_ASSERT_NONNULL(getRef(js)).getHandle(js));
         }
 
         return kj::str(unparsed);
+      }
+      KJ_CASE_ONEOF(_, NotAnObject) {
+        JSG_FAIL_REQUIRE(TypeError, kNotAnObjectMessage);
       }
     }
   }
@@ -118,15 +143,27 @@ CfProperty CfProperty::deepClone(jsg::Lock& js) {
   KJ_IF_SOME(cf, value) {
     KJ_SWITCH_ONEOF(cf) {
       KJ_CASE_ONEOF(parsed, jsg::JsRef<jsg::JsObject>) {
-        return CfProperty(jsg::JsRef(js, parsed.getHandle(js).jsonClone(js)));
+        return CfProperty(js, parseObject(js, serializeObject(js, parsed.getHandle(js))));
       }
       KJ_CASE_ONEOF(unparsed, kj::String) {
         KJ_FAIL_REQUIRE("The cf property should have been lazily parsed!");
+      }
+      KJ_CASE_ONEOF(_, NotAnObject) {
+        KJ_UNREACHABLE;  // getRef() threw.
       }
     }
   }
 
   return nullptr;
+}
+
+CfProperty CfProperty::cloneFrom(jsg::Lock& js, jsg::JsObject object) {
+  KJ_IF_SOME(json, trySerializeObject(js, object)) {
+    return CfProperty(js, parseObject(js, json));
+  }
+  CfProperty result;
+  result.value = NotAnObject();
+  return result;
 }
 
 void CfProperty::visitForGc(jsg::GcVisitor& visitor) {

@@ -19,7 +19,7 @@ import type {
   UrlAttributes,
   UrlBackend,
 } from './backend';
-import type { InternalArrayHelpers } from './internal-array';
+import type { InternalArrayHelpers } from '../internal-array';
 import type { IsObjectHelpers } from '../is-object';
 import type { RuntimeClassHelpers } from '../runtime-class';
 import type { SerializationHelpers } from '../serialization';
@@ -63,7 +63,7 @@ const {
 const { kIllegalInvocation, markAsRuntimeClass, setNameAndLength } =
   require('runtime-class') as RuntimeClassHelpers;
 const { markUncloneable } = require('serialization') as SerializationHelpers;
-const { internalArray } = require('url/internal-array') as InternalArrayHelpers;
+const { internalArray } = require('internal-array') as InternalArrayHelpers;
 const { isObject } = require('is-object') as IsObjectHelpers;
 const { forEachOfIterable } =
   require('webidl-iterable') as WebIdlIterableHelpers;

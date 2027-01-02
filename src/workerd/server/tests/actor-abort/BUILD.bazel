@@ -9,6 +9,8 @@ wd_test(
 
 # A parent that deletes, aborts or clones over a facet from inside a call the facet waits for.
 wd_test(
+    # The burst cases run over a thousand RPCs, with a GC at every continuation under GC stress.
+    size = "large",
     src = "facet-end-test.wd-test",
     args = ["--experimental"],
     data = ["facet-end-test.js"],

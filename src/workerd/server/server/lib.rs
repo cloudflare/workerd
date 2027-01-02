@@ -15,6 +15,7 @@ pub mod actor_alarms;
 pub mod alarm_elsewhere;
 pub mod alarm_scheduler;
 pub mod alarm_store;
+pub mod alarm_system;
 pub mod bench;
 pub mod bindings;
 pub mod bridge;

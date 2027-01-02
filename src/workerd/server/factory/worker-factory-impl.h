@@ -11,7 +11,6 @@
 
 #include <workerd/api/memory-cache.h>
 #include <workerd/io/io-thread-context.h>
-#include <workerd/io/otlp-span-submitter.h>
 #include <workerd/server/bundled-process.h>
 #include <workerd/server/facet-tree-index.h>
 #include <workerd/server/server/bridge.rs.h>
@@ -192,9 +191,11 @@ struct WorkerProgram {
 kj::Exception compileStopped();
 // Stops and joins the factory's lazy compiler thread before destroying factory state.
 void joinLazyCompiler(const WorkerFactory& factory);
-// Blocks until the factory's active lazy compile enters startup JS (`afterStartup == false`)
-// or holds the isolate lock after startup JS exits (`afterStartup == true`), for unit tests.
-void waitForLazyCompilerForTest(const WorkerFactory& factory, bool afterStartup);
+// Calls `hook` on the compiler thread each time a lazy compile has entered a startup JS scope, is
+// about to leave it, and has left it, so that a test can stop the compiler at that exact point.
+// Must be set before the factory's first lazy compile.
+void setLazyCompilerBoundaryHookForTest(
+    const WorkerFactory& factory, kj::ConstFunction<void()> hook);
 
 kj::Own<WorkerProgram> compileLazyProgram(const WorkerFactory& factory,
     const WorkerSpec& spec,
@@ -216,10 +217,6 @@ class CompiledWorker::Impl final: public kj::Refcounted,
 
   const WorkerFactory& factory;
   WorkerTimerChannel timerChannel;
-  kj::Maybe<kj::Rc<OtlpSpanExporter>> otlpExporter;
-  bool otlpExportsLogs = false;
-  double otlpSampleRatio = 1;
-  kj::String otlpInstanceId;
   kj::TaskSet waitUntilTasks;
   // Kept separate from `waitUntilTasks` so a memory-limit termination watcher does not make an
   // idle worker look busy to `worker_is_idle()`. Declared last so it cancels before
@@ -249,6 +246,9 @@ class ActorStorage::Impl final: public kj::Refcounted {
   kj::Own<const kj::Directory> sqliteDirectory;
   SqliteDatabase::Vfs vfs;
   kj::String uniqueKey;
+
+  // Whether this namespace's facet indexes sync: not in a cluster, whose takeovers remove them.
+  SyncFacetIndex syncFacetIndex() const;
 
   // The facet index of the root actor `rootKey`, read from disk for one operation; none when it
   // does not exist (so no facet can have storage).

@@ -26,6 +26,10 @@
 import { validateObject, validateFunction } from 'node-internal:validators';
 import { Buffer } from 'node-internal:internal_buffer';
 import { EventEmitter } from 'node-internal:events';
+import {
+  Socket as RealSocket,
+  createSocket as realCreateSocket,
+} from 'node-internal:internal_dgram';
 
 import type {
   SocketOptions,
@@ -34,9 +38,11 @@ import type {
   Socket as DgramSocket,
 } from 'node:dgram';
 
+const udpEgressEnabled = !!Cloudflare.compatibilityFlags['udp_egress'];
+
 type SocketClassType = typeof DgramSocket;
 
-export function Socket(
+function StubSocket(
   this: SocketClassType,
   type?: SocketType | SocketOptions,
   callback?: (msg: Buffer, rinfo: RemoteInfo) => void
@@ -51,19 +57,19 @@ export function Socket(
   }
   return this;
 }
-Object.setPrototypeOf(Socket.prototype, EventEmitter.prototype);
-Object.setPrototypeOf(Socket, EventEmitter);
+Object.setPrototypeOf(StubSocket.prototype, EventEmitter.prototype);
+Object.setPrototypeOf(StubSocket, EventEmitter);
 
-export function createSocket(
+function stubCreateSocket(
   type?: SocketType | SocketOptions,
   callback?: (msg: Buffer, rinfo: RemoteInfo) => void
 ): SocketClassType {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-call
-  return new (Socket as any)(type, callback) as SocketClassType;
+  return new (StubSocket as any)(type, callback) as SocketClassType;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.bind = function (
+StubSocket.prototype.bind = function (
   this: SocketClassType,
   _1: unknown,
   _2: unknown,
@@ -73,7 +79,7 @@ Socket.prototype.bind = function (
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.connect = function (
+StubSocket.prototype.connect = function (
   _1: unknown,
   _2: unknown,
   _3: unknown
@@ -82,12 +88,12 @@ Socket.prototype.connect = function (
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.disconnect = function (): void {
+StubSocket.prototype.disconnect = function (): void {
   // no-op
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.sendto = function (
+StubSocket.prototype.sendto = function (
   _1: unknown,
   _2: unknown,
   _3: unknown,
@@ -99,7 +105,7 @@ Socket.prototype.sendto = function (
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.send = function (
+StubSocket.prototype.send = function (
   _1: unknown,
   _2: unknown,
   _3: unknown,
@@ -111,7 +117,7 @@ Socket.prototype.send = function (
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.close = function (
+StubSocket.prototype.close = function (
   this: SocketClassType,
   _1: unknown
 ): SocketClassType {
@@ -119,90 +125,101 @@ Socket.prototype.close = function (
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype[Symbol.asyncDispose] = async function (): Promise<void> {
+StubSocket.prototype[Symbol.asyncDispose] = async function (): Promise<void> {
   // no-op
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.address = function (): object {
+StubSocket.prototype.address = function (): object {
   return {};
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.remoteAddress = function (): object {
+StubSocket.prototype.remoteAddress = function (): object {
   return {};
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.setBroadcast = function (_: unknown): void {};
+StubSocket.prototype.setBroadcast = function (_: unknown): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.setTTL = function (_: unknown): void {};
+StubSocket.prototype.setTTL = function (_: unknown): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.setMulticastTTL = function (_: unknown): void {};
+StubSocket.prototype.setMulticastTTL = function (_: unknown): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.setMulticastLoopback = function (_: unknown): void {};
+StubSocket.prototype.setMulticastLoopback = function (_: unknown): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.setMulticastInterface = function (_: unknown): void {};
+StubSocket.prototype.setMulticastInterface = function (_: unknown): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.addMembership = function (_1: unknown, _2: unknown): void {};
+StubSocket.prototype.addMembership = function (
+  _1: unknown,
+  _2: unknown
+): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.dropMembership = function (_1: unknown, _2: unknown): void {};
+StubSocket.prototype.dropMembership = function (
+  _1: unknown,
+  _2: unknown
+): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.addSourceSpecificMembership = function (
+StubSocket.prototype.addSourceSpecificMembership = function (
   _1: unknown,
   _2: unknown,
   _3: unknown
 ): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.dropSourceSpecificMembership = function (
+StubSocket.prototype.dropSourceSpecificMembership = function (
   _1: unknown,
   _2: unknown,
   _3: unknown
 ): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.ref = function (this: SocketClassType): SocketClassType {
+StubSocket.prototype.ref = function (this: SocketClassType): SocketClassType {
   return this;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.unref = function (this: SocketClassType): SocketClassType {
+StubSocket.prototype.unref = function (this: SocketClassType): SocketClassType {
   return this;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.setRecvBufferSize = function (_: number): void {};
+StubSocket.prototype.setRecvBufferSize = function (_: number): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.setSendBufferSize = function (_: number): void {};
+StubSocket.prototype.setSendBufferSize = function (_: number): void {};
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.getRecvBufferSize = function (): number {
+StubSocket.prototype.getRecvBufferSize = function (): number {
   return 0;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.getSendBufferSize = function (): number {
+StubSocket.prototype.getSendBufferSize = function (): number {
   return 0;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.getSendQueueSize = function (): number {
+StubSocket.prototype.getSendQueueSize = function (): number {
   return 0;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-Socket.prototype.getSendQueueCount = function (): number {
+StubSocket.prototype.getSendQueueCount = function (): number {
   return 0;
 };
+
+export const Socket = udpEgressEnabled ? RealSocket : StubSocket;
+export const createSocket = udpEgressEnabled
+  ? realCreateSocket
+  : stubCreateSocket;
 
 export default {
   createSocket,

@@ -28,6 +28,10 @@ constexpr RetryBackoff RETRY_BACKOFFS[] = {
   {2 * kj::SECONDS, 4 * kj::SECONDS},
 };
 
+const RetryBackoff& backoffForAttempt(size_t attemptCount) {
+  return RETRY_BACKOFFS[kj::min(attemptCount, kj::size(RETRY_BACKOFFS)) - 1];
+}
+
 }  // namespace
 
 ActorCallRetryState::ActorCallRetryState(TimerChannel& timer,
@@ -60,14 +64,31 @@ IoChannelFactory::ActorRetryRequestMetadata ActorCallRetryState::freshMetadata()
 
 kj::OneOf<ActorCallRetryState::Attempt, kj::Exception> ActorCallRetryState::startAttempt() {
   auto isFirstAttempt = IsFirstActorCallAttempt(attemptCount == 1);
+  kj::Maybe<kj::TimePoint> now;
   if (!isFirstAttempt.toBool()) {
-    if (timer.nowForLimitTimeout() >= retryCutoff()) {
+    auto currentTime = timer.nowForLimitTimeout();
+    if (currentTime >= retryCutoff()) {
       return retryTimeoutExpired();
     }
+    now = currentTime;
     ++retryAttemptsStarted;
     observer->recordActorRetry(config.callType);
   }
-  return Attempt(metadata, isFirstAttempt);
+  return Attempt(metadata, isFirstAttempt, retryWithin(now));
+}
+
+kj::Maybe<kj::Duration> ActorCallRetryState::retryWithin(kj::Maybe<kj::TimePoint> now) const {
+  // A JS RPC call commits to its attempt once a call is pipelined on its result, which can happen
+  // while the attempt is in flight; from then on it retries nothing.
+  if (!retriesEnabled || config.callType != ActorRetryCallType::FETCH ||
+      attemptCount >= policy.maxAttempts()) {
+    return kj::none;
+  }
+  // The retry waits out its backoff first, and must start before the cutoff.
+  auto currentTime = now == kj::none ? timer.nowForLimitTimeout() : KJ_ASSERT_NONNULL(now);
+  auto left = retryCutoff() - currentTime - backoffForAttempt(attemptCount).max;
+  if (left <= 0 * kj::SECONDS) return kj::none;
+  return left;
 }
 
 kj::Exception ActorCallRetryState::retryTimeoutExpired() {
@@ -161,7 +182,7 @@ kj::Duration ActorCallRetryState::retryDelay() {
     getEntropy(kj::asBytes(seed));
     return std::mt19937_64(seed);
   }();
-  auto& backoff = RETRY_BACKOFFS[kj::min(attemptCount, kj::size(RETRY_BACKOFFS)) - 1];
+  auto& backoff = backoffForAttempt(attemptCount);
   std::uniform_int_distribution<uint64_t> distribution(
       backoff.min / kj::NANOSECONDS, backoff.max / kj::NANOSECONDS);
   return distribution(generator) * kj::NANOSECONDS;

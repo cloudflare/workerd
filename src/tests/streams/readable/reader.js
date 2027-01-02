@@ -5,8 +5,8 @@
 // ReadableStreamDefaultReader: read ordering, releaseLock, and the
 // closed-promise lifecycle.
 
-import { strictEqual, ok } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { deepStrictEqual, strictEqual, ok } from 'node:assert';
+import { tsSpec } from 'which-impl';
 import { rejectionOf, drainToArray } from 'helpers';
 
 // Reads resolve in order against queued chunks (parity).
@@ -48,9 +48,10 @@ export const releaseLockRejectsPendingReads = {
 
 // DIVERGENCE (the WPT default-reader.any 'closed is replaced' seeds and
 // the templated.any disabled block): after the stream closes and the
-// reader releases its lock, the spec (TypeScript) REPLACES reader.closed
-// with a fresh promise rejected with a release TypeError; C++ keeps the
-// original settled closed promise.
+// reader releases its lock, the spec (TypeScript with
+// spec_compliant_streams) REPLACES reader.closed with a fresh promise
+// rejected with a release TypeError; C++, and TypeScript without the flag,
+// keep the original settled closed promise.
 export const closedReplacedOnReleaseAfterClose = {
   async test() {
     let controller;
@@ -65,7 +66,7 @@ export const closedReplacedOnReleaseAfterClose = {
     strictEqual(await closed1, undefined);
     reader.releaseLock();
     const closed2 = reader.closed;
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(closed1 !== closed2);
       const err = await rejectionOf(closed2);
       strictEqual(err.name, 'TypeError');
@@ -77,8 +78,9 @@ export const closedReplacedOnReleaseAfterClose = {
   },
 };
 
-// Same divergence for the errored stream: TypeScript replaces closed
-// with a release rejection, C++ keeps the original error rejection.
+// Same divergence for the errored stream: TypeScript with
+// spec_compliant_streams replaces closed with a release rejection; C++,
+// and TypeScript without the flag, keep the original error rejection.
 export const closedReplacedOnReleaseAfterError = {
   async test() {
     const err = new Error('stream-error');
@@ -94,7 +96,7 @@ export const closedReplacedOnReleaseAfterError = {
     strictEqual(await rejectionOf(closed1), err);
     reader.releaseLock();
     const closed2 = reader.closed;
-    if (usingTsImpl) {
+    if (tsSpec) {
       ok(closed1 !== closed2);
       const rel = await rejectionOf(closed2);
       strictEqual(rel.name, 'TypeError');
@@ -172,3 +174,49 @@ function deepStrictEqualArray(actual, expected) {
     strictEqual(actual[i], expected[i]);
   }
 }
+
+// DIVERGENCE (ledger #43): the result a done read resolves with. C++, and
+// TypeScript without spec_compliant_streams, leave out `value` without
+// enable_fast_jsg_struct, as JSG converts a C++ result that has none: on
+// default, identity and native body streams alike. A done BYOB read keeps
+// its view, and a read of an undefined chunk its `value`. TypeScript with
+// the flag resolves with { value, done } every time.
+export const doneReadResultShape = {
+  async test() {
+    const fastStruct =
+      globalThis.Cloudflare.compatibilityFlags['enable_fast_jsg_struct'];
+    const doneKeys = tsSpec || fastStruct ? ['value', 'done'] : ['done'];
+    const keys = async (promise) => Object.keys(await promise);
+
+    const rs = new ReadableStream({
+      start(c) {
+        c.enqueue(undefined);
+        c.close();
+      },
+    });
+    const reader = rs.getReader();
+    deepStrictEqual(await keys(reader.read()), ['value', 'done']);
+    deepStrictEqual(await keys(reader.read()), doneKeys);
+    deepStrictEqual(await keys(reader.read()), doneKeys);
+
+    const { readable, writable } = new IdentityTransformStream();
+    const identityReader = readable.getReader();
+    writable.getWriter().close();
+    deepStrictEqual(await keys(identityReader.read()), doneKeys);
+
+    const body = new Response('').body.getReader();
+    deepStrictEqual(await keys(body.read()), doneKeys);
+
+    const bytes = new ReadableStream({
+      type: 'bytes',
+      start(c) {
+        c.close();
+      },
+    });
+    const byob = bytes.getReader({ mode: 'byob' });
+    deepStrictEqual(await keys(byob.read(new Uint8Array(1))), [
+      'value',
+      'done',
+    ]);
+  },
+};

@@ -31,6 +31,15 @@ constexpr kj::StringPtr SOURCE = R"JS(
   globalThis.held = [];
   class Counter extends RpcTarget {
     increment() { return ++globalThis.calls; }
+    async cancelDuringSerialization() {
+      await new Promise(resolve => { globalThis.resume = resolve; });
+      return {
+        get value() {
+          globalThis.cancelCall();
+          return 42;
+        }
+      };
+    }
     hold(...stubs) {
       ++globalThis.holds;
       // Kept reachable, so that GC can't end the call while a test still holds it.
@@ -312,6 +321,38 @@ KJ_TEST("a transient target keeps its Durable Object's request open until it is 
     counter = nullptr;
     expectDrained(waitUntilTasks, ws, server);
     KJ_EXPECT(count->drained == 1, server);
+  }
+}
+
+KJ_TEST("a result getter can synchronously cancel the incoming call during serialization") {
+  for (auto server: SERVERS) {
+    kj::Canceler canceler;
+    TestFixture fixture(paramsFor(server));
+    auto& ws = fixture.getWaitScope();
+    auto context = fixture.newIoContext();
+    auto request = fixture.newIncomingRequest(*context);
+    auto counter = exportCounter(fixture, *context);
+    auto call = counter.callRequest();
+    call.setMethodName("cancelDuringSerialization");
+    auto result = canceler.wrap(call.sendIgnoringResult());
+    KJ_ASSERT(!result.poll(ws));
+
+    // Resume from a separate entry into JS so the incoming call is suspended in awaitJs().
+    // Unlike JsRpcPromise.dispose(), this drops the native call inside the getter itself.
+    context
+        ->run([&](Worker::Lock& lock, IoContext&) {
+      jsg::Lock& js = lock;
+      js.global().set(js, "cancelCall"_kj,
+          jsg::JsValue(js.wrapSimpleFunction(
+              js.v8Context(), [&canceler](jsg::Lock&, const v8::FunctionCallbackInfo<v8::Value>&) {
+        canceler.cancel("canceled in getter");
+      })));
+      auto resume = KJ_ASSERT_NONNULL(js.global().get(js, "resume"_kj).tryCast<jsg::JsFunction>());
+      resume.call(js, js.undefined());
+    }).wait(ws);
+    KJ_EXPECT_THROW_MESSAGE("canceled in getter", result.wait(ws));
+    increment(counter).wait(ws);
+    KJ_EXPECT(incrementsRun(fixture, *context) == 1, server);
   }
 }
 

@@ -1884,8 +1884,14 @@ export class WorkflowBinding extends WorkerEntrypoint {
   #destroy(id) {
     return this.#instance(id)
       .destroy()
-      .catch((e) => {
+      .catch(async (e) => {
         if (!String(e?.message).includes(DELETED)) throw e;
+        // The caller may be the instance's own `run()`. Aborting the instance's
+        // Durable Object cancels that too, but this error can get here first.
+        // Yield to the event loop, so that the cancellation can overtake it. It
+        // almost always does: only a loop that is very busy may fire the timer
+        // ahead of it.
+        await scheduler.wait(0);
       });
   }
 

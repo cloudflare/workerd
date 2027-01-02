@@ -22,6 +22,7 @@ const connectActorDrainWorker :Workerd.Worker = (
     (name = "LISTENER", service = (name = "connect-actor-drain", entrypoint = "Listener")),
     (name = "RESPONDER", service = (name = "connect-actor-drain", entrypoint = "Responder")),
     (name = "SINK", service = (name = "connect-actor-drain", entrypoint = "Sink")),
+    (name = "HALF_CLOSE", service = (name = "connect-actor-drain", entrypoint = "HalfClose")),
     (name = "THROWER", service = (name = "connect-actor-drain", entrypoint = "Thrower")),
   ],
   # Self-tail: the tail handler receives the traces of this worker's own requests, each once the

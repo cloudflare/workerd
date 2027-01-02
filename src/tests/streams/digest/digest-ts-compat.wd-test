@@ -1,0 +1,35 @@
+using Workerd = import "/workerd/workerd.capnp";
+using DigestModules = import "digest-modules.capnp";
+
+# Runs the same modules as digest-ts.wd-test against the TypeScript streams
+# implementation with spec_compliant_streams off, where the TypeScript
+# implementation reproduces the C++ implementation's behaviors. The cell names
+# the flag's disable name, legacy_streams, so the flag stays off at every
+# compatibility date, including in the @all-compat-flags variant.
+#
+# Its flags are those of digest-ts.wd-test plus the ones digest-cpp.wd-test
+# pins beyond them, so that where a test branches on tsSpec, the C++
+# expectation this cell asserts holds under the C++ cell's flags.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-digest-ts-compat",
+      worker = (
+        modules = DigestModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
+          "experimental",
+          # Pinned by digest-cpp.wd-test.
+          "workers_api_getters_setters_on_prototype",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  v8Flags = ["--expose-gc"],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

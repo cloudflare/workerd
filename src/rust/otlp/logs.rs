@@ -15,10 +15,17 @@ use crate::attributes::Attributes;
 use crate::attributes::key_value;
 use crate::proto;
 use crate::proto::any_value::Value;
+use crate::rules;
 
 /// A batch is handed out once it reaches either bound, the same as a batch of spans.
 const MAX_BATCH_RECORDS: usize = 512;
 const MAX_BATCH_BYTES: usize = 1 << 20;
+
+/// The longest string a default attribute may hold. Every record repeats the defaults, and some,
+/// such as `url.full` and `jsrpc.method`, are as long as the invocation's caller made them: a few
+/// megabytes would push each record past what a collector accepts. Cloudflare's edge takes URLs of
+/// up to this size, so only a URL from another Worker can be cut.
+const MAX_DEFAULT_STRING_BYTES: usize = 16 << 10;
 
 /// The console method a log came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +59,9 @@ pub struct Options {
     pub trace_flags: u32,
     /// Leaves every timestamp at zero, for tests that compare whole records.
     pub omit_timestamps: bool,
+    /// Cuts the query from a default `url.full` and leaves out a default `url.query`, as for the
+    /// invocation's spans.
+    pub redact_query_string: bool,
 }
 
 /// The structured fields of a `console` argument that was a native `Error`, which its place in
@@ -80,7 +90,7 @@ pub struct Batch {
 pub struct LogBuffer {
     options: Options,
     resource: proto::Resource,
-    default_attributes: Vec<proto::KeyValue>,
+    default_attributes: Attributes,
     flushed: bool,
     records: Vec<proto::LogRecord>,
     /// Encoded size of `records`, kept so an add does not re-measure the batch.
@@ -89,16 +99,29 @@ pub struct LogBuffer {
 
 impl LogBuffer {
     pub fn new(options: Options, resource: Attributes, default_attributes: Attributes) -> Self {
-        Self {
+        let mut buffer = Self {
             options,
             resource: proto::Resource {
                 attributes: resource.into_proto(),
             },
-            default_attributes: default_attributes.into_proto(),
+            default_attributes: Attributes::default(),
             flushed: false,
             records: Vec::new(),
             records_bytes: 0,
+        };
+        buffer.set_default_attributes(default_attributes);
+        buffer
+    }
+
+    /// Sets attributes that every record added from now on gets unless it has its own under the
+    /// same key. They replace earlier defaults with the same keys. A string longer than
+    /// `MAX_DEFAULT_STRING_BYTES` is cut, after redaction so that a long query doesn't count.
+    pub fn set_default_attributes(&mut self, mut attributes: Attributes) {
+        if self.options.redact_query_string {
+            rules::redact_url_query(&mut attributes);
         }
+        attributes.truncate_strings(MAX_DEFAULT_STRING_BYTES);
+        self.default_attributes.set_all(attributes);
     }
 
     /// Adds a `console` log. `message` is the JSON array of the call's arguments, which becomes
@@ -197,9 +220,9 @@ impl LogBuffer {
 
     /// Adds each default attribute that `attributes` doesn't have.
     fn add_defaults(&self, attributes: &mut Vec<proto::KeyValue>) {
-        for default in &self.default_attributes {
-            if !attributes.iter().any(|kv| kv.key == default.key) {
-                attributes.push(default.clone());
+        for (key, value) in self.default_attributes.iter() {
+            if !attributes.iter().any(|kv| kv.key == key) {
+                attributes.push(key_value(key, value.clone()));
             }
         }
     }

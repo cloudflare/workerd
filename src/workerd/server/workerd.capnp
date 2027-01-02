@@ -201,7 +201,7 @@ struct ClusterConfig {
   #
   # A tail whose service is missing or cannot handle requests is not started; the request it would
   # tail proceeds. A broken deployment service's Durable Object namespace fails requests before
-  # the instance claims an object in the bucket and does not adopt dead peers' alarms.
+  # the instance claims an object in the bucket and is not advertised as serving alarms.
   #
   # `--external-addr` and `--directory-path` overrides apply only to services in the instance's
   # own config. An override that names only a deployment's service is unmatched and is an error in
@@ -449,9 +449,9 @@ struct ClusterConfig {
   # through a stub to the stopping instance may fail once, as retryable; the stub's next call finds
   # the object. WebSockets an object here accepted close as it is handed off. An alarm that comes
   # due on a stopping instance runs where its object goes: when a request claims the object there,
-  # or else once a peer adopts the alarms of the instance that left, within five seconds of its
-  # leaving, so up to one stop and five seconds late; for an instance that stays a member with
-  # objects still running, once its lease expires, up to 20 seconds later still.
+  # or else when the cluster alarm index wakes a serving peer once the alarm is due; for an
+  # instance that stays a member with objects still running, once its lease expires, up to 20
+  # seconds later still.
   #
   # `GET /ready` on the cluster port answers 200 while the instance serves, holds its lease and is
   # not stopping, and 503 otherwise: a readiness probe for a rolling restart.
@@ -471,8 +471,8 @@ struct ClusterConfig {
   unsafeTimeDivisor @7 :UInt32 = 1;
   # For tests: divides by this the times that a takeover and a stop wait out, which tests would
   # otherwise spend most of their time on. These are the 20-second lease, with the rounds that
-  # renew it and the bounds on them, the five seconds between rounds that adopt dead instances'
-  # alarms, and the five seconds a stopping instance accepts requests for at least.
+  # renew it and the bounds on them, the five-second alarm index poll interval and two-second
+  # wake retry base, and the five seconds a stopping instance accepts requests for at least.
   # `stopTimeoutMs` is not divided. A divisor of 0, or one that rounds a time down to 0 (above
   # 1000), fails the config. Bucket requests that stall past the shortened bounds fence the
   # instance, so leave this at 1 outside tests.

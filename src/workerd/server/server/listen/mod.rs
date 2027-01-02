@@ -54,7 +54,6 @@ use workerd_capnp::config;
 use workerd_capnp::socket;
 
 use crate::Result;
-use crate::bridge;
 use crate::bridge::ffi;
 use crate::channels::Channel;
 use crate::channels::SubrequestChannel;
@@ -196,8 +195,30 @@ fn wrap_inherited(socket: socket2::Socket) -> Result<Box<kj_rs_io::TokioListener
 /// error was reported.
 pub struct BoundSockets {
     pub sockets: Vec<Option<(BoundSocket, String)>>,
-    /// The TCP sockets by the service they serve, for `Worker::Api::getInboundListeners()`.
+    /// The TCP and UDP sockets by the service they serve, for `Worker::Api::getInboundListeners()`.
     pub inbound: HashMap<String, Vec<ffi::InboundListener>>,
+}
+
+fn record_inbound_listener(
+    inbound: &mut HashMap<String, Vec<ffi::InboundListener>>,
+    sock: socket::Reader<'_>,
+    protocol: &str,
+    address: &str,
+    listener: &BoundSocket,
+) -> Result<()> {
+    let designator = sock.get_service().map_err(capnp_error)?;
+    if designator.has_name() {
+        let service = text(designator.get_name())?;
+        inbound
+            .entry(service)
+            .or_default()
+            .push(ffi::InboundListener {
+                protocol: protocol.to_owned(),
+                address: host_of_address(address),
+                port: bound_port(listener)?,
+            });
+    }
+    Ok(())
 }
 
 /// Binds every socket of the config, consuming matching overrides from `addresses` and `inherited`.
@@ -256,9 +277,9 @@ pub async fn bind_sockets(
                     continue;
                 }
             };
-            bound
-                .sockets
-                .push(Some((BoundSocket::Datagram(socket), address)));
+            let listener = BoundSocket::Datagram(socket);
+            record_inbound_listener(&mut bound.inbound, sock, "udp", &address, &listener)?;
+            bound.sockets.push(Some((listener, address)));
             continue;
         }
 
@@ -291,21 +312,8 @@ pub async fn bind_sockets(
         };
 
         // A loopback socket is not a listener another process could reach.
-        let designator = sock.get_service().map_err(capnp_error)?;
-        if matches!(sock.which(), Ok(socket::Which::Tcp(_)))
-            && !is_loopback
-            && designator.has_name()
-        {
-            let service = text(designator.get_name())?;
-            bound
-                .inbound
-                .entry(service)
-                .or_default()
-                .push(ffi::InboundListener {
-                    protocol: "tcp".to_owned(),
-                    address: host_of_address(&address),
-                    port: bound_port(&listener)?,
-                });
+        if matches!(sock.which(), Ok(socket::Which::Tcp(_))) && !is_loopback {
+            record_inbound_listener(&mut bound.inbound, sock, "tcp", &address, &listener)?;
         }
         bound.sockets.push(Some((listener, address)));
     }
@@ -546,11 +554,13 @@ pub struct HttpSocket {
     pub tls: Option<Arc<rustls::ServerConfig>>,
 }
 
-/// Default HTTP server settings: the application negotiates WebSocket compression itself.
+/// Default HTTP server settings: the application negotiates WebSocket compression itself, and
+/// methods outside kj's list reach it only with the `OTHER_HTTP_METHODS` autogate.
 pub(crate) fn http_server_settings() -> ServerSettings {
     ServerSettings {
         websocket_errors: Some(ffi::new_jsgify_websocket_errors()),
         websocket_compression: kj_hyper::WebSocketCompression::MANUAL,
+        allow_other_methods: ffi::other_http_methods_enabled(),
         ..ServerSettings::default()
     }
 }
@@ -652,15 +662,14 @@ impl Handler for HttpConnection {
                 .headers
                 .as_deref()
                 .map_or(headers, HeadersRef::from);
-            let mut response =
-                bridge::rewriting_response(response.into_ffi(), table, rewriter.response_edits())?;
+            let mut response = rewriter.wrap_response(table, response)?;
             worker
                 .request(
                     method,
                     rewritten.url.as_bytes(),
                     headers,
                     body,
-                    ServiceResponse::from(response.as_mut()),
+                    response.as_response(),
                 )
                 .await?;
             Ok(())

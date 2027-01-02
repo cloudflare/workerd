@@ -156,6 +156,31 @@ export class Parent extends DurableObject {
     };
   }
 
+  // End the facet from a result getter. Its stubs fail immediately, but the actual abort
+  // runs on a later turn.
+  async endFromResultGetter(how) {
+    const child = this.child('child');
+    await this.prepare(child, how);
+    let pinged;
+    const parentCtx = this.ctx;
+    const callback = new Callback(() => {
+      return {
+        get x() {
+          ENDS[how].end(parentCtx);
+          pinged = outcome(child.ping());
+          return 'ended';
+        },
+      };
+    });
+    const got = await outcome(child.waitOn(callback));
+    const result = typeof got === 'object' && got !== null ? got.x : got;
+    return {
+      result,
+      pinged: await pinged,
+      ...(await this.after()),
+    };
+  }
+
   // Has `child` wait on a call into this object that never returns.
   async startWaiting(how) {
     const child = this.child('child');
@@ -226,6 +251,16 @@ export const endsFacetFromItsCall = {
         // The call may return before the facet's abort cancels it.
         await assertEnded(env, name, how, got, (reason) => ['ended', reason]);
       }
+    }
+  },
+};
+
+export const endsFacetDuringResultSerialization = {
+  async test(ctrl, env) {
+    for (const how of Object.keys(ENDS)) {
+      const name = `${how}-result-getter`;
+      const got = await stub(env, name).endFromResultGetter(how);
+      await assertEnded(env, name, how, got, (reason) => ['ended', reason]);
     }
   },
 };

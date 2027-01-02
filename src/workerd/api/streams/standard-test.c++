@@ -2979,6 +2979,253 @@ KJ_TEST("ReadableStream pumpTo dropped during IoContext teardown does not cancel
   KJ_ASSERT(cancelCount == 0);
 }
 
+// Controller whose PipeController::read() throws before tryPipeFrom() can attach its pipeLoop
+// continuations, leaving WritableStreamJsController::lock.state in PipeLocked with no pipeLoop
+// references pinning the destination WritableStream.
+class ThrowingPipeSourceController final: public ReadableStreamController {
+ public:
+  explicit ThrowingPipeSourceController(kj::Function<void(jsg::Lock&)> onCancel)
+      : onCancel(kj::mv(onCancel)) {}
+
+  void setOwnerRef(kj::Weak<ReadableStream> stream) override {
+    owner = kj::mv(stream);
+  }
+  jsg::Ref<ReadableStream> addRef() override {
+    return owner.assertLive().addRef();
+  }
+  bool isByteOriented() const override {
+    return false;
+  }
+  kj::Maybe<jsg::Promise<ReadResult>> read(jsg::Lock&, kj::Maybe<ByobOptions>) override {
+    KJ_UNIMPLEMENTED("not used");
+  }
+  kj::Maybe<jsg::Promise<DrainingReadResult>> drainingRead(jsg::Lock&, size_t) override {
+    KJ_UNIMPLEMENTED("not used");
+  }
+  jsg::Promise<void> pipeTo(
+      jsg::Lock& js, WritableStreamController& destination, PipeToOptions options) override {
+    return KJ_ASSERT_NONNULL(destination.tryPipeFrom(js, addRef(), kj::mv(options)));
+  }
+  jsg::Promise<void> cancel(jsg::Lock& js, jsg::Optional<jsg::JsValue>) override {
+    onCancel(js);
+    return js.resolvedPromise();
+  }
+  Tee tee(jsg::Lock&) override {
+    KJ_UNIMPLEMENTED("not used");
+  }
+  bool isClosedOrErrored() const override {
+    return false;
+  }
+  bool isClosed() const override {
+    return false;
+  }
+  bool isDisturbed() override {
+    return pipeLocked;
+  }
+  bool isLockedToReader() const override {
+    return pipeLocked;
+  }
+  bool lockReader(jsg::Lock&, kj::Ptr<Reader>) override {
+    return false;
+  }
+  void releaseReader(kj::Ptr<Reader>, kj::Maybe<jsg::Lock&>) override {}
+  kj::Maybe<kj::Ptr<PipeController>> tryPipeLock() override {
+    if (pipeLocked) return kj::none;
+    pipeLocked = true;
+    pipe.emplace();
+    return KJ_ASSERT_NONNULL(pipe).getPtr();
+  }
+  void releasePipeLock(jsg::Lock& js, kj::Maybe<jsg::JsValue> maybeError) override {
+    if (!pipeLocked) return;
+    if (maybeError != kj::none) {
+      onCancel(js);
+    }
+    pipe = kj::none;
+    pipeLocked = false;
+  }
+  jsg::Promise<jsg::JsRef<jsg::JsArrayBuffer>> readAllBytes(jsg::Lock&, uint64_t) override {
+    KJ_UNIMPLEMENTED("not used");
+  }
+  jsg::Promise<kj::String> readAllText(jsg::Lock&, uint64_t) override {
+    KJ_UNIMPLEMENTED("not used");
+  }
+  kj::Maybe<uint64_t> tryGetLength(StreamEncoding) override {
+    return kj::none;
+  }
+  kj::Promise<DeferredProxy<void>> pumpTo(jsg::Lock&, kj::Own<WritableStreamSink>, bool) override {
+    KJ_UNIMPLEMENTED("not used");
+  }
+  kj::Own<ReadableStreamController> detach(jsg::Lock&, bool) override {
+    KJ_UNIMPLEMENTED("not used");
+  }
+  void setPendingClosure() override {}
+  kj::StringPtr jsgGetMemoryName() const override {
+    return "ThrowingPipeSourceController"_kj;
+  }
+  size_t jsgGetMemorySelfSize() const override {
+    return sizeof(*this);
+  }
+  void jsgGetMemoryInfo(jsg::MemoryTracker&) const override {}
+
+ private:
+  struct Pipe final: public PipeController {
+    bool isClosed() override {
+      return false;
+    }
+    kj::Maybe<jsg::JsValue> tryGetErrored(jsg::Lock&) override {
+      return kj::none;
+    }
+    void close(jsg::Lock&) override {}
+    void error(jsg::Lock&, jsg::JsValue) override {}
+    kj::Maybe<kj::Promise<void>> tryPumpTo(kj::Ptr<WritableStreamSink>, bool) override {
+      return kj::none;
+    }
+    jsg::Promise<ReadResult> read(jsg::Lock&) override {
+      KJ_FAIL_REQUIRE("abort pipeLoop before tryPipeFrom attaches continuations");
+    }
+    kj::Ptr<PipeController> getPtr() override {
+      return addPtrToThis();
+    }
+  };
+
+  kj::Weak<ReadableStream> owner;
+  kj::Function<void(jsg::Lock&)> onCancel;
+  kj::Maybe<Pipe> pipe;
+  bool pipeLocked = false;
+};
+
+KJ_TEST("WritableStream doError survives last stream reference dropping in piped source cancel") {
+  preamble([](jsg::Lock& js) {
+    kj::Maybe<jsg::Ref<WritableStream>> maybeWs;
+    kj::Maybe<jsg::Ref<ReadableStream>> maybeRs;
+    kj::Maybe<jsg::WeakRef<WritableStream>> maybeWeakWs;
+    kj::Maybe<jsg::Ref<WritableStreamDefaultController>> sinkController;
+    auto startPrp = js.newPromiseAndResolver<void>();
+    bool cancelCalled = false;
+    bool aliveDuringCancel = false;
+
+    auto rs = js.alloc<ReadableStream>(kj::heap<ThrowingPipeSourceController>([&](jsg::Lock& js) {
+      cancelCalled = true;
+      // Drop the remaining external stream references while WritableStreamJsController::doError()
+      // -> PipeLocked::shutDown() is on the stack.
+      maybeWs = kj::none;
+      maybeRs = kj::none;
+      aliveDuringCancel = KJ_ASSERT_NONNULL(maybeWeakWs).tryAddRef(js) != kj::none;
+    }));
+
+    auto ws = js.alloc<WritableStream>(newWritableStreamJsController());
+    maybeWeakWs = ws.getWeakRef(js);
+    ws->getController().setup(js,
+        UnderlyingSink{
+          .start = [&](jsg::Lock& js,
+                       jsg::Ref<WritableStreamDefaultController> controller) -> jsg::Promise<void> {
+      sinkController = controller.addRef();
+      return kj::mv(startPrp.promise);
+    },
+        },
+        StreamQueuingStrategy{});
+
+    maybeRs = kj::mv(rs);
+    maybeWs = kj::mv(ws);
+
+    KJ_EXPECT_THROW_MESSAGE("abort pipeLoop",
+        KJ_ASSERT_NONNULL(maybeRs)->pipeTo(js, KJ_ASSERT_NONNULL(maybeWs).addRef(), {}));
+
+    KJ_ASSERT_NONNULL(sinkController)->error(js, jsg::JsValue(js.str("sink-boom"_kj)));
+    sinkController = kj::none;
+    startPrp.resolver.resolve(js);
+    js.runMicrotasks();
+
+    KJ_ASSERT(cancelCalled);
+    KJ_ASSERT(aliveDuringCancel);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(maybeWeakWs).tryAddRef(js) == kj::none);
+  });
+}
+
+KJ_TEST("WritableStream doClose survives last stream reference dropping in piped source cancel") {
+  preamble([](jsg::Lock& js) {
+    kj::Maybe<jsg::Ref<WritableStream>> maybeWs;
+    kj::Maybe<jsg::Ref<ReadableStream>> maybeRs;
+    kj::Maybe<jsg::WeakRef<WritableStream>> maybeWeakWs;
+    auto startPrp = js.newPromiseAndResolver<void>();
+    bool cancelCalled = false;
+    bool aliveDuringCancel = false;
+
+    auto rs = js.alloc<ReadableStream>(kj::heap<ThrowingPipeSourceController>([&](jsg::Lock& js) {
+      cancelCalled = true;
+      maybeWs = kj::none;
+      maybeRs = kj::none;
+      aliveDuringCancel = KJ_ASSERT_NONNULL(maybeWeakWs).tryAddRef(js) != kj::none;
+    }));
+
+    auto ws = js.alloc<WritableStream>(newWritableStreamJsController());
+    maybeWeakWs = ws.getWeakRef(js);
+    ws->getController().setup(js,
+        UnderlyingSink{
+          .start = [&](jsg::Lock& js, jsg::Ref<WritableStreamDefaultController>)
+              -> jsg::Promise<void> { return kj::mv(startPrp.promise); },
+        },
+        StreamQueuingStrategy{});
+
+    // Queue a close while start() is pending, then release the writer so pipeTo() can lock ws.
+    {
+      auto writer = ws->getWriter(js);
+      auto closePromise = writer->close(js);
+      closePromise.markAsHandled(js);
+      writer->releaseLock(js);
+    }
+
+    maybeRs = kj::mv(rs);
+    maybeWs = kj::mv(ws);
+
+    KJ_EXPECT_THROW_MESSAGE("abort pipeLoop",
+        KJ_ASSERT_NONNULL(maybeRs)->pipeTo(js, KJ_ASSERT_NONNULL(maybeWs).addRef(), {}));
+
+    startPrp.resolver.resolve(js);
+    js.runMicrotasks();
+
+    KJ_ASSERT(cancelCalled);
+    KJ_ASSERT(aliveDuringCancel);
+    KJ_ASSERT(KJ_ASSERT_NONNULL(maybeWeakWs).tryAddRef(js) == kj::none);
+  });
+}
+
+KJ_TEST("ReadableStream drainingRead survives pull dropping last stream reference") {
+  preamble([](jsg::Lock& js) {
+    for (bool isByteStream: {false, true}) {
+      kj::Maybe<jsg::Ref<ReadableStream>> maybeRs;
+      kj::Maybe<kj::Own<DrainingReader>> maybeReader;
+      bool pullRan = false;
+
+      auto rs = js.alloc<ReadableStream>(newReadableStreamJsController());
+      auto weakRs = rs.getWeakRef(js);
+      UnderlyingSource source{
+        .pull =
+            [&](jsg::Lock& js, UnderlyingSource::Controller) {
+        pullRan = true;
+        KJ_ASSERT_NONNULL(maybeReader)->releaseLock(js);
+        maybeReader = kj::none;
+        maybeRs = kj::none;
+        return js.newPromiseAndResolver<void>().promise;
+      },
+      };
+      if (isByteStream) {
+        source.type = kj::str("bytes");
+      }
+      rs->getController().setup(js, kj::mv(source), StreamQueuingStrategy{.highWaterMark = 0});
+
+      maybeReader = KJ_ASSERT_NONNULL(DrainingReader::create(js, *rs));
+      maybeRs = kj::mv(rs);
+
+      auto promise = KJ_ASSERT_NONNULL(maybeReader)->read(js);
+      js.runMicrotasks();
+      KJ_ASSERT(pullRan);
+      KJ_ASSERT(promise.getState(js) == jsg::Promise<DrainingReadResult>::State::PENDING);
+      KJ_ASSERT(weakRs.tryAddRef(js) != kj::none);
+    }
+  });
+}
+
 }  // namespace
 }  // namespace workerd::api
 

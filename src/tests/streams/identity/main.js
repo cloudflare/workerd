@@ -111,12 +111,15 @@ export {
   abortClearsParkedWrite,
   abortClearsParkedWriteAndQueue,
   abortParkedWriteErrorsReadable,
+  readInAbortTurnGetsNothing,
+  abortErrorsReadableAtNextRead,
   abortRejectsSubsequentWrites,
 } from 'abort-propagation';
 
 export {
   cancelRejectsPendingWriteAndClose,
   cancelRejectsSubsequentWrites,
+  pipeRejectsWithReasonWithoutFrames,
   pipeCancellationWinsOverLaterReadableCancel,
   cancelResolvesReaderClosedPromise,
   cancelledReaderReadsResolveDone,
@@ -136,6 +139,9 @@ export {
 export {
   singleOverwriteErrorsReadable,
   incrementalOverwriteErrorsReadable,
+  partialReadOverwriteRejectsWrite,
+  spanningReadOverwriteCompletesWrites,
+  overwriteAtFirstWriteRejectsLaterWrites,
   underwriteErrorsStream,
   closeWithoutAnyWriteErrorsStream,
   abortSkipsUnderwriteCheck,
@@ -162,6 +168,7 @@ export {
   teeLaggingBranchHoldsWriterDesiredSize,
   teeCancelSlowerBranchSettlesWrites,
   teeMixedByobAndDefaultReaders,
+  teePartialByobReadLeavesRestIntact,
   nestedTeeByobLeavesReadDifferentSizes,
 } from 'tee-byob';
 
@@ -175,8 +182,10 @@ export {
   drainingReaderExpectedLengthPassThrough,
   drainingReaderDrainsIdentityStream,
   drainingReaderBatchesBufferedChunks,
+  drainingReaderTakesTeeBranchBacklogAlone,
   drainingReaderDrainsFixedLengthStream,
   drainingReaderLocking,
+  drainingReaderFindsShortFixedLengthClose,
 } from 'draining-reader';
 
 export {
@@ -234,6 +243,7 @@ export { internalDictionariesIgnorePollution } from 'pollution';
 export {
   fixedLengthBodyContentLength,
   fixedLengthTeeAfterReadContentLength,
+  fixedLengthTeeBranchKeepsUnreadLength,
 } from 'content-length';
 
 export { crossRequestClose } from 'cross-request';
@@ -256,3 +266,11 @@ export default {
     });
   },
 };
+
+export {
+  throwingReasonLeavesStreamOpen,
+  reasonConvertedOnce,
+  abortAfterReadRejectsWrite,
+  largeWriteReadWhole,
+  fixedLengthOverflowDeliversNothing,
+} from 'shutdown-details';

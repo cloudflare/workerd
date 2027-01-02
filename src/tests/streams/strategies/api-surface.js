@@ -15,7 +15,7 @@ import {
   ok,
   throws,
 } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const classes = [CountQueuingStrategy, ByteLengthQueuingStrategy];
 
@@ -67,7 +67,7 @@ export const sizeFunctionIdentity = {
     for (const Ctor of classes) {
       const a = new Ctor({ highWaterMark: 1 });
       const b = new Ctor({ highWaterMark: 2 });
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(a.size, a.size, `${Ctor.name}: stable per instance`);
         strictEqual(a.size, b.size, `${Ctor.name}: shared across instances`);
       } else {
@@ -82,9 +82,9 @@ export const sizeFunctionShape = {
   test() {
     for (const Ctor of classes) {
       const size = new Ctor({ highWaterMark: 1 }).size;
-      strictEqual(size.name, usingTsImpl ? 'size' : '');
-      strictEqual('prototype' in size, !usingTsImpl);
-      if (usingTsImpl) {
+      strictEqual(size.name, tsSpec ? 'size' : '');
+      strictEqual('prototype' in size, !tsSpec);
+      if (tsSpec) {
         throws(() => new size(), { name: 'TypeError' });
       } else {
         ok(new size());
@@ -94,7 +94,7 @@ export const sizeFunctionShape = {
     // functions report 0 for both.
     strictEqual(
       new ByteLengthQueuingStrategy({ highWaterMark: 1 }).size.length,
-      usingTsImpl ? 1 : 0
+      tsSpec ? 1 : 0
     );
     strictEqual(new CountQueuingStrategy({ highWaterMark: 1 }).size.length, 0);
   },

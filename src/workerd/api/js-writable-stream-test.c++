@@ -633,25 +633,33 @@ KJ_TEST("JsWritableStream create honors the closure waitable") {
 // =======================================================================================
 // TypeScript-backed streams
 
+struct TsStreamsOptions {
+  // With an actor, the Durable Object output gate is in play.
+  kj::Maybe<Worker::Actor::Id> actorId;
+  bool specCompliantStreams = false;
+  bool captureAsyncApiThrows = false;
+};
+
 // Builds a TestFixture with the TS_WEB_STREAMS autogate enabled, so the TypeScript streams
 // implementation is active, and with streams_enable_constructors, which it consults as the C++
-// implementation does, for the JavaScript-backed streams the tests construct. With `actorId`,
-// the fixture has an actor, so the Durable Object output gate is in play.
-TestFixture makeTsStreamsFixture(kj::Maybe<Worker::Actor::Id> actorId = kj::none) {
+// implementation does, for the JavaScript-backed streams the tests construct.
+TestFixture makeTsStreamsFixture(TsStreamsOptions options = {}) {
   // The fixture copies the flags as it is constructed.
   capnp::MallocMessageBuilder flagsMessage;
   auto flags = flagsMessage.initRoot<CompatibilityFlags>();
   flags.setStreamsJavaScriptControllers(true);
+  flags.setSpecCompliantStreams(options.specCompliantStreams);
+  flags.setCaptureThrowsAsRejections(options.captureAsyncApiThrows);
   return TestFixture({
     .featureFlags = flags.asReader(),
     .autogateKeys = kj::arr(util::AutogateKey::TS_WEB_STREAMS),
-    .actorId = kj::mv(actorId),
+    .actorId = kj::mv(options.actorId),
   });
 }
 
 // makeTsStreamsFixture() with an actor (used by the output-gate tests below).
 TestFixture makeTsStreamsActorFixture(kj::StringPtr actorName) {
-  return makeTsStreamsFixture(Worker::Actor::Id(kj::str(actorName)));
+  return makeTsStreamsFixture({.actorId = Worker::Actor::Id(kj::str(actorName))});
 }
 
 // A ReadableStreamSource serving fixed content with a known length (for pipe tests).
@@ -1066,20 +1074,62 @@ KJ_TEST("WritableStreamNativeSink write hook: strings and non-byte chunks") {
                                jsg::Lock& js) mutable {
       KJ_EXPECT(state.written.asPtr() == kData.asBytes());
 
-      // A non-byte chunk rejects the write with the legacy byte-types error.
-      auto badResult =
-          webstreams::invokeMethod(js, writer.getHandle(js), "write"_kj, jsg::JsValue(js.obj()));
-      auto badPromise = KJ_ASSERT_NONNULL(badResult.tryCast<jsg::JsPromise>());
-      return js.toVoidPromise(badPromise).then(js, [](jsg::Lock& js) {
-        KJ_FAIL_REQUIRE("expected a non-byte write to reject");
-      }, [](jsg::Lock& js, jsg::Value exception) {
+      // A non-byte chunk fails the write with the C++ streams' error.
+      // Without capture_async_api_throws, write() throws it.
+      JSG_TRY(js) {
+        webstreams::invokeMethod(js, writer.getHandle(js), "write"_kj, jsg::JsValue(js.obj()));
+        KJ_FAIL_REQUIRE("expected a non-byte write to throw");
+      }
+      JSG_CATCH(exception) {
         auto e = js.exceptionToKj(kj::mv(exception));
         KJ_EXPECT(
-            e.getDescription().contains("only supports writing byte types"), e.getDescription());
-      });
+            e.getDescription().contains("This TransformStream is being used as a byte stream"),
+            e.getDescription());
+      };
     });
     return env.context.awaitJs(js, kj::mv(promise));
   });
+}
+
+KJ_TEST("WritableStreamNativeSink: a non-byte chunk rejects only its own write") {
+  // With capture_async_api_throws, write() returns a rejected promise, and the stream and
+  // its sink are untouched, as in C++.
+  auto fixture = makeTsStreamsFixture({.captureAsyncApiThrows = true});
+  SinkState state;
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+
+    auto stream = JsWritableStream::create(js, env.context, state.makeSink(), kj::none);
+    auto handle = KJ_ASSERT_NONNULL(stream.tryGetTs(js));
+    auto writer = KJ_ASSERT_NONNULL(
+        webstreams::invokeMethod(js, handle, "getWriter"_kj).tryCast<jsg::JsObject>());
+
+    auto refused =
+        KJ_ASSERT_NONNULL(webstreams::invokeMethod(js, writer, "write"_kj, jsg::JsValue(js.obj()))
+                              .tryCast<jsg::JsPromise>());
+    auto promise =
+        js.toVoidPromise(refused)
+            .then(js, [](jsg::Lock& js) { KJ_FAIL_REQUIRE("expected a non-byte write to reject"); },
+                [](jsg::Lock& js, jsg::Value exception) {
+      auto e = js.exceptionToKj(kj::mv(exception));
+      KJ_EXPECT(e.getDescription().contains("This TransformStream is being used as a byte stream"),
+          e.getDescription());
+    })
+            .then(js,
+                [&state, writer = writer.addRef(js), stream = kj::mv(stream)](
+                    jsg::Lock& js) mutable {
+      KJ_EXPECT(!state.aborted);
+      KJ_EXPECT(!state.destroyed);
+      auto written = KJ_ASSERT_NONNULL(
+          webstreams::invokeMethod(js, writer.getHandle(js), "write"_kj, js.str(kData))
+              .tryCast<jsg::JsPromise>());
+      return js.toVoidPromise(written).then(
+          js, [writer = kj::mv(writer), stream = kj::mv(stream)](jsg::Lock& js) {});
+    });
+    return env.context.awaitJs(js, kj::mv(promise));
+  });
+  KJ_EXPECT(state.written.asPtr() == kData.asBytes());
+  KJ_EXPECT(!state.aborted);
 }
 
 KJ_TEST("JsWritableStream detach TS arm neutralizes and enforces preconditions") {
@@ -1498,12 +1548,13 @@ KJ_TEST("JsReadableStream pipeTo native+native rejects a close-queued destinatio
     auto releaseResult KJ_UNUSED = webstreams::invokeMethod(js, writer, "releaseLock"_kj);
 
     // Spec (closing must be propagated backward) and legacy tryPipeFrom both reject a
-    // closing destination; the native+native fast path must not pump instead.
+    // closing destination; the native+native fast path must not pump instead. The fixture
+    // runs without spec_compliant_streams, so the rejection carries C++'s text.
     auto promise = source.pipeTo(js, destination).then(js, [](jsg::Lock& js) -> void {
       KJ_FAIL_REQUIRE("expected pipeTo() to a close-queued destination to reject");
     }, [](jsg::Lock& js, jsg::Value exception) -> void {
       auto e = js.exceptionToKj(kj::mv(exception));
-      KJ_EXPECT(e.getDescription().contains("Destination closed before the pipe completed"),
+      KJ_EXPECT(e.getDescription().contains("This destination writable stream is closed."),
           e.getDescription());
     });
     return env.context.awaitJs(js, kj::mv(promise));
@@ -1666,9 +1717,8 @@ KJ_TEST("WritableStreamNativeSink pipeFrom rejects while a close is in flight") 
                       // sink.
                       fulfiller->fulfill();
                     }))
-            .then(js, [weakContext = env.context.getWeakRef()](jsg::Lock& js) {
-      return KJ_REQUIRE_NONNULL(weakContext->tryGet(), "IoContext destroyed")
-          .awaitIo(js, settleTurns(10), [](jsg::Lock& js) {});
+            .then(js, [](jsg::Lock& js) {
+      return IoContext::current().awaitIo(js, settleTurns(10), [](jsg::Lock& js) {});
     }).then(js, [state = state.addWeak()](jsg::Lock& js) {
       KJ_EXPECT(KJ_REQUIRE_NONNULL(state.tryGet(), "test state destroyed").ended);
     });
@@ -1943,28 +1993,125 @@ KJ_TEST(
   KJ_EXPECT(state.ended);
 }
 
-KJ_TEST("JsReadableStream pipeTo preventCancel leaves the source usable after a failed pipe") {
-  auto fixture = makeTsStreamsFixture();
+// A source whose reads never finish until it is cancelled.
+class HangingSource final: public ReadableStreamSource {
+ public:
+  HangingSource(bool& cancelled, bool& destroyed): cancelled(cancelled), destroyed(destroyed) {}
+  ~HangingSource() noexcept(false) {
+    destroyed = true;
+  }
+
+  kj::Promise<size_t> tryRead(void* buffer, size_t minBytes, size_t maxBytes) override {
+    return canceler.wrap(kj::Promise<size_t>(kj::NEVER_DONE));
+  }
+
+  void cancel(kj::Exception reason) override {
+    cancelled = true;
+    canceler.cancel(kj::mv(reason));
+  }
+
+ private:
+  bool& cancelled;
+  bool& destroyed;
+  kj::Canceler canceler;
+};
+
+struct FailedPipeSource {
   bool cancelled = false;
+  // Whether the source had been destroyed when the pipe rejected.
+  bool destroyed = false;
+};
+
+// Pipes a native source into a sink that fails its write. `options` has to hold a prevent* option,
+// which routes the pipe through the JS pump.
+FailedPipeSource pipeIntoFailingSink(bool specCompliantStreams, PipeToOptions options) {
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
+  bool cancelled = false;
+  bool destroyed = false;
+  FailedPipeSource result;
   fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
-    auto source = JsReadableStream::create(
-        js, env.context, kj::heap<CancelRecordingSource>(kData, cancelled));
+    auto source = JsReadableStream::create(js, env.context,
+        kj::heap<CancelRecordingSource>(kData, cancelled).attach(kj::defer([&destroyed]() {
+      destroyed = true;
+    })));
     auto destination = JsWritableStream::create(js, env.context, kj::heap<FailingSink>(), kj::none);
 
-    // A prevent* option routes the pipe through the JS pump; the failing destination
-    // rejects the pipe, and preventCancel leaves the source untouched: unlocked and
-    // uncancelled.
-    auto promise = source.pipeTo(js, destination, PipeToOptions{.preventCancel = true})
-                       .then(js, [](jsg::Lock& js) {
+    auto promise = source.pipeTo(js, destination, kj::mv(options)).then(js, [](jsg::Lock& js) {
       KJ_FAIL_REQUIRE("expected pipeTo() into a failing sink to reject");
-    }, [source = source.addRef(js)](jsg::Lock& js, jsg::Value exception) mutable {
+    }, [&, source = source.addRef(js)](jsg::Lock& js, jsg::Value exception) mutable {
       KJ_EXPECT(!source.isLocked(js));
+      result.cancelled = cancelled;
+      result.destroyed = destroyed;
     });
     return env.context.awaitJs(js, kj::mv(promise));
   });
-  KJ_EXPECT(!cancelled);
+  return result;
+}
+
+KJ_TEST("JsReadableStream pipeTo with preventCancel does not cancel the source of a failed pipe") {
+  // With spec_compliant_streams, the source stays usable. Without it, the pipe errors the source,
+  // as the C++ streams' pipe does, which drops the source without cancelling it.
+  auto compat = pipeIntoFailingSink(false, {.preventCancel = true});
+  KJ_EXPECT(!compat.cancelled);
+  KJ_EXPECT(compat.destroyed);
+
+  auto spec = pipeIntoFailingSink(true, {.preventCancel = true});
+  KJ_EXPECT(!spec.cancelled);
+  KJ_EXPECT(!spec.destroyed);
+}
+
+KJ_TEST("JsReadableStream pipeTo through the JS pump drops or cancels a failed pipe's source") {
+  auto compat = pipeIntoFailingSink(false, {.preventAbort = true});
+  KJ_EXPECT(!compat.cancelled);
+  KJ_EXPECT(compat.destroyed);
+
+  auto spec = pipeIntoFailingSink(true, {.preventAbort = true});
+  KJ_EXPECT(spec.cancelled);
+  KJ_EXPECT(spec.destroyed);
+}
+
+KJ_TEST("JsReadableStream pipeTo aborted during a read ends the read and drops the source") {
+  auto fixture = makeTsStreamsFixture();
+  bool cancelled = false;
+  bool destroyed = false;
+  SinkState state;
+  fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
+    auto& js = env.js;
+
+    auto source =
+        JsReadableStream::create(js, env.context, kj::heap<HangingSource>(cancelled, destroyed));
+    auto destination = JsWritableStream::create(js, env.context, state.makeSink(), kj::none);
+    auto abortSignal = JsAbortSignal::create(js);
+    auto pipePromise = source.pipeTo(
+        js, destination, PipeToOptions{.preventCancel = true, .signal = abortSignal.addRef(js)});
+
+    auto promise = env.context.awaitIo(js, settleTurns(10))
+                       .then(js,
+                           JSG_VISITABLE_LAMBDA((abortSignal = kj::mv(abortSignal), &destroyed),
+                               (abortSignal),
+                               (jsg::Lock & js) mutable {
+                                 // The pipe's read is in flight now.
+                                 KJ_EXPECT(!destroyed);
+                                 abortSignal.triggerAbort(js, kj::none);
+                               }))
+                       .then(js,
+                           [pipePromise = kj::mv(pipePromise)](
+                               jsg::Lock& js) mutable { return kj::mv(pipePromise); })
+                       .then(js,
+                           [](jsg::Lock& js) -> void {
+      KJ_FAIL_REQUIRE("expected pipeTo() to reject when the signal fires");
+    }, [](jsg::Lock& js, jsg::Value exception) -> void {})
+                       .then(js, [&context = env.context](jsg::Lock& js) {
+      // The source is dropped once the read has ended.
+      return context.awaitIo(js, settleTurns(10));
+    }).then(js, [&, source = source.addRef(js)](jsg::Lock& js) {
+      KJ_EXPECT(cancelled);
+      KJ_EXPECT(destroyed);
+    });
+    return env.context.awaitJs(js, kj::mv(promise));
+  });
 }
 
 KJ_TEST("JsReadableStream pipeTo without preventCancel cancels the source on a failed pipe") {
@@ -2166,18 +2313,17 @@ KJ_TEST("JsReadableStream pipeTo native+native aborts mid-pump when the signal f
         js, env.context, kj::heap<CancelRecordingSource>(kData, cancelled));
     auto destination =
         JsWritableStream::create(js, env.context, kj::heap<GatedSink>(written, gate), kj::none);
-    auto abortController = AbortController::constructor(js);
+    auto abortSignal = JsAbortSignal::create(js);
 
     auto pipePromise =
-        source.pipeTo(js, destination, PipeToOptions{.signal = abortController->getSignal()});
+        source.pipeTo(js, destination, PipeToOptions{.signal = abortSignal.addRef(js)});
 
     auto promise = env.context.awaitIo(js, settleTurns(10))
                        .then(js,
-                           JSG_VISITABLE_LAMBDA((abortController = kj::mv(abortController)),
-                               (abortController),
+                           JSG_VISITABLE_LAMBDA((abortSignal = kj::mv(abortSignal)), (abortSignal),
                                (jsg::Lock & js) mutable {
                                  // The pump is parked on the gated write now; fire the signal.
-                                 abortController->abort(js, kj::none);
+                                 abortSignal.triggerAbort(js, kj::none);
                                }))
                        .then(js, [pipePromise = kj::mv(pipePromise)](jsg::Lock& js) mutable {
       return kj::mv(pipePromise);
@@ -2266,27 +2412,34 @@ KJ_TEST("JsReadableWritablePair unwraps a dictionary-shaped pair of TypeScript s
   });
 }
 
-KJ_TEST("JsReadableStream pipeTo native+native with a pre-aborted signal shuts both ends down") {
-  auto fixture = makeTsStreamsFixture();
+// With spec_compliant_streams, a native-to-native pipe with an aborted signal shuts both ends
+// down, as the spec's pipe does. Without it, the pipe rejects before it takes either end, as the
+// C++ streams' pipe into an internal stream does, so the sink is not aborted.
+void testNativePipeWithPreAbortedSignal(bool specCompliantStreams) {
+  auto fixture = makeTsStreamsFixture({.specCompliantStreams = specCompliantStreams});
   SinkState state;
   fixture.runInIoContext([&](const TestFixture::Environment& env) -> kj::Promise<void> {
     auto& js = env.js;
 
     auto source = JsReadableStream::create(js, env.context, kj::heap<ContentSource>(kData));
     auto destination = JsWritableStream::create(js, env.context, state.makeSink(), kj::none);
-    auto abortController = AbortController::constructor(js);
-    abortController->abort(js, kj::none);
+    auto abortSignal = JsAbortSignal::create(js);
+    abortSignal.triggerAbort(js, kj::none);
 
-    auto promise =
-        source.pipeTo(js, destination, PipeToOptions{.signal = abortController->getSignal()})
-            .then(js, [](jsg::Lock& js) {
+    auto promise = source.pipeTo(js, destination, PipeToOptions{.signal = abortSignal.addRef(js)})
+                       .then(js, [](jsg::Lock& js) {
       KJ_FAIL_REQUIRE("expected pipeTo() with a pre-aborted signal to reject");
     }, [destination = kj::mv(destination)](jsg::Lock& js, jsg::Value exception) {});
     return env.context.awaitJs(js, kj::mv(promise));
   });
   KJ_EXPECT(state.written.size() == 0);
-  KJ_EXPECT(state.aborted);
+  KJ_EXPECT(state.aborted == specCompliantStreams);
   KJ_EXPECT(!state.ended);
+}
+
+KJ_TEST("JsReadableStream pipeTo native+native with a pre-aborted signal") {
+  testNativePipeWithPreAbortedSignal(false);
+  testNativePipeWithPreAbortedSignal(true);
 }
 
 KJ_TEST("JsReadableStream pipeTo drives a queued TypeScript source into a native sink") {

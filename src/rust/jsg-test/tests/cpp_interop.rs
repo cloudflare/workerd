@@ -250,6 +250,36 @@ fn cpp_union_tells_the_rust_resource_from_a_cpp_one() {
     assert_eq!(name, "TypeError");
 }
 
+/// A union tries a C++ resource before a struct, even one declared before it, as C++ JSG tries a
+/// `jsg::Ref<T>` before a `JSG_STRUCT`, which would take the resource as any object.
+#[test]
+fn rust_union_takes_a_cpp_resource_before_a_struct() {
+    assert_eq!(
+        eval::<String>("[h.greetOrDescribe(greeter), h.greetOrDescribe({ name: 'x' })].join()"),
+        "Hello, union,options:x"
+    );
+}
+
+/// A `jsg_cpp::Ref` has the union kind of C++ JSG's `jsg::Ref<T>`: a resource, tried before a
+/// struct, and an interface-like type named by its C++ class. The `jsg` crate's table of kinds
+/// can't name it, since `jsg` does not depend on `jsg_cpp`.
+#[test]
+fn cpp_ref_has_the_union_kind_of_a_cpp_ref() {
+    type Greeter = jsg_cpp::Ref<ffi::TestCppGreeter>;
+    assert_eq!(
+        <Greeter as jsg::FromJS<'static>>::UNION_MEMBER,
+        jsg::UnionMember::Resource
+    );
+    assert_eq!(
+        <Greeter as jsg::UnionVariant>::UNION_TYPES,
+        jsg::UnionTypes::INTERFACE_LIKE
+    );
+    assert_eq!(
+        <Greeter as jsg::UnionVariant>::UNION_NAMES,
+        ["workerd::cpp_interop_test::TestCppGreeter"]
+    );
+}
+
 #[test]
 fn rust_field_returns_the_cpp_resource_it_was_given() {
     assert!(eval::<bool>("h.hold(holder); h.held() === holder"));

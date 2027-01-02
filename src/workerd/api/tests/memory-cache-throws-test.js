@@ -120,7 +120,8 @@ export const rejectionSettlesAfterAsManyMicrotasksAsCpp = {
     );
     settled = true;
     await counting;
-    // The count of memory-cache.c++, whose promise JSG rejects without following it.
+    // The count of the C++ MemoryCache that the Rust one replaced, whose promise JSG rejected
+    // without following it.
     strictEqual(microtasks, 3);
   },
 };

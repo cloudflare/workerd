@@ -1,17 +1,14 @@
 using Workerd = import "/workerd/workerd.capnp";
 
+# streams-native-read-ownership-test.js under the C++ streams implementation
+# (streams-native-read-ownership-ts-test.wd-test runs the same module under TypeScript streams).
+
 const config :Workerd.Config = (
   services = [(
     name = "main",
     worker = (
       modules = [(name = "worker", esModule = embed "streams-native-read-ownership-test.js")],
       compatibilityFlags = ["nodejs_compat_v2", "streams_enable_constructors"],
-    ),
-  ), (
-    name = "typescript",
-    worker = (
-      modules = [(name = "worker", esModule = embed "streams-native-read-ownership-test.js")],
-      compatibilityFlags = ["nodejs_compat_v2", "streams_enable_constructors", "typescript_implemented_streams", "experimental"],
     ),
   )],
 );

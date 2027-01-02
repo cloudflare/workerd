@@ -231,6 +231,10 @@ class JsArray final: public JsBase<v8::Array, JsArray> {
   operator JsObject() const;
   uint32_t size() const KJ_WARN_UNUSED_RESULT;
   JsValue get(Lock& js, uint32_t i) const KJ_WARN_UNUSED_RESULT;
+
+  // Checks for an own indexed property without looking up the prototype chain.
+  bool hasOwnIndex(Lock& js, uint32_t i) const KJ_WARN_UNUSED_RESULT;
+
   void add(Lock& js, const JsValue& value);
 
   using JsBase<v8::Array, JsArray>::JsBase;
@@ -843,7 +847,6 @@ class JsObject final: public JsBase<v8::Object, JsObject> {
 
   void recursivelyFreeze(Lock&);
   void seal(Lock&);
-  JsObject jsonClone(Lock&);
 };
 
 // Defined here because `JsObject` is an incomplete type in `jsg.h`.
@@ -1114,6 +1117,7 @@ class WeakJsRef final {
   WeakJsRef& operator=(WeakJsRef<T>&& other) = default;
   KJ_DISALLOW_COPY(WeakJsRef);
 
+  // Requires the owning isolate's lock unless the ref is null or moved from.
   bool isAlive() const {
     return value.isAlive();
   }

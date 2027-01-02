@@ -5,6 +5,8 @@
 #include "sentry.h"
 #include "sqlite.h"
 
+#include <workerd/util/autogate.h>
+
 #include <fcntl.h>
 #include <sqlite3.h>
 
@@ -862,6 +864,76 @@ KJ_TEST("DELETE with LIMIT") {
   KJ_EXPECT(q.getInt(0) == 3);
 }
 
+KJ_TEST("setBroken() fails every query") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  auto count = db.prepare("SELECT COUNT(*) FROM things");
+
+  // An open transaction already holds every lock that its queries need.
+  db.run("BEGIN TRANSACTION");
+  db.run("INSERT INTO things VALUES (1), (2)");
+  auto query = db.run("SELECT id FROM things");
+  KJ_EXPECT(query.getInt(0) == 1);
+
+  db.setBroken(KJ_EXCEPTION(FAILED, "the files are gone"));
+  KJ_EXPECT_THROW_MESSAGE("the files are gone", count.run());
+
+  db.setBroken(KJ_EXCEPTION(DISCONNECTED, "somebody else has the files"));
+  KJ_EXPECT_THROW(DISCONNECTED, query.nextRow());
+  KJ_EXPECT_THROW(DISCONNECTED, count.run());
+  KJ_EXPECT_THROW(DISCONNECTED, db.run("SELECT COUNT(*) FROM things"));
+  KJ_EXPECT_THROW(DISCONNECTED, db.prepare("SELECT COUNT(*) FROM things"));
+  KJ_EXPECT_THROW(DISCONNECTED, db.run("ROLLBACK"));
+}
+
+KJ_TEST("setBroken() while a query starts") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  auto insert = db.prepare("INSERT INTO things VALUES (1)");
+  db.onWrite([&](bool) { db.setBroken(KJ_EXCEPTION(DISCONNECTED, "broke")); });
+
+  KJ_EXPECT_THROW(DISCONNECTED, insert.run());
+}
+
+KJ_TEST("setBroken() while a query of several statements starts") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  db.onWrite([&](bool) { db.setBroken(KJ_EXCEPTION(DISCONNECTED, "broke")); });
+
+  KJ_EXPECT_THROW(DISCONNECTED, db.run("INSERT INTO things VALUES (1); SELECT 1"));
+
+  // The first statement didn't run either.
+  SqliteDatabase other(vfs, kj::Path({"foo"}), kj::WriteMode::MODIFY);
+  KJ_EXPECT(other.run("SELECT COUNT(*) FROM things").getInt(0) == 0);
+}
+
+KJ_TEST("setBroken() while the database is being reset") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  auto count = db.prepare("SELECT COUNT(*) FROM things");
+
+  db.afterReset([](SqliteDatabase& db) {
+    db.setBroken(KJ_EXCEPTION(DISCONNECTED, "broke"));
+    KJ_FAIL_REQUIRE("the reset failed");
+  });
+  KJ_EXPECT_THROW_MESSAGE("the reset failed", db.reset());
+
+  KJ_EXPECT_THROW(DISCONNECTED, count.run());
+  KJ_EXPECT_THROW(DISCONNECTED, db.run("SELECT 1"));
+}
+
 KJ_TEST("reset database") {
   auto dir = kj::newInMemoryDirectory(kj::nullClock());
   SqliteDatabase::Vfs vfs(*dir);
@@ -902,6 +974,123 @@ KJ_TEST("reset database") {
     q2.nextRow();
     KJ_EXPECT(q2.isDone());
   }
+}
+
+KJ_TEST("reset() that fails closes the new database") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  auto walPath = kj::Path({"foo-wal"});
+  db.afterReset([&](SqliteDatabase& db) {
+    db.run("PRAGMA journal_mode=WAL;");
+    db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+    KJ_EXPECT(dir->exists(walPath));
+    KJ_FAIL_REQUIRE("can't set up the database");
+  });
+  KJ_EXPECT_THROW_MESSAGE("can't set up the database", db.reset());
+
+  // SQLite deletes the WAL when the last connection is closed.
+  KJ_EXPECT(!dir->exists(walPath));
+  KJ_EXPECT_THROW_MESSAGE("previous reset() failed", db.run("SELECT 1"));
+}
+
+// Counts 2^21 rows 5^5 times over, which takes a row count past 2^32, all in its first step.
+constexpr uint64_t HUGE_ROW_COUNT = 3125ull << 21;
+constexpr kj::StringPtr HUGE_ROW_COUNT_QUERY = R"(
+  WITH
+    a AS NOT MATERIALIZED (
+      SELECT count(*) FROM things UNION ALL SELECT count(*) FROM things
+      UNION ALL SELECT count(*) FROM things UNION ALL SELECT count(*) FROM things
+      UNION ALL SELECT count(*) FROM things),
+    b AS NOT MATERIALIZED (
+      SELECT * FROM a UNION ALL SELECT * FROM a UNION ALL SELECT * FROM a
+      UNION ALL SELECT * FROM a UNION ALL SELECT * FROM a),
+    c AS NOT MATERIALIZED (
+      SELECT * FROM b UNION ALL SELECT * FROM b UNION ALL SELECT * FROM b
+      UNION ALL SELECT * FROM b UNION ALL SELECT * FROM b),
+    d AS NOT MATERIALIZED (
+      SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c
+      UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c),
+    e(n) AS NOT MATERIALIZED (
+      SELECT * FROM d UNION ALL SELECT * FROM d UNION ALL SELECT * FROM d
+      UNION ALL SELECT * FROM d UNION ALL SELECT * FROM d)
+  SELECT sum(n) FROM e
+)"_kj;
+
+struct HugeRowCounts {
+  // As reported for a statement which isn't the last in its code.
+  uint64_t intermediate;
+  // As returned by the last statement's Query.
+  uint64_t last;
+};
+
+HugeRowCounts countHugeQueryRowsRead() {
+  // The authorizer treats a CTE's name as a trigger's.
+  class AllowCtesRegulator: public SqliteDatabase::Regulator {
+   public:
+    bool isAllowedTrigger(kj::StringPtr name) const override {
+      return true;
+    }
+  };
+  static AllowCtesRegulator regulator;
+
+  class MaxRowsReadObserver: public SqliteObserver {
+   public:
+    void reportQueryEvent(kj::Maybe<kj::String> queryStatement,
+        uint64_t queryRowsRead,
+        uint64_t queryRowsWritten,
+        kj::Duration queryLatency,
+        uint64_t dbWalBytesWritten,
+        int queryResult,
+        int extendedErrorCode,
+        bool isInternalQuery,
+        kj::Maybe<kj::String> queryErrorDescription,
+        kj::Maybe<uint64_t> queryId) override {
+      maxRowsRead = kj::max(maxRowsRead, queryRowsRead);
+    }
+
+    uint64_t maxRowsRead = 0;
+  };
+  MaxRowsReadObserver observer;
+
+  TempDirOnDisk dir;
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      /*sqliteMaxMemoryBytes=*/kj::maxValue, /*sqliteMaxMemoryPerProcessBytes=*/kj::maxValue,
+      observer);
+  // count(*) takes a page at a time, so this is fast with large pages which all stay cached.
+  db.run("PRAGMA page_size = 65536");
+  db.run("PRAGMA cache_size = -65536");
+  db.run("CREATE TABLE things (id INTEGER PRIMARY KEY)");
+  db.run({.regulator = regulator}, R"(
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2097152)
+    INSERT INTO things SELECT i FROM n
+  )"_kj);
+
+  observer.maxRowsRead = 0;
+  auto code = kj::str(HUGE_ROW_COUNT_QUERY, "; ", HUGE_ROW_COUNT_QUERY);
+  auto query = db.run({.regulator = regulator}, code);
+  while (!query.isDone()) query.nextRow();
+  return {.intermediate = observer.maxRowsRead, .last = query.getRowsRead()};
+}
+
+KJ_TEST("SQLite row counts past 2^32") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-64bit-row-counts"_kj});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+  auto counts = countHugeQueryRowsRead();
+  KJ_EXPECT(counts.intermediate == HUGE_ROW_COUNT);
+  KJ_EXPECT(counts.last == HUGE_ROW_COUNT);
+}
+
+KJ_TEST("SQLite row counts past 2^32 with the gate off") {
+  util::Autogate::initAutogateNamesForTest({}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+  // The low 32 bits, sign-extended.
+  constexpr uint64_t WRAPPED = HUGE_ROW_COUNT - (2ull << 32);
+  auto counts = countHugeQueryRowsRead();
+  KJ_EXPECT(counts.intermediate == WRAPPED);
+  KJ_EXPECT(counts.last == WRAPPED);
 }
 
 KJ_TEST("SQLite observer addQueryStats") {
@@ -1832,6 +2021,163 @@ KJ_TEST("SQLite on Windows disk doesn't sync when its VFS's sync option is off")
 }
 #endif
 
+class BilledRegulatorForTest: public SqliteDatabase::Regulator {
+ public:
+  bool shouldAddQueryStats() const override {
+    return true;
+  }
+  // The authorizer passes the name of a common table expression as a trigger name.
+  bool isAllowedTrigger(kj::StringPtr) const override {
+    return true;
+  }
+};
+constexpr BilledRegulatorForTest BILLED;
+
+// Runs `sql`, which fails after writing some rows, and returns the rows written that were reported.
+uint64_t rowsWrittenByFailedStatement(
+    kj::StringPtr sql, kj::StringPtr setup, kj::StringPtr expectedError) {
+  static constexpr size_t kMemoryLimit = 4 * 1024 * 1024;
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kMemoryLimit, kj::maxValue, observer);
+
+  db.run("CREATE TABLE things (value TEXT)");
+  db.run({.regulator = SqliteDatabase::TRUSTED}, setup);
+  db.run("BEGIN");
+
+  auto before = observer.rowsWritten;
+  KJ_EXPECT_THROW_MESSAGE(expectedError, db.run({.regulator = BILLED}, sql));
+  KJ_EXPECT(db.run("SELECT count(*) FROM things").getInt(0) == 0);
+  return observer.rowsWritten - before;
+}
+
+// The 100th row is too big for the memory limit.
+constexpr kj::StringPtr INSERT_OUT_OF_MEMORY = R"(
+  WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100)
+  INSERT INTO things SELECT CASE n WHEN 100 THEN hex(zeroblob(8000000)) ELSE n END FROM c
+)"_kj;
+
+// The 100th row is over SQLite's length limit.
+constexpr kj::StringPtr INSERT_TOO_BIG = R"(
+  WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100)
+  INSERT INTO things SELECT CASE n WHEN 100 THEN zeroblob(100000000) ELSE n END FROM c
+)"_kj;
+
+constexpr kj::StringPtr INSERT_PAST_PAGE_LIMIT = R"(
+  WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 1000)
+  INSERT INTO things SELECT hex(zeroblob(500)) FROM c
+)"_kj;
+
+KJ_TEST("SQLite counts no rows written for a statement undone by running out of memory or space") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  KJ_EXPECT(rowsWrittenByFailedStatement(
+                INSERT_OUT_OF_MEMORY, "SELECT 1", "out of memory: SQLITE_NOMEM") == 0);
+  KJ_EXPECT(rowsWrittenByFailedStatement(INSERT_PAST_PAGE_LIMIT, "PRAGMA max_page_count = 20",
+                "database or disk is full: SQLITE_FULL") == 0);
+  KJ_EXPECT(rowsWrittenByFailedStatement(
+                INSERT_TOO_BIG, "SELECT 1", "string or blob too big: SQLITE_TOOBIG") == 0);
+}
+
+KJ_TEST("SQLite counts no rows written for a statement interrupted partway") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, observer);
+  db.run("CREATE TABLE things (value TEXT)");
+  db.run("BEGIN");
+
+  auto before = observer.rowsWritten;
+  {
+    auto query = db.run(
+        {.regulator = BILLED}, "INSERT INTO things VALUES ('a'), ('b'), ('c') RETURNING value");
+    KJ_EXPECT(query.getRowsWritten() == 3);
+    sqlite3_interrupt(db);
+    KJ_EXPECT_THROW_MESSAGE("interrupted: SQLITE_INTERRUPT", query.nextRow());
+    KJ_EXPECT(query.getRowsWritten() == 0);
+  }
+  KJ_EXPECT(observer.rowsWritten == before);
+  KJ_EXPECT(db.run("SELECT count(*) FROM things").getInt(0) == 0);
+}
+
+KJ_TEST("SQLite reports no rows written for an undone statement followed by another") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, observer);
+  db.run("CREATE TABLE things (value TEXT)");
+
+  observer.events.clear();
+  auto code = kj::str(INSERT_TOO_BIG, "; SELECT 1");
+  KJ_EXPECT_THROW_MESSAGE("SQLITE_TOOBIG", db.run({.regulator = BILLED}, code));
+  KJ_ASSERT(observer.events.size() == 1);
+  KJ_EXPECT(observer.events[0].queryRowsWritten == 0);
+}
+
+KJ_TEST("SQLite undoes a too big update in a transaction and counts no rows written for it") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, observer);
+  db.run("CREATE TABLE things (value TEXT)");
+  db.run({.regulator = BILLED},
+      "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100) "
+      "INSERT INTO things SELECT 'old' FROM c");
+  db.run("BEGIN");
+
+  // Only the 100th row is too big, so the other 99 are written before it fails.
+  auto half = kj::str(kj::repeat('x', SqliteDatabase::MAX_ROW_LENGTH / 2 + 1));
+  auto before = observer.rowsWritten;
+  KJ_EXPECT_THROW_MESSAGE("SQLITE_TOOBIG",
+      db.run({.regulator = BILLED},
+          "UPDATE things SET value = CASE rowid WHEN 100 THEN ?1 || ?1 ELSE 'new' END",
+          half.asPtr()));
+  KJ_EXPECT(db.run("SELECT count(*) FROM things WHERE value = 'new'").getInt(0) == 0);
+  KJ_EXPECT(observer.rowsWritten == before);
+}
+
+KJ_TEST("SQLite counts rows written by a statement that fails a constraint") {
+  util::Autogate::initAutogateNamesForTest({"sqlite-undone-rows-not-counted"});
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  // FAIL keeps the rows written before the failure, so this code must not clear the count.
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  MockSqliteObserver observer;
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY,
+      kj::maxValue, kj::maxValue, observer);
+  db.run("CREATE TABLE things (value TEXT UNIQUE)");
+
+  auto before = observer.rowsWritten;
+  KJ_EXPECT_THROW_MESSAGE("SQLITE_CONSTRAINT",
+      db.run({.regulator = BILLED}, "INSERT OR FAIL INTO things VALUES ('a'), ('b'), ('a')"));
+  KJ_EXPECT(db.run("SELECT count(*) FROM things").getInt(0) == 2);
+  KJ_EXPECT(observer.rowsWritten - before > 0);
+}
+
+KJ_TEST("SQLite counts rows written by an undone statement with the gate off") {
+  util::Autogate::initAutogateNamesForTest({}, util::IgnoreAllAutogatesEnv::YES);
+  KJ_DEFER(util::Autogate::deinitAutogate());
+
+  KJ_EXPECT(rowsWrittenByFailedStatement(
+                INSERT_OUT_OF_MEMORY, "SELECT 1", "out of memory: SQLITE_NOMEM") == 99);
+}
+
 KJ_TEST("SQLite memory metering enforces SQLITE_NOMEM when limit is exceeded") {
   auto dir = kj::newInMemoryDirectory(kj::nullClock());
   SqliteDatabase::Vfs vfs(*dir);
@@ -2141,6 +2487,18 @@ KJ_TEST("SQLite critical error handling for SQLITE_FULL") {
   });
 }
 
+KJ_TEST("SQLite critical error handling for SQLITE_TOOBIG") {
+  testCriticalError("string or blob too big", [](SqliteDatabase& db, SqliteDatabase::Vfs& vfs) {
+    db.run("BEGIN TRANSACTION");
+    db.run("CREATE TABLE test_toobig (a BLOB, b BLOB)");
+
+    // Each value may be that large, but not a row of both.
+    auto largeData = kj::heapArray<byte>(SqliteDatabase::MAX_ROW_LENGTH / 3 * 2, 'X');
+    db.run({.regulator = SqliteDatabase::TRUSTED}, "INSERT INTO test_toobig VALUES (?, ?)",
+        largeData.asPtr(), largeData.asPtr());
+  });
+}
+
 KJ_TEST("SQLite Regulator blocks RENAME TO reserved name") {
   // Regression test: ALTER TABLE ... RENAME TO must be checked against the regulator's
   // isAllowedName for the DESTINATION name, not just the source.  Without the SQLite
@@ -2359,6 +2717,101 @@ KJ_TEST("SQLite prepared EXPLAIN survives its table being dropped and recreated"
     db.run("DROP TABLE t");
     db.run("CREATE TABLE t (id TEXT PRIMARY KEY, name TEXT)");
   }
+}
+
+KJ_TEST("SQLite fts5vocab join scan while modifying underlying FTS5 table") {
+  // Regression test for upstream SQLite commit e11b67574319: re-filtering an fts5vocab cursor in a
+  // join while inserting into the underlying FTS5 table must flush pending in-memory terms first,
+  // avoiding a use-after-free when pending hash entries are flushed mid-scan.
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  auto& regulator = DEFAULT_REGULATOR_FOR_TEST;
+
+  db.run({.regulator = regulator}, "CREATE VIRTUAL TABLE ft USING fts5(a)");
+  db.run({.regulator = regulator}, "CREATE VIRTUAL TABLE v USING fts5vocab(ft, 'row')");
+  db.run({.regulator = regulator}, "CREATE TABLE s(x)");
+  db.run({.regulator = regulator}, "INSERT INTO s VALUES (1), (2)");
+  db.run({.regulator = regulator}, "INSERT INTO ft VALUES ('aaa bbb')");
+
+  db.run({.regulator = regulator},
+      "INSERT INTO ft "
+      "SELECT replace(hex(zeroblob(200)), '00', 'aaa bbb ') FROM s CROSS JOIN v");
+
+  auto query = db.run({.regulator = regulator}, "SELECT count(*) FROM ft");
+  KJ_ASSERT(!query.isDone());
+  KJ_EXPECT(query.getInt(0) == 5);
+
+  db.run({.regulator = regulator}, "INSERT INTO ft(ft) VALUES ('integrity-check')");
+}
+
+KJ_TEST("SQLite fts5vocab uses index range scans and ORDER BY pass-through under authorizer") {
+  auto dir = kj::newInMemoryDirectory(kj::nullClock());
+  SqliteDatabase::Vfs vfs(*dir);
+  SqliteDatabase db(vfs, kj::Path({"foo"}), kj::WriteMode::CREATE | kj::WriteMode::MODIFY);
+
+  auto& regulator = DEFAULT_REGULATOR_FOR_TEST;
+
+  db.run({.regulator = regulator}, R"(
+    CREATE VIRTUAL TABLE docs_fts USING fts5(body);
+    INSERT INTO docs_fts(rowid, body) VALUES
+      (1, 'alpha apricot'),
+      (2, 'banana berry'),
+      (3, 'cherry citrus'),
+      (4, 'banana bread');
+    CREATE VIRTUAL TABLE docs_vocab USING fts5vocab(docs_fts, row);
+  )");
+
+  // Verify EXPLAIN QUERY PLAN pushes range bounds into fts5vocab (FTS5_VOCAB_TERM_GE = 0x200 and
+  // FTS5_VOCAB_TERM_LE = 0x400 set in idxNum) and does not add a temp B-tree sort for ORDER BY.
+  {
+    auto plan = db.run({.regulator = regulator},
+        "EXPLAIN QUERY PLAN SELECT term, doc FROM docs_vocab "
+        "WHERE term >= 'b' AND term < 'bzzzz' ORDER BY term");
+    bool sawVocabRangeIndex = false;
+    bool sawTempSort = false;
+    for (; !plan.isDone(); plan.nextRow()) {
+      auto detail = plan.getText(3);
+      if (detail.contains("SCAN docs_vocab VIRTUAL TABLE INDEX ")) {
+        // idxNum encodes colUsed in the low byte, 0x200 for GE/GT, and 0x400 for LE/LT.
+        auto afterPrefix = detail.slice("SCAN docs_vocab VIRTUAL TABLE INDEX "_kj.size());
+        auto colon = KJ_ASSERT_NONNULL(afterPrefix.findFirst(':'));
+        auto idxNum = kj::str(afterPrefix.slice(0, colon)).parseAs<uint>();
+        KJ_EXPECT((idxNum & 0x600) == 0x600, detail, idxNum);
+        sawVocabRangeIndex = true;
+      }
+      if (detail.contains("USE TEMP B-TREE FOR ORDER BY")) {
+        sawTempSort = true;
+      }
+    }
+    KJ_EXPECT(sawVocabRangeIndex);
+    KJ_EXPECT(!sawTempSort);
+  }
+
+  {
+    auto query = db.run({.regulator = regulator},
+        "SELECT term, doc FROM docs_vocab WHERE term >= 'b' AND term < 'bzzzz' ORDER BY term");
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == "banana");
+    KJ_EXPECT(query.getInt(1) == 2);
+    query.nextRow();
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == "berry");
+    KJ_EXPECT(query.getInt(1) == 1);
+    query.nextRow();
+    KJ_ASSERT(!query.isDone());
+    KJ_EXPECT(query.getText(0) == "bread");
+    KJ_EXPECT(query.getInt(1) == 1);
+    query.nextRow();
+    KJ_EXPECT(query.isDone());
+  }
+
+  // Read-only PRAGMA encoding is allowed (needed by fts5vocab initialization), while setting an
+  // encoding remains blocked.
+  KJ_EXPECT(db.run({.regulator = regulator}, "PRAGMA encoding").getText(0) == "UTF-8");
+  KJ_EXPECT_THROW_MESSAGE(
+      "not authorized", db.run({.regulator = regulator}, "PRAGMA encoding = 'UTF-16'"));
 }
 
 // NOTE: This test sets a process-global SQLite hard_heap_limit that is never reset.

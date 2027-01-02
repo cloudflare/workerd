@@ -21,6 +21,8 @@ const { ObjectFreeze, ObjectGetPrototypeOf, captureJsgGetter, uncurryThis } =
 
 const globalNestedTypes = nativeOps('globals').getGlobalNestedTypes();
 
+// The C++ AbortController and AbortSignal, for abort/abort-internals.ts
+// without the TS_ABORT_SIGNAL autogate, where the other modules reach them.
 const AbortControllerCtor = globalNestedTypes.AbortController;
 const AbortControllerAbort = uncurryThis(
   AbortControllerCtor.prototype.abort
@@ -38,14 +40,11 @@ const AbortSignalReasonGet = captureJsgGetter<(signal: AbortSignal) => unknown>(
   'reason'
 );
 
+// The C++ EventTarget, for events/event-target-internals.ts without the
+// TS_EVENT_TARGET autogate. Under it, the bootstrap takes the TypeScript class
+// from events/event-target.ts, and the C++ class registers no members.
 const EventTargetCtor = globalNestedTypes.EventTarget;
 const EventTargetPrototype = EventTargetCtor.prototype;
-const EventTargetAddEventListener = uncurryThis(
-  EventTargetCtor.prototype.addEventListener
-) as (target: object, type: string, listener: () => void) => void;
-const EventTargetRemoveEventListener = uncurryThis(
-  EventTargetCtor.prototype.removeEventListener
-) as (target: object, type: string, listener: () => void) => void;
 
 // Throws for any receiver but a Blob (a File included): a brand check.
 const BlobPrototypeSlice = uncurryThis(
@@ -114,8 +113,6 @@ const runtimePrimordials = {
   // EventTarget
   EventTarget: EventTargetCtor,
   EventTargetPrototype,
-  EventTargetAddEventListener,
-  EventTargetRemoveEventListener,
 
   // Blob
   BlobPrototypeSlice,

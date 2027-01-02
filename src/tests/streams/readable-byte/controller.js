@@ -7,7 +7,7 @@
 // partially-filled BYOB reads.
 
 import { strictEqual, ok, throws, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 import { assertFractionalFillError, drainBytes, rejectionOf } from 'helpers';
 
 // DIVERGENCE (the subject of the streams_no_default_auto_allocate_
@@ -60,9 +60,10 @@ export const enqueueDiscardsByobRequest = {
 
 // DIVERGENCE (the WPT general.any close-with-partial seed): closing with
 // a partially-filled pending read(view) must error the stream under the
-// spec — TypeScript throws from close() and rejects the read and closed
-// with the same TypeError. C++ lets close() succeed, resolves the read
-// with an EMPTY view and done=false, and fulfills closed.
+// spec — TypeScript with spec_compliant_streams throws from close() and
+// rejects the read and closed with the same TypeError. C++ lets close()
+// succeed, resolves the read with an EMPTY view and done=false, and
+// fulfills closed, as TypeScript does without the flag.
 export const closeWithPartiallyFilledView = {
   async test() {
     let controller;
@@ -75,7 +76,7 @@ export const closeWithPartiallyFilledView = {
     const reader = rs.getReader({ mode: 'byob' });
     const readP = reader.read(new Uint16Array(1));
     controller.enqueue(new Uint8Array([1])); // 1 of 2 bytes: partial
-    if (usingTsImpl) {
+    if (tsSpec) {
       const expected = {
         name: 'TypeError',
         message: 'Insufficient bytes to fill elements in the given view',
@@ -97,11 +98,12 @@ export const closeWithPartiallyFilledView = {
 // DIVERGENCE (ledger #7, on a detached body): a fractional element fill
 // at close() under a Request body carried into new Request(request), which
 // detaches it — with the stream as the source's own and as a tee branch.
-// TypeScript errors the body: the read rejects with TypeError, and so does
-// closed. On the source's own stream close() throws it too; on a tee
-// branch close() succeeds and the sibling receives every byte (see
-// teeBranchFractionalCloseErrorsBranch). C++ ends the body cleanly without
-// the trailing byte.
+// TypeScript with spec_compliant_streams errors the body: the read rejects
+// with TypeError, and so does closed. On the source's own stream close()
+// throws it too; on a tee branch close() succeeds and the sibling receives
+// every byte (see teeBranchFractionalCloseErrorsBranch). C++ ends the body
+// cleanly without the trailing byte, as TypeScript does without the
+// flag.
 //
 // Two shapes: a read still pending at close() with 1 byte filled, and a
 // read issued after close() (3 bytes enqueued; the first read takes the
@@ -130,7 +132,7 @@ export const closeWithPartiallyFilledViewDetached = {
         await scheduler.wait(5);
         const bytes = pendingAtClose ? [1] : [1, 2, 3];
         controller.enqueue(new Uint8Array(bytes));
-        if (usingTsImpl && pendingAtClose && !teed) {
+        if (tsSpec && pendingAtClose && !teed) {
           throws(() => controller.close(), {
             name: 'TypeError',
             message: expected,
@@ -143,7 +145,7 @@ export const closeWithPartiallyFilledViewDetached = {
           strictEqual((await first).value.length, 1);
           last = reader.read(new Uint16Array(4));
         }
-        if (usingTsImpl) {
+        if (tsSpec) {
           const error = await rejectionOf(last);
           assertFractionalFillError(error);
           strictEqual(await rejectionOf(reader.closed), error);
@@ -277,9 +279,10 @@ export const closeWithPendingUnfilledByobRead = {
 
 // DIVERGENCE (ledger #43, the close() half of #22's default reads):
 // close() while a default read is pending, with or without
-// autoAllocateChunkSize. TypeScript resolves the read done with value
-// undefined (spec: ReadableStreamClose runs the read request's close
-// steps); C++ resolves it done with a zero-length Uint8Array.
+// autoAllocateChunkSize. TypeScript with spec_compliant_streams resolves
+// the read done with value undefined (spec: ReadableStreamClose runs the
+// read request's close steps); C++ resolves it done with a zero-length
+// Uint8Array, as TypeScript does without the flag.
 export const closeWithPendingDefaultRead = {
   async test() {
     const sources = {
@@ -300,7 +303,7 @@ export const closeWithPendingDefaultRead = {
       controller.close();
       const { done, value } = await read;
       strictEqual(done, true, name);
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(value, undefined, name);
       } else {
         ok(value instanceof Uint8Array, name);
@@ -317,7 +320,8 @@ export const closeWithPendingDefaultRead = {
 // hwm minus the queued bytes (-2) before the error, then errors the
 // stream: the queued bytes are discarded and default and BYOB reads, and
 // closed, reject with the error. The C++ implementation treats the
-// requested close as final: desiredSize is already 0, the late error is
+// requested close as final, as TypeScript does without
+// spec_compliant_streams: desiredSize is already 0, the late error is
 // ignored and the bytes drain to a clean close.
 export const errorAfterCloseWithQueuedBytes = {
   async test() {
@@ -332,12 +336,12 @@ export const errorAfterCloseWithQueuedBytes = {
       });
       controller.enqueue(new Uint8Array([1, 2]));
       controller.close();
-      strictEqual(controller.desiredSize, usingTsImpl ? -2 : 0);
+      strictEqual(controller.desiredSize, tsSpec ? -2 : 0);
       controller.error(err);
       const reader = rs.getReader({ mode });
       const read = () =>
         mode === 'byob' ? reader.read(new Uint8Array(4)) : reader.read();
-      if (usingTsImpl) {
+      if (tsSpec) {
         strictEqual(controller.desiredSize, null);
         strictEqual(await rejectionOf(read()), err);
         strictEqual(await rejectionOf(reader.closed), err);
@@ -350,6 +354,32 @@ export const errorAfterCloseWithQueuedBytes = {
         await reader.closed;
       }
     }
+  },
+};
+
+// DIVERGENCE (ledger #23, the byte mirror of readable #18): cancel()
+// while a close() is still pending (bytes queued). Per spec the stream is
+// still "readable", so the TypeScript implementation calls the source's
+// cancel(). The C++ implementation's close() clears the source's
+// algorithms at once, as TypeScript does without spec_compliant_streams:
+// the cancel resolves without calling it.
+export const cancelAfterCloseWithQueuedBytes = {
+  async test() {
+    const reasons = [];
+    let controller;
+    const rs = new ReadableStream({
+      type: 'bytes',
+      start(c) {
+        controller = c;
+      },
+      cancel(reason) {
+        reasons.push(reason);
+      },
+    });
+    controller.enqueue(new Uint8Array([1, 2]));
+    controller.close();
+    strictEqual(await rs.cancel('stop'), undefined);
+    deepStrictEqual(reasons, tsSpec ? ['stop'] : []);
   },
 };
 
@@ -369,9 +399,11 @@ export const controllerType = {
 // cancel() while a partially filled pull-into is pending (WPT
 // 'cancel() with partially filled pending pull() request'). DIVERGENCE
 // (ledger #21): a partial enqueue invalidates the original request on
-// both sides; TypeScript exposes a fresh request with a view shrunk to
-// the remaining byte count (spec), while C++ exposes null. Cancellation
-// discards the partial bytes, with the result shape diverging (#22).
+// both sides; TypeScript with spec_compliant_streams exposes a fresh
+// request with a view shrunk to the remaining byte count (spec), while
+// C++ exposes null, as TypeScript does without the flag. Cancellation
+// discards the partial bytes, with the result shape diverging (#22; the
+// TypeScript shape without spec_compliant_streams is C++'s).
 export const cancelWithPartiallyFilledPull = {
   async test() {
     const events = [];
@@ -391,7 +423,7 @@ export const cancelWithPartiallyFilledPull = {
     strictEqual(initialRequest.view.byteLength, 2);
     controller.enqueue(new Uint8Array([0x11])); // partial: 1 byte
     strictEqual(initialRequest.view, null);
-    if (usingTsImpl) {
+    if (tsSpec) {
       const remainingRequest = controller.byobRequest;
       ok(remainingRequest !== initialRequest);
       strictEqual(remainingRequest.view.byteLength, 1);
@@ -417,7 +449,7 @@ export const cancelWithPartiallyFilledPull = {
     ]);
     strictEqual(
       read,
-      usingTsImpl ? 'read:done=true,len=undef' : 'read:done=true,len=0'
+      tsSpec ? 'read:done=true,len=undef' : 'read:done=true,len=0'
     );
     strictEqual(cancel, 'cancel:fulfilled');
     strictEqual(events.join(','), 'cancel:why');
@@ -425,9 +457,11 @@ export const cancelWithPartiallyFilledPull = {
 };
 
 // read(view) then immediate cancel() (WPT 'getReader(), read(view),
-// then cancel()'): DIVERGENCE — C++ pulls proactively on the read, so
-// pull runs BEFORE the cancel hook; TypeScript never pulls (spec: the
-// cancel wins). The read resolves done on both.
+// then cancel()'): DIVERGENCE — C++ starts a stream with no start() at
+// once, so the read pulls and pull runs BEFORE the cancel hook, as in
+// TypeScript without spec_compliant_streams. With it, TypeScript has not
+// started yet and never pulls (spec: the cancel wins). The read resolves
+// done on both.
 export const readViewThenCancelOrdering = {
   async test() {
     const events = [];
@@ -449,9 +483,35 @@ export const readViewThenCancelOrdering = {
     ]);
     strictEqual(
       events.join(','),
-      usingTsImpl
-        ? 'cancel:stop,read:done=true'
-        : 'pull,cancel:stop,read:done=true'
+      tsSpec ? 'cancel:stop,read:done=true' : 'pull,cancel:stop,read:done=true'
     );
+  },
+};
+
+// DIVERGENCE (ledger #49): close() twice and enqueue() after close throw
+// TypeError on both sides, with C++'s messages except under TypeScript
+// with spec_compliant_streams.
+export const byteControllerCloseTerminality = {
+  test() {
+    let controller;
+    new ReadableStream({
+      type: 'bytes',
+      start(c) {
+        controller = c;
+      },
+    });
+    controller.close();
+    throws(() => controller.close(), {
+      name: 'TypeError',
+      message: tsSpec
+        ? 'Cannot close a stream that is already closed or closing'
+        : 'This ReadableStream is closed.',
+    });
+    throws(() => controller.enqueue(new Uint8Array([1])), {
+      name: 'TypeError',
+      message: tsSpec
+        ? 'Cannot enqueue a chunk into a stream that is closed or closing'
+        : 'This ReadableByteStreamController is closed.',
+    });
   },
 };

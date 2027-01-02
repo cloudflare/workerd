@@ -62,11 +62,20 @@
 //   /set-alarm       Sets the DO's alarm `ms` (default 60000) from now.
 //   /alarms          Returns `fired`, the NODE_ID of each instance that ran the
 //                    DO's alarm, in order.
+//   /facet-get?path=P
+//                    Returns the counter of the Tally facet at P (0 if unset).
 //   /facet-add?path=P
 //                    Increments the counter of the Tally facet at P, names
 //                    separated by commas, creating the facets on the way.
 //   /facet-delete?path=P
 //                    Deletes the facet at P with its descendants.
+//   /facet-clone?src=S&dst=D
+//                    Clones facet S onto facet D.
+//   /facet-invalid   Calls a Tally facet with the `facet` query param (default
+//                    empty string), catches any error, and returns `{ nonce,
+//                    error }` along with `nodeId` and `id`.
+//   /nonce           Returns this DO instance's in-memory `nonce` along with
+//                    `nodeId` and `id`.
 //   /arm-constructor-failure
 //                    Sets a storage flag that makes the *next* instantiation of
 //                    this DO throw from its constructor (the flag is cleared and
@@ -96,7 +105,10 @@
 // The top-level fetch() additionally honors a `delay` query parameter (ms): it
 // waits that long *before* calling the DO. This lets a test put a request in
 // flight on a node and SIGTERM that node while the request has not yet routed
-// to the DO's leader.
+// to the DO's leader. With `stream` set, it calls the DO with a POST whose body
+// is a stream, which the stub cannot send again: the call is not retried.
+// `maxRetries` and `retryTimeoutMs` set the stub's retry options of those
+// names.
 //
 // Its /rpc-identity calls the DO's identity() method over JS RPC rather than
 // fetch(). A failure is reported with the error's `retryable`.
@@ -175,11 +187,42 @@ export default {
 
     // Synthesize a stub URL for the DO.
     const id = env.COUNTER.idFromName(name);
-    const stub = env.COUNTER.get(id);
+    let options;
+    for (const [param, option] of [
+      ['maxRetries', 'maxRetries'],
+      ['retryTimeoutMs', 'timeoutMs'],
+    ]) {
+      const value = url.searchParams.get(param);
+      if (value !== null) {
+        options ??= { retry: {} };
+        options.retry[option] = Number(value);
+      }
+    }
+    const stub = env.COUNTER.get(id, options);
 
     const delay = url.searchParams.get('delay');
     if (delay !== null) {
       await scheduler.wait(Number(delay));
+    }
+
+    if (url.pathname === '/evict') {
+      try {
+        const { default: unsafe } = await import('workerd:unsafe');
+        await unsafe.evict(stub, { webSockets: 'close' });
+        return Response.json({ evicted: true });
+      } catch (err) {
+        return Response.json({ error: String(err) }, { status: 500 });
+      }
+    }
+
+    if (url.pathname === '/delete-all') {
+      try {
+        const { default: unsafe } = await import('workerd:unsafe');
+        await unsafe.deleteAllDurableObjects();
+        return Response.json({ deleted: true });
+      } catch (err) {
+        return Response.json({ error: String(err) }, { status: 500 });
+      }
     }
 
     if (url.pathname === '/rpc-identity') {
@@ -195,11 +238,11 @@ export default {
 
     // Forward to the DO with the same path and query.
     const forwardUrl = new URL(url.pathname + url.search, 'http://do/');
+    const init = url.searchParams.has('stream')
+      ? { method: 'POST', body: new Blob(['streamed']).stream() }
+      : { method: request.method, headers: request.headers };
     try {
-      return await stub.fetch(forwardUrl.toString(), {
-        method: request.method,
-        headers: request.headers,
-      });
+      return await stub.fetch(forwardUrl.toString(), init);
     } catch (err) {
       return Response.json({ error: String(err) }, { status: 500 });
     }
@@ -365,6 +408,15 @@ function tally(ctx, name) {
 
 // A facet: a counter of its own, and facets beneath it.
 export class Tally extends DurableObject {
+  async get(path) {
+    if (path.length > 0) {
+      const [name, ...rest] = path;
+      return tally(this.ctx, name).get(rest);
+    }
+    const count = (await this.ctx.storage.get('count')) ?? 0;
+    return { count, nodeId: this.env.NODE_ID };
+  }
+
   async add(path) {
     if (path.length > 0) {
       const [name, ...rest] = path;
@@ -390,6 +442,8 @@ export class Counter extends DurableObject {
     super(state, env);
     this.state = state;
     this.env = env;
+    // Per-instance in-memory token so tests can verify the DO was not aborted.
+    this.nonce = crypto.randomUUID();
     // See /hold-stub. Maps target DO name -> stub.
     this.heldStubs = new Map();
     // See /holding.
@@ -653,11 +707,29 @@ export class Counter extends DurableObject {
       return Response.json({ nodeId, calls });
     } else if (url.pathname === '/set-alarm') {
       const ms = Number(url.searchParams.get('ms') ?? '60000');
+      const rearmCount = Number(url.searchParams.get('rearmCount') ?? '0');
+      if (rearmCount > 0) {
+        const rearmMs = Number(url.searchParams.get('rearmMs') ?? String(ms));
+        await this.state.storage.put('rearm', {
+          remaining: rearmCount,
+          ms: rearmMs,
+        });
+      }
+      const workMs = Number(url.searchParams.get('workMs') ?? '0');
+      if (workMs > 0) {
+        await this.state.storage.put('workMs', workMs);
+      }
       await this.state.storage.setAlarm(Date.now() + ms);
+      return Response.json({ nodeId, id: idHex });
+    } else if (url.pathname === '/delete-alarm') {
+      await this.state.storage.deleteAlarm();
       return Response.json({ nodeId, id: idHex });
     } else if (url.pathname === '/alarms') {
       const fired = (await this.state.storage.get('fired')) ?? [];
       return Response.json({ nodeId, id: idHex, fired });
+    } else if (url.pathname === '/facet-get') {
+      const [name, ...rest] = url.searchParams.get('path').split(',');
+      return Response.json(await tally(this.ctx, name).get(rest));
     } else if (url.pathname === '/facet-add') {
       const [name, ...rest] = url.searchParams.get('path').split(',');
       return Response.json(await tally(this.ctx, name).add(rest));
@@ -669,6 +741,22 @@ export class Counter extends DurableObject {
         await tally(this.ctx, name).remove(rest);
       }
       return Response.json({ nodeId, id: idHex });
+    } else if (url.pathname === '/facet-clone') {
+      const src = url.searchParams.get('src');
+      const dst = url.searchParams.get('dst');
+      this.ctx.facets.clone(src, dst);
+      return Response.json({ nodeId, id: idHex });
+    } else if (url.pathname === '/facet-invalid') {
+      const facetName = url.searchParams.get('facet') ?? '';
+      let error = null;
+      try {
+        await tally(this.ctx, facetName).get([]);
+      } catch (err) {
+        error = String(err);
+      }
+      return Response.json({ nodeId, id: idHex, nonce: this.nonce, error });
+    } else if (url.pathname === '/nonce') {
+      return Response.json({ nodeId, id: idHex, nonce: this.nonce });
     } else if (url.pathname === '/break') {
       this.state.abort('broken on purpose');
     } else if (url.pathname === '/arm-constructor-failure') {
@@ -680,11 +768,23 @@ export class Counter extends DurableObject {
     return new Response('Not found', { status: 404 });
   }
 
-  // Records which node ran each alarm.
+  // Records which node ran each alarm, optionally waiting or re-arming re-entrantly.
   async alarm() {
+    const workMs = Number((await this.state.storage.get('workMs')) ?? 0);
+    if (workMs > 0) {
+      await scheduler.wait(workMs);
+    }
     const fired = (await this.state.storage.get('fired')) ?? [];
     fired.push(this.env.NODE_ID);
     await this.state.storage.put('fired', fired);
+    const rearm = await this.state.storage.get('rearm');
+    if (rearm && rearm.remaining > 0) {
+      await this.state.storage.put('rearm', {
+        remaining: rearm.remaining - 1,
+        ms: rearm.ms,
+      });
+      await this.state.storage.setAlarm(Date.now() + rearm.ms);
+    }
   }
 
   // See /call-held-stub.

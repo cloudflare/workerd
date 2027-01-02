@@ -5,7 +5,8 @@ const unitTests :Workerd.Config = (
     ( name = "worker-loader-test",
       worker = (
         modules = [
-          (name = "worker", esModule = embed "worker-loader-test.js")
+          (name = "worker", esModule = embed "worker-loader-test.js"),
+          (name = "wasm-add", esModule = embed "worker-loader-wasm-add.js")
         ],
         compatibilityFlags = ["nodejs_compat","rpc","enable_ctx_exports","experimental"],
         bindings = [

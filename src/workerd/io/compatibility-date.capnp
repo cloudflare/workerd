@@ -1985,8 +1985,9 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   udpEgress @219 :Bool
       $compatEnableFlag("udp_egress")
       $experimental;
-  # Enables connect(address, { protocol: "udp" }). UDP sockets use value-mode streams of
-  # Uint8Array reads and BufferSource writes, with one chunk per packet.
+  # Enables connect(address, { protocol: "udp" }) and the functional `node:dgram` implementation.
+  # UDP sockets use value-mode streams of Uint8Array reads and BufferSource writes, with one chunk
+  # per packet.
   # Temporary rollout flag for this additive API. At general availability, remove its checks
   # and rename the field obsolete instead of assigning a compatibility enable date.
 
@@ -2021,7 +2022,21 @@ struct CompatibilityFlags @0x8f8c1b68151b6cef {
   # requires, so each unpaired surrogate is sent as U+FFFD. Without the flag an unpaired surrogate
   # is sent as its WTF-8 bytes, which makes the text frame invalid UTF-8.
 
-  nodeCipherOutputEncoding @222 :Bool
+  specCompliantStreams @222 :Bool
+      $compatEnableFlag("spec_compliant_streams")
+      $compatDisableFlag("legacy_streams")
+      $experimental;
+  # Makes the TypeScript streams implementation (selected by the TS_WEB_STREAMS autogate or the
+  # typescript_implemented_streams flag) follow the WHATWG Streams spec: ReadableStream,
+  # WritableStream, TransformStream and the streams built on them (IdentityTransformStream,
+  # FixedLengthStream, CompressionStream, DecompressionStream, TextEncoderStream, TextDecoderStream
+  # and crypto.DigestStream). Without the flag, the TypeScript implementation keeps the behaviors
+  # workers have had from the C++ streams implementation, including where those depart from the
+  # spec. The flag has no effect on the C++ implementation.
+  #
+  # The flag has no enable date because no date has been committed to yet.
+
+  nodeCipherOutputEncoding @223 :Bool
       $compatEnableFlag("node_cipher_output_encoding_standard")
       $compatDisableFlag("node_cipher_output_encoding_legacy")
       $compatEnableDate("2027-02-02");

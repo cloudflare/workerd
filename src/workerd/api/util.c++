@@ -251,14 +251,6 @@ kj::String redactUrl(kj::StringPtr url) {
   return kj::String(redacted.releaseAsArray());
 }
 
-kj::Maybe<jsg::V8Ref<v8::Object>> cloneRequestCf(
-    jsg::Lock& js, kj::Maybe<jsg::V8Ref<v8::Object>> maybeCf) {
-  KJ_IF_SOME(cf, maybeCf) {
-    return cf.deepClone(js);
-  }
-  return kj::none;
-}
-
 void maybeWarnIfNotText(jsg::Lock& js, kj::StringPtr str) {
   KJ_IF_SOME(parsed, MimeType::tryParse(str)) {
     if (MimeType::isText(parsed)) return;

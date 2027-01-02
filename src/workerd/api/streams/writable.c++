@@ -193,6 +193,10 @@ jsg::Ref<WritableStream> WritableStream::addRef() {
   return JSG_THIS;
 }
 
+kj::Maybe<jsg::Ref<WritableStream>> WritableStream::tryAddRef(jsg::Lock& js) {
+  return JSG_THIS_WEAK(js).tryAddRef(js);
+}
+
 void WritableStream::visitForGc(jsg::GcVisitor& visitor) {
   visitor.visit(getController());
 }

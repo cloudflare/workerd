@@ -656,19 +656,20 @@ export const timeoutMidBodyAbortsResponse = {
 
 // The timer is an idle timer, as Node's socket.setTimeout() is: a body that
 // keeps arriving never times out, however long it takes in total — only a
-// silence of `ms` does. Fifteen chunks 40 ms apart (600 ms) pass a 250 ms
-// timeout untouched.
+// silence of `ms` does. Thirty chunks 50 ms apart (1500 ms) pass a 1000 ms
+// timeout untouched, leaving enough headroom for scheduling jitter on loaded
+// sanitizer builds.
 export const timeoutIsIdleNotDeadline = {
   async test(ctrl, env) {
     const log = [];
-    const req = get(env, '/chunked?n=15&delay=40');
-    req.setTimeout(250);
+    const req = get(env, '/chunked?n=30&delay=50');
+    req.setTimeout(1000);
     record(log, 'req', req, ['timeout', 'error']);
     const res = await response(req);
     record(log, 'res', res, ['timeout', 'aborted', 'error']);
     strictEqual(
       (await collect(res)).toString(),
-      Array.from({ length: 15 }, (_, i) => `chunk-${i}|`).join('')
+      Array.from({ length: 30 }, (_, i) => `chunk-${i}|`).join('')
     );
     strictEqual(res.complete, true);
     deepStrictEqual(log, []);

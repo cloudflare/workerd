@@ -4,15 +4,16 @@
 
 // Object shape of TextEncoderStream and TextDecoderStream. Divergences:
 // C++ subclasses TransformStream (readable/writable inherited from its
-// prototype); TypeScript is standalone with own readable/writable
-// accessors. The codec-facing surface (encoding/fatal/ignoreBOM) matches.
+// prototype), as TypeScript does without spec_compliant_streams; TypeScript
+// with the flag is standalone with own readable/writable accessors. The
+// codec-facing surface (encoding/fatal/ignoreBOM) matches.
 
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import {
   TextEncoderStream as NodeTES,
   TextDecoderStream as NodeTDS,
 } from 'node:stream/web';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 export const encoderEncoding = {
   test() {
@@ -42,17 +43,19 @@ export const toStringTagBranding = {
 
 export const transformStreamInheritance = {
   test() {
-    // C++ subclasses TransformStream; TypeScript deliberately does not
+    // C++ subclasses TransformStream, as TypeScript does without
+    // spec_compliant_streams; TypeScript with the flag deliberately does not
     // (CompressionStream/IdentityTransformStream convention).
     const tes = new TextEncoderStream();
     const tds = new TextDecoderStream();
-    strictEqual(tes instanceof TransformStream, !usingTsImpl);
-    strictEqual(tds instanceof TransformStream, !usingTsImpl);
+    strictEqual(tes instanceof TransformStream, !tsSpec);
+    strictEqual(tds instanceof TransformStream, !tsSpec);
     const parent = Object.getPrototypeOf(TextEncoderStream.prototype);
-    strictEqual(
-      parent,
-      usingTsImpl ? Object.prototype : TransformStream.prototype
-    );
+    strictEqual(parent, tsSpec ? Object.prototype : TransformStream.prototype);
+    // The constructors do not inherit TransformStream's in either
+    // implementation: C++ links only the prototypes.
+    strictEqual(Object.getPrototypeOf(TextEncoderStream), Function.prototype);
+    strictEqual(Object.getPrototypeOf(TextDecoderStream), Function.prototype);
   },
 };
 
@@ -70,15 +73,16 @@ export const accessorPlacement = {
         strictEqual(desc.enumerable, true);
       }
     }
-    // readable/writable: own on the class prototype under TypeScript,
-    // inherited from TransformStream.prototype under C++.
+    // readable/writable: own on the class prototype under TypeScript with
+    // spec_compliant_streams, inherited from TransformStream.prototype under
+    // C++ and TypeScript without the flag.
     for (const proto of [
       TextEncoderStream.prototype,
       TextDecoderStream.prototype,
     ]) {
       for (const key of ['readable', 'writable']) {
         const own = Object.getOwnPropertyDescriptor(proto, key);
-        if (usingTsImpl) {
+        if (tsSpec) {
           strictEqual(typeof own.get, 'function');
           strictEqual(own.enumerable, true);
         } else {
@@ -118,7 +122,7 @@ export const prototypeAccessorBrandChecks = {
       [TextDecoderStream.prototype, 'fatal'],
       [TextDecoderStream.prototype, 'writable'],
     ]) {
-      const target = usingTsImpl
+      const target = tsSpec
         ? proto
         : key === 'readable' || key === 'writable'
           ? TransformStream.prototype

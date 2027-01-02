@@ -10,7 +10,7 @@
 import { Writable, Readable, Duplex } from 'node:stream';
 import { Buffer } from 'node:buffer';
 import { strictEqual, deepStrictEqual, rejects, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { once, withUncaughtGuard } from 'helpers';
 
 const enc = new TextEncoder();
@@ -346,7 +346,7 @@ export const toWebDuckTypedInputYieldsClosedStream = {
     await writer.closed;
     await rejects(writer.write('x'), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'Cannot write to a stream that is closing or closed'
         : 'This WritableStream has been closed.',
     });
@@ -415,8 +415,9 @@ export const toWebLiveDuckIsTakenAtItsWord = {
 };
 
 // A writable misreporting its writableHighWaterMark (NaN, negative) makes
-// the web stream's construction throw — a RangeError under TypeScript, the
-// C++ implementation's TypeError (streams readable ledger #3). The web
+// the web stream's construction throw — a RangeError under TypeScript with
+// spec_compliant_streams, the C++ implementation's TypeError otherwise
+// (streams readable ledger #3). The web
 // stream is constructed before the writable is touched, so the throw
 // leaves it as it was: no listeners, and ending it afterwards finishes
 // quietly rather than tripping a dangling end-of-stream bridge.
@@ -429,7 +430,7 @@ export const toWebInvalidHighWaterMarkLeavesWritableUntouched = {
           get: () => value,
         });
         throws(() => Writable.toWeb(writable), {
-          name: usingTsImpl ? 'RangeError' : 'TypeError',
+          name: tsSpec ? 'RangeError' : 'TypeError',
         });
         for (const event of ['drain', 'finish', 'error', 'close']) {
           strictEqual(writable.listenerCount(event), 0, event);

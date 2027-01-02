@@ -3,12 +3,13 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 // Constructor format validation: exactly 'deflate', 'gzip', 'deflate-raw', 'brotli'.
-// Divergence for non-string (including missing) formats: TypeScript
-// ToString-coerces the argument and fails format validation, while the C++
-// jsg layer rejects non-strings at the type boundary before validation.
+// Divergence for a missing (undefined) format: TypeScript with
+// spec_compliant_streams ToString-coerces it and fails format validation,
+// while the C++ jsg layer rejects it at the type boundary before
+// validation, as TypeScript without the flag does.
 
 import { ok, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const formatMessage =
   "The compression format must be either 'deflate', 'deflate-raw', 'gzip' " +
@@ -66,16 +67,17 @@ export const nonStringFormatThrows = {
           return true;
         }
       );
-      // A missing (undefined) argument: TypeScript ToString-coerces it
-      // into format validation; the C++ jsg layer rejects undefined at
-      // the type boundary.
+      // A missing (undefined) argument: TypeScript with
+      // spec_compliant_streams ToString-coerces it into format validation;
+      // the C++ jsg layer, and TypeScript without the flag, reject
+      // undefined at the type boundary.
       throws(
         () => new Ctor(),
         (err) => {
           strictEqual(err.constructor, TypeError);
           strictEqual(
             err.message,
-            usingTsImpl
+            tsSpec
               ? formatMessage
               : `Failed to construct '${Ctor.name}': constructor parameter ` +
                   "1 is not of type 'string'."

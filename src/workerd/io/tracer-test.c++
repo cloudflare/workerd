@@ -323,6 +323,10 @@ KJ_TEST("an exported invocation exports its logs and exceptions") {
   KJ_ASSERT(late.size() == 1);
   KJ_EXPECT(late[0].severity_text() == "warn");
   KJ_EXPECT(late[0].body().array_value().values(0).string_value() == "after-outcome");
+  // Every record says what triggered the invocation, the late one included.
+  for (auto record: {&log, &exception, &late[0]}) {
+    KJ_EXPECT(attribute(*record, "cloudflare.handler_type").string_value() == "custom");
+  }
   // Without Error arguments a record has no error info.
   for (auto& kv: late[0].attributes()) KJ_EXPECT(kv.key() != "cloudflare.log.error_info");
 }
@@ -367,6 +371,43 @@ KJ_TEST("an exported invocation has no record of its own unless asked to") {
 KJ_TEST("an exported invocation exports no logs unless asked to") {
   auto exporter = exportInvocation(ExportLogs::NO);
   KJ_EXPECT(exporter->logCount == 0);
+}
+
+KJ_TEST("a JS RPC invocation's logs carry its method once it is known") {
+  TestFixture fixture;
+  TestEntropySource entropy;
+  auto exporter = kj::rc<RecordingExporter>();
+  auto trace = kj::refcounted<Trace>(kj::none, kj::none, kj::none, kj::none, kj::none,
+      kj::Array<kj::String>(), kj::none, ExecutionModel::STATELESS);
+  auto tracer =
+      kj::rc<WorkerTracer>(kj::none, kj::mv(trace), PipelineLogLevel::FULL, kj::none, kj::none);
+  tracer->setStartInvocationSpanFunc(
+      [&](tracing::InvocationSpanContext& context, const tracing::EventInfo&) {
+    return startExportedInvocationSpan(entropy, exporter.addRef(),
+        tracing::SpanContext(context.getTraceId(), kj::none, context.getTraceFlags()),
+        {.serviceName = "rpc-test", .exportLogs = ExportLogs::YES}, context.getSpanId());
+  });
+  auto context = fixture.newIoContext();
+  auto request = fixture.newUndeliveredIncomingRequest(*context, tracer.addRef());
+  tracer->setEventInfo(*request, tracing::JsRpcEventInfo(kj::str("placeholder")));
+  request->delivered();
+  fixture.enterContext(*request, [&](const TestFixture::Environment& env) {
+    auto c = env.context.getInvocationSpanContext();
+    tracer->addLog(c, env.context.now(), LogLevel::LOG, kj::str("[\"constructor\"]"));
+    tracer->setJsRpcInfo(c, env.context.now(), "myMethod"_kjc);
+    tracer->addLog(c, env.context.now(), LogLevel::LOG, kj::str("[\"method\"]"));
+  });
+  tracer->setOutcome(EventOutcome::OK, 0 * kj::MILLISECONDS, 0 * kj::MILLISECONDS);
+  fixture.drainAndDestroy(kj::mv(request));
+  tracer = nullptr;
+  KJ_ASSERT(exporter->logRequests.size() == 1);
+  auto& out = records(exporter->logRequests[0]);
+  KJ_ASSERT(out.size() == 2);
+  for (auto& record: out) {
+    KJ_EXPECT(attribute(record, "cloudflare.handler_type").string_value() == "jsrpc");
+  }
+  for (auto& kv: out[0].attributes()) KJ_EXPECT(kv.key() != "jsrpc.method");
+  KJ_EXPECT(attribute(out[1], "jsrpc.method").string_value() == "myMethod");
 }
 
 KJ_TEST("links the worker reports for the invocation's span reach its exported span") {

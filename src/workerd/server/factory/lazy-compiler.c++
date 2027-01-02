@@ -22,6 +22,8 @@ constexpr auto STOP_GRACE = 200 * kj::MILLISECONDS;
 
 class CompileStop final: public StartupGuard {
  public:
+  explicit CompileStop(kj::Maybe<const kj::ConstFunction<void()>&> boundaryHook)
+      : boundaryHook(boundaryHook) {}
   kj::Own<void> enter(
       jsg::Lock& js, kj::OneOf<kj::Exception, kj::Duration>& limitErrorOrTime) const override;
   bool holds() const override {
@@ -34,18 +36,19 @@ class CompileStop final: public StartupGuard {
   void stop() const;
   void terminate() const;
   void end() const;
-  void waitForTest(bool afterStartup) const;
 
  private:
+  void reachedBoundaryForTest() const;
+
   // Both the snapshot zygote and the serving isolate use this guard. An isolate remains
   // alive under its lock until the compiler removes it from these lists under the mutex.
   struct State {
     bool stopped = false;
-    bool startupExited = false;
     kj::Vector<v8::Isolate*> running;
     kj::Vector<v8::Isolate*> locked;
   };
   kj::MutexGuarded<State> state;
+  kj::Maybe<const kj::ConstFunction<void()>&> boundaryHook;
   // Written under `state` in stop() and end(); read lock-free on the hot path and between phases.
   mutable std::atomic<bool> stoppedFlag{false};
   mutable std::atomic<bool> ended{false};
@@ -74,15 +77,21 @@ kj::Own<void> CompileStop::enter(
     }
     lock->running.add(isolate);
   }
+  reachedBoundaryForTest();
   return kj::heap(kj::defer([self = addRefToThis(), isolate, &limitErrorOrTime]() {
-    auto lock = self->state.lockExclusive();
-    removeIsolate(lock->running, isolate);
-    lock->startupExited = true;
-    if (lock->stopped) {
-      limitErrorOrTime = compileStopped();
-      // V8 can finish the call before it observes the termination request.
-      isolate->CancelTerminateExecution();
+    self->reachedBoundaryForTest();
+    {
+      auto lock = self->state.lockExclusive();
+      removeIsolate(lock->running, isolate);
+      if (lock->stopped) {
+        limitErrorOrTime = compileStopped();
+        // V8 can finish the call without noticing the termination, or drop it once the call has
+        // unwound. More JS can run under this isolate lock, such as a Proxy trap during export
+        // inspection, so request it again. The scope from locked() cancels it before the unlock.
+        isolate->TerminateExecution();
+      }
     }
+    self->reachedBoundaryForTest();
   }));
 }
 
@@ -99,13 +108,8 @@ kj::Own<void> CompileStop::locked(v8::Isolate* isolate) const {
   }));
 }
 
-void CompileStop::waitForTest(bool afterStartup) const {
-  auto ready = [&](const State& s) {
-    if (ended.load(std::memory_order_acquire) || s.stopped) return true;
-    return afterStartup ? (s.startupExited && !s.locked.empty()) : !s.running.empty();
-  };
-  bool reached = state.when(ready, ready, 10 * kj::SECONDS);
-  KJ_REQUIRE(reached, "timed out waiting for lazy compiler to enter JS");
+void CompileStop::reachedBoundaryForTest() const {
+  KJ_IF_SOME(hook, boundaryHook) hook();
 }
 
 void CompileStop::stop() const {
@@ -161,7 +165,10 @@ class LazyCompiler final {
       kj::Own<kj::CrossThreadPromiseFulfiller<void>> terminationFulfiller);
   // Signals stop, rejects queued jobs, and interrupts in-flight JS without blocking the caller.
   void requestStop();
-  void waitForTest(bool afterStartup);
+  // Set before the first compile() starts the thread that reads it.
+  void setBoundaryHookForTest(kj::ConstFunction<void()> hook) {
+    boundaryHook = kj::mv(hook);
+  }
 
  private:
   struct Queue {
@@ -173,6 +180,7 @@ class LazyCompiler final {
   const WorkerFactory& factory;
   kj::MutexGuarded<Queue> queue;
   kj::Function<void(kj::Function<void()>)> logger;
+  kj::Maybe<kj::ConstFunction<void()>> boundaryHook;
 #if _WIN32
   kj::Maybe<kj::Own<kj::Thread>> thread;
 #else
@@ -196,18 +204,6 @@ void LazyCompiler::requestStop() {
   KJ_IF_SOME(guard, lock->compiling) {
     guard->stop();
     guard->terminate();
-  }
-}
-
-void LazyCompiler::waitForTest(bool afterStartup) {
-  auto guard = queue.when([](const Queue& q) { return q.compiling != kj::none || q.stopping; },
-      [](Queue& q) -> kj::Maybe<kj::Arc<CompileStop>> {
-    return q.compiling.map([](const kj::Arc<CompileStop>& g) { return g.addRef(); });
-  }, 10 * kj::SECONDS);
-  KJ_IF_SOME(active, guard) {
-    active->waitForTest(afterStartup);
-  } else {
-    KJ_FAIL_REQUIRE("lazy compiler did not start compiling before timeout");
   }
 }
 
@@ -285,7 +281,7 @@ void LazyCompiler::run() {
 void LazyCompiler::runJobs() {
   for (size_t next = 0;; ++next) {
     kj::Own<Job> job;
-    auto guard = kj::arc<CompileStop>();
+    auto guard = kj::arc<CompileStop>(boundaryHook);
     {
       auto lock = queue.lockExclusive();
       if (lock->stopping || next == lock->jobs.size()) {
@@ -375,10 +371,12 @@ void joinLazyCompiler(const WorkerFactory& factory) {
   impl.compiler = nullptr;
 }
 
-void waitForLazyCompilerForTest(const WorkerFactory& factory, bool afterStartup) {
+void setLazyCompilerBoundaryHookForTest(
+    const WorkerFactory& factory, kj::ConstFunction<void()> hook) {
   auto& impl = factory.getImpl();
-  KJ_ASSERT(impl.compiler.get() != nullptr);
-  impl.compiler->waitForTest(afterStartup);
+  KJ_REQUIRE(impl.compiler.get() == nullptr, "the lazy compiler already started");
+  impl.compiler = kj::heap<LazyCompiler>(factory);
+  impl.compiler->setBoundaryHookForTest(kj::mv(hook));
 }
 
 kj::Promise<kj::Own<CompiledWorker>> factory_compile_lazy_worker(const WorkerFactory& factory,

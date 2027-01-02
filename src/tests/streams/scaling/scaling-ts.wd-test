@@ -16,10 +16,17 @@ const unitTests :Workerd.Config = (
         modules = ScalingModules.modules,
         compatibilityFlags = [
           "nodejs_compat",
+          # Without it, the TypeScript implementation reproduces the C++ behaviors.
+          "spec_compliant_streams",
           "streams_enable_constructors",
           "set_tostring_tag",
           "streams_byob_reader_detaches_buffer",
           "experimental",
+        ],
+        bindings = [
+          # Which of the cases to run, when Bazel shards the test (see main.js).
+          (name = "TEST_TOTAL_SHARDS", fromEnvironment = "TEST_TOTAL_SHARDS"),
+          (name = "TEST_SHARD_INDEX", fromEnvironment = "TEST_SHARD_INDEX"),
         ],
       )
     ),

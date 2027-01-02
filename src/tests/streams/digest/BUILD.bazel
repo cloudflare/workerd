@@ -26,6 +26,15 @@ wd_test(
     data = digest_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "digest-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = digest_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag, enforcing
 # that pedantic mode changes nothing on this suite's surface.
 wd_test(
@@ -56,11 +65,13 @@ wd_test(
 # gcDuringCloseOfDroppedStream, under the V8 flags that make a GC finish
 # inside a sink call. Apart from the suite so that only it runs with them.
 wd_test(
+    size = "large",
     src = "digest-gc-pressure-cpp.wd-test",
     data = ["gc-pressure.js"],
 )
 
 wd_test(
+    size = "large",
     src = "digest-gc-pressure-ts.wd-test",
     args = ["--experimental"],
     data = ["gc-pressure.js"],

@@ -4,6 +4,8 @@
 
 #include "compression.h"
 
+#include <workerd/util/autogate.h>
+
 #include <kj/filesystem.h>
 #include <kj/test.h>
 
@@ -109,6 +111,77 @@ KJ_TEST("CodecStage::clear drops the buffered output") {
   KJ_EXPECT(stage.pull(buf) == 0);
 }
 
+KJ_TEST("CodecStage accounts buffered output in external memory when autogated") {
+  auto data = pattern(256 * 1024);
+  auto compressed = compressOf("gzip"_kj, data);
+
+  {
+    util::Autogate::initAutogateForTest({util::AutogateKey::COMPRESSION_OUTPUT_EXTERNAL_MEMORY});
+    KJ_DEFER(util::Autogate::deinitAutogate());
+
+    // Partial block pull, full block pops, and clear() after a partial pull.
+    auto target = noIsolate();
+    {
+      CodecStage stage(
+          CodecStage::Mode::DECOMPRESS, "gzip"_kj, CodecStage::Flags::NONE, target.addRef());
+
+      stage.push(compressed);
+      KJ_EXPECT(stage.available() == data.size());
+      auto afterPush = target->getPendingMemoryUpdateForTest();
+      KJ_EXPECT(afterPush >= static_cast<int64_t>(data.size()));
+
+      // Reading less than one 16 KiB block keeps the front block allocated.
+      auto smallPiece = kj::heapArray<kj::byte>(1000);
+      KJ_EXPECT(stage.pull(smallPiece) == smallPiece.size());
+      KJ_EXPECT(target->getPendingMemoryUpdateForTest() == afterPush);
+
+      // Reading across multiple blocks frees only the popped blocks (100 KiB + 1000 B spans 6
+      // full 16 KiB blocks = 96 KiB, leaving the 7th block partially consumed).
+      auto piece = kj::heapArray<kj::byte>(100 * 1024);
+      KJ_EXPECT(stage.pull(piece) == piece.size());
+      auto afterPull = target->getPendingMemoryUpdateForTest();
+      KJ_EXPECT(afterPush - afterPull == static_cast<int64_t>(6 * 16 * 1024));
+
+      // Clearing after a partial pull releases all remaining allocated blocks.
+      stage.clear();
+      auto afterClear = target->getPendingMemoryUpdateForTest();
+      KJ_EXPECT(afterPush - afterClear == static_cast<int64_t>(data.size()));
+    }
+    KJ_EXPECT(target->getPendingMemoryUpdateForTest() == 0);
+
+    // Destruction with unread buffered output releases external memory without clear().
+    auto dropTarget = noIsolate();
+    {
+      CodecStage stage(
+          CodecStage::Mode::DECOMPRESS, "gzip"_kj, CodecStage::Flags::NONE, dropTarget.addRef());
+      stage.push(compressed);
+      KJ_EXPECT(dropTarget->getPendingMemoryUpdateForTest() >= static_cast<int64_t>(data.size()));
+    }
+    KJ_EXPECT(dropTarget->getPendingMemoryUpdateForTest() == 0);
+  }
+
+  {
+    util::Autogate::initAutogateNamesForTest(
+        kj::ArrayPtr<const kj::StringPtr>(), util::IgnoreAllAutogatesEnv::YES);
+    KJ_DEFER(util::Autogate::deinitAutogate());
+
+    auto target = noIsolate();
+    {
+      CodecStage stage(
+          CodecStage::Mode::DECOMPRESS, "gzip"_kj, CodecStage::Flags::NONE, target.addRef());
+
+      stage.push(compressed);
+      KJ_EXPECT(stage.available() == data.size());
+      auto afterPush = target->getPendingMemoryUpdateForTest();
+
+      stage.clear();
+      auto afterClear = target->getPendingMemoryUpdateForTest();
+      KJ_EXPECT(afterPush == afterClear);
+    }
+    KJ_EXPECT(target->getPendingMemoryUpdateForTest() == 0);
+  }
+}
+
 KJ_TEST("CodecStage brotli round trips across pump blocks and split input") {
   auto data = pattern(1024 * 1024);
   CodecStage compressor(
@@ -170,7 +243,8 @@ size_t countThreads() {
 }
 
 KJ_TEST("Zstd compression ignores nbWorkers and starts no threads") {
-  ZstdEncoderContext ctx(ZlibMode::ZSTD_ENCODE);
+  CompressionAllocator allocator(noIsolate());
+  ZstdEncoderContext ctx(allocator, ZlibMode::ZSTD_ENCODE);
   KJ_ASSERT(ctx.initialize(ZSTD_CONTENTSIZE_UNKNOWN) == kj::none);
   KJ_ASSERT(ctx.setParams(ZSTD_c_nbWorkers, 8) == kj::none);
 

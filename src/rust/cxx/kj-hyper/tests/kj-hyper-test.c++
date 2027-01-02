@@ -8,6 +8,8 @@
 
 #include "kj-hyper-test/lib.rs.h"
 
+#include <kj-hyper/kj-hyper.h>
+
 #include <kj/async-io.h>
 #include <kj/compat/http.h>
 #include <kj/debug.h>
@@ -43,6 +45,10 @@ class TestService final: public kj::HttpService {
   kj::PromiseFulfillerPair<void> gateOpen = kj::newPromiseAndFulfiller<void>();
   kj::ForkedPromise<void> gate = gateOpen.promise.fork();
   kj::uint inFlight = 0;
+  // /headers-later waits on this before it reads the request's headers.
+  kj::PromiseFulfillerPair<void> headersLater = kj::newPromiseAndFulfiller<void>();
+  // Fulfilled when /headers-later starts waiting on `headersLater`.
+  kj::PromiseFulfillerPair<void> headersLaterArrived = kj::newPromiseAndFulfiller<void>();
   kj::uint requestCount = 0;
   bool receiveFailed = false;
   kj::Maybe<kj::String> overwriteError;
@@ -141,6 +147,13 @@ class TestService final: public kj::HttpService {
       // Echoes the request body, with the response length unknown.
       auto out = response.send(200, "OK", responseHeaders, kj::none);
       co_await requestBody.pumpTo(*out);
+    } else if (url == "/method") {
+      // Reports the method as the service received it, and the body it came with.
+      auto text = co_await requestBody.readAllText();
+      auto report = kj::str(
+          method, method.known() == kj::HttpMethod::Known::OTHER ? " other " : " known ", text);
+      auto out = response.send(200, "OK", responseHeaders, report.size());
+      co_await out->write(report.asBytes());
     } else if (url == "/framing") {
       // Reports how the request body was framed and how long it was.
       auto text = co_await requestBody.readAllText();
@@ -171,6 +184,27 @@ class TestService final: public kj::HttpService {
           responseHeaders.add(kj::str(name), kj::str(value));
         }
       });
+      response.send(200, "OK", responseHeaders, static_cast<uint64_t>(0));
+    } else if (url == "/headers-later") {
+      // Lists every request header as kj has it, once the call has gone async.
+      headersLaterArrived.fulfiller->fulfill();
+      co_await headersLater.promise;
+      kj::Vector<kj::String> lines;
+      headers.forEach([&](kj::StringPtr name, kj::StringPtr value) {
+        lines.add(kj::str(name, ": ", value, "\n"));
+      });
+      auto listing = kj::strArray(lines, "");
+      auto out = response.send(200, "OK", responseHeaders, listing.size());
+      co_await out->write(listing.asBytes());
+    } else if (url == "/spellings") {
+      // Repeated, empty and oddly spelled headers, Set-Cookie (in the table) among them.
+      responseHeaders.addPtrPtr("Set-Cookie", "a=1");
+      responseHeaders.addPtrPtr("x-lower", "1");
+      responseHeaders.addPtrPtr("Set-Cookie", "b=2");
+      responseHeaders.addPtrPtr("X-UPPER", "2");
+      responseHeaders.addPtrPtr("X-Empty", "");
+      responseHeaders.addPtrPtr("X-Dup", "1");
+      responseHeaders.addPtrPtr("x-dup", "2");
       response.send(200, "OK", responseHeaders, static_cast<uint64_t>(0));
     } else if (url == "/order" || url == "/order-chunked") {
       // Headers of every kind, set in another order than the one kj writes them in.
@@ -303,6 +337,8 @@ struct Fixture {
   kj::Timer& timer = io.provider->getTimer();
   kj::HttpHeaderTable::Builder builder;
   kj::HttpHeaderId xCustom = builder.add("X-Custom-Header");
+  // Indexed, so that kj keeps a repeated Set-Cookie apart rather than joining it.
+  kj::HttpHeaderId setCookie = builder.add("Set-Cookie");
   kj::Own<kj::HttpHeaderTable> table = builder.build();
   TestService service{*table, xCustom};
   ::rust::Box<TestServer> server = start_server(&service, table.get(), true);
@@ -696,6 +732,65 @@ KJ_TEST("server: multi-valued and non-UTF-8 headers pass through both directions
   KJ_EXPECT(head.startsWith("HTTP/1.1 200 OK\r\n"), head);
   KJ_EXPECT(head.contains(": a\r\n") && head.contains(": b\r\n"), head);
   KJ_EXPECT(head.contains(": \xff\xfe\r\n"), head);
+}
+
+KJ_TEST("server: request headers reach the service as kj adds them, and outlive the read") {
+  Fixture f;
+  auto conn = f.connect();
+  conn->write("GET /headers-later HTTP/1.1\r\nHost: foo\r\nX-Custom-Header: a\r\n"
+              "x-lower: 1\r\nSet-Cookie: c=1\r\nX-MiXeD: 2\r\nX-Empty:\r\n"
+              "X-Custom-Header: b\r\nSet-Cookie: d=2\r\nx-mixed: 3\r\n\r\n"_kj.asBytes())
+      .wait(f.ws);
+  // The connection reads on while the service waits.
+  conn->write("GET /hello HTTP/1.1\r\nHost: overwritten\r\nX-Custom-Header: overwritten\r\n"
+              "\r\n"_kj.asBytes())
+      .wait(f.ws);
+  // Once the service is waiting, let the connection take in the bytes that have already arrived.
+  f.service.headersLaterArrived.promise.wait(f.ws);
+  f.ws.poll();
+  f.service.headersLater.fulfiller->fulfill();
+  // The table's headers first, a repeated one joined, except Set-Cookie, whose second value goes
+  // with the rest, which keep the client's spelling and come in hyper's order: by name, each
+  // name's values together.
+  auto listing = "Host: foo\n"
+                 "X-Custom-Header: a, b\n"
+                 "Set-Cookie: c=1\n"
+                 "x-lower: 1\n"
+                 "Set-Cookie: d=2\n"
+                 "X-MiXeD: 2\n"
+                 "x-mixed: 3\n"
+                 "X-Empty: \n"_kj;
+  KJ_EXPECT(readHead(*conn).wait(f.ws) ==
+      kj::str("HTTP/1.1 200 OK\r\nContent-Length: ", listing.size(), "\r\n\r\n"));
+  KJ_EXPECT(readBytes(f.ws, *conn, listing.size()) == listing);
+  KJ_EXPECT(readHead(*conn).wait(f.ws) == "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n");
+  KJ_EXPECT(readBytes(f.ws, *conn, 5) == "hello");
+}
+
+KJ_TEST("server: response headers keep their spellings, repeats and empty values on the wire") {
+  Fixture f;
+  auto conn = f.connect();
+  conn->write("GET /spellings HTTP/1.1\r\nHost: foo\r\n\r\n"_kj.asBytes()).wait(f.ws);
+  // A name's values go out together; one spelled other than title case keeps its spelling, the
+  // rest are title-cased.
+  KJ_EXPECT(readHead(*conn).wait(f.ws) ==
+      "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n"
+      "x-lower: 1\r\nX-UPPER: 2\r\nX-Empty: \r\nX-Dup: 1\r\nx-dup: 2\r\n\r\n");
+}
+
+KJ_TEST("server: a request with very many headers is read and echoed in full") {
+  Fixture f;
+  auto conn = f.connect();
+  constexpr kj::uint COUNT = 2000;
+  kj::Vector<kj::String> lines;
+  for (auto i: kj::zeroTo(COUNT)) {
+    lines.add(kj::str("X-H-", i, ": ", i, "\r\n"));
+  }
+  auto block = kj::strArray(lines, "");
+  conn->write(kj::str("GET /headers HTTP/1.1\r\nHost: foo\r\n", block, "\r\n").asBytes())
+      .wait(f.ws);
+  KJ_EXPECT(readHead(*conn).wait(f.ws) ==
+      kj::str("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n", block, "\r\n"));
 }
 
 KJ_TEST("server: a large response is written only as fast as the client reads") {
@@ -1191,6 +1286,32 @@ KJ_TEST("client: multi-valued and non-UTF-8 headers pass through both directions
   KJ_EXPECT(joined.contains(": \xff\xfe"), joined);
 }
 
+KJ_TEST("client: header spellings, repeats and empty values on the wire, both directions") {
+  Fixture f;
+  auto [client, peer] = f.pipeClient();
+  kj::HttpHeaders headers(*f.table);
+  headers.setPtr(kj::HttpHeaderId::HOST, "foo");
+  headers.addPtrPtr("x-lower", "1");
+  headers.addPtrPtr("X-Empty", "");
+  headers.addPtrPtr("X-Dup", "1");
+  headers.addPtrPtr("x-dup", "2");
+  auto response =
+      client->request(kj::HttpMethod::GET, "/", headers, static_cast<uint64_t>(0)).response;
+  // hyper's client writes an empty value without the space.
+  KJ_EXPECT(readHead(*peer).wait(f.ws) ==
+      "GET / HTTP/1.1\r\nHost: foo\r\nx-lower: 1\r\nX-Empty:\r\nX-Dup: 1\r\nx-dup: 2\r\n\r\n");
+  peer->write("HTTP/1.1 200 OK\r\nset-cookie: a=1\r\nX-Reply:\r\nSet-Cookie: b=2\r\n"
+              "Content-Length: 0\r\n\r\n"_kj.asBytes())
+      .wait(f.ws);
+  auto result = response.wait(f.ws);
+  KJ_EXPECT(result.headers->get(f.setCookie).orDefault(nullptr) == "a=1");
+  kj::Vector<kj::String> seen;
+  result.headers->forEach(
+      [&](kj::StringPtr name, kj::StringPtr value) { seen.add(kj::str(name, ": ", value)); });
+  auto joined = kj::strArray(seen, "|");
+  KJ_EXPECT(joined == "Content-Length: 0|Set-Cookie: a=1|Set-Cookie: b=2|X-Reply: ", joined);
+}
+
 KJ_TEST("client: a write beyond the declared length fails") {
   Fixture f;
   auto client = f.client();
@@ -1332,6 +1453,40 @@ KJ_TEST("client: a response cut short fails the body read") {
 // =======================================================================================
 // Methods kj doesn't know by name (kj::HttpMethod::Known::OTHER).
 
+KJ_TEST("server: a method kj doesn't know by name reaches the service") {
+  Fixture f;
+  auto conn = f.connect();
+  conn->write("BLOCK /method HTTP/1.1\r\nHost: foo\r\nContent-Length: 5\r\n\r\nhello"_kjb)
+      .wait(f.ws);
+  // Framed as any other request: the body by its Content-Length, and a response with a body.
+  KJ_EXPECT(readHead(*conn).wait(f.ws) == "HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n");
+  KJ_EXPECT(readBytes(f.ws, *conn, 17) == "BLOCK other hello");
+}
+
+KJ_TEST("server: a method name kj refuses gets kj's 501") {
+  // Longer than any name kj takes.
+  auto method = kj::str(kj::repeat('X', kj::HttpMethod::MAX_NAME_SIZE + 1));
+  Fixture f;
+  auto conn = f.connect();
+  conn->write(kj::str(method, " /method HTTP/1.1\r\nHost: foo\r\n\r\n").asBytes()).wait(f.ws);
+  auto response = conn->readAllText().wait(f.ws);
+  KJ_EXPECT(response.startsWith("HTTP/1.1 501 Not Implemented\r\n"), response);
+  KJ_EXPECT(response.endsWith("ERROR: Unrecognized request method."), response);
+  KJ_EXPECT(f.service.requestCount == 0);
+}
+
+KJ_TEST("server: a WebSocket handshake with a method kj doesn't know by name gets a 400") {
+  Fixture f;
+  auto conn = f.connect();
+  conn->write("BLOCK /ws HTTP/1.1\r\nHost: foo\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+              "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nSec-WebSocket-Version: 13\r\n"
+              "Content-Length: 0\r\n\r\n"_kjb)
+      .wait(f.ws);
+  auto response = conn->readAllText().wait(f.ws);
+  KJ_EXPECT(response.startsWith("HTTP/1.1 400 Bad Request\r\n"), response);
+  KJ_EXPECT(response.endsWith("WebSocket must be initiated with a GET request."), response);
+}
+
 KJ_TEST("client: a method kj doesn't know by name is sent by its name") {
   Fixture f;
   auto [client, peer] = f.pipeClient();
@@ -1341,6 +1496,20 @@ KJ_TEST("client: a method kj doesn't know by name is sent by its name") {
       headers, static_cast<uint64_t>(5));
   KJ_EXPECT(
       readHead(*peer).wait(f.ws) == "BLOCK /p HTTP/1.1\r\nContent-Length: 5\r\nHost: foo\r\n\r\n");
+}
+
+KJ_TEST("client and server carry a method kj doesn't know by name to the service") {
+  Fixture f;
+  auto client = f.client();
+  kj::HttpHeaders headers(*f.table);
+  headers.setPtr(kj::HttpHeaderId::HOST, "foo");
+  auto request = client->request(KJ_ASSERT_NONNULL(kj::HttpMethod::tryParse("BLOCK"_kj)), "/method",
+      headers, static_cast<uint64_t>(5));
+  request.body->write("hello"_kjb).wait(f.ws);
+  request.body = nullptr;
+  auto response = request.response.wait(f.ws);
+  KJ_EXPECT(response.statusCode == 200);
+  KJ_EXPECT(response.body->readAllText().wait(f.ws) == "BLOCK other hello");
 }
 
 // =======================================================================================
@@ -1394,6 +1563,48 @@ KJ_TEST("TLS: HTTP keep-alive, a WebSocket and a CONNECT tunnel ride inside TLS"
     request.connection->read(buffer, sizeof(buffer)).wait(f.ws);
     KJ_EXPECT(kj::arrayPtr(buffer) == "ping"_kjb);
   }
+}
+
+KJ_TEST("pump_tunnel lets an already-queued write settle when read resets") {
+  auto io = kj::setupAsyncIo();
+  auto pipe = kj::newTwoWayPipe();
+
+  struct ResettingTunnel final: public kj::AsyncIoStream {
+    kj::PromiseFulfillerPair<size_t> read = kj::newPromiseAndFulfiller<size_t>();
+
+    kj::Promise<size_t> tryRead(void*, size_t, size_t) override {
+      return kj::mv(read.promise);
+    }
+    kj::Promise<void> write(kj::ArrayPtr<const kj::byte>) override {
+      // Queue write completion behind the read failure armed depth-first below, reproducing the
+      // race where a peer RST arrives before BlockedPumpTo::write runs canceler.release().
+      auto done = kj::evalLater([]() {}).eagerlyEvaluate(nullptr);
+      read.fulfiller->reject(KJ_EXCEPTION(DISCONNECTED, "Connection reset by peer (os error 104)"));
+      return done;
+    }
+    kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>>) override {
+      KJ_UNIMPLEMENTED("unused");
+    }
+    kj::Promise<void> whenWriteDisconnected() override {
+      return kj::NEVER_DONE;
+    }
+    void shutdownWrite() override {}
+  };
+
+  auto tunnel = workerd::rust::kj_hyper::pump_tunnel(*pipe.ends[0], kj::heap<ResettingTunnel>())
+                    .eagerlyEvaluate(nullptr);
+  kj::byte buf[1]{};
+  auto readPromise = pipe.ends[1]->tryRead(buf, 1, sizeof(buf)).eagerlyEvaluate(nullptr);
+  auto writePromise = pipe.ends[1]->write("x"_kjb).eagerlyEvaluate(nullptr);
+
+  // The completed write must settle instead of failing with "operation canceled".
+  writePromise.wait(io.waitScope);
+
+  auto readErr = kj::runCatchingExceptions([&]() { readPromise.wait(io.waitScope); });
+  KJ_EXPECT(KJ_ASSERT_NONNULL(readErr).getDescription().contains("Connection reset by peer"));
+
+  auto tunnelErr = kj::runCatchingExceptions([&]() { tunnel.wait(io.waitScope); });
+  KJ_EXPECT(KJ_ASSERT_NONNULL(tunnelErr).getDescription().contains("Connection reset by peer"));
 }
 
 }  // namespace

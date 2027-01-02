@@ -18,13 +18,16 @@ export default {
     // The runner went through the same pipeline as the cases: whether it was started from a
     // snapshot says whether the pipeline is on in this variant.
     const pipelineOn = unsafe.startedFromStartupSnapshot();
+    // expectedSnapshotUsed is a boolean, or a function of the case's report.
     const run = async (name, expectedSnapshotUsed) => {
       const response = await env[name].fetch('http://case/');
       const r = await response.json();
       strictEqual(r.mode, name);
       strictEqual(
         r.snapshotUsed,
-        expectedSnapshotUsed,
+        typeof expectedSnapshotUsed === 'function'
+          ? expectedSnapshotUsed(r)
+          : expectedSnapshotUsed,
         `${name}: snapshotUsed`
       );
       for (const [check, value] of Object.entries(r.checks)) {
@@ -39,9 +42,9 @@ export default {
     ]) {
       await run(name, pipelineOn);
     }
+    // The zygote rejects a default value only for the C++ AsyncLocalStorage.
+    await run('als-default', (r) => pipelineOn && !r.nativeAsyncLocalStorage);
     // Cases the zygote rejects: always plain Workers.
-    for (const name of ['als-default', 'async-resource-frame']) {
-      await run(name, false);
-    }
+    await run('async-resource-frame', false);
   },
 };

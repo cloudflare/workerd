@@ -4,5 +4,7 @@
 # backend dependency graph check with the same flags.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-bazel build "$@" //...
+# //tools/clang-tidy:released lints what the released binary is built from. It is not part of
+# //..., so that other builds don't have to analyze it.
+bazel build "$@" //... //tools/clang-tidy:released
 bash build/rust_io_graph_check.sh "$@"

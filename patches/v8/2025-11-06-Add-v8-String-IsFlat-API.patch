@@ -8,7 +8,7 @@ Tells us if a string is already flattened or not.
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/include/v8-primitive.h b/include/v8-primitive.h
-index 3900e3ff7c43e1d1c58ef3353c8b53612b7967ab..36b800aa27d53d42b8c3ef20d2a796228339d32d 100644
+index bb7172446add22b819d1f0ac43f5e30c92fbd113..6fc47576944efe34e2b4c6c2599b88cce83cb769 100644
 --- a/include/v8-primitive.h
 +++ b/include/v8-primitive.h
 @@ -166,6 +166,11 @@ class V8_EXPORT String : public Name {
@@ -24,10 +24,10 @@ index 3900e3ff7c43e1d1c58ef3353c8b53612b7967ab..36b800aa27d53d42b8c3ef20d2a79622
      enum {
        kNone = 0,
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 921f60b0b579eb375dbbcabaa5f0932d8c98abf0..834ab08d191bda7d32f502727a0f14efc3294aaa 100644
+index 1eb5a72d8758ccb4212015d0b8fe660e7a932b5b..6e5350f209d078193c522d9e95364d4cc65c6d9a 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
-@@ -5979,6 +5979,8 @@ bool String::IsOneByte() const {
+@@ -6007,6 +6007,8 @@ bool String::IsOneByte() const {
    return Utils::OpenDirectHandle(this)->IsOneByteRepresentation();
  }
  

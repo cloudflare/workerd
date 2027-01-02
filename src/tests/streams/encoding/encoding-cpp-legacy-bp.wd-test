@@ -1,6 +1,7 @@
 using Workerd = import "/workerd/workerd.capnp";
 
-# Legacy cell for the 2022-11-30..2024-12-16 window (C++ only): the
+# Legacy cell for the 2022-11-30..2024-12-16 window (C++; encoding-ts-legacy-bp
+# runs it against TypeScript without spec_compliant_streams): the
 # standard constructor flags are on, but fixup-transform-stream-backpressure
 # and encoder_stream_spec_compliant_backpressure are off — TransformStream
 # applies no effective backpressure, so every write settles without read

@@ -12,6 +12,11 @@ filegroup(
 )
 
 _CACHE_ENTRIES = {
+    # libc++'s build maps its generated headers back to their sources in the debug info, by a path
+    # that names the execution root, in an option that follows every flag CMake is given, and the
+    # last map that matches a path is the one applied. This is CMake's default rule with the map
+    # that set_file_prefix_map (below) passes repeated after the flags, so that it is the last.
+    "CMAKE_CXX_COMPILE_OBJECT": "<CMAKE_CXX_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -ffile-prefix-map=$$EXT_BUILD_ROOT=. -o <OBJECT> -c <SOURCE>",
     # The toolchain's static libunwind is off (see features below), so CMake's test programs, which
     # link the TSan runtime, take GCC's shared unwinder from the sysroot instead.
     "CMAKE_EXE_LINKER_FLAGS": "-unwindlib=libgcc",
@@ -68,6 +73,11 @@ cmake(
         "libc++.a",
         "libc++abi.a",
     ],
+    # CMake compiles from absolute paths under the execution root, which the debug info and the
+    # assertion messages would carry. That root differs between machines and sandboxes, so no two
+    # builds of these libraries would be the same bytes, and a machine holding another copy than
+    # the one a link or test result was built against would find none of them in the remote cache.
+    set_file_prefix_map = True,
     targets = [
         "cxx_experimental",
         "cxx_static",

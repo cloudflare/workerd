@@ -37,7 +37,7 @@ macro_rules! socket_options {
         "  -s, --socket-addr <name>=<addr>    Serve on addr, as in -s http=*:8080
   -S, --socket-fd <name>=<fd>        Serve on an inherited fd (systemd)
       --env-file <path>              Read variables from a .env file
-      --multithreaded                Serve across a fixed pool of worker threads
+      --multithreaded[=on|off|auto]  Choose whether to use worker threads
 "
     };
 }
@@ -57,6 +57,24 @@ macro_rules! proxy_options {
 macro_rules! cluster_options {
     () => {
         "\
+Worker threads:
+  --multithreaded and --multithreaded=on enable multithreaded serving
+  (scaling down to one loop on <2 CPUs or <512 MiB memory) and reject
+  --inspector-addr, Python snapshot saving, and incompatible node services.
+  --multithreaded=off always serves single-threaded.
+  With --multithreaded=auto (the default), an experimental cluster with
+  at least 2 CPUs and 512 MiB memory uses one worker thread per CPU (and
+  per 256 MiB of cgroup memory), up to 64. Other configs serve
+  single-threaded.
+  Auto falls back to one thread on Windows, under ThreadSanitizer, with
+  --inspector-addr, --watch, tracing, or Python snapshot saving, or for
+  incompatible node services. Use --verbose for details.
+  An incompatible deployment fails on its own. Dynamic local-inspector
+  Workers (workerLoader), cross-thread ctx.restore(), and workerd:unsafe's
+  abortAllDurableObjects(), deleteAllDurableObjects(), and
+  evictAllDurableObjects() are not detected at startup; pass
+  --multithreaded=off if an application needs them.
+
 Cluster (experimental):
       --cluster-addr <addr>          Cluster address, joining if config has none
       --cluster-advertise <addr>     Address peers reach this instance at
@@ -511,7 +529,7 @@ Options:
   nodejs_compat_v2 on or off, and so is
   unhandled_rejection_after_microtask_checkpoint unless one turns it on
   or off. Autogates are named in kebab-case, as in
-  --autogate=compression-rs. Every config the REPL loads runs with these
+  --autogate=ts-web-streams. Every config the REPL loads runs with these
   autogates and V8 flags, not its own autogates and v8Flags.
   --input-timeout stops awaiting as Ctrl+C does, and the input fails;
   JavaScript that runs without awaiting, such as a loop, runs on.

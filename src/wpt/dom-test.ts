@@ -4,6 +4,13 @@
 
 import { type TestRunnerConfig } from 'harness/harness';
 
+// Whether EventTarget is the TypeScript implementation (the TS_EVENT_TARGET
+// autogate). User code cannot read an autogate, but unlike a JSG class, a
+// TypeScript class's source text is not [native code].
+const usingTsEventTarget = !Function.prototype.toString
+  .call(EventTarget)
+  .includes('[native code]');
+
 export default {
   'common.js': {
     comment: 'Helper library for the document tests, not a test',
@@ -15,7 +22,7 @@ export default {
   },
   'idlharness.any.js': {
     comment:
-      'Event and CustomEvent lack initEvent(), initCustomEvent() and a null target and srcElement, isTrusted is a data property, and the CustomEvent and AbortSignal interface objects do not inherit from Event and EventTarget. The other interfaces in the DOM IDL need a document.',
+      'Event and CustomEvent lack initEvent(), initCustomEvent() and a null target and srcElement, isTrusted is a data property, and the CustomEvent and AbortSignal interface objects do not inherit from Event and EventTarget, except under the TypeScript EventTarget. The TypeScript global scope is an EventTarget, so a call with a null this adds the listener to it, as Web IDL specifies, but the harness hides the addEventListener it inherits, so idlharness expects the call to throw. The other interfaces in the DOM IDL need a document.',
     expectedFailures: [
       'Event interface: operation initEvent(DOMString, optional boolean, optional boolean)',
       'Event interface: new Event("foo") must inherit property "target" with the proper type',
@@ -23,7 +30,13 @@ export default {
       'Event interface: new Event("foo") must have own property "isTrusted"',
       'Event interface: new Event("foo") must inherit property "initEvent(DOMString, optional boolean, optional boolean)" with the proper type',
       'Event interface: calling initEvent(DOMString, optional boolean, optional boolean) on new Event("foo") with too few arguments must throw TypeError',
-      'CustomEvent interface: existence and properties of interface object',
+      ...(usingTsEventTarget
+        ? [
+            'EventTarget interface: operation addEventListener(DOMString, EventListener?, optional (AddEventListenerOptions or boolean))',
+          ]
+        : [
+            'CustomEvent interface: existence and properties of interface object',
+          ]),
       'CustomEvent interface: operation initCustomEvent(DOMString, optional boolean, optional boolean, optional any)',
       'CustomEvent interface: new CustomEvent("foo") must inherit property "initCustomEvent(DOMString, optional boolean, optional boolean, optional any)" with the proper type',
       'CustomEvent interface: calling initCustomEvent(DOMString, optional boolean, optional boolean, optional any) on new CustomEvent("foo") with too few arguments must throw TypeError',
@@ -32,7 +45,11 @@ export default {
       'Event interface: new CustomEvent("foo") must have own property "isTrusted"',
       'Event interface: new CustomEvent("foo") must inherit property "initEvent(DOMString, optional boolean, optional boolean)" with the proper type',
       'Event interface: calling initEvent(DOMString, optional boolean, optional boolean) on new CustomEvent("foo") with too few arguments must throw TypeError',
-      'AbortSignal interface: existence and properties of interface object',
+      ...(usingTsEventTarget
+        ? []
+        : [
+            'AbortSignal interface: existence and properties of interface object',
+          ]),
       'Window interface: attribute event',
     ],
     omittedTests: [

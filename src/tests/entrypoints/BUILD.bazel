@@ -1,9 +1,9 @@
 load("//:build/wd_test.bzl", "wd_test")
 
 # The entrypoints suite runs the same test modules under a cell per
-# implementation and flag combination. See AGENTS.md. The opt-in cells need
-# --experimental for spec_compliant_property_attributes and
-# immutable_api_prototypes.
+# implementation and flag combination. See AGENTS.md. Every cell needs
+# --experimental for unsafe_module, and the opt-in cells also for
+# spec_compliant_property_attributes and immutable_api_prototypes.
 #
 # The C++ cells' @all-autogates variant leaves TS_RPC_ENTRYPOINTS off, since
 # it would swap in the TypeScript implementation under a cell whose
@@ -14,6 +14,7 @@ entrypoints_suite_srcs = glob(["*.js"]) + ["entrypoints-modules.capnp"]
 wd_test(
     src = "entrypoints-cpp.wd-test",
     all_autogates_variant_excludes = ["ts-rpc-entrypoints"],
+    args = ["--experimental"],
     data = entrypoints_suite_srcs,
 )
 
@@ -26,6 +27,7 @@ wd_test(
 
 wd_test(
     src = "entrypoints-ts.wd-test",
+    args = ["--experimental"],
     data = entrypoints_suite_srcs,
 )
 

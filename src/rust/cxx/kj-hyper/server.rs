@@ -43,6 +43,7 @@
 //! that responds without reading the body sends no `100 Continue`, and unless the body has
 //! already arrived, the connection closes after the response. kj ignored `Expect`.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::error::Error;
@@ -108,7 +109,6 @@ use crate::ffi::WebSocketErrorHandler;
 use crate::ffi::new_body_stream;
 use crate::ffi::new_connect_response;
 use crate::ffi::new_server_response;
-use crate::ffi::parse_method;
 use crate::handshake::accept_key;
 use crate::io::Hangup;
 use crate::io::RustIo;
@@ -131,6 +131,9 @@ pub struct ServerSettings {
     /// Turns a WebSocket protocol error into the exception `receive()` fails with; kj's default
     /// when `None`.
     pub websocket_errors: Option<KjOwn<WebSocketErrorHandler>>,
+    /// Whether a request whose method is outside kj's list, but one `kj::HttpMethod::tryParse()`
+    /// accepts, reaches the handler (kj's `allowOtherMethods`); otherwise it gets kj's 501.
+    pub allow_other_methods: bool,
 }
 
 impl Default for ServerSettings {
@@ -139,6 +142,7 @@ impl Default for ServerSettings {
             header_timeout: Duration::from_secs(15),
             websocket_compression: WebSocketCompression::NONE,
             websocket_errors: None,
+            allow_other_methods: false,
         }
     }
 }
@@ -419,18 +423,30 @@ async fn handle(
             .connect(host.as_bytes(), HeadersRef::from(&*headers), connect)
             .await
     } else {
-        let mut id = HttpMethodId::GET;
-        if !parse_method(parts.method.as_str().as_bytes(), &mut id) {
+        // As kj's HttpServer: a method outside kj's list only with allow_other_methods.
+        let method = HttpMethod::parse(parts.method.as_str().as_bytes())
+            .ok()
+            .filter(|method| method.id != HttpMethodId::OTHER || conn.settings.allow_other_methods);
+        let Some(method) = method else {
             let _ = sender.send_error(
                 501,
                 b"Not Implemented",
                 "ERROR: Unrecognized request method.",
             );
             return;
-        }
-        let other = String::new();
-        let method = Method::from(HttpMethod { id, other });
-        let url = parts.uri.to_string();
+        };
+        let id = method.id;
+        let method = Method::from(method);
+        // An origin-form target, as nearly every request has, is its path and query: borrowed
+        // rather than formatted into a new string.
+        let url = match (
+            parts.uri.scheme(),
+            parts.uri.authority(),
+            parts.uri.path_and_query(),
+        ) {
+            (None, None, Some(target)) => Cow::Borrowed(target.as_str()),
+            _ => Cow::Owned(parts.uri.to_string()),
+        };
         let mut body = new_body_stream(Box::new(RustBody::new(body)));
         let mut response = new_server_response(
             Box::new(ServerResponse(Rc::clone(&sender))),

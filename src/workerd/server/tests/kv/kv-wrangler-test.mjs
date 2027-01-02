@@ -47,7 +47,9 @@ const WORKER = `export default {
 const CONTROL_FD = 3;
 const MULTITHREADED =
   env.WORKERD_MULTITHREADED === '1' || process.argv.includes('--multithreaded');
-const MULTITHREADED_ARGS = MULTITHREADED ? ['--multithreaded'] : [];
+const MULTITHREADED_ARGS = MULTITHREADED
+  ? ['--multithreaded', '--loops=3']
+  : [];
 
 // Runs workerd on `dir`'s wrangler.jsonc until it listens, or until it
 // exits. Answers {port, stop} or {code, stderr}.
@@ -130,10 +132,10 @@ test('kv_namespaces in a wrangler.jsonc', async () => {
   // Two processes on the same storage, as `wrangler dev` and `wrangler kv
   // key put --local` are: each sees the other's writes at once, misses
   // included, since nothing is cached outside a cluster.
-  const [one, two] = [
-    await serve(dir, ['--experimental']),
-    await serve(dir, ['--experimental']),
-  ];
+  // Started sequentially because both open the same metadata.sqlite without
+  // a busy timeout.
+  const one = await serve(dir, ['--experimental']);
+  const two = await serve(dir, ['--experimental']);
   const at = (s, path) => `http://127.0.0.1:${s.port}${path}`;
   const read = async (s, path) => {
     const r = await fetch(at(s, path));
@@ -144,6 +146,5 @@ test('kv_namespaces in a wrangler.jsonc', async () => {
   assert.strictEqual(await read(one, '/A/shared'), 'from two');
   await fetch(at(two, '/A/shared'), { method: 'DELETE' });
   assert.strictEqual(await read(one, '/A/shared'), null);
-  await one.stop();
-  await two.stop();
+  await Promise.all([one.stop(), two.stop()]);
 });

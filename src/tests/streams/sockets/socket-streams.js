@@ -7,26 +7,34 @@
 // pins under both implementations. The sidecar provides a pure echo
 // server (half-close aware) and a greet-then-end server.
 //
-// Canceling a pending read diverges: C++ rejects with a re-created Error
-// carrying the cancel reason, while TypeScript resolves the read done.
+// Canceling a pending read diverges: C++, and TypeScript without
+// spec_compliant_streams, reject it with a re-created Error carrying the
+// cancel reason, while TypeScript with the flag resolves the read done.
 //
-// Closing the socket with a read pending diverges: C++ rejects the read
-// with the socket's TypeError, while TypeScript resolves it done
+// Closing the socket with a read pending diverges: C++, and TypeScript
+// without spec_compliant_streams, reject the read with the socket's
+// TypeError, while TypeScript with the flag resolves it done
 // (closeSettlesPendingRead).
 //
-// The order in which a startTls() detach settles things diverges: TypeScript
-// rejects the pending writes inside the detach, before the old socket's
-// closed promise resolves; C++ resolves closed first and rejects the writes
-// an event-loop turn later, once the canceled write's I/O reports back
-// (detachRejectsPendingWrites).
+// The order in which a startTls() detach settles things diverges:
+// TypeScript with spec_compliant_streams rejects the pending writes inside
+// the detach, before the old socket's closed promise resolves; C++, and
+// TypeScript without the flag, resolve closed first and reject the writes
+// at least an event-loop turn later, once the canceled write's I/O reports
+// back (detachRejectsPendingWrites).
 //
 // The source's state once a native-to-native pipe settles diverges:
-// TypeScript's reads done, C++ errors it when the pipe is aborted or the
-// source fails (nativePipeReleasesEndpoints).
+// TypeScript with spec_compliant_streams reads done; C++, and TypeScript
+// without the flag, error it when the pipe is aborted or the source fails
+// (nativePipeReleasesEndpoints).
+//
+// A write of an invalid chunk diverges: C++, and TypeScript without
+// spec_compliant_streams, reject that write alone, while TypeScript with
+// the flag errors the stream (invalidChunkFailsOnlyItsWrite).
 
 import { connect } from 'cloudflare:sockets';
 import { strictEqual, ok, rejects, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -120,6 +128,23 @@ export const degenerateViewsWithHighWaterMark = {
   },
 };
 
+// Without a highWaterMark, C++ keeps no count, so a write in flight applies no
+// backpressure (writable ledger #27).
+export const nativeWritableHasNoBackpressure = {
+  async test(ctrl, env) {
+    const socket = connect(echoAddress(env));
+    const writer = socket.writable.getWriter();
+    await writer.ready;
+    strictEqual(writer.desiredSize, 1);
+    const write = writer.write(enc.encode('hello'));
+    strictEqual(writer.desiredSize, tsSpec ? 0 : 1);
+    await write;
+    await writer.ready;
+    strictEqual(writer.desiredSize, 1);
+    await socket.close();
+  },
+};
+
 // With a highWaterMark a string counts the UTF-8 bytes written for it:
 // 2-, 3- and 4-byte sequences, and 3 for each lone surrogate (sent as
 // U+FFFD) (parity).
@@ -145,6 +170,76 @@ export const stringSizesWithHighWaterMark = {
     await writer.close();
     strictEqual(dec.decode(await drainToBytes(socket.readable)), expected);
     await socket.close();
+  },
+};
+
+// A chunk that is not bytes or a string never reaches the socket. C++, and
+// TypeScript without spec_compliant_streams, reject its write alone, at once
+// (ahead of the write in flight), and the stream keeps writing. TypeScript
+// with the flag errors the stream.
+export const invalidChunkFailsOnlyItsWrite = {
+  async test(ctrl, env) {
+    const socket = connect(echoAddress(env));
+    const writer = socket.writable.getWriter();
+    const settled = [];
+    const before = writer.write(enc.encode('before,')).then(() => {
+      settled.push('before');
+    });
+    const invalid = rejects(writer.write({}), {
+      name: 'TypeError',
+      message: tsSpec
+        ? 'This WritableStream only supports writing byte types.'
+        : 'This TransformStream is being used as a byte stream, but received ' +
+          'an object of non-ArrayBuffer/ArrayBufferView type on its writable ' +
+          'side.',
+    }).then(() => {
+      settled.push('invalid');
+    });
+    await Promise.all([before, invalid]);
+    if (tsSpec) {
+      deepStrictEqual(settled, ['before', 'invalid']);
+      await rejects(writer.write(enc.encode('after')), TypeError);
+      await rejects(writer.closed, TypeError);
+      return;
+    }
+    deepStrictEqual(settled, ['invalid', 'before']);
+    strictEqual(writer.desiredSize, 1);
+    await writer.write(enc.encode('after'));
+    await writer.close();
+    strictEqual(
+      dec.decode(await drainToBytes(socket.readable)),
+      'before,after'
+    );
+    await socket.close();
+  },
+};
+
+// A native stream's cancel() and abort() convert the reason to a KJ
+// exception once, which reads `retryable` once, or twice under
+// enhanced_error_serialization. A second conversion, made once the stream has
+// ended, would throw here.
+export const nativeEndsConvertReasonOnce = {
+  async test(ctrl, env) {
+    const expected = Cloudflare.compatibilityFlags[
+      'enhanced_error_serialization'
+    ]
+      ? 2
+      : 1;
+    for (const end of ['cancel', 'abort']) {
+      const socket = connect(echoAddress(env));
+      await socket.opened;
+      let reads = 0;
+      const reason = Object.defineProperty(new Error('reason'), 'retryable', {
+        get() {
+          if (++reads > expected) throw new Error('converted again');
+          return false;
+        },
+      });
+      if (end === 'cancel') await socket.readable.cancel(reason);
+      else await socket.writable.abort(reason);
+      strictEqual(reads, expected, end);
+      await socket.close().catch(() => {});
+    }
   },
 };
 
@@ -293,9 +388,12 @@ export const pipeSocketToSocket = {
 };
 
 // A native-to-native pipe takes the source's native source away at the
-// start: the source is left locked and closed, as the legacy C++ streams
-// leave it. The closed state is observable here only through the Node.js
-// interop closed-promise, which only the TypeScript streams carry.
+// start. TypeScript with spec_compliant_streams then leaves the source
+// locked and closed; C++, and TypeScript without the flag, leave it locked
+// and readable until the pipe settles, then close it
+// (nativePipeReleasesEndpoints). The closed state is observable here only
+// through the Node.js interop closed-promise, which only the TypeScript
+// streams carry.
 const kIsClosedPromise = Symbol.for('nodejs.webstream.isClosedPromise');
 export const pipeSocketToSocketClosesSource = {
   async test(ctrl, env) {
@@ -304,15 +402,23 @@ export const pipeSocketToSocketClosesSource = {
     const source = greetSocket.readable;
     const piped = source.pipeTo(echoSocket.writable);
     strictEqual(source.locked, true);
-    if (usingTsImpl) {
+    if (tsSpec) {
       const closed = await Promise.race([
         source[kIsClosedPromise].promise.then(() => 'closed'),
         scheduler.wait(100).then(() => 'pending'),
       ]);
       strictEqual(closed, 'closed');
+    } else if (usingTsImpl) {
+      let closed = false;
+      source[kIsClosedPromise].promise.then(() => (closed = true));
+      await Promise.resolve();
+      strictEqual(closed, false);
     }
     const echoed = await drainToBytes(echoSocket.readable);
     await piped;
+    if (usingTsImpl) {
+      await source[kIsClosedPromise].promise;
+    }
     strictEqual(dec.decode(echoed), 'hello from the greet server');
     await Promise.all([greetSocket.close(), echoSocket.close()]);
   },
@@ -403,12 +509,13 @@ async function pipeOutcome(source, writable, options) {
 // A native-to-native pipe into a socket writable unlocks both endpoints
 // once it settles, however it settles.
 //
-// DIVERGENCE: the source's final state. TypeScript extracts the source's
-// native half at the start, closing it (pipeSocketToSocketClosesSource),
-// so it reads done whatever the outcome; this follows the spec when the
-// pipe is aborted, which cancels the source. C++ errors the source with
-// the pipe's error when it is aborted or the source fails, and with an
-// already-aborted signal touches neither endpoint.
+// DIVERGENCE: the source's final state. TypeScript with
+// spec_compliant_streams extracts the source's native half at the start,
+// closing it (pipeSocketToSocketClosesSource), so it reads done whatever
+// the outcome; this follows the spec when the pipe is aborted, which
+// cancels the source. C++, and TypeScript without the flag, error the
+// source with the pipe's error when it is aborted or the source fails,
+// and with an already-aborted signal touch neither endpoint.
 export const nativePipeReleasesEndpoints = {
   async test(ctrl, env) {
     {
@@ -432,7 +539,7 @@ export const nativePipeReleasesEndpoints = {
       ac.abort(new Error('stop'));
       deepStrictEqual(await outcome, {
         pipe: 'rejected stop',
-        source: usingTsImpl ? 'done' : 'rejected stop',
+        source: tsSpec ? 'done' : 'rejected stop',
         writable: 'rejected stop',
       });
       await Promise.all([idle.close(), socket.close()]);
@@ -444,7 +551,7 @@ export const nativePipeReleasesEndpoints = {
         await pipeOutcome(new Response('BODY').body, socket.writable, {
           signal,
         }),
-        usingTsImpl
+        tsSpec
           ? {
               pipe: 'rejected early',
               source: 'done',
@@ -459,7 +566,7 @@ export const nativePipeReleasesEndpoints = {
       const body = (await env.SELF.fetch('http://self/failing')).body;
       deepStrictEqual(await pipeOutcome(body, socket.writable), {
         pipe: 'rejected the body failed',
-        source: usingTsImpl ? 'done' : 'rejected the body failed',
+        source: tsSpec ? 'done' : 'rejected the body failed',
         writable: 'rejected the body failed',
       });
       await socket.close();
@@ -520,7 +627,7 @@ export const cancelReadableSettlesSocket = {
     const reader = socket.readable.getReader();
     const pendingRead = reader.read();
     await reader.cancel('done');
-    if (usingTsImpl) {
+    if (tsSpec) {
       const { value, done } = await pendingRead;
       strictEqual(done, true);
       strictEqual(value, undefined);
@@ -539,7 +646,7 @@ export const closeSettlesPendingRead = {
     await socket.opened;
     const pendingRead = socket.readable.getReader().read();
     await socket.close();
-    if (usingTsImpl) {
+    if (tsSpec) {
       const { value, done } = await pendingRead;
       strictEqual(done, true);
       strictEqual(value, undefined);
@@ -615,7 +722,7 @@ export const detachRejectsPendingWrites = {
     await socket.closed;
     deepStrictEqual(
       order,
-      usingTsImpl
+      tsSpec
         ? ['write0', 'write1', 'write2', 'closed']
         : ['closed', 'write0', 'write1', 'write2']
     );

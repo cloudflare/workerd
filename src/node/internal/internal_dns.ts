@@ -148,9 +148,30 @@ export function parseLookupOptions(options: unknown): ParsedLookupOptions {
   return parsed;
 }
 
+// Mutable reference to the public `node:dns` `lookup` export so callers like
+// `node:dgram` observe monkey-patches on `dns.lookup` while avoiding circular
+// runtime imports from `node-internal:*` to `node:*`.
+let defaultLookupFn: typeof lookup | undefined;
+let initialLookupFn: typeof lookup | undefined;
+
+export function getDefaultLookup(): typeof lookup {
+  return defaultLookupFn ?? lookup;
+}
+
+export function setDefaultLookup(fn: typeof lookup): void {
+  if (initialLookupFn === undefined) {
+    initialLookupFn = fn;
+  }
+  defaultLookupFn = fn;
+}
+
+export function isDefaultLookupOverridden(): boolean {
+  return defaultLookupFn !== undefined && defaultLookupFn !== initialLookupFn;
+}
+
 export function lookup(
   hostname: string,
-  options?: dns.LookupOptions | LookupCallback,
+  options?: number | dns.LookupOptions | LookupCallback,
   callback?: LookupCallback
 ): void {
   if (hostname) {

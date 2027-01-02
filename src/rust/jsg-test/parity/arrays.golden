@@ -1,0 +1,190 @@
+# What C++ JSG does when it converts an array argument (kj::Array<T>), for each value in corpus.js.
+# Every subject in arrays.js must do the same, except as [divergences] lists. Placeholders:
+# <method> and <probe> are the method and class of a subject.
+#
+# C++ JSG's jsg::Sequence<T>, which takes any iterable, has no Rust subject by design: see
+# arrays.js.
+
+
+
+[array of strings]
+instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+undefined	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+null	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+true	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number -0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number 1.5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+NaN	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Infinity	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number 2 ** 53	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+empty string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+numeric string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+string "true"	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+symbol	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+bigint	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+lone high surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+lone low surrogate inside text	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+surrogate pair	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+string with NUL	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+non-ASCII string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+String object with a lone surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+plain object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with logging valueOf and toString	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object whose toString throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with Symbol.toPrimitive	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Number object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+String object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Boolean object false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Date 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+function	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with logging name getter	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object whose name getter throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object inheriting name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with name undefined	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with name 5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with a lone surrogate name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with type, class and two_words	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with lone surrogates in type, class and two_words	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object logging reads of every spelling of the fields	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+arrow function returning 1	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+function that throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+class	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+bound strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Proxy of a strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+async function	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+array	returns []
+array of strings	returns ["a", "b"]
+array of numbers	returns ["1", "2"]
+array with a lone surrogate	returns ["\ufffd\ufffd\ufffd", "a\ufffd\ufffd\ufffdb"]
+array with a hole	returns ["undefined", "a"]
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a string
+array with a logging element getter	returns ["a", "b"] [get 0]
+array with a logging Symbol.iterator	returns ["a"]
+array subclass instance	returns ["a"]
+frozen array	returns ["a"]
+Proxy of an array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+array-like object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Set	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+generator object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+ArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Uint8Array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Uint8Array over part of a buffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Int16Array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+DataView	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+SharedArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+detached ArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+other resource	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(instance)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(Object.create(instance))	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object whose prototype is set to the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+new F() where F.prototype is the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(other resource)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+the prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(the prototype)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+instance with a plain object as prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+instance with a null prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+frozen instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Proxy of the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(Proxy of the instance)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Proxy whose getPrototypeOf trap returns the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+revoked Proxy of the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+
+[array of numbers]
+instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+undefined	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+null	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+true	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number -0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number 1.5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+NaN	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Infinity	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+number 2 ** 53	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+empty string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+numeric string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+string "true"	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+symbol	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+bigint	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+lone high surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+lone low surrogate inside text	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+surrogate pair	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+string with NUL	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+non-ASCII string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+String object with a lone surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+plain object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with logging valueOf and toString	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object whose toString throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with Symbol.toPrimitive	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Number object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+String object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Boolean object false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Date 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+function	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with logging name getter	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object whose name getter throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object inheriting name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with name undefined	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with name 5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with a lone surrogate name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with type, class and two_words	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object with lone surrogates in type, class and two_words	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object logging reads of every spelling of the fields	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+arrow function returning 1	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+function that throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+class	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+bound strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Proxy of a strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+async function	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+array	returns []
+array of strings	returns [NaN, NaN]
+array of numbers	returns [1, 2]
+array with a lone surrogate	returns [NaN, NaN]
+array with a hole	returns [NaN, NaN]
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a number
+array with a logging element getter	returns [NaN, NaN] [get 0]
+array with a logging Symbol.iterator	returns [NaN]
+array subclass instance	returns [NaN]
+frozen array	returns [NaN]
+Proxy of an array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+array-like object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Set	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+generator object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+ArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Uint8Array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Uint8Array over part of a buffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Int16Array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+DataView	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+SharedArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+detached ArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+other resource	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(instance)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(Object.create(instance))	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+object whose prototype is set to the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+new F() where F.prototype is the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(other resource)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+the prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(the prototype)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+instance with a plain object as prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+instance with a null prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+frozen instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Proxy of the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Object.create(Proxy of the instance)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+Proxy whose getPrototypeOf trap returns the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+revoked Proxy of the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array'.
+
+# A Rust subject that differs from C++ JSG: <subject>\t<value id>\t<outcome>, after a comment
+# saying why. The suite fails once the difference is gone, so the line must then be removed.
+[divergences]

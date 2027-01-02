@@ -1,0 +1,40 @@
+using Workerd = import "/workerd/workerd.capnp";
+using Do = import "do-modules.capnp";
+
+# Runs the Durable Object namespace suite against the C++
+# DurableObjectNamespace, LoopbackDurableObjectNamespace and DurableObjectId
+# (src/workerd/api/actor.h, export-loopback.h). do-cpp-legacy.wd-test runs
+# the same modules with the shape flags turned off.
+#
+# No compatibilityDate: the wd_test variants supply the date axis, and the
+# flags that matter are pinned (see do-modules.capnp).
+
+const unitTests :Workerd.Config = (
+  services = [
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+    ( name = "do-cpp",
+      worker = (
+        modules = Do.modules,
+        compatibilityFlags = Do.flags,
+        durableObjectNamespaces = Do.durableObjectNamespaces,
+        durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+        bindings = [
+          (name = "NS", durableObjectNamespace = "Counter"),
+          (name = "OTHER", durableObjectNamespace = "Other"),
+          (name = "USING_TS_IMPL", json = "false"),
+        ],
+      )
+    ),
+    ( name = "do-cpp-no-experimental",
+      worker = (
+        modules = Do.noExperimentalModules,
+        compatibilityFlags = Do.noExperimentalFlags,
+        bindings = [
+          ( name = "NS",
+            durableObjectNamespace = (serviceName = "do-cpp", className = "Counter") ),
+          (name = "USING_TS_IMPL", json = "false"),
+        ],
+      )
+    ),
+  ],
+);

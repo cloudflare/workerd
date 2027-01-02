@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Erik Corry <ecorry@cloudflare.com>
 Date: Mon, 7 Dec 2026 10:29:20 +0100
-Subject: [PATCH] [wasm] Let the embedder refuse wasm objects in a snapshot
+Subject: [wasm] Let the embedder refuse wasm objects in a snapshot
 
 Limitations of the serializer mean that a snapshot cannot hold
 wasm objects: CreateBlob() aborts on an exported function. With
@@ -27,16 +27,12 @@ attempted to create unserializable wasm objects. Such a
 script can't be serialized and should be run without a
 snapshot. (The refusal is an ordinary exception that the script
 could catch, so the throw alone is not enough.)
----
- src/wasm/wasm-js.cc                           | 41 ++++++++++++++
- test/unittests/snapshot/serialize-unittest.cc | 55 +++++++++++++++++++
- 2 files changed, 96 insertions(+)
 
 diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
-index 86d5ef76..1916a4f8 100644
+index 8739f54493f721c7154bbbcdde0e0f61161cbf6d..49b4636e07850ec9a34a140e486ba37ba98fcd7a 100644
 --- a/src/wasm/wasm-js.cc
 +++ b/src/wasm/wasm-js.cc
-@@ -766,6 +766,26 @@ bool CheckConstructCall(BuiltinArguments& args, ErrorThrower* thrower,
+@@ -710,6 +710,26 @@ bool CheckConstructCall(BuiltinArguments& args, ErrorThrower* thrower,
    return true;
  }
  
@@ -63,7 +59,7 @@ index 86d5ef76..1916a4f8 100644
  // Compute the initial or derived map from `target` and `new.target`.
  // Requires CheckConstructCall to have succeeded first.
  MaybeDirectHandle<Map> GetDerivedMap(Isolate* isolate, BuiltinArguments& args) {
-@@ -1132,6 +1152,7 @@ BUILTIN(WebAssemblyInstance) {
+@@ -1091,6 +1111,7 @@ BUILTIN(WebAssemblyInstance) {
             .ToHandle(&module_object)) {
      return js_api_scope.AssertException();
    }
@@ -71,7 +67,7 @@ index 86d5ef76..1916a4f8 100644
  
    DirectHandle<Object> ffi = args.atOrUndefined(isolate, 2);
    if (!IsUndefined(*ffi) && !IsJSReceiver(*ffi)) {
-@@ -1529,6 +1550,9 @@ BUILTIN(WebAssemblyTable) {
+@@ -1519,6 +1540,9 @@ BUILTIN(WebAssemblyTable) {
    if (!CheckConstructCall(args, &thrower, "WebAssembly.Table")) {
      return js_api_scope.AssertException();
    }
@@ -81,7 +77,7 @@ index 86d5ef76..1916a4f8 100644
    Handle<JSReceiver> descriptor;
    if (!TryCast<JSReceiver>(args.atOrUndefined(isolate, 1), &descriptor)) {
      thrower.TypeError("Argument 0 must be a table descriptor");
-@@ -1652,6 +1676,9 @@ BUILTIN(WebAssemblyMemory) {
+@@ -1642,6 +1666,9 @@ BUILTIN(WebAssemblyMemory) {
    if (!CheckConstructCall(args, &thrower, "WebAssembly.Memory")) {
      return js_api_scope.AssertException();
    }
@@ -91,7 +87,7 @@ index 86d5ef76..1916a4f8 100644
    Handle<JSReceiver> descriptor;
    if (!TryCast<JSReceiver>(args.atOrUndefined(isolate, 1), &descriptor)) {
      thrower.TypeError("Argument 0 must be a memory descriptor");
-@@ -1735,6 +1762,9 @@ void WebAssemblyMemoryMapDescriptorImpl(
+@@ -1725,6 +1752,9 @@ void WebAssemblyMemoryMapDescriptorImpl(
          "WebAssembly.MemoryMapDescriptor must be invoked with 'new'");
      return js_api_scope.AssertException();
    }
@@ -101,7 +97,7 @@ index 86d5ef76..1916a4f8 100644
  
    std::optional<uint32_t> size = EnforceUint32(
        "size", Utils::OpenDirectHandle(*info[0]), i_isolate, &thrower);
-@@ -1851,6 +1881,9 @@ BUILTIN(WebAssemblyGlobal) {
+@@ -1841,6 +1871,9 @@ BUILTIN(WebAssemblyGlobal) {
    if (!CheckConstructCall(args, &thrower, "WebAssembly.Global")) {
      return js_api_scope.AssertException();
    }
@@ -111,7 +107,7 @@ index 86d5ef76..1916a4f8 100644
    Handle<JSReceiver> descriptor;
    if (!TryCast<JSReceiver>(args.atOrUndefined(isolate, 1), &descriptor)) {
      thrower.TypeError("Argument 0 must be a global descriptor");
-@@ -2034,6 +2067,9 @@ BUILTIN(WebAssemblyTag) {
+@@ -2024,6 +2057,9 @@ BUILTIN(WebAssemblyTag) {
    if (!CheckConstructCall(args, &thrower, "WebAssembly.Tag")) {
      return js_api_scope.AssertException();
    }
@@ -121,7 +117,7 @@ index 86d5ef76..1916a4f8 100644
    Handle<JSReceiver> event_type;
    if (!TryCast<JSReceiver>(args.atOrUndefined(isolate, 1), &event_type)) {
      thrower.TypeError("Argument 0 must be a tag type");
-@@ -2204,6 +2240,7 @@ BUILTIN(WebAssemblyException) {
+@@ -2194,6 +2230,7 @@ BUILTIN(WebAssemblyException) {
      thrower.TypeError("Argument 0 cannot be WebAssembly.JSTag");
      return js_api_scope.AssertException();
    }
@@ -129,7 +125,7 @@ index 86d5ef76..1916a4f8 100644
    const wasm::CanonicalSig* sig =
        wasm::GetTypeCanonicalizer()->LookupFunctionSignature(
            wasm::CanonicalTypeIndex{
-@@ -2283,6 +2320,7 @@ void WebAssemblyPromisingImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -2273,6 +2310,7 @@ void WebAssemblyPromisingImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
      thrower.TypeError("Argument 0 must be a WebAssembly exported function");
      return;
    }
@@ -137,7 +133,7 @@ index 86d5ef76..1916a4f8 100644
    auto wasm_exported_function = Cast<WasmExportedFunction>(*callable);
    DirectHandle<WasmExportedFunctionData> data(
        wasm_exported_function->shared()->wasm_exported_function_data(), isolate);
-@@ -2299,6 +2337,9 @@ BUILTIN(WebAssemblySuspending) {
+@@ -2289,6 +2327,9 @@ BUILTIN(WebAssemblySuspending) {
    if (!CheckConstructCall(args, &thrower, "WebAssembly.Suspending")) {
      return js_api_scope.AssertException();
    }
@@ -148,10 +144,10 @@ index 86d5ef76..1916a4f8 100644
    if (!IsCallable(*arg0)) {
      thrower.TypeError("Argument 0 must be a function");
 diff --git a/test/unittests/snapshot/serialize-unittest.cc b/test/unittests/snapshot/serialize-unittest.cc
-index 303bbad7..455f6cf3 100644
+index 3f43aa69f0a5a19664e8515b626948ab69408a47..e5e120cb71790301acb9a18cbd1269f6eff08261 100644
 --- a/test/unittests/snapshot/serialize-unittest.cc
 +++ b/test/unittests/snapshot/serialize-unittest.cc
-@@ -4809,6 +4809,13 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorArrayJoinWithKeep) {
+@@ -5133,6 +5133,13 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorArrayJoinWithKeep) {
  }
  
  #if V8_ENABLE_WEBASSEMBLY
@@ -165,7 +161,7 @@ index 303bbad7..455f6cf3 100644
  TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
    DisableEmbeddedBlobRefcounting();
    FlagScope<bool> snapshot_flag_dependent_globals(
-@@ -4823,6 +4830,7 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
+@@ -5147,6 +5154,7 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
      SnapshotCreatorParams testing_params;
      v8::SnapshotCreator creator(testing_params.create_params);
      v8::Isolate* isolate = creator.GetIsolate();
@@ -173,7 +169,7 @@ index 303bbad7..455f6cf3 100644
      {
        v8::HandleScope handle_scope(isolate);
        v8::Local<v8::Context> context = v8::Context::New(isolate);
-@@ -4834,6 +4842,53 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
+@@ -5158,6 +5166,53 @@ TEST_F(UninitializedSerializeTest, SnapshotCreatorFlagDependentGlobals) {
                   "delete globalThis.SharedArrayBuffer;\n"
                   "var wasm = WebAssembly;\n");
        CompileRun(isolate, kBytes);
@@ -227,6 +223,3 @@ index 303bbad7..455f6cf3 100644
        creator.SetDefaultContext(context);
      }
      blob = creator.CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
--- 
-2.52.0.154.gf0ef5b6d9b
-

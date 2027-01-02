@@ -20,7 +20,7 @@ bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
 
 # bazel_lib
-bazel_dep(name = "bazel_lib", version = "3.7.2")
+bazel_dep(name = "bazel_lib", version = "3.9.0")
 
 # bazel_skylib
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
@@ -63,6 +63,26 @@ http.file(
 )
 use_repo(http, "clang_tidy_linux_arm64")
 
+# curl
+bazel_dep(name = "curl", version = "8.23.0")
+single_version_override(
+    module_name = "curl",
+    patch_strip = 1,
+    patches = [
+        "//:patches/curl/0001-Use-BoringSSL-s-ASN1_STRING_get_length.patch",
+    ],
+)
+
+# git
+bazel_dep(name = "git", version = "2.55.0.bcr.1")
+single_version_override(
+    module_name = "git",
+    patch_strip = 1,
+    patches = [
+        "//:patches/git/0001-Use-BoringSSL-and-unprefixed-zlib.patch",
+    ],
+)
+
 # llvm_runtimes
 git_repository(
     name = "llvm_runtimes",
@@ -93,7 +113,7 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", version = "37.0-rc3")
 
 # rules_cc
-bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_cc", version = "0.2.31")
 
 # rules_foreign_cc
 bazel_dep(name = "rules_foreign_cc", version = "0.17.0")
@@ -108,18 +128,18 @@ bazel_dep(name = "rules_nodejs", version = "6.7.7")
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
 # rules_python
-bazel_dep(name = "rules_python", version = "2.5.1")
+bazel_dep(name = "rules_python", version = "2.5.2")
 
 # rules_rust
-bazel_dep(name = "rules_rust", version = "0.75.0")
+bazel_dep(name = "rules_rust", version = "0.76.2")
 single_version_override(
     module_name = "rules_rust",
     patch_strip = 1,
     patches = [
         "//:patches/rules_rust/0001-Propagate-coverage-info-through-link_deps.patch",
         "//:patches/rules_rust/0002-Keep-tools-that-Rustc-doesnt-run-out-of-its-inputs.patch",
-        "//:patches/rules_rust/0003-Place-sysroot-symlinks-by-each-files-repository.patch",
         "//:patches/rules_rust/0004-Add-a-flag-that-adds-inputs-to-every-Rustc-action.patch",
+        "//:patches/rules_rust/0005-Add-a-flag-for-codegen-units-in-cc_common.link-crates.patch",
     ],
 )
 
@@ -127,7 +147,7 @@ single_version_override(
 bazel_dep(name = "rules_shell", version = "0.10.0")
 
 # rust_nightly
-RUST_NIGHTLY_VERSION = "nightly/2026-10-15"
+RUST_NIGHTLY_VERSION = "nightly/2026-11-12"
 
 http.archive(
     name = "rust_nightly_src",
@@ -143,10 +163,10 @@ exports_files(["library/Cargo.toml"])
     patches = [
         "//patches/rust:0001-teach-tsan-about-fcntl-file-descriptor-duplication.patch",
     ],
-    sha256 = "b8462700760766b37e37a638084ed79f71632667399192cde48fe4e44b6bb65d",
+    sha256 = "2ff616c155a39eac35c582aed87095560a88fd059c12abd7b23b9c371293aaa1",
     strip_prefix = "rust-src-nightly/rust-src/lib/rustlib/src/rust",
     type = "tar.xz",
-    url = "https://static.rust-lang.org/dist/2026-10-15/rust-src-nightly.tar.xz",
+    url = "https://static.rust-lang.org/dist/2026-11-12/rust-src-nightly.tar.xz",
 )
 use_repo(http, "rust_nightly_src")
 
@@ -154,10 +174,10 @@ use_repo(http, "rust_nightly_src")
 http.archive(
     name = "wasm_tools_linux_arm64",
     build_file_content = "exports_files([\"wasm-tools\"])",
-    sha256 = "773b5e6bf957f0d93a9a337c9c5fc4c35509706301a80799f57a76fa367fd1ca",
-    strip_prefix = "wasm-tools-1.263.0-aarch64-linux",
+    sha256 = "1646cc35fb7c740c466595608588ee82e98b09f46b3976c6c79340c942df5bda",
+    strip_prefix = "wasm-tools-1.264.0-aarch64-linux",
     type = "tgz",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-aarch64-linux.tar.gz",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-linux.tar.gz",
 )
 use_repo(http, "wasm_tools_linux_arm64")
 
@@ -165,10 +185,10 @@ use_repo(http, "wasm_tools_linux_arm64")
 http.archive(
     name = "wasm_tools_linux_x64",
     build_file_content = "exports_files([\"wasm-tools\"])",
-    sha256 = "21c036c1740a0552124c79c6e2170cb61c5b016005671a6d5bc06cf642165431",
-    strip_prefix = "wasm-tools-1.263.0-x86_64-linux",
+    sha256 = "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1",
+    strip_prefix = "wasm-tools-1.264.0-x86_64-linux",
     type = "tgz",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-x86_64-linux.tar.gz",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz",
 )
 use_repo(http, "wasm_tools_linux_x64")
 
@@ -176,10 +196,10 @@ use_repo(http, "wasm_tools_linux_x64")
 http.archive(
     name = "wasm_tools_macos_arm64",
     build_file_content = "exports_files([\"wasm-tools\"])",
-    sha256 = "b568f04746a699c4068b8d751779b60b501cf2cab6d259a3bc973eb5eeb1f62b",
-    strip_prefix = "wasm-tools-1.263.0-aarch64-macos",
+    sha256 = "d62e818727b3ee2d7c90835ab8cf6f0c5aea3eb14e02ea883dc8332b8ee6a3f1",
+    strip_prefix = "wasm-tools-1.264.0-aarch64-macos",
     type = "tgz",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-aarch64-macos.tar.gz",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-aarch64-macos.tar.gz",
 )
 use_repo(http, "wasm_tools_macos_arm64")
 
@@ -187,10 +207,10 @@ use_repo(http, "wasm_tools_macos_arm64")
 http.archive(
     name = "wasm_tools_macos_x64",
     build_file_content = "exports_files([\"wasm-tools\"])",
-    sha256 = "909061aba8c069aeed8cb0933e50973a9c8e869bbd6a7819176b49871a338424",
-    strip_prefix = "wasm-tools-1.263.0-x86_64-macos",
+    sha256 = "e020bcf6662325d98a3d95ada4650e8195aad2e466458b08d967b75ca02e8192",
+    strip_prefix = "wasm-tools-1.264.0-x86_64-macos",
     type = "tgz",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-x86_64-macos.tar.gz",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-macos.tar.gz",
 )
 use_repo(http, "wasm_tools_macos_x64")
 
@@ -198,9 +218,57 @@ use_repo(http, "wasm_tools_macos_x64")
 http.archive(
     name = "wasm_tools_windows_x64",
     build_file_content = "exports_files([\"wasm-tools.exe\"])",
-    sha256 = "0803df158b4dbea6b029d11f4206c414f432f0447af91542817061e4f0bd912e",
-    strip_prefix = "wasm-tools-1.263.0-x86_64-windows/",
+    sha256 = "6426c58f28d0b835967e68a82f3b0d34e73371b5095df0c58d4b374731fc2d45",
+    strip_prefix = "wasm-tools-1.264.0-x86_64-windows/",
     type = "zip",
-    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.263.0/wasm-tools-1.263.0-x86_64-windows.zip",
+    url = "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-windows.zip",
 )
 use_repo(http, "wasm_tools_windows_x64")
+
+# workers_sdk
+http.archive(
+    name = "workers_sdk",
+    build_file = "@workerd//build/workers_sdk:BUILD.workers_sdk",
+    patch_strip = 1,
+    patches = [
+        "//:patches/workers_sdk/0001-Don-t-report-inspector-errors-once-the-runtime-stops.patch",
+    ],
+    sha256 = "6f6ddd277a197a789fd34a94849d3f763ed6515e4d5483314159b5d14c27e7fe",
+    strip_prefix = "cloudflare-workers-sdk-caea5dc",
+    type = "tgz",
+    url = "https://github.com/cloudflare/workers-sdk/tarball/caea5dc4a70d190546f15e0365df70dbe43340b2",
+)
+use_repo(http, "workers_sdk")
+
+# workers_sdk_pnpm_darwin_arm64
+http.archive(
+    name = "workers_sdk_pnpm_darwin_arm64",
+    build_file_content = "exports_files([\"pnpm\"])",
+    sha256 = "c8163d4856716a7bd40c0048901d6203e139da62bc113339182fdfdeed9270f9",
+    strip_prefix = "",
+    type = "tgz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-darwin-arm64.tar.gz",
+)
+use_repo(http, "workers_sdk_pnpm_darwin_arm64")
+
+# workers_sdk_pnpm_linux_arm64
+http.archive(
+    name = "workers_sdk_pnpm_linux_arm64",
+    build_file_content = "exports_files([\"pnpm\"])",
+    sha256 = "5bc2b54b4840527a9490445953c73c15613042f90a17a046aa80d01ea7677327",
+    strip_prefix = "",
+    type = "tgz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-linux-arm64.tar.gz",
+)
+use_repo(http, "workers_sdk_pnpm_linux_arm64")
+
+# workers_sdk_pnpm_linux_x64
+http.archive(
+    name = "workers_sdk_pnpm_linux_x64",
+    build_file_content = "exports_files([\"pnpm\"])",
+    sha256 = "d944b01e5fd762fef32b70e8ffcfbf52ff59d3c4d68f3c0b0122a4d24ca07c6a",
+    strip_prefix = "",
+    type = "tgz",
+    url = "https://github.com/pnpm/pnpm/releases/download/v12.31.0/pnpm-linux-x64.tar.gz",
+)
+use_repo(http, "workers_sdk_pnpm_linux_x64")

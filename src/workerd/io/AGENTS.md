@@ -18,6 +18,8 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 | `Worker::Actor`                             | `worker.h:819`         | Durable Object instance; owns gates + cache + hibernation state                             |
 | `ActorCache`                                | `actor-cache.{h,c++}`  | LRU write-back cache over RPC storage; `ActorCacheOps` base                                 |
 | `ActorSqlite`                               | `actor-sqlite.{h,c++}` | SQLite-backed `ActorCacheOps` implementation                                                |
+| `ActorSqliteBase`                           | `actor-sqlite-base.h`  | What `ActorSqlite` does around its database: alarm handlers, `sync()`, shutdown             |
+| `ActorCommitter`                            | `actor-committer.h`    | Makes SQLite commits durable, and schedules the alarm around them                           |
 | `InputGate` / `OutputGate`                  | `io-gate.{h,c++}`      | Consistency primitives for DO concurrent request handling                                   |
 | `IoOwn<T>` / `IoPtr<T>` / `ReverseIoOwn<T>` | `io-own.{h,c++}`       | Cross-heap smart pointers preventing KJ↔JS ref leaks                                       |
 
@@ -27,7 +29,7 @@ I/O lifecycle, per-request context, worker/isolate management, actor storage, co
 | ------------------------------- | --------------------------------------------------------------------------------- |
 | Promise bridging KJ↔JS         | `io-context.h` — `awaitIo()`, `awaitJs()`                                         |
 | Request lifecycle / subrequests | `io-context.{h,c++}`, `worker-entrypoint.{h,c++}`                                 |
-| `IoContext` from Rust           | `io-context/` — `IoContextRef<'s>` under the lock; `IoContext` without it         |
+| `IoContext` from Rust           | `io-context/` — `IoContextRef<'s>` under the lock; `IoContext` without it; `IoContextWeakRef` after it. Read [`io-context/AGENTS.md`](io-context/AGENTS.md) first |
 | Events delivered from Rust      | `entrypoint/` — the `entrypoint` crate; `WorkerEntrypoint` hands it an `Invocation` |
 | `Worker::Actor` from Rust       | `worker-actor/` — the `worker_actor` crate; the actor's alarm calls, and `IoContext::getActor()` as the `IoContextActor` trait |
 | Channels from Rust              | `io-channels/` — the one binding of `IoChannelFactory`'s channel classes          |

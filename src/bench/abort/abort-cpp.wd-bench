@@ -1,0 +1,30 @@
+using Workerd = import "/workerd/workerd.capnp";
+using AbortModules = import "abort-modules.capnp";
+
+# Runs the AbortSignal benchmarks against the C++ AbortSignal and
+# AbortController (api/basics.h) and the C++ EventTarget, with byte-for-byte
+# the same modules as the other cells.
+#
+# enable_abortsignal_rpc, which the rpc group needs, is the only flag: see
+# AGENTS.md.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "abort-cpp",
+      worker = (
+        modules = AbortModules.modules,
+        compatibilityFlags = ["enable_abortsignal_rpc"],
+        bindings = [
+          (name = "target", service = "abort-target-cpp"),
+          (name = "rpc", service = (name = "abort-target-cpp", entrypoint = "Rpc")),
+        ],
+      )
+    ),
+    ( name = "abort-target-cpp",
+      worker = (
+        modules = [(name = "target", esModule = embed "target.js")],
+        compatibilityFlags = ["enable_abortsignal_rpc"],
+      )
+    ),
+  ],
+);

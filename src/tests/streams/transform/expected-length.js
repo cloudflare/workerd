@@ -12,19 +12,18 @@
 // expectedLength (the readable-byte suite's ledger #35). A bigint must fit
 // in a uint64. Anything else goes through ToNumber (an object's valueOf
 // runs once), must be finite and non-negative, and is truncated: 1.5 is 1,
-// '5' is 5, null is 0. Every failure is a TypeError. C++ lets the number
-// 2 ** 64 through its range check to a cast whose result is undefined, so
-// that one value is asserted for TypeScript only.
+// '5' is 5, null is 0. Every failure is a TypeError.
 //
 // DIVERGENCE (ledger #28): the forks of the readable side (a tee branch, a
 // branch teed again, the copy new Request() makes) carry the declared
-// length in TypeScript when made before any read; C++ gives tee branches
-// no length, so they go out chunked. The declaration is the readable's
+// length in TypeScript with spec_compliant_streams when made before any
+// read; C++ gives tee branches no length, so they go out chunked, as
+// TypeScript does without the flag. The declaration is the readable's
 // total, so once anything has been read before a fork, the forks go out
 // chunked in both (PARITY).
 
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 function transformWithLength(expectedLength) {
   return new TransformStream({ expectedLength });
@@ -109,10 +108,9 @@ export const transformExpectedLengthCoercion = {
 
 export const transformExpectedLengthRange = {
   test() {
-    for (const value of [2n ** 64n, 2 ** 65]) {
+    for (const value of [2n ** 64n, 2 ** 64, 2 ** 65]) {
       throws(() => transformWithLength(value), TypeError);
     }
-    if (usingTsImpl) throws(() => transformWithLength(2 ** 64), TypeError);
   },
 };
 
@@ -162,7 +160,7 @@ export const transformForkContentLength = {
   async test(ctrl, env) {
     {
       const { readable, written } = tenByteReadable();
-      const length = usingTsImpl ? '10' : 'null';
+      const length = tsSpec ? '10' : 'null';
       deepStrictEqual(
         await postForks(env, readable),
         Array(3).fill([length, '0123456789'])

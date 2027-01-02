@@ -1,0 +1,21 @@
+load("//:build/wd_test.bzl", "wd_test")
+
+# The jsrpc-client suite runs the same test modules under a cell per client
+# implementation and flag combination. See AGENTS.md.
+
+jsrpc_client_suite_srcs = glob(["*.js"]) + ["jsrpc-client-modules.capnp"]
+
+wd_test(
+    src = "jsrpc-client-cpp.wd-test",
+    data = jsrpc_client_suite_srcs,
+)
+
+wd_test(
+    src = "jsrpc-client-cancel-transfer-cpp.wd-test",
+    data = jsrpc_client_suite_srcs,
+)
+
+wd_test(
+    src = "jsrpc-client-nocancel-dup-cpp.wd-test",
+    data = jsrpc_client_suite_srcs,
+)

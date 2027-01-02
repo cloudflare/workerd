@@ -1,0 +1,29 @@
+load("//:build/wd_bench.bzl", "wd_bench")
+
+# The AbortSignal benchmarks run the same modules under three configs:
+# abort-cpp against the C++ AbortSignal and EventTarget, abort-ts-event-target
+# against the C++ AbortSignal under the TypeScript EventTarget
+# (TS_EVENT_TARGET), and abort-ts against the TypeScript AbortSignal
+# (TS_ABORT_SIGNAL with TS_EVENT_TARGET). See AGENTS.md.
+
+abort_bench_srcs = glob(["*.js"]) + ["abort-modules.capnp"]
+
+wd_bench(
+    src = "abort-cpp.wd-bench",
+    all_autogates_variant_excludes = [
+        "ts-event-target",
+        "ts-abort-signal",
+    ],
+    data = abort_bench_srcs,
+)
+
+wd_bench(
+    src = "abort-ts-event-target.wd-bench",
+    all_autogates_variant_excludes = ["ts-abort-signal"],
+    data = abort_bench_srcs,
+)
+
+wd_bench(
+    src = "abort-ts.wd-bench",
+    data = abort_bench_srcs,
+)

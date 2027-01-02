@@ -32,6 +32,8 @@ const unitTests :Workerd.Config = (
           "streams_enable_constructors",
           "rpc",
           "typescript_implemented_streams",
+          # Without it, the TypeScript implementation reproduces the C++ behaviors.
+          "spec_compliant_streams",
         ],
         bindings = [(name = "USING_TS_IMPL", json = "true")],
       )

@@ -4,14 +4,25 @@
 
 import { type TestRunnerConfig } from 'harness/harness';
 
+// Whether EventTarget is the TypeScript implementation (the TS_EVENT_TARGET
+// autogate). User code cannot read an autogate, but unlike a JSG class, a
+// TypeScript class's source text is not [native code].
+const usingTsEventTarget = !Function.prototype.toString
+  .call(EventTarget)
+  .includes('[native code]');
+
 export default {
   'basic.any.js': {},
   'idlharness.any.js': {
     comment:
-      'The Performance interface object does not have EventTarget as its [[Prototype]], even though performance instances inherit from EventTarget.prototype. performance is a lazy instance property of the global scope, so it has no getter. hr-time.idl has a partial AudioWorkletGlobalScope, but the test loads only the html and dom IDL dependencies, so the original interface (from webaudio.idl) is never defined.',
+      'The Performance interface object does not have EventTarget as its [[Prototype]], even though performance instances inherit from EventTarget.prototype, except under the TypeScript EventTarget. performance is a lazy instance property of the global scope, so it has no getter. hr-time.idl has a partial AudioWorkletGlobalScope, but the test loads only the html and dom IDL dependencies, so the original interface (from webaudio.idl) is never defined.',
     expectedFailures: [
       'Partial interface AudioWorkletGlobalScope: original interface defined',
-      'Performance interface: existence and properties of interface object',
+      ...(usingTsEventTarget
+        ? []
+        : [
+            'Performance interface: existence and properties of interface object',
+          ]),
       'Window interface: attribute performance',
     ],
   },

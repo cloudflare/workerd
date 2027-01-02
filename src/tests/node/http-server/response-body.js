@@ -47,29 +47,52 @@ export const implicitHeadersAndChunkTypes = {
 export const bodyStreamsBeforeEnd = {
   async test(ctrl, env) {
     let serverRes;
+    let step = 0;
+    let finished = false;
+    const waitFor = async (target) => {
+      while (step < target && !finished) {
+        await scheduler.wait(1);
+      }
+    };
     await withServer(
-      (req, res) => {
+      async (req, res) => {
         serverRes = res;
         res.writeHead(200);
         res.write('first');
-        setTimeout(() => res.write('second'), 40);
-        setTimeout(() => res.end('last'), 80);
+        await waitFor(1);
+        if (finished) {
+          res.end();
+          return;
+        }
+        res.write('second');
+        await waitFor(2);
+        if (finished) {
+          res.end();
+          return;
+        }
+        res.end('last');
       },
       async () => {
-        const res = await env.SERVICE.fetch('http://x/');
-        strictEqual(serverRes.writableEnded, false);
-        const reader = res.body.getReader();
-        strictEqual(dec.decode((await reader.read()).value), 'first');
-        strictEqual(serverRes.writableEnded, false);
-        strictEqual(dec.decode((await reader.read()).value), 'second');
-        let rest = '';
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          rest += dec.decode(value);
+        try {
+          const res = await env.SERVICE.fetch('http://x/');
+          strictEqual(serverRes.writableEnded, false);
+          const reader = res.body.getReader();
+          strictEqual(dec.decode((await reader.read()).value), 'first');
+          strictEqual(serverRes.writableEnded, false);
+          step = 1;
+          strictEqual(dec.decode((await reader.read()).value), 'second');
+          step = 2;
+          let rest = '';
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            rest += dec.decode(value);
+          }
+          strictEqual(rest, 'last');
+          strictEqual(serverRes.writableFinished, true);
+        } finally {
+          finished = true;
         }
-        strictEqual(rest, 'last');
-        strictEqual(serverRes.writableFinished, true);
       }
     );
   },

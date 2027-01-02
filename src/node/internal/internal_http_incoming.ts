@@ -493,6 +493,12 @@ export class IncomingMessage extends Readable implements _IncomingMessage {
     return this.#socket as Socket;
   }
 
+  // A writable property in Node.js. destroyer() in streams_destroy clears it
+  // when a pipeline or stream.destroy() tears the request down.
+  set socket(value: unknown) {
+    this.#socket = value;
+  }
+
   get socket(): Socket {
     return this.#socket as Socket;
   }

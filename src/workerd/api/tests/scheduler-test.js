@@ -1,12 +1,10 @@
 // Copyright (c) 2023 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
-import { deepStrictEqual, strictEqual, ok, rejects } from 'node:assert';
+import { deepStrictEqual, strictEqual, rejects } from 'node:assert';
 
 // Test for the Event and EventTarget standard Web API implementations.
 // The implementation for these are in api/basics.{h|c++}
-
-const SUBREQUEST_TIMER_MS = 100;
 
 export const wait = {
   async test(ctrl, env, ctx) {
@@ -60,15 +58,11 @@ export const wait = {
     ]);
     deepStrictEqual(order, [0, 1, 2, 3]);
 
-    // Verify that timeouts are properly canceled when IoContext is destroyed.
-    // Consume the response body so the subrequest finishes sending and drains
-    // its IoContext instead of staying alive until GC.
-    const res1 = await env.subrequest.fetch('http://example.com');
-    strictEqual(await res1.text(), 'not waiting');
-    // Wait past the subrequest's timer delay to confirm it was canceled.
-    await scheduler.wait(SUBREQUEST_TIMER_MS + 50);
-    const res2 = await env.subrequest.fetch('http://example.com');
-    strictEqual(await res2.text(), 'not waiting');
+    // Verify that an unawaited wait does not keep a subrequest's IoContext alive.
+    // Post-destruction cancellation past the deadline is tested with a fake clock in
+    // io-context-timer-test.c++.
+    const res = await env.subrequest.fetch('http://example.com');
+    strictEqual(await res.text(), 'not waiting');
 
     // globalThis.scheduler can be monkeypatched over...
     scheduler = 'foo';
@@ -103,11 +97,8 @@ export const sequentialAbort = {
 
 export default {
   async fetch() {
-    // If globalThis.longWait exists, that means the timer fired after the
-    // IoContext was destroyed. Boo!
-    ok(!globalThis.longWait);
-    scheduler.wait(SUBREQUEST_TIMER_MS).then(() => {
-      globalThis.longWait = true;
+    scheduler.wait(100_000).then(() => {
+      throw new Error('timer should have been canceled with IoContext');
     });
     return new Response('not waiting');
   },

@@ -53,6 +53,7 @@ mod null_or_undefined;
 mod nullable;
 mod number;
 mod option;
+mod parity;
 mod pending_exception;
 mod promise;
 mod registered_types;

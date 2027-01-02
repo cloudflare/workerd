@@ -21,6 +21,9 @@ under the MODERN `fixup-transform-stream-backpressure`.
 | `contentFromReadableStream` | element.replace(ReadableStream) — streamed replacement content |
 | `stringChunksAreUtf8` | string chunks in the transformed body and in streamed replacement content read as UTF-8 beside byte chunks (parity) |
 | `identityStreamBody` | identity body fed by a concurrent writer |
+| `transformUsesBodyAtOnce` | the input's bodyUsed is true when transform() returns, for a JS and an identity body |
+| `handlerErrorReachesBothEnds` | a handler's error rejects both the output's read and the identity body writer's next write |
+| `outputCancelReachesInputWriter` | canceling the output fails the identity body writer's writes with the cancel reason |
 | `cancelReachesSourceAfterNextChunk` | cancel remains pending at the source until another chunk wakes the pump, then reaches the source |
 | `erroringSourceRejectsConsumption` | source error surfaces from .text() |
 | `largeDocumentThroughHandler` | 1024 elements / ~264 KiB through a counting handler, byte-exact output |
@@ -28,16 +31,12 @@ under the MODERN `fixup-transform-stream-backpressure`.
 
 ## Divergences
 
-After the next source chunk wakes a canceled rewriter pump, C++ makes one
-additional pull while TypeScript makes two; these counts are pinned by
+After the next source chunk wakes a canceled rewriter pump, C++, and
+TypeScript without `spec_compliant_streams`, make one additional pull, while
+TypeScript with the flag makes two; these counts are pinned by
 `cancelReachesSourceAfterNextChunk`.
 
 ## Known bugs
-
-With TypeScript streams, canceling the transformed body reports the handled
-`Error: done early` through `logUncaughtException` (tail traces / inspector),
-although it is not delivered to `unhandledrejection` listeners. C++ does not
-report it. This is tracked in [#7239](https://github.com/cloudflare/workerd/issues/7239).
 
 An erroring source is rewrapped by both implementations. Even though the
 `.text()` rejection is handled, the source error is reported as uncaught twice

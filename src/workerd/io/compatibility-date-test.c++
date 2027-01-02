@@ -7,6 +7,7 @@
 #include <workerd/io/features.h>
 #include <workerd/io/maximum-compatibility-date.embed.h>
 #include <workerd/io/worker.h>
+#include <workerd/util/strong-bool.h>
 
 #include <capnp/message.h>
 #include <capnp/serialize-text.h>
@@ -18,6 +19,13 @@
 #include <format>
 
 namespace workerd {
+
+// Arguments of the helpers in the tests below.
+WD_STRONG_BOOL(R2InternalBetaApiSet);
+WD_STRONG_BOOL(AllowExperimental);
+WD_STRONG_BOOL(NewModuleRegistryFlag);
+WD_STRONG_BOOL(PythonWorkersFlag);
+
 namespace {
 
 KJ_TEST("compatibility date parsing") {
@@ -105,7 +113,8 @@ KJ_TEST("compatibility flag parsing") {
       [](kj::StringPtr compatDate, kj::ArrayPtr<const kj::StringPtr> featureFlags,
           kj::StringPtr expectedOutput, kj::ArrayPtr<const kj::StringPtr> expectedErrors = nullptr,
           CompatibilityDateValidation dateValidation = CompatibilityDateValidation::FUTURE_FOR_TEST,
-          bool r2InternalBetaApiSet = false, bool experimental = false,
+          R2InternalBetaApiSet r2InternalBetaApiSet = R2InternalBetaApiSet::NO,
+          AllowExperimental experimental = AllowExperimental::NO,
           kj::ArrayPtr<const kj::StringPtr> allowedExperimentalFlags = nullptr,
           kj::ArrayPtr<const kj::StringPtr> expectedWarnings = nullptr) {
     capnp::MallocMessageBuilder message;
@@ -121,8 +130,8 @@ KJ_TEST("compatibility flag parsing") {
     auto output = outputOrphan.get();
 
     SimpleWorkerErrorReporter errorReporter;
-    compileCompatibilityFlags(compatDate, flagList.asReader(), output, errorReporter, experimental,
-        dateValidation, allowedExperimentalFlags);
+    compileCompatibilityFlags(compatDate, flagList.asReader(), output, errorReporter,
+        experimental.toBool(), dateValidation, allowedExperimentalFlags);
 
     capnp::TextCodec codec;
     auto parsedExpectedOutput = codec.decode<CompatibilityFlags>(expectedOutput, orphanage);
@@ -180,18 +189,20 @@ KJ_TEST("compatibility flag parsing") {
   // compiled as if the flag had not been named at all.
   expectCompileCompatibilityFlags("2021-11-04", {"formdata_parser_supports_files"_kj},
       "(formDataParserSupportsFiles = true)", {},
-      CompatibilityDateValidation::CURRENT_DATE_FOR_CLOUDFLARE, false, false, {},
+      CompatibilityDateValidation::CURRENT_DATE_FOR_CLOUDFLARE, R2InternalBetaApiSet::NO,
+      AllowExperimental::NO, {},
       {"The compatibility flag formdata_parser_supports_files became the default as of "
        "2021-11-03 so does not need to be specified anymore."});
   expectCompileCompatibilityFlags("2021-11-04", {"formdata_parser_supports_files"_kj},
-      "(formDataParserSupportsFiles = true)", {}, CompatibilityDateValidation::CODE_VERSION, false,
-      false, {},
+      "(formDataParserSupportsFiles = true)", {}, CompatibilityDateValidation::CODE_VERSION,
+      R2InternalBetaApiSet::NO, AllowExperimental::NO, {},
       {"The compatibility flag formdata_parser_supports_files became the default as of "
        "2021-11-03 so does not need to be specified anymore."});
 
   // A flag enabled for all dates has no date to name in the warning.
   expectCompileCompatibilityFlags("2021-05-17", {"r2_public_beta_bindings"_kj}, "()", {},
-      CompatibilityDateValidation::CODE_VERSION, false, false, {},
+      CompatibilityDateValidation::CODE_VERSION, R2InternalBetaApiSet::NO, AllowExperimental::NO,
+      {},
       {"The compatibility flag r2_public_beta_bindings is the default, so does not need to be "
        "specified anymore."});
 
@@ -219,41 +230,46 @@ KJ_TEST("compatibility flag parsing") {
       {"The compatibility flag durable_object_rename is experimental and may break or be removed "
        "in a future version of workerd. To use this flag, you must pass --experimental on the "
        "command line."_kj},
-      CompatibilityDateValidation::CODE_VERSION, false, false);
+      CompatibilityDateValidation::CODE_VERSION, R2InternalBetaApiSet::NO, AllowExperimental::NO);
   expectCompileCompatibilityFlags("2020-01-01", {"durable_object_rename"_kj}, "(obsolete19 = true)",
-      {}, CompatibilityDateValidation::CODE_VERSION, false, true);
+      {}, CompatibilityDateValidation::CODE_VERSION, R2InternalBetaApiSet::NO,
+      AllowExperimental::YES);
 
   // An experimental flag may be individually permitted via the allowlist, even when experimental
   // features are not generally allowed.
   expectCompileCompatibilityFlags("2020-01-01", {"durable_object_rename"_kj}, "(obsolete19 = true)",
-      {}, CompatibilityDateValidation::CODE_VERSION, false, false, {"durable_object_rename"_kj});
+      {}, CompatibilityDateValidation::CODE_VERSION, R2InternalBetaApiSet::NO,
+      AllowExperimental::NO, {"durable_object_rename"_kj});
 
   // Allowlisting an unrelated experimental flag does not grant access to a different one.
   expectCompileCompatibilityFlags("2020-01-01", {"durable_object_rename"_kj}, "(obsolete19 = true)",
       {"The compatibility flag durable_object_rename is experimental and may break or be removed "
        "in a future version of workerd. To use this flag, you must pass --experimental on the "
        "command line."_kj},
-      CompatibilityDateValidation::CODE_VERSION, false, false, {"some_other_flag"_kj});
+      CompatibilityDateValidation::CODE_VERSION, R2InternalBetaApiSet::NO, AllowExperimental::NO,
+      {"some_other_flag"_kj});
 
   // The allowlist also applies under CURRENT_DATE_FOR_CLOUDFLARE validation.
   expectCompileCompatibilityFlags("2020-01-01", {"durable_object_rename"_kj}, "(obsolete19 = true)",
-      {}, CompatibilityDateValidation::CURRENT_DATE_FOR_CLOUDFLARE, false, false,
-      {"durable_object_rename"_kj});
+      {}, CompatibilityDateValidation::CURRENT_DATE_FOR_CLOUDFLARE, R2InternalBetaApiSet::NO,
+      AllowExperimental::NO, {"durable_object_rename"_kj});
 
   // Without the allowlist, CURRENT_DATE_FOR_CLOUDFLARE emits the Cloudflare-specific message.
   expectCompileCompatibilityFlags("2020-01-01", {"durable_object_rename"_kj}, "(obsolete19 = true)",
       {"The compatibility flag durable_object_rename is experimental and cannot yet be used in "
        "Workers deployed to Cloudflare."_kj},
-      CompatibilityDateValidation::CURRENT_DATE_FOR_CLOUDFLARE, false, false,
-      {"some_other_flag"_kj});
+      CompatibilityDateValidation::CURRENT_DATE_FOR_CLOUDFLARE, R2InternalBetaApiSet::NO,
+      AllowExperimental::NO, {"some_other_flag"_kj});
 
   // Test experimental requirement using the durable_object_alarms flag since we know this flag
   // is obsolete and will never have a date set. (Should always pass, even if experimental flags
   // aren't allowed)
   expectCompileCompatibilityFlags("2020-01-01", {"durable_object_alarms"_kj}, "(obsolete14 = true)",
-      {}, CompatibilityDateValidation::CODE_VERSION, false, false);
+      {}, CompatibilityDateValidation::CODE_VERSION, R2InternalBetaApiSet::NO,
+      AllowExperimental::NO);
   expectCompileCompatibilityFlags("2020-01-01", {"durable_object_alarms"_kj}, "(obsolete14 = true)",
-      {}, CompatibilityDateValidation::CODE_VERSION, false, true);
+      {}, CompatibilityDateValidation::CODE_VERSION, R2InternalBetaApiSet::NO,
+      AllowExperimental::YES);
 
   // Multiple errors.
   expectCompileCompatibilityFlags("abcd",
@@ -268,7 +284,8 @@ KJ_TEST("compatibility flag parsing") {
 
   // Can explicitly disable flag that's enabled for all dates.s
   expectCompileCompatibilityFlags("2021-05-17", {"r2_internal_beta_bindings"}, "()", {},
-      CompatibilityDateValidation::FUTURE_FOR_TEST, true, false);
+      CompatibilityDateValidation::FUTURE_FOR_TEST, R2InternalBetaApiSet::YES,
+      AllowExperimental::NO);
 
   // nodejs_compat implies nodejs_compat_v2 on or after 2024-09-23
   expectCompileCompatibilityFlags("2024-09-23", {"nodejs_compat"},
@@ -328,7 +345,8 @@ KJ_TEST("compatibility flag parsing") {
       " allowCustomPorts = true,"
       " internalWritableStreamAbortClearsQueue = true,"
       " nodeJsZlib = true)",
-      {}, CompatibilityDateValidation::FUTURE_FOR_TEST, false, false);
+      {}, CompatibilityDateValidation::FUTURE_FOR_TEST, R2InternalBetaApiSet::NO,
+      AllowExperimental::NO);
   expectCompileCompatibilityFlags("2024-09-22", {"nodejs_compat"},
       "(formDataParserSupportsFiles = true,"
       " fetchRefusesUnknownProtocols = true,"
@@ -390,7 +408,8 @@ KJ_TEST("compatibility flag parsing") {
       " internalWritableStreamAbortClearsQueue = true,"
       " pythonWorkersDevPyodide = false,"
       " nodeJsZlib = false)",
-      {}, CompatibilityDateValidation::FUTURE_FOR_TEST, false, false);
+      {}, CompatibilityDateValidation::FUTURE_FOR_TEST, R2InternalBetaApiSet::NO,
+      AllowExperimental::NO);
 }
 
 KJ_TEST("auto-injected pythonWorkers compat flags in flag implication") {
@@ -823,21 +842,21 @@ KJ_TEST("compatibility dates must be Tuesday, Wednesday, or Thursday") {
 }
 
 KJ_TEST("isNewModuleRegistryEnabled ignores the flag for Python workers") {
-  const auto check = [](bool newModuleRegistry, bool pythonWorkers) {
+  const auto check = [](NewModuleRegistryFlag newModuleRegistry, PythonWorkersFlag pythonWorkers) {
     capnp::MallocMessageBuilder message;
     auto flags = message.initRoot<CompatibilityFlags>();
-    flags.setNewModuleRegistry(newModuleRegistry);
-    flags.setPythonWorkers(pythonWorkers);
+    flags.setNewModuleRegistry(newModuleRegistry.toBool());
+    flags.setPythonWorkers(pythonWorkers.toBool());
     return isNewModuleRegistryEnabled(flags.asReader());
   };
 
-  KJ_EXPECT(!check(false, false));
-  KJ_EXPECT(check(true, false));
+  KJ_EXPECT(!check(NewModuleRegistryFlag::NO, PythonWorkersFlag::NO));
+  KJ_EXPECT(check(NewModuleRegistryFlag::YES, PythonWorkersFlag::NO));
   // Python workers always use the original module registry: the
   // new_module_registry flag is ignored for them, whether set explicitly or
   // implied by the compatibility date.
-  KJ_EXPECT(!check(true, true));
-  KJ_EXPECT(!check(false, true));
+  KJ_EXPECT(!check(NewModuleRegistryFlag::YES, PythonWorkersFlag::YES));
+  KJ_EXPECT(!check(NewModuleRegistryFlag::NO, PythonWorkersFlag::YES));
 }
 
 }  // namespace

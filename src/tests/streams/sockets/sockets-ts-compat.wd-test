@@ -1,0 +1,49 @@
+using Workerd = import "/workerd/workerd.capnp";
+using SocketsModules = import "sockets-modules.capnp";
+
+# Runs the same modules as sockets-ts.wd-test against the TypeScript streams
+# implementation with spec_compliant_streams off, where the TypeScript
+# implementation reproduces the C++ implementation's behaviors. The cell names
+# the flag's disable name, legacy_streams, so the flag stays off at every
+# compatibility date, including in the @all-compat-flags variant.
+#
+# Its flags are those of sockets-ts.wd-test, plus the one that
+# sockets-cpp.wd-test pins beyond them. Where a test branches on tsSpec, this cell asserts the C++
+# expectation.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-sockets-ts-compat",
+      worker = (
+        modules = SocketsModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          # Consulted only without spec_compliant_streams, as in C++.
+          "capture_async_api_throws",
+          "experimental",
+          # For gc.js.
+          "enable_weak_ref",
+        ],
+        bindings = [
+          (name = "SIDECAR_HOSTNAME", fromEnvironment = "SIDECAR_HOSTNAME"),
+          (name = "STREAMS_ECHO_PORT", fromEnvironment = "STREAMS_ECHO_PORT"),
+          (name = "STREAMS_GREET_PORT", fromEnvironment = "STREAMS_GREET_PORT"),
+          (name = "STREAMS_STALL_PORT", fromEnvironment = "STREAMS_STALL_PORT"),
+          (name = "SELF", service = "streams-sockets-ts-compat"),
+          (name = "USING_TS_IMPL", json = "true"),
+        ],
+      )
+    ),
+    ( name = "internet",
+      network = (
+        allow = ["private"],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+  # For gc.js.
+  v8Flags = ["--expose-gc"],
+);

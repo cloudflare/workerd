@@ -9,7 +9,7 @@
 // replacement extension) reads that stream through the same machinery.
 
 import { strictEqual, ok, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 const enc = new TextEncoder();
 
@@ -175,12 +175,78 @@ export const identityStreamBody = {
   },
 };
 
+// transform() takes the body at once: the input response's bodyUsed is true
+// when it returns, before the rewriter has read anything.
+export const transformUsesBodyAtOnce = {
+  async test() {
+    const rs = new ReadableStream({
+      start(c) {
+        c.enqueue(enc.encode('<p>x</p>'));
+        c.close();
+      },
+    });
+    const fromJs = new Response(rs);
+    const jsResult = new HTMLRewriter().transform(fromJs).text();
+    strictEqual(fromJs.bodyUsed, true);
+    strictEqual(await jsResult, '<p>x</p>');
+
+    const its = new IdentityTransformStream();
+    const fromIdentity = new Response(its.readable);
+    const identityResult = new HTMLRewriter().transform(fromIdentity).text();
+    strictEqual(fromIdentity.bodyUsed, true);
+    const writer = its.writable.getWriter();
+    await writer.write(enc.encode('<p>y</p>'));
+    await writer.close();
+    strictEqual(await identityResult, '<p>y</p>');
+  },
+};
+
+// A handler's error reaches both ends: the reader of the transformed body
+// and the writer of an identity stream body get the error itself.
+export const handlerErrorReachesBothEnds = {
+  async test() {
+    const its = new IdentityTransformStream();
+    const transformed = new HTMLRewriter()
+      .on('*', {
+        element() {
+          throw new Error('denied');
+        },
+      })
+      .transform(new Response(its.readable));
+    const writer = its.writable.getWriter();
+    const reader = transformed.body.getReader();
+    await writer.write(enc.encode('<html>'));
+    await rejects(reader.read(), { message: 'denied' });
+    await rejects(writer.write(enc.encode('</html>')), { message: 'denied' });
+  },
+};
+
+// Cancelling the transformed body fails a later write to an identity stream
+// body with the cancel reason. The rewriter's output takes the first write
+// before it finds the cancel, so a write may succeed first.
+export const outputCancelReachesInputWriter = {
+  async test() {
+    const its = new IdentityTransformStream();
+    const transformed = new HTMLRewriter().transform(
+      new Response(its.readable)
+    );
+    const canceled = transformed.body.cancel(new Error('canceled'));
+    const writer = its.writable.getWriter();
+    await rejects(
+      (async () => {
+        await writer.write(enc.encode('<html>'));
+        await writer.write(enc.encode('</html>'));
+      })(),
+      { message: 'canceled' }
+    );
+    await canceled;
+  },
+};
+
 // Cancelling the transformed body reaches the source lazily: another
 // source chunk must wake the parked pump before it forwards the reason.
-// The TypeScript implementation then pulls once more than C++.
-// TODO(https://github.com/cloudflare/workerd/issues/7239): Stop the TS pump
-// from reporting the handled cancellation through logUncaughtException (tail
-// traces / inspector), even though no unhandledrejection event is delivered.
+// C++, and TypeScript without spec_compliant_streams, then pull once
+// more; TypeScript with the flag pulls twice.
 export const cancelReachesSourceAfterNextChunk = {
   async test() {
     let cancelReason = 'not-called';
@@ -217,7 +283,7 @@ export const cancelReachesSourceAfterNextChunk = {
     await canceled;
 
     strictEqual(cancelReason, 'Error: done early');
-    strictEqual(pulls, pullsAtCancel + (usingTsImpl ? 2 : 1));
+    strictEqual(pulls, pullsAtCancel + (tsSpec ? 2 : 1));
   },
 };
 

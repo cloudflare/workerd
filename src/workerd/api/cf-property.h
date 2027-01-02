@@ -28,17 +28,25 @@ class CfProperty {
 
   explicit CfProperty(kj::Maybe<jsg::JsRef<jsg::JsObject>>&& parsed);
 
+  // The methods below throw a TypeError if the property came from cloneFrom() and isn't an object.
+
   // Get parsed value
   jsg::Optional<jsg::JsObject> get(jsg::Lock& js);
 
   // Get parsed value as a global ref
   jsg::Optional<jsg::JsRef<jsg::JsObject>> getRef(jsg::Lock& js);
 
-  // Serialize to string
+  // Serialize to string. Throws a TypeError if the result isn't a JSON object.
   kj::Maybe<kj::String> serialize(jsg::Lock& js);
 
-  // Clone by deep cloning parsed v8 object (if any).
+  // Clone by deep cloning parsed v8 object (if any). Throws a TypeError if the object doesn't
+  // serialize to a JSON object, for example because the application gave it a toJSON() method.
   CfProperty deepClone(jsg::Lock& js);
+
+  // Make a CfProperty from a deep clone of an object that the application passed as `cf`. If the
+  // object doesn't serialize to a JSON object, this succeeds, and using the result throws. Deployed
+  // Workers may construct a Request or Response with such a `cf` and never use it.
+  static CfProperty cloneFrom(jsg::Lock& js, jsg::JsObject object);
 
   void visitForGc(jsg::GcVisitor& visitor);
 
@@ -51,12 +59,16 @@ class CfProperty {
         KJ_CASE_ONEOF(obj, jsg::JsRef<jsg::JsObject>) {
           tracker.trackField("value", obj);
         }
+        KJ_CASE_ONEOF_DEFAULT {}
       }
     }
   }
 
  private:
-  kj::Maybe<kj::OneOf<kj::String, jsg::JsRef<jsg::JsObject>>> value;
+  // The application passed an object whose JSON value is not an object.
+  struct NotAnObject {};
+
+  kj::Maybe<kj::OneOf<kj::String, jsg::JsRef<jsg::JsObject>, NotAnObject>> value;
 };
 
 }  // namespace workerd::api

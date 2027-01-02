@@ -7,7 +7,7 @@
 // C++ expectedFailures.
 
 import { strictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 import { rejectionOf } from 'helpers';
 
 // DIVERGENCE (WPT general.any 'should pull after start, and after every
@@ -35,7 +35,7 @@ export const pullCountShape = {
     strictEqual(pulls.length, 1);
     const reader = rs.getReader();
     await reader.read();
-    strictEqual(pulls.length, usingTsImpl ? 2 : 1);
+    strictEqual(pulls.length, tsSpec ? 2 : 1);
     await reader.read();
     strictEqual(pulls.length, 3);
   },
@@ -66,7 +66,7 @@ export const pullOnLastChunkRead = {
     const r1 = await reader.read();
     strictEqual(r1.value, 'a');
     await scheduler.wait(10);
-    strictEqual(pulls, usingTsImpl ? 1 : 0);
+    strictEqual(pulls, tsSpec ? 1 : 0);
   },
 };
 
@@ -144,11 +144,12 @@ export const pullThrowSecondCall = {
 
 // DIVERGENCE (the transform suite's ledger #1 mirrored): a synchronously
 // throwing start() escapes the constructor under TypeScript (spec) but
-// is captured by C++ — construction succeeds and the stream is errored.
+// is captured by C++, and by TypeScript without spec_compliant_streams —
+// construction succeeds and the stream is errored.
 export const syncStartThrow = {
   async test() {
     const err = new Error('start-throw');
-    if (usingTsImpl) {
+    if (tsSpec) {
       let caught;
       try {
         new ReadableStream({
@@ -175,10 +176,11 @@ export const syncStartThrow = {
 // start()'s result (spec "a promise resolved with"), so a returned promise
 // starts the stream later than adopting it would: the first pull runs
 // after the second marker chained on it (Node agrees). C++ adopts the
-// promise and pulls before the first marker.
+// promise and pulls before the first marker, as TypeScript does without
+// spec_compliant_streams.
 export const startPromiseSettledInNewPromise = {
   async test() {
-    const expected = usingTsImpl ? '1,2,pull,3,4' : 'pull,1,2,3,4';
+    const expected = tsSpec ? '1,2,pull,3,4' : 'pull,1,2,3,4';
     // start() returning a fulfilled promise, and one fulfilled later.
     for (const pending of [false, true]) {
       const log = [];

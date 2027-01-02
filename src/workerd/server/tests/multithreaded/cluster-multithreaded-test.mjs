@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env, platform } from 'node:process';
@@ -293,7 +293,10 @@ export default {
         return Response.json(await stub.increment());
       }
       if (url.pathname === "/evict") {
-        await unsafe.evict(stub);
+        const opts = url.searchParams.has("close")
+          ? { webSockets: "close" }
+          : undefined;
+        await unsafe.evict(stub, opts);
         return Response.json({ evicted: true });
       }
       if (url.pathname === "/get") {
@@ -684,6 +687,23 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
       nodeId: 'node1',
     });
 
+    // Only the coordinator empties the cluster directory at startup; worker
+    // threads must not unlink the coordinator's alarm database (`metadata.sqlite`).
+    for (const [label, disk] of [
+      ['node0', disk0],
+      ['node1', disk1],
+    ]) {
+      const entries = await readdir(join(disk, COUNTER_UNIQUE_KEY));
+      assert.ok(
+        entries.includes('metadata.sqlite'),
+        `${label} missing metadata.sqlite after multithreaded startup: ${entries}`
+      );
+      assert.ok(
+        entries.includes('.cluster'),
+        `${label} missing .cluster after multithreaded startup: ${entries}`
+      );
+    }
+
     // 1. Stateless pool scales concurrently across multiple isolates in cluster mode.
     helper.setBarrier(4);
     const statelessResults = await Promise.all(
@@ -1002,9 +1022,13 @@ test('workerd serve --multithreaded works in cluster mode across nodes', async (
       );
       const beforeRecord = JSON.parse(beforeRaw);
       assert.equal(beforeRecord.epoch, 1, JSON.stringify(beforeRecord));
-      // Breaking drops the container and closes SQLite, running Leaders::evict into dormancy.
-      const brk = await fetchJson(node0.httpPort, `/break?name=${d.name}`);
-      assert.equal(brk.status, 500, JSON.stringify(brk.body));
+      // Non-hibernating eviction drops the container and closes SQLite, running
+      // Leaders::evict into dormancy.
+      const ev = await fetchJson(
+        node0.httpPort,
+        `/evict?name=${d.name}&close=1`
+      );
+      assert.equal(ev.status, 200, JSON.stringify(ev.body));
     }
     for (const d of dormantPair) {
       await node0.waitForStderr(new RegExp(`/${d.id} epoch 1 dormant at \\d+`));
@@ -1298,9 +1322,25 @@ const DEPLOYMENTS = {
   brokenwf: deployedWorkflow('brokenwf', { className: 'NoSuchClass' }),
   memory: worker(
     'memory',
-    "throw new Error('refused inMemory ran');",
+    `
+    import { DurableObject } from "cloudflare:workers";
+    export class Mem extends DurableObject {
+      async inc() {
+        const next = ((await this.ctx.storage.get("n")) ?? 0) + 1;
+        await this.ctx.storage.put("n", next);
+        return next;
+      }
+    }
+    export default {
+      async fetch(_request, env) {
+        const stub = env.MEM.getByName("shared");
+        return new Response(String(await stub.inc()));
+      }
+    };
+    `,
     `durableObjectNamespaces = [(className = "Mem", uniqueKey = "mem")],
-    durableObjectStorage = (inMemory = void)`
+    durableObjectStorage = (inMemory = void),
+    bindings = [(name = "MEM", durableObjectNamespace = "Mem")]`
   ),
   inspected: worker(
     'inspected',
@@ -1313,12 +1353,17 @@ const DEPLOYMENTS = {
   ),
 };
 
-const REFUSED = ['memory', 'inspected'];
+const REFUSED = ['inspected'];
 
 function deploymentNode() {
-  const bindings = [...REFUSED, 'binder', 'healthy', 'app', 'brokenwf'].map(
-    (name) => `(name = "${name}", service = "${name}")`
-  );
+  const bindings = [
+    ...REFUSED,
+    'memory',
+    'binder',
+    'healthy',
+    'app',
+    'brokenwf',
+  ].map((name) => `(name = "${name}", service = "${name}")`);
   const router = worker(
     'main',
     `
@@ -1425,7 +1470,7 @@ test('multithreaded cluster workers isolate refused deployment services', async 
     });
 
     // Each open connection occupies a worker slot, so the pool chooses distinct isolates.
-    const isolates = await Promise.all(
+    const results = await Promise.all(
       agents.map(async (agent) => {
         const get = (path) => request(agent, node.httpPort, path);
         const own = await get('/own');
@@ -1442,6 +1487,8 @@ test('multithreaded cluster workers isolate refused deployment services', async 
         for (const name of ['healthy', 'binder']) {
           assert.deepEqual(await get('/' + name), { status: 200, body: name });
         }
+        const mem = await get('/memory');
+        assert.equal(mem.status, 200, mem.body);
         const wfId = `dep-${own.body.slice(0, 8)}`;
         assert.deepEqual(await get(`/app?id=${wfId}`), {
           status: 200,
@@ -1473,10 +1520,15 @@ test('multithreaded cluster workers isolate refused deployment services', async 
           assert.match(res.body, reason, binding);
         }
         assert.deepEqual(await get('/own'), own);
-        return own.body;
+        return { isolate: own.body, memCount: mem.body };
       })
     );
-    assert.notEqual(isolates[0], isolates[1]);
+    assert.notEqual(results[0].isolate, results[1].isolate);
+    assert.deepEqual(results.map((r) => r.memCount).sort(), ['1', '2']);
+    assert.ok(
+      !(await readdir(localPath)).includes('mem'),
+      'inMemory DO namespace must stay local and never create a cluster disk directory'
+    );
   } finally {
     for (const agent of agents) agent.destroy();
     exit = await node?.stop();
@@ -1486,17 +1538,10 @@ test('multithreaded cluster workers isolate refused deployment services', async 
   if (platform !== 'win32') assert.deepEqual(exit, { code: 0, signal: null });
   const log = node.stderr;
   assert.doesNotMatch(log, /a service leaked/);
-  assert.doesNotMatch(
-    log,
-    /refused inMemory ran|extension binding factory ran/
-  );
+  assert.doesNotMatch(log, /extension binding factory ran/);
   assert.deepEqual(log.match(/deployment "binder":.*/g), [
     'deployment "binder": service binder: binds refused service inspected',
   ]);
-  assert.match(
-    log,
-    /deployment "memory": service memory: --multithreaded cannot be used with inMemory Durable Object storage; use localDisk instead\./
-  );
   assert.match(
     log,
     /deployment "inspected": service inspected: enable_nodejs_inspector_local_dev is not supported with --multithreaded\./
@@ -1719,6 +1764,11 @@ test('multithreaded cluster Workflows route across peers and survive drain and c
       first: 'node0',
       second: 'node1',
     });
+
+    // Alarms are indexed exclusively in the System DO (`system/alarms/`), with no `alarms/` files.
+    const sysLeaderRaw = await s3GetText(s3.port, 'system/alarms/leader.json');
+    assert.ok(sysLeaderRaw !== null, 'expected system/alarms/leader.json');
+    assert.deepEqual(await s3ListKeys(s3.port, 'alarms/'), []);
 
     const exit1 = await node1.stop('SIGTERM');
     if (platform !== 'win32') {

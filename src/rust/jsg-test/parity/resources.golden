@@ -1,0 +1,188 @@
+# What C++ JSG does when it unwraps a resource, for each value in corpus.js. Every subject in
+# resources.js must do the same, except as [divergences] lists. Placeholders: <T> is the type
+# expected, <method> and <probe> the method and class of an argument subject, <member> the method
+# or property of a receiver subject.
+
+
+
+[argument]
+instance	returns the instance
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+undefined	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+null	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+true	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+number	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+number 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+number -0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+number 1.5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+NaN	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Infinity	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+number 2 ** 53	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+empty string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+numeric string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+string "true"	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+symbol	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+bigint	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+lone high surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+lone low surrogate inside text	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+surrogate pair	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+string with NUL	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+non-ASCII string	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+String object with a lone surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+plain object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with logging valueOf and toString	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object whose toString throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with Symbol.toPrimitive	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Number object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+String object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Boolean object false	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Date 0	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+function	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with logging name getter	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object whose name getter throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object inheriting name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with name undefined	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with name 5	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with a lone surrogate name	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with type, class and two_words	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object with lone surrogates in type, class and two_words	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+object logging reads of every spelling of the fields	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+arrow function returning 1	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+function that throws	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+class	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+bound strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Proxy of a strict function returning this	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+async function	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array of strings	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array of numbers	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array with a lone surrogate	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array with a hole	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array with a symbol	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array with a logging element getter	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array with a logging Symbol.iterator	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array subclass instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+frozen array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Proxy of an array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+array-like object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Set	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+generator object	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+ArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Uint8Array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Uint8Array over part of a buffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Int16Array	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+DataView	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+SharedArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+detached ArrayBuffer	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+other resource	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Object.create(instance)	returns the instance
+Object.create(Object.create(instance))	returns the instance
+object whose prototype is set to the instance	returns the instance
+new F() where F.prototype is the instance	returns the instance
+Object.create(other resource)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+the prototype	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Object.create(the prototype)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+instance with a plain object as prototype	returns the instance
+instance with a null prototype	returns the instance
+frozen instance	returns the instance
+Proxy of the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Object.create(Proxy of the instance)	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+Proxy whose getPrototypeOf trap returns the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+revoked Proxy of the instance	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T>'.
+
+[receiver]
+instance	returns the instance
+missing	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+undefined	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+null	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+true	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+false	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+number	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+number 0	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+number -0	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+number 1.5	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+NaN	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Infinity	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+number 2 ** 53	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+string	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+empty string	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+numeric string	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+string "true"	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+symbol	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+bigint	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+lone high surrogate	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+lone low surrogate inside text	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+surrogate pair	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+string with NUL	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+non-ASCII string	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+String object with a lone surrogate	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+plain object	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with logging valueOf and toString	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object whose toString throws	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with Symbol.toPrimitive	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Number object	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+String object	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Boolean object false	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Date 0	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+function	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with name	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with logging name getter	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object whose name getter throws	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object inheriting name	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with name undefined	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with name 5	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with a lone surrogate name	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with type, class and two_words	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object with lone surrogates in type, class and two_words	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object logging reads of every spelling of the fields	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+strict function returning this	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+arrow function returning 1	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+function that throws	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+class	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+bound strict function returning this	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Proxy of a strict function returning this	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+async function	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array of strings	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array of numbers	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array with a lone surrogate	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array with a hole	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array with a symbol	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array with a logging element getter	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array with a logging Symbol.iterator	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array subclass instance	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+frozen array	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Proxy of an array	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+array-like object	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Set	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+generator object	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+ArrayBuffer	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Uint8Array	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Uint8Array over part of a buffer	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Int16Array	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+DataView	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+SharedArrayBuffer	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+detached ArrayBuffer	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+other resource	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Object.create(instance)	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Object.create(Object.create(instance))	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+object whose prototype is set to the instance	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+new F() where F.prototype is the instance	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Object.create(other resource)	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+the prototype	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Object.create(the prototype)	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+instance with a plain object as prototype	returns the instance
+instance with a null prototype	returns the instance
+frozen instance	returns the instance
+Proxy of the instance	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Object.create(Proxy of the instance)	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+Proxy whose getPrototypeOf trap returns the instance	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+revoked Proxy of the instance	throws TypeError: Illegal invocation: function called with incorrect `this` reference. See https://developers.cloudflare.com/workers/observability/errors/#illegal-invocation-errors for details.
+
+# A Rust subject that differs from C++ JSG: <subject>\t<value id>\t<outcome>, after a comment
+# saying why. The suite fails once the difference is gone, so the line must then be removed.
+[divergences]

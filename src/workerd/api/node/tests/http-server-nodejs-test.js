@@ -10,6 +10,7 @@ import { httpServerHandler, handleAsNodeRequest } from 'cloudflare:node';
 import { mock } from 'node:test';
 import url from 'node:url';
 import qs from 'node:querystring';
+import { destroy as destroyStream, pipeline, Writable } from 'node:stream';
 
 // Module-scope port tracker for the default fetch handler.
 //
@@ -167,6 +168,46 @@ export const testHttpServerBodyWithoutLength = {
     strictEqual(r.te, null);
     strictEqual(r.cl, null);
     strictEqual(r.body, '');
+  },
+};
+
+// stream.destroy() and pipeline() clear a server request's `socket` when they
+// tear it down, which threw while `socket` had only a getter.
+export const testHttpServerRequestStreamTeardown = {
+  async test() {
+    await using server = http.createServer((req, res) => {
+      const url = req.url;
+      req.on('error', (err) => {
+        req.on('close', () => {
+          res.end(`${url} ${err.name} ${req.destroyed} ${req.socket}`);
+        });
+      });
+      if (url === '/destroy') {
+        destroyStream(req);
+      } else {
+        const sink = new Writable({
+          write(chunk, encoding, callback) {
+            callback(new Error('sink failed'));
+          },
+        });
+        pipeline(req, sink, () => {});
+      }
+    });
+    await new Promise((resolve) => server.listen(0, resolve));
+    const port = server.address().port;
+    const call = async (path, init) => {
+      const res = await handleAsNodeRequest(
+        { port },
+        new Request(`https://cloudflare.com${path}`, init)
+      );
+      return res.text();
+    };
+
+    strictEqual(await call('/destroy'), '/destroy AbortError true null');
+    strictEqual(
+      await call('/pipeline', { method: 'POST', body: 'hello' }),
+      '/pipeline Error true null'
+    );
   },
 };
 

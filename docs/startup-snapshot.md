@@ -92,11 +92,10 @@ all of these hold:
      `ctx.mapVirtualHost()` registers, which an internal module can also reach) fails the zygote:
      the restored Worker's global scope is a fresh one, and nothing else says that an address the
      heap carries had an override;
-   - the global scope's own state for its JavaScript, the `process` and `Buffer` values the top
-     level resolved or assigned (`ServiceWorkerGlobalScope::getSnapshotState()`), is pinned
-     (`artifact.globalScopeStateIndex`);
    - `stashPerIsolateBootstrapForSnapshot()` bundles the per-isolate bootstrap's JS-held state
      into one object and pins it (`artifact.bootstrapStateIndex`), the last of the record steps.
+     Resolved or assigned `Buffer` and `process` values are ordinary own properties of the global,
+     so the context snapshot carries them without separate global-scope state.
 
    Only a top level that ran to completion is recorded. If it failed (a parse error, an uncaught
    exception, a startup limit: `impl->permanentException` is set), none of the record steps run
@@ -109,6 +108,13 @@ all of these hold:
       module registry, `modules::recordIsolateModuleRegistryForSnapshot()` instead pins the
       `v8::Module` of each of the registry's resolutions (a context type and a specifier, query
       and fragment included) and records them in `artifact.newModuleRegistryRecords`.
+   1b. `WrappablesSerializeMetadata::linkReferencedWrappers()`: the wrapper of each object whose
+      `snapshotReferences()` name wrapped objects gets a private property holding their
+      wrappers. `CreateBlob()`'s serializer follows only JavaScript edges, so a wrapper that only
+      C++ reaches, such as the signal of an `AbortController` the top level kept, would otherwise
+      be dropped with whatever JavaScript holds on it (expandos, the TypeScript `EventTarget`'s
+      listeners), and the refusal of its object's `snapshotClone()` would go unseen. With the
+      property, it is serialized exactly when its owner's wrapper is.
    2. `WrappablesSerializeMetadata::recordLiveWrappables()`: every live JSG object is recorded
       while it still exists, by its tag alone for a stateless type, as a `snapshotClone()`
       otherwise (`artifact.liveWrappables`), keyed by its CppgcShim address. The metadata roots
@@ -145,8 +151,8 @@ all of these hold:
       counts aligned pointers, which the snapshot doesn't carry. V8 reports only pointers stored
       with the default tag, so a pointer stored with another tag is cleared from the snapshot
       without being counted. The API-wrapper serializer needs a wrapper written as soon as it is
-      reached, while V8 defers objects it reaches deep in the object graph; the V8 patch
-      `snapshot-Don-t-defer-API-wrapper-objects` exempts API wrappers from that. Afterwards
+      reached, while V8 defers objects it reaches deep in the object graph; V8 exempts API
+      wrapper objects from that. Afterwards
       `WrappablesSerializeMetadata::dropUnreachableWrappables()` raises what the callbacks found (an unknown shim, a type with no transfer) and drops the clones of
       objects that were recorded but not reachable at `CreateBlob()`.
 7. Back in `factory_new_worker()`: if the zygote threw or reported errors, the artifact is
@@ -172,11 +178,10 @@ long as the isolate does. In order:
    wrapper to the shim pre-allocated for its payload's slot (`HeapTracer::linkRestoredWrapper()`). Then
    `relinkReferences()` hands each restored object that referred to other transferred objects
    (`Wrappable::snapshotReferences()`, such as `Crypto`'s `subtle`) their restored instances
-   (`snapshotRelink()`), and `releaseSlotsWithChecks()` verifies every serialized slot was linked
-   exactly once.
+   (`snapshotRelink()`) and deletes the property step 1b gave its wrapper, and
+   `releaseSlotsWithChecks()` verifies every serialized slot was linked exactly once.
 4. The `Worker::Script` constructor rebuilds the per-isolate bootstrap's C++ state from the
-   pinned object instead of running the bootstrap scripts (`restoreBootstrapState()`), hands the
-   fresh global scope the recorded `process`/`Buffer` state (`restoreSnapshotState()`),
+   pinned object instead of running the bootstrap scripts (`restoreBootstrapState()`),
    re-registers each recorded listener in C++ (`EventTarget::restoreSnapshotListener()`, which
    runs no JavaScript and does not consult the global's possibly replaced `addEventListener`),
    and seeds the module
@@ -209,15 +214,13 @@ long as the isolate does. In order:
 | Live JSG objects' native side                | tag only (stateless) or `snapshotClone()`; wrapper payload = slot index | `liveWrappables`      |
 | References between those objects             | slot indices, relinked after restore                        | `liveWrappables[].references`     |
 | Per-isolate bootstrap state                  | one pinned object                                           | `bootstrapStateIndex`             |
-| `process`/`Buffer` values of the global scope | one pinned object                                          | `globalScopeStateIndex`           |
 | Materialized module-registry entries         | pinned handles, seeded into the new registry                | `moduleRecords`                   |
 | New module registry's resolutions            | pinned `v8::Module`s, rebuilt into the restored registry    | `newModuleRegistryRecords`        |
 | Global-scope event listeners                 | pinned identity, callback and receiver; re-registered in C++ | `listenerRecords`                |
 
 Not transferred, by design: `ctx.exports` (built for the real Worker after the zygote has run),
 the context global's own `ServiceWorkerGlobalScope` (`newContext()` attaches a fresh one; its
-listener map is what `listenerRecords` restores, and its `process`/`Buffer` values what
-`globalScopeStateIndex` restores), and wrappers unreachable at `CreateBlob()`.
+listener map is what `listenerRecords` restores), and wrappers unreachable at `CreateBlob()`.
 
 FinalizationRegistry cleanups the top level leaves due run in the zygote (step 5 above) and
 their effects are part of the snapshot, as if a collection had happened right after the top
@@ -248,7 +251,9 @@ A JSG resource type whose instance can be alive when top-level evaluation ends n
 A type that holds a `jsg::Ref` to another transferred object whose identity JavaScript can see
 also overrides `Wrappable::snapshotReferences()` and `snapshotRelink()`, as `Crypto` does for
 `subtle`: the restored instance is built afresh, and would otherwise refer to a new object rather
-than to the one behind the restored wrapper.
+than to the one behind the restored wrapper. The snapshot carries the referenced object's wrapper
+whenever it carries the owner's (step 1b), so the referenced object must be transferable too once
+JavaScript has seen it.
 
 `jsg::SnapshotTransfer` covers both for a Rust type: `snapshot()` and `restore()` stand for the
 two `snapshotClone()` calls, through an isolate-independent `Snapshot` value, and
@@ -380,19 +385,22 @@ once.
 
 | Test                                                                 | Covers                                                                     |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `src/workerd/jsg/snapshot-test.c++`                                  | the flag-dependent globals in the zygote and across a round trip, WebAssembly use at the top level rejected; live-wrappable round trip (stateless, cloned, dropped and untransferable types), `dropUnreachableWrappables()` and `releaseSlotsWithChecks()` findings; FinalizationRegistry cleanups settled before the record, rejected after it |
+| `src/workerd/jsg/snapshot-test.c++`                                  | the flag-dependent globals in the zygote and across a round trip, WebAssembly use at the top level rejected; live-wrappable round trip (stateless, cloned, dropped and untransferable types), a wrapper only another object's `snapshotReferences()` reach, `dropUnreachableWrappables()` and `releaseSlotsWithChecks()` findings; FinalizationRegistry cleanups settled before the record, rejected after it |
 | `src/rust/jsg-test/tests/startup_snapshot.rs`                       | Rust resources: state, shared templates, relinked references, and a type without `SnapshotTransfer` |
 | `src/workerd/api/tests/startup-snapshot-globals-*-test`              | top-level code touching `Error.stackTraceLimit`, `WebAssembly`, `Iterator`, `Temporal` (with and without the flag), a frozen `Date.prototype`, deleted globals, WebAssembly use at the top level (falls back), the `process`/`Buffer` globals, and the lazy `MessageChannel`/`MessagePort` globals, read and unread at the top level |
-| `src/workerd/api/tests/startup-snapshot-listeners-test`              | top-level `addEventListener()` across the snapshot: `once`, `passive`, `capture`, an object listener's `handleEvent`, a replaced global `addEventListener`; `signal` fallback |
-| `src/workerd/api/tests/startup-snapshot-functions-test`              | a top-level `createRequire()` function across the snapshot; an `AsyncLocalStorage.bind()` function falls back |
+| `src/workerd/api/tests/startup-snapshot-listeners-test`, `-ts-test`  | top-level `addEventListener()` across the snapshot: `once`, `passive`, `capture`, an object listener's `handleEvent`, a replaced global `addEventListener`; `signal` fallback; listeners on an `AbortSignal` and on `performance`, which only the TypeScript `EventTarget` (`-ts-test`) carries; the global's prototype chain |
+| `src/workerd/api/tests/startup-snapshot-functions-test`              | a top-level `createRequire()` function across the snapshot; an `AsyncLocalStorage.bind()` function bound inside `run()` falls back, and one bound outside any store falls back only with the C++ `AsyncLocalStorage` |
 | `src/workerd/api/tests/startup-snapshot-modules-test`                | module identity across the snapshot (ESM, JSON, CJS, `node:buffer`)        |
 | `src/workerd/api/tests/startup-snapshot-new-module-registry-test`    | the same with the new module registry: re-importing modules the top level imported (also under a query or a fragment, and `import()` from inside those) and builtins, importing one it never loaded, and `import.meta`, including an `import.meta.resolve` the top level kept |
-| `src/workerd/api/tests/startup-snapshot-node-test`                   | Node.js API objects (`AsyncLocalStorage`, a root-frame `AsyncResource`, `node:diagnostics_channel`, and the Rust resources behind `node:url` and `node:dns`) across the snapshot; an `AsyncLocalStorage` with a default value and an `AsyncResource` created inside a frame fall back |
+| `src/workerd/api/tests/startup-snapshot-node-test`                   | Node.js API objects (`AsyncLocalStorage`, a root-frame `AsyncResource`, `node:diagnostics_channel`, and the Rust resources behind `node:url` and `node:dns`) across the snapshot; an `AsyncResource` created inside a frame falls back, and an `AsyncLocalStorage` with a default value falls back only with the C++ class (not under `TS_ASYNC_LOCAL_STORAGE`) |
 | `src/workerd/api/tests/startup-snapshot-wrappables-test`             | live objects (Headers, URL and a `URLSearchParams` the top level keeps, TextEncoder, TextDecoder, crypto, navigator, performance, tracing spans started outside a request, file system handles to a `/tmp` file and to a bundle file, `node:fs`, bindings) and the identity of `crypto`, `crypto.subtle` and `navigator`, GC and a FinalizationRegistry cleanup across the snapshot; unclonable, a mid-stream `TextDecoder`, `performance` with a recorded entry and C++ streams left awaiting a `pull()` or `cancel()` fall back; a Worker on C++ streams otherwise transfers |
-| `src/workerd/api/tests/startup-snapshot-bindings-test`               | bindings captured at module scope (service stub, Durable Object namespace and ID, wrapped bindings) used at request time; an RPC method taken off a stub, `cryptoKey`, and a wrapped binding with a `cryptoKey` inside, an unclonable result, a connect override or a Hyperdrive wrapper fall back |
+| `src/workerd/api/tests/startup-snapshot-bindings-test`               | bindings captured at module scope (service stub, Durable Object namespace and ID, wrapped bindings, Worker Loader) used at request time; an RPC method taken off a stub, `cryptoKey`, and a wrapped binding with a `cryptoKey` inside, an unclonable result, a connect override or a Hyperdrive wrapper fall back |
+| `src/workerd/api/tests/startup-snapshot-worker-loader-test`          | the Worker Loader case of `startup-snapshot-bindings-test`, with the pipeline on in every variant |
 | `src/workerd/server/tests/startup-snapshot-console`                  | console output printed once; no zygote under an inspector; a top level that throws gets no snapshot and its startup error is reported once |
 
 Each `wd_test` runs the pipeline in its `@all-autogates` variant and the plain Worker in the `@`
-variant, and asserts the same observable behavior for both. A case Worker learns which path it
-took at request time from `startedFromStartupSnapshot()` on `workerd:unsafe`; asked at module
-scope, the answer would be the zygote's and be baked into the snapshot.
+variant, and asserts the same observable behavior for both, except
+`startup-snapshot-worker-loader-test`, whose config turns the pipeline on in every variant. A case
+Worker learns which path it took at request time from `startedFromStartupSnapshot()` on
+`workerd:unsafe`; asked at module scope, the answer would be the zygote's and be baked into the
+snapshot.

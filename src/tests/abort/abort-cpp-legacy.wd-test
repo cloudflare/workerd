@@ -1,0 +1,34 @@
+using Workerd = import "/workerd/workerd.capnp";
+using AbortModules = import "abort-modules.capnp";
+
+# The legacy cell of the AbortSignal suite (see AGENTS.md), against the C++
+# AbortSignal and AbortController (api/basics.h).
+#
+# The date-gated flags pinned off by their disable names, so that it holds at
+# every date: aborted and reason are own properties of each signal, and
+# signal one of each controller; no toString tag; a listener exception
+# propagates out of abort(); and a signal cannot be sent over RPC.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "abort-cpp-legacy",
+      worker = (
+        modules = AbortModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "workers_api_getters_setters_on_instance",
+          "do_not_set_tostring_tag",
+          "no_set_event_target_this",
+          "no_spec_compliant_dispatch_exceptions",
+          "disable_abortsignal_rpc",
+        ],
+        bindings = [
+          (name = "USING_TS_IMPL", json = "false"),
+          (name = "HANG", service = (name = "abort-cpp-legacy", entrypoint = "Hang")),
+        ],
+      )
+    ),
+  ],
+  # For gc.js.
+  v8Flags = ["--expose-gc"],
+);

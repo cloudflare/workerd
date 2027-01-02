@@ -27,6 +27,10 @@ kj::HttpMethod httpMethodFromRust(const HttpMethod& method) {
   return kj::HttpMethod::parse(kj::arrayPtr(method.other.data(), method.other.size()));
 }
 
+HttpMethod parse_method(::rust::Slice<const kj::byte> name) {
+  return httpMethodToRust(kj::HttpMethod::parse(name.as<Kj>().asChars()));
+}
+
 kj::Promise<void> request(HttpService& service,
     HttpMethod method,
     ::rust::Slice<const kj::byte> url,

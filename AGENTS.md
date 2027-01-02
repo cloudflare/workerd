@@ -28,6 +28,10 @@ Subdirectory `AGENTS.md` files provide component-specific context (key classes, 
 - Main build command: `bazel build //src/workerd/server:workerd`
 - Binary output: `bazel-bin/src/workerd/server/workerd`
 - Remote execution: if `cloudflared access token -app=https://bazelflare-workerd.runtime-playground.workers.dev` prints a token, pass `--config=bazelflare` to Bazel, directly or through a `just` recipe that forwards its arguments to Bazel (`just build`, `just test`, `just stream-test`, `just node-test`); otherwise build locally. See `docs/development.md`
+- **Keeping the Bazel analysis cache warm**: Bazel keeps only one top-level configuration in its analysis cache, and changing startup flags restarts the server.
+  - Pass the same base config (e.g. `--config=bazelflare`) consistently across `bazel build`, `bazel test`, `bazel cquery`, and `bazel aquery`.
+  - Avoid toggling configuration-changing flags (`--config=asan`/`tsan`/`release`, `--build_runfile_links`, `--repo_env`) on the main server mid-iteration; use a separate `--output_base` with `--experimental_convenience_symlinks=ignore` when you need a second mode alongside your main build. Never change startup flags (`--host_jvm_args`, `--nohome_rc`, `--ignore_all_rc_files`) or run `bazel shutdown`/`bazel clean --expunge` on the main server.
+  - Safe to toggle without discarding the analysis cache: `--config=clippy`, `--config=rustfmt`, `--config=clang-tidy`, `--config=lint`, `--config=parse_headers`, `--config=bazelflare-generated`, `bazel build` ↔ `bazel test`, test-only flags (`--test_filter`, `--test_output`, `--runs_per_test`, `--nocache_test_results`, `--test_env`, `--test_arg`, `--test_tag_filters`, `--test_timeout`), `bazel query`, `bazel info`, `--build_tag_filters`, `--remote_download_*`, `--jobs`, and `just format` (uses an isolated output base).
 
 ### Just Commands (recommended for development)
 
@@ -178,7 +182,7 @@ Be aware that workerd uses tcmalloc for memory allocation in the typical case. W
 - **`src/cloudflare/`** - Cloudflare-specific APIs (TypeScript)
 - **`src/node/`** - Node.js compatibility layer (TypeScript)
 - **`src/pyodide/`** - Python runtime support via Pyodide
-- **`src/rust/`** - Rust crates without a C++ home of their own and the in-tree cxx fork; see `src/rust/AGENTS.md` for the full macro reference and GC tracing guide (component crates such as the server live beside their C++)
+- **`src/rust/`** - Rust crates without a C++ home of their own and the in-tree cxx fork; see `src/rust/AGENTS.md`, and `src/rust/jsg-macros/README.md` for the full macro reference and GC tracing guide (component crates such as the server live beside their C++)
 - **`src/opentelemetry/`** - OTLP schemas vendored from opentelemetry-proto, for tests that decode the spans and logs workerd exports; see `src/opentelemetry/AGENTS.md` for how they are updated
 
 ### The Rust seam
@@ -300,6 +304,13 @@ C++ classes are exposed to JavaScript via JSG macros in `src/workerd/jsg/`. See 
   `kj::evalLater`, ...) that capture bare references, `[this]`, or non-owning
   views. See `docs/reference/detail/async-patterns.md` §Continuation Captures
   for the safe-capture pattern catalog.
+
+### Built-in JavaScript modules
+
+Keep internal JSG objects and internal module namespaces out of calls to user-overridable
+functions such as `Function.prototype.bind`. Built-in modules can initialize after user code has
+run, so this applies at module scope too. Use a plain wrapper that calls the method on its
+internal receiver, or use a direct function reference when the function does not need `this`.
 
 ### Feature Management
 

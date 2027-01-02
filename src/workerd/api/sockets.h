@@ -4,16 +4,18 @@
 
 #pragma once
 
-#include <workerd/api/basics.h>
+#include <workerd/api/js-abort-signal.h>
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/js-writable-stream.h>
 #include <workerd/api/service-stub.h>
 #include <workerd/io/datagram-channel.h>
 #include <workerd/io/features.h>
+#include <workerd/io/io-own.h>
 #include <workerd/io/worker-interface.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/jsg/modules-new.h>
 #include <workerd/jsg/url.h>
+#include <workerd/util/wait-list.h>
 
 #include <kj/mutex.h>
 #include <kj/refcount.h>
@@ -118,7 +120,7 @@ struct TlsOptions {
 
 struct ProxyToOptions {
   // Aborting the signal fails the relay and tears down both connections.
-  jsg::Optional<jsg::Ref<AbortSignal>> signal;
+  jsg::Optional<JsAbortSignal> signal;
   JSG_STRUCT(signal);
 };
 
@@ -132,6 +134,14 @@ struct SocketStreamErrnos final: public kj::AtomicRefcounted {
     kj::Maybe<kj::StringPtr> write;
   };
   kj::MutexGuarded<Names> names;
+};
+
+// Cross-context read-cancel and close notification for a UDP Socket. Shared between the Socket
+// object (which another request may hold when closing a shared node:dgram server) and the socket's
+// owning DatagramReadState and ConnectionData.
+struct DatagramSocketLifecycle final: public kj::AtomicRefcounted {
+  CrossThreadWaitList readCanceled;
+  CrossThreadWaitList closed;
 };
 
 // The answer to a CONNECT delivered to a connect() handler, when the peer asked for TLS from the
@@ -219,6 +229,35 @@ class ConnectHandlerRelay final {
   bool handlerFinished = false;
 };
 
+// Tracks when the downstream WorkerInterface::connect() promise has ended (resolved, rejected, or
+// been canceled), so EOF teardown can wait for the peer's connect() handler to observe our
+// write-side EOF and finish before dropping the connection stream that owns that promise.
+class ConnectSettlement final: public kj::Refcounted {
+ public:
+  void markSettled() {
+    settled = true;
+    flag.signal();
+  }
+
+  // Returns a promise that resolves when the downstream connect() promise ends, or kj::none if it
+  // has already settled.
+  kj::Maybe<kj::Promise<void>> whenSettled() {
+    if (settled) {
+      return kj::none;
+    }
+    return flag.whenSignaled();
+  }
+
+ private:
+  bool settled = false;
+  kj::StickyFlag flag;
+};
+
+// Adapts `workerInterface` to an HttpClient like asHttpClient(), while signaling `settlement` once
+// the downstream connect() promise ends.
+kj::Own<kj::HttpClient> asHttpClientForConnect(
+    kj::Own<WorkerInterface> workerInterface, kj::Rc<ConnectSettlement> settlement);
+
 class Socket: public jsg::Object {
  public:
   Socket(jsg::Lock& js,
@@ -291,6 +330,17 @@ class Socket: public jsg::Object {
   void setStreamErrnos(kj::Arc<SocketStreamErrnos> errnos) {
     streamErrnos = kj::mv(errnos);
   }
+  void setDatagramLifecycle(kj::Arc<DatagramSocketLifecycle> lifecycle) {
+    KJ_IF_SOME(data, connectionData) {
+      data->datagramLifecycle = lifecycle.addRef();
+    }
+    datagramLifecycle = kj::mv(lifecycle);
+  }
+
+  // Records the settlement tracker for a socket backed by WorkerInterface::connect(), so EOF
+  // teardown can wait for the downstream connect() handler to finish before dropping the
+  // connection stream.
+  void setConnectSettlement(kj::Rc<ConnectSettlement> settlement);
 
   bool getUpgraded() const {
     return upgraded;
@@ -386,10 +436,17 @@ class Socket: public jsg::Object {
   void wireClosedToDisconnect(jsg::Lock& js, kj::Promise<bool> disconnected);
 
   // Observes the `opened` promise and records its settled state in `openedState`. Must be called
-  // after allocation (it refers to this Socket through JSG_THIS or JSG_THIS_WEAK, which require an
-  // initialized refcount). This lets serialize() reject transfers of sockets that haven't finished
-  // connecting.
+  // after allocation (it refers to this Socket through JSG_THIS_WEAK, which requires an initialized
+  // refcount). This lets serialize() reject transfers of sockets that haven't finished connecting.
   void trackOpenedState(jsg::Lock& js);
+
+  // True if this socket's underlying connection is still open and owned by the current IoContext.
+  bool isOwnedByCurrentIoContext();
+
+  // Cancels the readable side of a UDP socket on its owning IoContext. When called from another
+  // IoContext, resolves once the underlying datagram connection has closed; when called from the
+  // owning IoContext (or with no active IoContext), resolves immediately.
+  jsg::Promise<void> closeDatagramFlow(jsg::Lock& js);
 
   // RPC serialization support
   void serialize(jsg::Lock& js, jsg::Serializer& serializer);
@@ -435,6 +492,7 @@ class Socket: public jsg::Object {
 
   void visitForMemoryInfo(jsg::MemoryTracker& tracker) const {
     tracker.trackFieldWithSize("connectionData", sizeof(IoOwn<ConnectionData>));
+    tracker.trackFieldWithSize("drainingConnection", sizeof(IoOwn<kj::Promise<void>>));
     readable.visitForMemoryInfo(tracker);
     writable.visitForMemoryInfo(tracker);
     tracker.trackField("closedResolver", closedResolver);
@@ -457,14 +515,38 @@ class Socket: public jsg::Object {
     // tlsStarter must be declared after connectionStream so that it is destroyed first, since it
     // holds a reference that keeps the connection alive.
     kj::Rc<kj::TlsStarterCallback> tlsStarter;
+    kj::Maybe<kj::Rc<ConnectSettlement>> connectSettlement;
+    kj::Maybe<kj::Arc<DatagramSocketLifecycle>> datagramLifecycle;
     ConnectionData(kj::Rc<kj::TlsStarterCallback> tlsStarter,
         kj::OneOf<kj::Rc<kj::AsyncIoStream>, kj::Rc<DatagramChannel>> connectionStream,
         kj::Promise<void> disconnectTask)
         : connectionStream(kj::mv(connectionStream)),
           watchForDisconnectTask(kj::mv(disconnectTask)),
           tlsStarter(kj::mv(tlsStarter)) {}
+    KJ_DISALLOW_COPY(ConnectionData);
+    ConnectionData(ConnectionData&&) = default;
+    ConnectionData& operator=(ConnectionData&&) = delete;
+    ~ConnectionData() noexcept(false) {
+      // Only wake cross-context close waiters here (do not call channel->close()): GC collecting a
+      // Socket wrapper while streams are still held must not close the shared datagram channel.
+      // Moving Maybe<Arc<...>> leaves the source as kj::none, so a moved-from ConnectionData is a
+      // no-op on destruction.
+      KJ_IF_SOME(lifecycle, datagramLifecycle) {
+        lifecycle->closed.fulfill();
+      }
+    }
   };
   kj::Maybe<IoOwn<ConnectionData>> connectionData;
+
+  // Holds a socket's ConnectionData after both directions have ended until its downstream
+  // WorkerInterface::connect() promise settles or a bounded drain timeout expires, so EOF teardown
+  // does not cancel a peer connect() handler before it observes our write-side EOF and finishes.
+  //
+  // Stored in an IoOwn rather than IoContext::waitUntilTasks so it does not keep the request's
+  // wait-until queue open, while close(), GC, IoContext teardown, or the timeout bound cancels the
+  // wait and drops the connection so a lingering peer handler cannot hold request metrics or actor
+  // keepalives open indefinitely.
+  kj::Maybe<IoOwn<kj::Promise<void>>> drainingConnection;
 
   JsReadableStream readable;
   JsWritableStream writable;
@@ -499,6 +581,7 @@ class Socket: public jsg::Object {
   bool isDefaultFetchPort;
   kj::Maybe<kj::StringPtr> connectErrno;
   kj::Maybe<kj::Arc<SocketStreamErrnos>> streamErrnos;
+  kj::Maybe<kj::Arc<DatagramSocketLifecycle>> datagramLifecycle;
   // This fulfiller is used to resolve the `openedPromise` below.
   jsg::Promise<SocketInfo>::Resolver openedResolver;
   // Copy kept so that it can be used in `close`.
@@ -531,6 +614,7 @@ class Socket: public jsg::Object {
   // Helper method for handleProxyStatus implementations.
   void handleProxyError(jsg::Lock& js, kj::Exception e);
   void closeConnection();
+  void releaseConnectionAfterEof();
 
   // Neutralizes the socket's streams when its connection is handed to another owner (startTls(),
   // takeConnectionStream()), releasing their hold on the connection.
@@ -758,6 +842,14 @@ class SocketsModule final: public jsg::Object {
   jsg::Optional<kj::StringPtr> getReadFailureCode(jsg::Lock& js, jsg::JsValue socket);
   jsg::Optional<kj::StringPtr> getWriteFailureCode(jsg::Lock& js, jsg::JsValue socket);
 
+  // Returns true if `socket` is a Socket whose connection is still open and owned by the current
+  // IoContext. Used by node:dgram to avoid touching another request's WritableStream.
+  bool isOwnedByCurrentIoContext(jsg::Lock& js, jsg::JsValue socket);
+
+  // Cancels a UDP Socket's readable stream on its owning IoContext and, when called from a
+  // different IoContext, waits until the underlying datagram connection has closed.
+  jsg::Promise<void> closeDatagramFlow(jsg::Lock& js, jsg::JsValue socket);
+
   struct InboundListener {
     kj::String protocol;
     kj::String address;
@@ -773,6 +865,8 @@ class SocketsModule final: public jsg::Object {
     JSG_METHOD(getConnectFailureCode);
     JSG_METHOD(getReadFailureCode);
     JSG_METHOD(getWriteFailureCode);
+    JSG_METHOD(isOwnedByCurrentIoContext);
+    JSG_METHOD(closeDatagramFlow);
     JSG_METHOD(getInboundListeners);
 
     if (flags.getInternalNewHttpClient() || flags.getWorkerdExperimental()) {

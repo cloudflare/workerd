@@ -354,7 +354,8 @@ export class Ai extends wrappedBinding.WrappedBinding {
     this.aiGatewayLogId = res.headers.get('cf-aig-log-id');
     this.lastRequestHttpStatusCode = res.status;
 
-    if (this.#options.returnRawResponse || this.#options.websocket) {
+    // Not this.#options: an overlapping run() may have replaced it by now.
+    if (options.returnRawResponse || options.websocket) {
       return res;
     }
 

@@ -7,6 +7,7 @@
 #include <workerd/api/js-readable-stream.h>
 #include <workerd/api/streams/transform.h>
 #include <workerd/api/streams/writable.h>
+#include <workerd/io/io-own.h>
 
 #include <kj/common.h>
 #include <kj/one-of.h>

@@ -47,7 +47,9 @@ feature does not cause an error, that is a bug.
 | mTLS certificates | **No** |
 
 Experimental services need `--experimental`. Python Workers run without
-it. Rate limits count in memory, on each instance. The value of a Secrets
+it. Rate limits count in memory on each instance, or per worker thread
+when serving multithreaded (the default in cluster mode; pass
+`--multithreaded=off` for per-instance counts). The value of a Secrets
 Store secret comes from an upper-cased environment variable at startup
 (for example `api-key` reads `API_KEY`), and `WORKERD_*` variable names
 are reserved.

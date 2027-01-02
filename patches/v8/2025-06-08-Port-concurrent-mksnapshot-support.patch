@@ -6,10 +6,10 @@ Subject: Port concurrent mksnapshot support
 Change-Id: I57c8158ff5d624e5379e6b072f27ac7a40419522
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 7453f0f4a506fb6af3fa14ac9eb46b763b0a0b30..59b401ba1cc644fe95e36f5d33c0873cbd7422f5 100644
+index 77c892b8492a3adfbf06f47d077faecba62c10c6..12b08d03f999991df6b9df2d2b01023b86571d40 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -121,6 +121,11 @@ v8_flag(name = "v8_enable_hugepage")
+@@ -120,6 +120,11 @@ v8_flag(name = "v8_enable_hugepage")
  
  v8_flag(name = "v8_enable_fast_mksnapshot")
  
@@ -21,7 +21,7 @@ index 7453f0f4a506fb6af3fa14ac9eb46b763b0a0b30..59b401ba1cc644fe95e36f5d33c0873c
  v8_flag(name = "v8_enable_future")
  
  # NOTE: Transitions are not recommended in library targets:
-@@ -4930,6 +4935,13 @@ v8_mksnapshot(
+@@ -4869,6 +4874,13 @@ v8_mksnapshot(
              "--no-turbo-verify-allocation",
          ],
          "//conditions:default": [],

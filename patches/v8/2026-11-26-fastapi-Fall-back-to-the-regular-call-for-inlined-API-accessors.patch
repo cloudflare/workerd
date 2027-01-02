@@ -19,10 +19,10 @@ Without feedback, jump to the backup regular API call as before
 main@{#112519}. Calls with feedback still deoptimize.
 
 diff --git a/src/compiler/turboshaft/fast-api-call-lowering-reducer.h b/src/compiler/turboshaft/fast-api-call-lowering-reducer.h
-index 60670fcab5f2454d72703b471cd46409ca9bb9e9..0b2c7030f48aadbccfca67cd104c7e421061f876 100644
+index 3fe5accf0cfbd9db49bcba2f9493fdee96907fec..50dd9731099d4fb48e5a087bd71b299adbb38e53 100644
 --- a/src/compiler/turboshaft/fast-api-call-lowering-reducer.h
 +++ b/src/compiler/turboshaft/fast-api-call-lowering-reducer.h
-@@ -173,6 +173,34 @@ class FastApiCallLoweringReducer : public Next {
+@@ -171,6 +171,34 @@ class FastApiCallLoweringReducer : public Next {
      return __ template Projection<0>(result);
    }
  
@@ -57,7 +57,7 @@ index 60670fcab5f2454d72703b471cd46409ca9bb9e9..0b2c7030f48aadbccfca67cd104c7e42
    OpIndex AdaptFastCallArgument(OpIndex argument, CTypeInfo arg_type,
                                  Label<>& handle_error,
                                  OptionalV<EagerFrameState> eager_frame_state,
-@@ -237,10 +265,9 @@ class FastApiCallLoweringReducer : public Next {
+@@ -235,10 +263,9 @@ class FastApiCallLoweringReducer : public Next {
            END_ALLOW_USE_DEPRECATED()
          case CTypeInfo::Type::kPointer: {
            DCHECK(eager_frame_state.valid());
@@ -70,7 +70,7 @@ index 60670fcab5f2454d72703b471cd46409ca9bb9e9..0b2c7030f48aadbccfca67cd104c7e42
            if (V8_UNLIKELY(__ generating_unreachable_operations())) {
              return OpIndex::Invalid();
            }
-@@ -252,10 +279,11 @@ class FastApiCallLoweringReducer : public Next {
+@@ -250,10 +277,11 @@ class FastApiCallLoweringReducer : public Next {
                    done, 0);
  
            // Check that the value is a JSExternalObject.
@@ -84,7 +84,7 @@ index 60670fcab5f2454d72703b471cd46409ca9bb9e9..0b2c7030f48aadbccfca67cd104c7e42
  
            GOTO(done, __ template LoadField<WordPtr>(
                           V<HeapObject>::Cast(argument),
-@@ -266,10 +294,9 @@ class FastApiCallLoweringReducer : public Next {
+@@ -264,10 +292,9 @@ class FastApiCallLoweringReducer : public Next {
          }
          case CTypeInfo::Type::kSeqOneByteString: {
            DCHECK(eager_frame_state.valid());
@@ -97,7 +97,7 @@ index 60670fcab5f2454d72703b471cd46409ca9bb9e9..0b2c7030f48aadbccfca67cd104c7e42
            if (V8_UNLIKELY(__ generating_unreachable_operations())) {
              return OpIndex::Invalid();
            }
-@@ -281,9 +308,9 @@ class FastApiCallLoweringReducer : public Next {
+@@ -279,9 +306,9 @@ class FastApiCallLoweringReducer : public Next {
            V<Word32> encoding = __ Word32BitwiseAnd(
                instance_type,
                kIsNotStringMask | kStringRepresentationAndEncodingMask);

@@ -59,6 +59,12 @@ struct OptionalContext: public ContextGlobalObject {
   double takeMaybe(jsg::Lock& js, kj::Maybe<Ref<NumberBox>> num) {
     return kj::mv(num).orDefault(js.alloc<NumberBox>(321))->value;
   }
+  double takeMaybeReference(kj::Maybe<NumberBox&> num) {
+    KJ_IF_SOME(n, num) {
+      return n.value;
+    }
+    return 321;
+  }
   double takeLenientOptional(jsg::Lock& js, LenientOptional<Ref<NumberBox>> num) {
     return kj::mv(num).orDefault(js.alloc<NumberBox>(321))->value;
   }
@@ -98,6 +104,7 @@ struct OptionalContext: public ContextGlobalObject {
     JSG_NESTED_TYPE(NumberBox);
     JSG_METHOD(takeOptional);
     JSG_METHOD(takeMaybe);
+    JSG_METHOD(takeMaybeReference);
     JSG_METHOD(takeLenientOptional);
     JSG_METHOD(takeOptionalMaybe);
     JSG_METHOD(returnOptional);
@@ -125,6 +132,8 @@ KJ_TEST("optionals and maybes") {
   e.expectEval("takeMaybe(new NumberBox(123))", "number", "123");
   e.expectEval("takeMaybe(null)", "number", "321");
   e.expectEval("takeMaybe(undefined)", "number", "321");
+  e.expectEval("takeMaybeReference(new NumberBox(123))", "number", "123");
+  e.expectEval("takeMaybeReference(null)", "number", "321");
   e.expectEval("returnMaybe(123).value", "number", "123");
   e.expectEval("returnMaybe(321)", "object", "null");
 
@@ -355,6 +364,9 @@ struct DictContext: public ContextGlobalObject {
     return kj::strArray(
         KJ_MAP(f, dict.fields) { return kj::str(f.name, ": ", f.value(js)); }, ", ");
   }
+  kj::String takeDictOfStrings(Dict<kj::String> dict) {
+    return kj::strArray(KJ_MAP(f, dict.fields) { return kj::str(f.name, ": ", f.value); }, ", ");
+  }
   Dict<Ref<NumberBox>> returnDict(jsg::Lock& js) {
     auto builder = kj::heapArrayBuilder<Dict<Ref<NumberBox>>::Field>(3);
     builder.add(Dict<Ref<NumberBox>>::Field{kj::str("foo"), js.alloc<NumberBox>(123)});
@@ -367,6 +379,7 @@ struct DictContext: public ContextGlobalObject {
     JSG_NESTED_TYPE(NumberBox);
     JSG_METHOD(takeDict);
     JSG_METHOD(takeDictOfFunctions);
+    JSG_METHOD(takeDictOfStrings);
     JSG_METHOD(returnDict);
   }
 };
@@ -390,6 +403,45 @@ KJ_TEST("dicts") {
                "  bar() { return 456; }\n"
                "})",
       "string", "foo: 579, bar: 456");
+}
+
+KJ_TEST("dict entries are the enumerable own string-keyed properties") {
+  Evaluator<DictContext, DictIsolate> e(v8System);
+
+  e.expectEval("takeDictOfStrings({})", "string", "");
+  e.expectEval("takeDictOfStrings({b: 1, a: 2, 1: 3, 0: 4})", "string", "0: 4, 1: 3, b: 1, a: 2");
+  e.expectEval("takeDictOfStrings({a: 1, [Symbol()]: 2, ['b']: 1.5})", "string", "a: 1, b: 1.5");
+  e.expectEval("takeDictOfStrings(Object.create({p: 1}, {hidden: {value: 1}, "
+               "shown: {value: 2, enumerable: true}}))",
+      "string", "shown: 2");
+  e.expectEval("takeDictOfStrings(Object.assign(Object.create(null), {b: 1, a: 2}))", "string",
+      "b: 1, a: 2");
+  e.expectEval("var o = {a: 1, b: 2, c: 3}; delete o.b; o.b = 4; takeDictOfStrings(o)", "string",
+      "a: 1, c: 3, b: 4");
+  e.expectEval("takeDictOfStrings(Object.freeze({a: 1}))", "string", "a: 1");
+  e.expectEval("takeDictOfStrings(new String('xy'))", "string", "0: x, 1: y");
+  e.expectEval("takeDictOfStrings(new (class { a = 1; get b() { return 2; } }))", "string", "a: 1");
+
+  // All keys are listed before the first value is read, in order.
+  e.expectEval("var log = [];\n"
+               "takeDictOfStrings(new Proxy({b: 1, a: 2}, {\n"
+               "  ownKeys(target) { log.push('keys'); return Reflect.ownKeys(target); },\n"
+               "  getOwnPropertyDescriptor(target, key) {\n"
+               "    log.push('desc ' + key);\n"
+               "    return Reflect.getOwnPropertyDescriptor(target, key);\n"
+               "  },\n"
+               "  get(target, key) { log.push('get ' + key); return target[key]; },\n"
+               "})) + '; ' + log.join()",
+      "string", "b: 1, a: 2; keys,desc b,desc a,get b,get a");
+  e.expectEval("var o = {get a() { this.c = 3; delete this.b; return 1; }, b: 2, d: 4};\n"
+               "takeDictOfStrings(o) + '; ' + takeDictOfStrings(o)",
+      "string", "a: 1, b: undefined, d: 4; a: 1, d: 4, c: 3");
+  e.expectEval("var o = {a: {toString() { Object.defineProperty(o, 'b', {get: () => 'got'});\n"
+               "                          return 'A'; }}, b: 2};\n"
+               "takeDictOfStrings(o)",
+      "string", "a: A, b: got");
+  e.expectEval(
+      "takeDictOfStrings({a: 1, get b() { throw new Error('no'); }})", "throws", "Error: no");
 }
 
 // ========================================================================================
@@ -1496,6 +1548,64 @@ struct SelfConvertiblePair {
   }
 };
 
+// A resource type that SelfConvertibleDelegated delegates its RTTI to.
+struct DelegateTarget: public Object {
+  JSG_RESOURCE_TYPE(DelegateTarget) {}
+};
+
+// A self-converting type that describes itself as DelegateTarget.
+struct SelfConvertibleDelegated {
+  double value;
+
+  using JsgRttiDelegate = Ref<DelegateTarget>;
+
+  static v8::Local<v8::Value> jsgWrap(auto& typeWrapper,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      kj::Maybe<v8::Local<v8::Object>> creator,
+      SelfConvertibleDelegated self) {
+    return v8::Number::New(js.v8Isolate, self.value);
+  }
+
+  static kj::Maybe<SelfConvertibleDelegated> jsgTryUnwrap(auto& typeWrapper,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      v8::Local<v8::Value> handle,
+      kj::Maybe<v8::Local<v8::Object>> parentObject) {
+    if (handle->IsNumber()) {
+      return SelfConvertibleDelegated{handle.As<v8::Number>()->Value()};
+    }
+    return kj::none;
+  }
+};
+
+// A self-converting type that describes itself as an object. It is not a resource, so type
+// errors keep its own name.
+struct SelfConvertibleObjectLike {
+  double value;
+
+  using JsgRttiDelegate = JsObject;
+
+  static v8::Local<v8::Value> jsgWrap(auto& typeWrapper,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      kj::Maybe<v8::Local<v8::Object>> creator,
+      SelfConvertibleObjectLike self) {
+    return v8::Number::New(js.v8Isolate, self.value);
+  }
+
+  static kj::Maybe<SelfConvertibleObjectLike> jsgTryUnwrap(auto& typeWrapper,
+      Lock& js,
+      v8::Local<v8::Context> context,
+      v8::Local<v8::Value> handle,
+      kj::Maybe<v8::Local<v8::Object>> parentObject) {
+    if (handle->IsNumber()) {
+      return SelfConvertibleObjectLike{handle.As<v8::Number>()->Value()};
+    }
+    return kj::none;
+  }
+};
+
 struct SelfConvertibleContext: public ContextGlobalObject {
   // Simple round-trip: accept and return SelfConvertibleNumber.
   SelfConvertibleNumber doubleIt(SelfConvertibleNumber n) {
@@ -1517,14 +1627,24 @@ struct SelfConvertibleContext: public ContextGlobalObject {
     return n.value;
   }
 
+  double readDelegated(SelfConvertibleDelegated n) {
+    return n.value;
+  }
+
+  double readObjectLike(SelfConvertibleObjectLike n) {
+    return n.value;
+  }
+
   JSG_RESOURCE_TYPE(SelfConvertibleContext) {
     JSG_METHOD(doubleIt);
     JSG_METHOD(swapPair);
     JSG_METHOD(makeNumber);
     JSG_METHOD(readNumber);
+    JSG_METHOD(readDelegated);
+    JSG_METHOD(readObjectLike);
   }
 };
-JSG_DECLARE_ISOLATE_TYPE(SelfConvertibleIsolate, SelfConvertibleContext);
+JSG_DECLARE_ISOLATE_TYPE(SelfConvertibleIsolate, SelfConvertibleContext, DelegateTarget);
 
 KJ_TEST("SelfConvertible basic wrap/unwrap") {
   Evaluator<SelfConvertibleContext, SelfConvertibleIsolate> e(v8System);
@@ -1538,6 +1658,22 @@ KJ_TEST("SelfConvertible basic wrap/unwrap") {
   e.expectEval("readNumber('hello')", "throws",
       "TypeError: Failed to execute 'readNumber' on 'SelfConvertibleContext': "
       "parameter 1 is not of type 'SelfConvertibleNumber'.");
+}
+
+KJ_TEST("SelfConvertible with a resource RTTI delegate is named as its delegate in type errors") {
+  Evaluator<SelfConvertibleContext, SelfConvertibleIsolate> e(v8System);
+  e.expectEval("readDelegated(7.5)", "number", "7.5");
+  e.expectEval("readDelegated('hello')", "throws",
+      "TypeError: Failed to execute 'readDelegated' on 'SelfConvertibleContext': "
+      "parameter 1 is not of type 'DelegateTarget'.");
+}
+
+KJ_TEST("SelfConvertible with a non-resource RTTI delegate keeps its own name in type errors") {
+  Evaluator<SelfConvertibleContext, SelfConvertibleIsolate> e(v8System);
+  e.expectEval("readObjectLike(7.5)", "number", "7.5");
+  e.expectEval("readObjectLike('hello')", "throws",
+      "TypeError: Failed to execute 'readObjectLike' on 'SelfConvertibleContext': "
+      "parameter 1 is not of type 'SelfConvertibleObjectLike'.");
 }
 
 KJ_TEST("SelfConvertible with recursive typeWrapper usage") {

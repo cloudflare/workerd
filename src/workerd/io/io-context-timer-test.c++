@@ -1101,5 +1101,63 @@ KJ_TEST("cleared timers release their state") {
   test.expectEvents("");
 }
 
+KJ_TEST("unawaited scheduler.wait is canceled when IoContext is destroyed") {
+  test::TestTimerChannel timer(test::TimerClock::CLAMPED);
+  TestFixture fixture({
+    .mainModuleSource = R"JS(
+      globalThis.events = '';
+      export default {
+        async fetch() {
+          scheduler.wait(10).then(() => {
+            events += 'fired;';
+          });
+          return new Response('not waiting');
+        },
+      };
+    )JS"_kj,
+    .useRealTimers = false,
+    .ioChannelFactory = kj::Function<kj::Rc<IoChannelFactory>(TimerChannel&)>(
+        [&timer](TimerChannel&) -> kj::Rc<IoChannelFactory> {
+    return kj::rc<TestFixture::DummyIoChannelFactory>(timer);
+  }),
+  });
+
+  // Complete a request so its stateless IoContext is destroyed while the timer is still pending.
+  {
+    auto entrypoint = fixture.makeWorkerEntrypoint();
+    kj::HttpHeaderTable headerTable;
+    kj::HttpHeaders headers(headerTable);
+    kj::NullStream body;
+    struct Response final: public kj::HttpService::Response {
+      uint statusCode = 0;
+      kj::Own<kj::AsyncOutputStream> send(
+          uint code, kj::StringPtr, const kj::HttpHeaders&, kj::Maybe<uint64_t>) override {
+        statusCode = code;
+        return kj::heap<kj::NullStream>();
+      }
+      kj::Own<kj::WebSocket> acceptWebSocket(const kj::HttpHeaders&) override {
+        KJ_UNIMPLEMENTED();
+      }
+    } response;
+    entrypoint->request(kj::HttpMethod::GET, "https://example.com", headers, body, response)
+        .wait(fixture.getWaitScope());
+    KJ_EXPECT(response.statusCode == 200);
+  }
+  fixture.pollEventLoop();
+
+  // Advance well past the scheduled 10 ms deadline; the canceled timer must not fire.
+  timer.advanceTo(100);
+  fixture.pollEventLoop();
+
+  fixture.enterWorkerLock([](Worker::Lock& lock) {
+    jsg::Lock& js = lock;
+    js.withinHandleScope([&]() {
+      v8::Context::Scope contextScope(lock.getContext());
+      auto events = js.global().get(js, "events"_kj).toString(js);
+      KJ_EXPECT(events == ""_kj, events);
+    });
+  });
+}
+
 }  // namespace
 }  // namespace workerd

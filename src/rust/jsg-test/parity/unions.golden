@@ -1,0 +1,544 @@
+# What C++ JSG does when it converts a union argument, for each value in corpus.js. Every subject
+# in unions.js must do the same, except as [divergences] lists. A union returns `[variant,
+# payload]`. Placeholders: <method> and <probe> are the method and class of a subject, and <T>
+# the resource type of a resource variant.
+
+
+
+[string or number or boolean]
+instance	returns string "[object Object]"
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'string or number or boolean'.
+undefined	returns string "undefined"
+null	returns string "null"
+true	returns boolean true
+false	returns boolean false
+number	returns number 1
+number 0	returns number 0
+number -0	returns number -0
+number 1.5	returns number 1.5
+NaN	returns number NaN
+Infinity	returns number Infinity
+number 2 ** 53	returns number 9007199254740992
+string	returns string "x"
+empty string	returns string ""
+numeric string	returns string "12"
+string "true"	returns string "true"
+symbol	throws TypeError: Cannot convert a Symbol value to a string
+bigint	throws TypeError: Cannot convert a BigInt value to a number
+lone high surrogate	returns string "\ufffd\ufffd\ufffd"
+lone low surrogate inside text	returns string "a\ufffd\ufffd\ufffdb"
+surrogate pair	returns string "\ud83d\ude00"
+string with NUL	returns string "a\u0000b"
+non-ASCII string	returns string "za\u017c\u00f3\u0142\u0107"
+String object with a lone surrogate	returns string "\ufffd\ufffd\ufffd"
+plain object	returns string "[object Object]"
+object with logging valueOf and toString	returns string "from toString" [toString]
+object whose toString throws	throws Error: toString threw [toString]
+object with Symbol.toPrimitive	returns string "primitive" [toPrimitive string]
+Number object	returns string "3"
+String object	returns string "boxed"
+Boolean object false	returns string "false"
+Date 0	returns string "1970-01-01T00:00:00.000Z"
+function	returns string "function () {}"
+object with name	returns string "[object Object]"
+object with logging name getter	returns string "[object Object]"
+object whose name getter throws	returns string "[object Object]"
+object inheriting name	returns string "[object Object]"
+object with name undefined	returns string "[object Object]"
+object with name 5	returns string "[object Object]"
+object with a lone surrogate name	returns string "[object Object]"
+object with type, class and two_words	returns string "[object Object]"
+object with lone surrogates in type, class and two_words	returns string "[object Object]"
+object logging reads of every spelling of the fields	returns string "[object Object]"
+strict function returning this	returns string "function () {\n          'use strict';\n          return this;\n        }"
+arrow function returning 1	returns string "() => 1"
+function that throws	returns string "() => {\n        throw new Error('callback threw');\n      }"
+class	returns string "class {}"
+bound strict function returning this	returns string "function () { [native code] }"
+Proxy of a strict function returning this	returns string "function () { [native code] }"
+async function	returns string "async () => 1"
+array	returns string ""
+array of strings	returns string "a,b"
+array of numbers	returns string "1,2"
+array with a lone surrogate	returns string "\ufffd\ufffd\ufffd,a\ufffd\ufffd\ufffdb"
+array with a hole	returns string ",a"
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a string
+array with a logging element getter	returns string "a,b" [get 0]
+array with a logging Symbol.iterator	returns string "a"
+array subclass instance	returns string "a"
+frozen array	returns string "a"
+Proxy of an array	returns string "a"
+array-like object	returns string "[object Object]"
+Set	returns string "[object Set]"
+generator object	returns string "[object Generator]"
+ArrayBuffer	returns string "[object ArrayBuffer]"
+Uint8Array	returns string "1,2"
+Uint8Array over part of a buffer	returns string "2,3"
+Int16Array	returns string "1,2"
+DataView	returns string "[object DataView]"
+SharedArrayBuffer	returns string "[object SharedArrayBuffer]"
+detached ArrayBuffer	returns string "[object ArrayBuffer]"
+other resource	returns string "[object Object]"
+Object.create(instance)	returns string "[object Object]"
+Object.create(Object.create(instance))	returns string "[object Object]"
+object whose prototype is set to the instance	returns string "[object Object]"
+new F() where F.prototype is the instance	returns string "[object Object]"
+Object.create(other resource)	returns string "[object Object]"
+the prototype	returns string "[object Object]"
+Object.create(the prototype)	returns string "[object Object]"
+instance with a plain object as prototype	returns string "[object Object]"
+instance with a null prototype	throws TypeError: Cannot convert object to primitive value
+frozen instance	returns string "[object Object]"
+Proxy of the instance	returns string "[object Object]"
+Object.create(Proxy of the instance)	returns string "[object Object]"
+Proxy whose getPrototypeOf trap returns the instance	returns string "[object Object]"
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+[number or boolean]
+instance	returns number NaN
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'number or boolean'.
+undefined	returns number NaN
+null	returns number 0
+true	returns boolean true
+false	returns boolean false
+number	returns number 1
+number 0	returns number 0
+number -0	returns number -0
+number 1.5	returns number 1.5
+NaN	returns number NaN
+Infinity	returns number Infinity
+number 2 ** 53	returns number 9007199254740992
+string	returns number NaN
+empty string	returns number 0
+numeric string	returns number 12
+string "true"	returns number NaN
+symbol	throws TypeError: Cannot convert a Symbol value to a number
+bigint	throws TypeError: Cannot convert a BigInt value to a number
+lone high surrogate	returns number NaN
+lone low surrogate inside text	returns number NaN
+surrogate pair	returns number NaN
+string with NUL	returns number NaN
+non-ASCII string	returns number NaN
+String object with a lone surrogate	returns number NaN
+plain object	returns number NaN
+object with logging valueOf and toString	returns number 2 [valueOf]
+object whose toString throws	throws Error: toString threw [toString]
+object with Symbol.toPrimitive	returns number 3 [toPrimitive number]
+Number object	returns number 3
+String object	returns number NaN
+Boolean object false	returns number 0
+Date 0	returns number 0
+function	returns number NaN
+object with name	returns number NaN
+object with logging name getter	returns number NaN
+object whose name getter throws	returns number NaN
+object inheriting name	returns number NaN
+object with name undefined	returns number NaN
+object with name 5	returns number NaN
+object with a lone surrogate name	returns number NaN
+object with type, class and two_words	returns number NaN
+object with lone surrogates in type, class and two_words	returns number NaN
+object logging reads of every spelling of the fields	returns number NaN
+strict function returning this	returns number NaN
+arrow function returning 1	returns number NaN
+function that throws	returns number NaN
+class	returns number NaN
+bound strict function returning this	returns number NaN
+Proxy of a strict function returning this	returns number NaN
+async function	returns number NaN
+array	returns number 0
+array of strings	returns number NaN
+array of numbers	returns number NaN
+array with a lone surrogate	returns number NaN
+array with a hole	returns number NaN
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a string
+array with a logging element getter	returns number NaN [get 0]
+array with a logging Symbol.iterator	returns number NaN
+array subclass instance	returns number NaN
+frozen array	returns number NaN
+Proxy of an array	returns number NaN
+array-like object	returns number NaN
+Set	returns number NaN
+generator object	returns number NaN
+ArrayBuffer	returns number NaN
+Uint8Array	returns number NaN
+Uint8Array over part of a buffer	returns number NaN
+Int16Array	returns number NaN
+DataView	returns number NaN
+SharedArrayBuffer	returns number NaN
+detached ArrayBuffer	returns number NaN
+other resource	returns number NaN
+Object.create(instance)	returns number NaN
+Object.create(Object.create(instance))	returns number NaN
+object whose prototype is set to the instance	returns number NaN
+new F() where F.prototype is the instance	returns number NaN
+Object.create(other resource)	returns number NaN
+the prototype	returns number NaN
+Object.create(the prototype)	returns number NaN
+instance with a plain object as prototype	returns number NaN
+instance with a null prototype	throws TypeError: Cannot convert object to primitive value
+frozen instance	returns number NaN
+Proxy of the instance	returns number NaN
+Object.create(Proxy of the instance)	returns number NaN
+Proxy whose getPrototypeOf trap returns the instance	returns number NaN
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+[resource or string]
+instance	returns resource the instance
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type '<T> or string'.
+undefined	returns string "undefined"
+null	returns string "null"
+true	returns string "true"
+false	returns string "false"
+number	returns string "1"
+number 0	returns string "0"
+number -0	returns string "0"
+number 1.5	returns string "1.5"
+NaN	returns string "NaN"
+Infinity	returns string "Infinity"
+number 2 ** 53	returns string "9007199254740992"
+string	returns string "x"
+empty string	returns string ""
+numeric string	returns string "12"
+string "true"	returns string "true"
+symbol	throws TypeError: Cannot convert a Symbol value to a string
+bigint	returns string "1"
+lone high surrogate	returns string "\ufffd\ufffd\ufffd"
+lone low surrogate inside text	returns string "a\ufffd\ufffd\ufffdb"
+surrogate pair	returns string "\ud83d\ude00"
+string with NUL	returns string "a\u0000b"
+non-ASCII string	returns string "za\u017c\u00f3\u0142\u0107"
+String object with a lone surrogate	returns string "\ufffd\ufffd\ufffd"
+plain object	returns string "[object Object]"
+object with logging valueOf and toString	returns string "from toString" [toString]
+object whose toString throws	throws Error: toString threw [toString]
+object with Symbol.toPrimitive	returns string "primitive" [toPrimitive string]
+Number object	returns string "3"
+String object	returns string "boxed"
+Boolean object false	returns string "false"
+Date 0	returns string "1970-01-01T00:00:00.000Z"
+function	returns string "function () {}"
+object with name	returns string "[object Object]"
+object with logging name getter	returns string "[object Object]"
+object whose name getter throws	returns string "[object Object]"
+object inheriting name	returns string "[object Object]"
+object with name undefined	returns string "[object Object]"
+object with name 5	returns string "[object Object]"
+object with a lone surrogate name	returns string "[object Object]"
+object with type, class and two_words	returns string "[object Object]"
+object with lone surrogates in type, class and two_words	returns string "[object Object]"
+object logging reads of every spelling of the fields	returns string "[object Object]"
+strict function returning this	returns string "function () {\n          'use strict';\n          return this;\n        }"
+arrow function returning 1	returns string "() => 1"
+function that throws	returns string "() => {\n        throw new Error('callback threw');\n      }"
+class	returns string "class {}"
+bound strict function returning this	returns string "function () { [native code] }"
+Proxy of a strict function returning this	returns string "function () { [native code] }"
+async function	returns string "async () => 1"
+array	returns string ""
+array of strings	returns string "a,b"
+array of numbers	returns string "1,2"
+array with a lone surrogate	returns string "\ufffd\ufffd\ufffd,a\ufffd\ufffd\ufffdb"
+array with a hole	returns string ",a"
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a string
+array with a logging element getter	returns string "a,b" [get 0]
+array with a logging Symbol.iterator	returns string "a"
+array subclass instance	returns string "a"
+frozen array	returns string "a"
+Proxy of an array	returns string "a"
+array-like object	returns string "[object Object]"
+Set	returns string "[object Set]"
+generator object	returns string "[object Generator]"
+ArrayBuffer	returns string "[object ArrayBuffer]"
+Uint8Array	returns string "1,2"
+Uint8Array over part of a buffer	returns string "2,3"
+Int16Array	returns string "1,2"
+DataView	returns string "[object DataView]"
+SharedArrayBuffer	returns string "[object SharedArrayBuffer]"
+detached ArrayBuffer	returns string "[object ArrayBuffer]"
+other resource	returns string "[object Object]"
+Object.create(instance)	returns resource the instance
+Object.create(Object.create(instance))	returns resource the instance
+object whose prototype is set to the instance	returns resource the instance
+new F() where F.prototype is the instance	returns resource the instance
+Object.create(other resource)	returns string "[object Object]"
+the prototype	returns string "[object Object]"
+Object.create(the prototype)	returns string "[object Object]"
+instance with a plain object as prototype	returns resource the instance
+instance with a null prototype	returns resource the instance
+frozen instance	returns resource the instance
+Proxy of the instance	returns string "[object Object]"
+Object.create(Proxy of the instance)	returns string "[object Object]"
+Proxy whose getPrototypeOf trap returns the instance	returns string "[object Object]"
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+[struct or string]
+instance	returns struct undefined
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ParityName or string'.
+undefined	returns struct undefined
+null	returns struct undefined
+true	returns string "true"
+false	returns string "false"
+number	returns string "1"
+number 0	returns string "0"
+number -0	returns string "0"
+number 1.5	returns string "1.5"
+NaN	returns string "NaN"
+Infinity	returns string "Infinity"
+number 2 ** 53	returns string "9007199254740992"
+string	returns string "x"
+empty string	returns string ""
+numeric string	returns string "12"
+string "true"	returns string "true"
+symbol	throws TypeError: Cannot convert a Symbol value to a string
+bigint	returns string "1"
+lone high surrogate	returns string "\ufffd\ufffd\ufffd"
+lone low surrogate inside text	returns string "a\ufffd\ufffd\ufffdb"
+surrogate pair	returns string "\ud83d\ude00"
+string with NUL	returns string "a\u0000b"
+non-ASCII string	returns string "za\u017c\u00f3\u0142\u0107"
+String object with a lone surrogate	returns struct undefined
+plain object	returns struct undefined
+object with logging valueOf and toString	returns struct undefined
+object whose toString throws	returns struct undefined
+object with Symbol.toPrimitive	returns struct undefined
+Number object	returns struct undefined
+String object	returns struct undefined
+Boolean object false	returns struct undefined
+Date 0	returns struct undefined
+function	returns struct ""
+object with name	returns struct "n"
+object with logging name getter	returns struct "n" [get name]
+object whose name getter throws	throws Error: name threw
+object inheriting name	returns struct "inherited"
+object with name undefined	returns struct undefined
+object with name 5	returns struct "5"
+object with a lone surrogate name	returns struct "\ufffd\ufffd\ufffd"
+object with type, class and two_words	returns struct undefined
+object with lone surrogates in type, class and two_words	returns struct undefined
+object logging reads of every spelling of the fields	returns struct undefined
+strict function returning this	returns struct ""
+arrow function returning 1	returns struct ""
+function that throws	returns struct ""
+class	returns struct ""
+bound strict function returning this	returns struct "bound "
+Proxy of a strict function returning this	returns struct ""
+async function	returns struct ""
+array	returns struct undefined
+array of strings	returns struct undefined
+array of numbers	returns struct undefined
+array with a lone surrogate	returns struct undefined
+array with a hole	returns struct undefined
+array with a symbol	returns struct undefined
+array with a logging element getter	returns struct undefined
+array with a logging Symbol.iterator	returns struct undefined
+array subclass instance	returns struct undefined
+frozen array	returns struct undefined
+Proxy of an array	returns struct undefined
+array-like object	returns struct undefined
+Set	returns struct undefined
+generator object	returns struct undefined
+ArrayBuffer	returns struct undefined
+Uint8Array	returns struct undefined
+Uint8Array over part of a buffer	returns struct undefined
+Int16Array	returns struct undefined
+DataView	returns struct undefined
+SharedArrayBuffer	returns struct undefined
+detached ArrayBuffer	returns struct undefined
+other resource	returns struct undefined
+Object.create(instance)	returns struct undefined
+Object.create(Object.create(instance))	returns struct undefined
+object whose prototype is set to the instance	returns struct undefined
+new F() where F.prototype is the instance	returns struct undefined
+Object.create(other resource)	returns struct undefined
+the prototype	returns struct undefined
+Object.create(the prototype)	returns struct undefined
+instance with a plain object as prototype	returns struct undefined
+instance with a null prototype	returns struct undefined
+frozen instance	returns struct undefined
+Proxy of the instance	returns struct undefined
+Object.create(Proxy of the instance)	returns struct undefined
+Proxy whose getPrototypeOf trap returns the instance	returns struct undefined
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+[array or string]
+instance	returns string "[object Object]"
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'Array or string'.
+undefined	returns string "undefined"
+null	returns string "null"
+true	returns string "true"
+false	returns string "false"
+number	returns string "1"
+number 0	returns string "0"
+number -0	returns string "0"
+number 1.5	returns string "1.5"
+NaN	returns string "NaN"
+Infinity	returns string "Infinity"
+number 2 ** 53	returns string "9007199254740992"
+string	returns string "x"
+empty string	returns string ""
+numeric string	returns string "12"
+string "true"	returns string "true"
+symbol	throws TypeError: Cannot convert a Symbol value to a string
+bigint	returns string "1"
+lone high surrogate	returns string "\ufffd\ufffd\ufffd"
+lone low surrogate inside text	returns string "a\ufffd\ufffd\ufffdb"
+surrogate pair	returns string "\ud83d\ude00"
+string with NUL	returns string "a\u0000b"
+non-ASCII string	returns string "za\u017c\u00f3\u0142\u0107"
+String object with a lone surrogate	returns string "\ufffd\ufffd\ufffd"
+plain object	returns string "[object Object]"
+object with logging valueOf and toString	returns string "from toString" [toString]
+object whose toString throws	throws Error: toString threw [toString]
+object with Symbol.toPrimitive	returns string "primitive" [toPrimitive string]
+Number object	returns string "3"
+String object	returns string "boxed"
+Boolean object false	returns string "false"
+Date 0	returns string "1970-01-01T00:00:00.000Z"
+function	returns string "function () {}"
+object with name	returns string "[object Object]"
+object with logging name getter	returns string "[object Object]"
+object whose name getter throws	returns string "[object Object]"
+object inheriting name	returns string "[object Object]"
+object with name undefined	returns string "[object Object]"
+object with name 5	returns string "[object Object]"
+object with a lone surrogate name	returns string "[object Object]"
+object with type, class and two_words	returns string "[object Object]"
+object with lone surrogates in type, class and two_words	returns string "[object Object]"
+object logging reads of every spelling of the fields	returns string "[object Object]"
+strict function returning this	returns string "function () {\n          'use strict';\n          return this;\n        }"
+arrow function returning 1	returns string "() => 1"
+function that throws	returns string "() => {\n        throw new Error('callback threw');\n      }"
+class	returns string "class {}"
+bound strict function returning this	returns string "function () { [native code] }"
+Proxy of a strict function returning this	returns string "function () { [native code] }"
+async function	returns string "async () => 1"
+array	returns array []
+array of strings	returns array ["a", "b"]
+array of numbers	returns array ["1", "2"]
+array with a lone surrogate	returns array ["\ufffd\ufffd\ufffd", "a\ufffd\ufffd\ufffdb"]
+array with a hole	returns array ["undefined", "a"]
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a string
+array with a logging element getter	returns array ["a", "b"] [get 0]
+array with a logging Symbol.iterator	returns array ["a"]
+array subclass instance	returns array ["a"]
+frozen array	returns array ["a"]
+Proxy of an array	returns string "a"
+array-like object	returns string "[object Object]"
+Set	returns string "[object Set]"
+generator object	returns string "[object Generator]"
+ArrayBuffer	returns string "[object ArrayBuffer]"
+Uint8Array	returns string "1,2"
+Uint8Array over part of a buffer	returns string "2,3"
+Int16Array	returns string "1,2"
+DataView	returns string "[object DataView]"
+SharedArrayBuffer	returns string "[object SharedArrayBuffer]"
+detached ArrayBuffer	returns string "[object ArrayBuffer]"
+other resource	returns string "[object Object]"
+Object.create(instance)	returns string "[object Object]"
+Object.create(Object.create(instance))	returns string "[object Object]"
+object whose prototype is set to the instance	returns string "[object Object]"
+new F() where F.prototype is the instance	returns string "[object Object]"
+Object.create(other resource)	returns string "[object Object]"
+the prototype	returns string "[object Object]"
+Object.create(the prototype)	returns string "[object Object]"
+instance with a plain object as prototype	returns string "[object Object]"
+instance with a null prototype	throws TypeError: Cannot convert object to primitive value
+frozen instance	returns string "[object Object]"
+Proxy of the instance	returns string "[object Object]"
+Object.create(Proxy of the instance)	returns string "[object Object]"
+Proxy whose getPrototypeOf trap returns the instance	returns string "[object Object]"
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+[bytes or string]
+instance	returns string "[object Object]"
+missing	throws TypeError: Failed to execute '<method>' on '<probe>': parameter 1 is not of type 'ArrayBuffer or ArrayBufferView or string'.
+undefined	returns string "undefined"
+null	returns string "null"
+true	returns string "true"
+false	returns string "false"
+number	returns string "1"
+number 0	returns string "0"
+number -0	returns string "0"
+number 1.5	returns string "1.5"
+NaN	returns string "NaN"
+Infinity	returns string "Infinity"
+number 2 ** 53	returns string "9007199254740992"
+string	returns string "x"
+empty string	returns string ""
+numeric string	returns string "12"
+string "true"	returns string "true"
+symbol	throws TypeError: Cannot convert a Symbol value to a string
+bigint	returns string "1"
+lone high surrogate	returns string "\ufffd\ufffd\ufffd"
+lone low surrogate inside text	returns string "a\ufffd\ufffd\ufffdb"
+surrogate pair	returns string "\ud83d\ude00"
+string with NUL	returns string "a\u0000b"
+non-ASCII string	returns string "za\u017c\u00f3\u0142\u0107"
+String object with a lone surrogate	returns string "\ufffd\ufffd\ufffd"
+plain object	returns string "[object Object]"
+object with logging valueOf and toString	returns string "from toString" [toString]
+object whose toString throws	throws Error: toString threw [toString]
+object with Symbol.toPrimitive	returns string "primitive" [toPrimitive string]
+Number object	returns string "3"
+String object	returns string "boxed"
+Boolean object false	returns string "false"
+Date 0	returns string "1970-01-01T00:00:00.000Z"
+function	returns string "function () {}"
+object with name	returns string "[object Object]"
+object with logging name getter	returns string "[object Object]"
+object whose name getter throws	returns string "[object Object]"
+object inheriting name	returns string "[object Object]"
+object with name undefined	returns string "[object Object]"
+object with name 5	returns string "[object Object]"
+object with a lone surrogate name	returns string "[object Object]"
+object with type, class and two_words	returns string "[object Object]"
+object with lone surrogates in type, class and two_words	returns string "[object Object]"
+object logging reads of every spelling of the fields	returns string "[object Object]"
+strict function returning this	returns string "function () {\n          'use strict';\n          return this;\n        }"
+arrow function returning 1	returns string "() => 1"
+function that throws	returns string "() => {\n        throw new Error('callback threw');\n      }"
+class	returns string "class {}"
+bound strict function returning this	returns string "function () { [native code] }"
+Proxy of a strict function returning this	returns string "function () { [native code] }"
+async function	returns string "async () => 1"
+array	returns string ""
+array of strings	returns string "a,b"
+array of numbers	returns string "1,2"
+array with a lone surrogate	returns string "\ufffd\ufffd\ufffd,a\ufffd\ufffd\ufffdb"
+array with a hole	returns string ",a"
+array with a symbol	throws TypeError: Cannot convert a Symbol value to a string
+array with a logging element getter	returns string "a,b" [get 0]
+array with a logging Symbol.iterator	returns string "a"
+array subclass instance	returns string "a"
+frozen array	returns string "a"
+Proxy of an array	returns string "a"
+array-like object	returns string "[object Object]"
+Set	returns string "[object Set]"
+generator object	returns string "[object Generator]"
+ArrayBuffer	returns bytes [1, 2]
+Uint8Array	returns bytes [1, 2]
+Uint8Array over part of a buffer	returns bytes [2, 3]
+Int16Array	returns bytes [1, 0, 2, 0]
+DataView	returns bytes [0, 0]
+SharedArrayBuffer	returns bytes [0, 0]
+detached ArrayBuffer	returns bytes []
+other resource	returns string "[object Object]"
+Object.create(instance)	returns string "[object Object]"
+Object.create(Object.create(instance))	returns string "[object Object]"
+object whose prototype is set to the instance	returns string "[object Object]"
+new F() where F.prototype is the instance	returns string "[object Object]"
+Object.create(other resource)	returns string "[object Object]"
+the prototype	returns string "[object Object]"
+Object.create(the prototype)	returns string "[object Object]"
+instance with a plain object as prototype	returns string "[object Object]"
+instance with a null prototype	throws TypeError: Cannot convert object to primitive value
+frozen instance	returns string "[object Object]"
+Proxy of the instance	returns string "[object Object]"
+Object.create(Proxy of the instance)	returns string "[object Object]"
+Proxy whose getPrototypeOf trap returns the instance	returns string "[object Object]"
+revoked Proxy of the instance	throws TypeError: Cannot perform 'get' on a proxy that has been revoked
+
+# A Rust subject that differs from C++ JSG: <subject>\t<value id>\t<outcome>, after a comment
+# saying why. The suite fails once the difference is gone, so the line must then be removed.
+[divergences]

@@ -141,11 +141,19 @@ with a stable operation ID.
 ## Alarms
 
 An object's alarm is in its SQLite database, so the alarm moves with the
-object. An alarm hint in the bucket only tells an instance to load the
-object, and the database decides if the handler runs.
+object. A cluster-wide alarm index (`system/alarms/` in the bucket,
+replicated through the same leader-and-log mechanism as a Durable Object)
+only tells a serving instance to load the object, and the object's own
+database decides if the handler runs.
 
 When an event sets an alarm before its response boundary, workerd does not
-send a successful response until a durable wake entry covers the alarm.
+send a successful response until the alarm index has durably recorded the
+wake entry.
 
-When a leader stops, the other instances divide its objects that have due
-alarms between them, and fire the alarms within 5 seconds.
+When an object's leader stops, the alarm index wakes a surviving instance
+that serves the object's namespace when the alarm comes due. If the
+instance leading the alarm index itself drains gracefully, it hands off
+the index immediately. If it crashes, another instance takes over the
+index once its lease expires (about 20 seconds). Until then, a commit
+that sets a new or earlier alarm waits, on every instance, and fails
+after 42 seconds if takeover has not completed.

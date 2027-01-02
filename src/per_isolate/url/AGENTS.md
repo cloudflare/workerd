@@ -12,11 +12,10 @@ conventions apply; see `src/per_isolate/AGENTS.md`.
 | `ada-backend.ts` | `url_standard`: href plus ada's offsets, sliced by the getters; `ListStore` |
 | `kj-backend.ts` | `url_original`: adapts the native `LegacyUrlHandle` (`api/url.h`) |
 | `urlencoded.ts` | application/x-www-form-urlencoded parsing and serializing, for `ListStore` |
-| `internal-array.ts` | Null-prototype arrays for internal lists |
 | `cpp_exports.ts` | The functions the C++ bridge calls |
 
 The graph is acyclic: `url` requires `backend`, one backend, `runtime-class`
-and `serialization`; the backends require only `backend`, `urlencoded` and
+and `serialization`; the backends require only `backend`, `urlencoded` and the top-level
 `internal-array`.
 
 ## SEMANTICS
@@ -42,9 +41,9 @@ both backends; change the code and the description together.
 - **A URL's store is its query.** Every `ListStore` mutation reserializes
   the URL's query, even one that changes nothing; the `href` and `search`
   setters reload the list. The kj backend's handle is both URL and store.
-- **Internal lists** are made with `internalArray()`: a push onto an
-  ordinary array runs any index setter user code put on `Array.prototype`.
-  Return them to user code through `toUserArray()`.
+- **Internal lists** are made with `internalArray()` (`../internal-array.ts`):
+  a push onto an ordinary array runs any index setter user code put on
+  `Array.prototype`. Return them to user code through `toUserArray()`.
 - Every instance, iterators included, is `markUncloneable()`.
 
 ## THE C++ CONTRACT

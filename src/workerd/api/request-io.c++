@@ -4,7 +4,6 @@
 
 #include "request-io.h"
 
-#include "basics.h"
 #include "http.h"
 
 namespace workerd::api {
@@ -37,12 +36,11 @@ jsg::Promise<jsg::Ref<Response>> RequestIo::fetch(jsg::Lock& js,
   return fetchImpl(js, kj::mv(fetcher), kj::mv(url), kj::mv(requestInit));
 }
 
-jsg::Promise<void> RequestIo::wait(
-    jsg::Lock& js, uint32_t milliseconds, jsg::Ref<AbortSignal> signal) {
+jsg::Promise<void> RequestIo::wait(jsg::Lock& js, uint32_t milliseconds, JsAbortSignal signal) {
   requireCurrent();
   auto& context = IoContext::current();
   return context.awaitIo(
-      js, signal->wrap(js, context.afterLimitTimeout(milliseconds * kj::MILLISECONDS)));
+      js, signal.wrap(js, context.afterLimitTimeout(milliseconds * kj::MILLISECONDS)));
 }
 
 void RequestIo::logUncaughtException(jsg::Lock& js, jsg::JsValue error) {

@@ -5,24 +5,21 @@
 // How a write's output reaches the readable. The codec runs eagerly, so one
 // write can produce megabytes, and a default read gets a bounded piece of it
 // (ledger #16): under TypeScript the sink moves the output into the
-// readable's queue as 64 KiB chunks before the write settles; under C++ it
-// waits in the codec's buffer and each read takes the internal-stream read
-// buffer's worth, 4 KiB or 16 KiB under the updated-auto-allocate-chunk-size
-// autogate. A BYOB read fills its view in both. A write's output is never
-// held whole in JS beside the codec's copy of it.
+// readable's queue before the write settles, as 64 KiB chunks with or
+// without spec_compliant_streams; under C++ it waits in the
+// codec's buffer and each read takes the internal-stream read buffer's
+// worth, 4 KiB. A BYOB read fills its view in both. A write's output is
+// never held whole in JS beside the codec's copy of it.
 
-import { strictEqual, ok, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { strictEqual, rejects } from 'node:assert';
+import { tsSpec, usingTsImpl } from 'which-impl';
 import { pump } from 'round-trip';
 
 const kTsPiece = 64 * 1024;
+const kCppPiece = 4096;
 
 function checkPieceSize(n) {
-  if (usingTsImpl) {
-    strictEqual(n, kTsPiece);
-  } else {
-    ok(n === 4096 || n === 16 * 1024, `C++ read size ${n}`);
-  }
+  strictEqual(n, usingTsImpl ? kTsPiece : kCppPiece);
 }
 
 // Period-251 pattern: a misplaced or repeated piece would be detected at
@@ -115,12 +112,13 @@ export const concurrentReadsTakeConsecutivePieces = {
     const a = await first;
     checkPieceSize(a.value.byteLength);
     checkPattern(a.value, 0);
-    if (usingTsImpl) {
+    if (tsSpec) {
       const b = await second;
       strictEqual(b.value.byteLength, kTsPiece);
       checkPattern(b.value, kTsPiece);
     } else {
-      // Ledger #14: a second concurrent default read rejects under C++.
+      // Ledger #14: a second concurrent default read rejects under C++,
+      // and under TypeScript without spec_compliant_streams.
       await rejects(second, TypeError);
     }
   },
@@ -149,8 +147,9 @@ export const teeBranchesReceiveBoundedPieces = {
 export const trailingJunkAfterLargeOutput = {
   async test() {
     // Ledger #17: output produced before a trailing-junk error reaches the
-    // waiting reads under TypeScript, one piece each, before the error;
-    // C++ rejects the waiting read (and the second concurrent read, #14).
+    // waiting reads under TypeScript with spec_compliant_streams, one piece
+    // each, before the error; C++, and TypeScript without the flag, reject
+    // the waiting read (and the second concurrent read, #14).
     const size = 1024 * 1024;
     const compressed = await pump(new CompressionStream('gzip'), [
       pattern(size),
@@ -168,7 +167,7 @@ export const trailingJunkAfterLargeOutput = {
       name: 'TypeError',
       message: 'Trailing bytes after end of compressed data',
     });
-    if (usingTsImpl) {
+    if (tsSpec) {
       const a = await first;
       strictEqual(a.value.byteLength, kTsPiece);
       checkPattern(a.value, 0);

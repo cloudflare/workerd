@@ -4,6 +4,7 @@ load("//:build/wd_cc_library.bzl", "wd_cc_library")
 load("//:build/wd_test.bzl", "wd_test")
 
 TEST_FIXTURE_DEPS = [
+    ":termination-trigger",
     "//src/workerd/io",
     "//src/workerd/io:worker-entrypoint",
     "//src/workerd/jsg",
@@ -13,6 +14,25 @@ TEST_FIXTURE_DEPS = [
     "@capnp-cpp//src/kj:kj-async-core",
     "@capnp-cpp//src/kj:kj-async-io",
 ]
+
+wd_cc_library(
+    name = "termination-trigger",
+    hdrs = ["termination-trigger.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/workerd/jsg",
+        "//src/workerd/jsg:script",
+        "//src/workerd/util:thread-scopes",
+    ],
+)
+
+wd_cc_library(
+    name = "guarded-response",
+    testonly = True,
+    hdrs = ["guarded-response.h"],
+    visibility = ["//visibility:public"],
+    deps = ["@capnp-cpp//src/capnp:capnp-rpc"],
+)
 
 wd_cc_library(
     name = "bench-tools",
@@ -54,6 +74,17 @@ kj_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [":bench-tools"],
+)
+
+wd_cc_library(
+    name = "forwarding-web-socket",
+    testonly = True,
+    hdrs = ["forwarding-web-socket.h"],
+    visibility = [
+        "//src/workerd/api:__pkg__",
+        "//src/workerd/io:__pkg__",
+    ],
+    deps = ["@capnp-cpp//src/kj/compat:kj-http"],
 )
 
 # Calls kj::setupAsyncIo(). The I/O backend is meant to be the BINARY's choice (kj_test and
@@ -154,19 +185,6 @@ wd_cc_benchmark(
     deps = [
         ":test-fixture",
         "//src/workerd/util",
-    ],
-)
-
-wd_cc_benchmark(
-    name = "bench-zlib",
-    srcs = [
-        "bench-zlib.c++",
-        "zlib-rs-shim.c++",
-        "zlib-rs-shim.h",
-    ],
-    deps = [
-        "//src/rust/zlib-rs",
-        "@zlib",
     ],
 )
 

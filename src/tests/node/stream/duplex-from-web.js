@@ -8,7 +8,7 @@
 import { Duplex, Readable, Writable } from 'node:stream';
 import { Buffer } from 'node:buffer';
 import { strictEqual, deepStrictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 function once(emitter, event) {
   return new Promise((resolve) => emitter.once(event, resolve));
@@ -185,7 +185,7 @@ export const fromWebPairLockedReadableLeavesWriterLocked = {
     readable.getReader();
     throws(() => Duplex.fromWeb({ readable, writable }), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'Cannot get a reader for a stream that is locked'
         : 'This ReadableStream is currently locked to a reader.',
     });

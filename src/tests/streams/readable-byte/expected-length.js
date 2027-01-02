@@ -11,9 +11,7 @@
 // converts any uint64_t (ledger #35). A bigint must fit in a uint64.
 // Anything else goes through ToNumber (an object's valueOf runs once), must
 // be finite and non-negative, and is truncated: 1.5 is 1, '5' is 5, null is
-// 0. Every failure is a TypeError. C++ lets the number 2 ** 64 through its
-// range check to a cast whose result is undefined, so that one value is
-// asserted for TypeScript only.
+// 0. Every failure is a TypeError.
 //
 // DIVERGENCE (ledger #42), by design: TS also holds the source to the
 // declared length as an exact total of what it delivers through enqueue(),
@@ -42,7 +40,7 @@
 // connection lost.'
 
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 function byteSource(expectedLength, byteCount = 0) {
   return new ReadableStream({
@@ -129,10 +127,9 @@ export const byteSourceExpectedLengthCoercion = {
 
 export const byteSourceExpectedLengthRange = {
   test() {
-    for (const value of [2n ** 64n, 2 ** 65]) {
+    for (const value of [2n ** 64n, 2 ** 64, 2 ** 65]) {
       throws(() => byteSource(value), TypeError);
     }
-    if (usingTsImpl) throws(() => byteSource(2 ** 64), TypeError);
   },
 };
 
@@ -173,7 +170,9 @@ const respondFive = {
   },
 };
 
-// DIVERGENCE (ledger #42)
+// DIVERGENCE (ledger #42): TypeScript with spec_compliant_streams holds
+// a byte source to its expectedLength; C++ does not, nor does TypeScript
+// without the flag.
 export const byteSourceExpectedLengthContract = {
   async test() {
     const deliverFive = {
@@ -182,7 +181,7 @@ export const byteSourceExpectedLengthContract = {
     };
     for (const [name, deliver] of Object.entries(deliverFive)) {
       const { controller, reader, read } = await pendingByobRead(4);
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => deliver(controller), OVERFLOW, name);
         await rejects(read, OVERFLOW);
         await rejects(reader.closed, OVERFLOW);
@@ -206,7 +205,7 @@ export const byteSourceExpectedLengthContract = {
     {
       const { controller, reader, read } = await pendingByobRead(4);
       controller.byobRequest.respond(2);
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => controller.close(), UNDERFLOW);
         strictEqual((await read).value.byteLength, 2);
         await rejects(reader.closed, UNDERFLOW);
@@ -233,12 +232,12 @@ async function teeWithHeldByobRequest(expectedLength) {
   return { controller, branches };
 }
 
-// DIVERGENCE (ledger #42)
+// DIVERGENCE (ledger #42), as above.
 export const byteSourceExpectedLengthHeldRequest = {
   async test() {
     for (const [name, deliver] of Object.entries(respondFive)) {
       const { controller, branches } = await teeWithHeldByobRequest(4);
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => deliver(controller), OVERFLOW, name);
         for (const branch of branches) {
           await rejects(branch.getReader().read(), OVERFLOW);
@@ -269,7 +268,7 @@ export const byteSourceExpectedLengthHeldRequest = {
     {
       const { controller, branches } = await teeWithHeldByobRequest(4);
       controller.byobRequest.respond(2);
-      if (usingTsImpl) {
+      if (tsSpec) {
         throws(() => controller.close(), UNDERFLOW);
         for (const branch of branches) {
           await rejects(branch.getReader().read(), UNDERFLOW);
@@ -321,10 +320,12 @@ function requestWith(body) {
   return new Request('http://example.org', { method: 'POST', body });
 }
 
-// DIVERGENCE (ledger #44)
+// DIVERGENCE (ledger #44): TypeScript with spec_compliant_streams gives
+// forks made before any read the declared length; C++ gives tee branches
+// none, as TypeScript does without the flag.
 export const byteSourceForkBeforeReadKeepsLength = {
   async test(ctrl, env) {
-    const expected = usingTsImpl ? '10' : 'null';
+    const expected = tsSpec ? '10' : 'null';
     const [a, b] = tenByteSource().tee();
     const [c, d] = a.tee();
     for (const request of [
@@ -388,7 +389,8 @@ export const byteSourceForkAfterReadSendsChunked = {
     }
 
     // A branch read, then teed again: its branches go out chunked, while
-    // its unread sibling keeps the declared length in TypeScript.
+    // its unread sibling keeps the declared length in TypeScript with
+    // spec_compliant_streams.
     {
       const [a, b] = tenByteSource().tee();
       strictEqual(await readFive(a), '01234');
@@ -397,7 +399,7 @@ export const byteSourceForkAfterReadSendsChunked = {
         deepStrictEqual(await post(env, request), ['null', '56789']);
       }
       deepStrictEqual(await post(env, requestWith(b)), [
-        usingTsImpl ? '10' : 'null',
+        tsSpec ? '10' : 'null',
         '0123456789',
       ]);
     }

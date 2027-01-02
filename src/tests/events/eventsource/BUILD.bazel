@@ -1,9 +1,9 @@
 load("//:build/wd_test.bzl", "wd_test")
 
-# The EventSource suite runs the same test modules under four cells: main
-# (reading the C++ streams), main reading the TypeScript streams, opt-in (the
-# dateless flags that change the surface) and legacy (the semantic flags
-# turned off).
+# The EventSource suite runs the same test modules under five cells: main
+# (reading the C++ streams), main reading the TypeScript streams with and
+# without spec_compliant_streams, opt-in (the dateless flags that change the
+# surface) and legacy (the semantic flags turned off).
 #
 # All but the legacy cell are large: their tests wait out real reconnection
 # delays, about 11 s in all, which a loaded machine can stretch past a medium
@@ -26,6 +26,12 @@ wd_test(
     size = "large",
     src = "eventsource-ts-streams.wd-test",
     args = ["--experimental"],
+    data = eventsource_suite_srcs,
+)
+
+wd_test(
+    size = "large",
+    src = "eventsource-ts-streams-compat.wd-test",
     data = eventsource_suite_srcs,
 )
 

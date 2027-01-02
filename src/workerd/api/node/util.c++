@@ -4,6 +4,7 @@
 #include "util.h"
 
 #include <workerd/api/mimetype-js.h>
+#include <workerd/api/per-isolate-bootstrap.h>
 #include <workerd/io/features.h>
 #include <workerd/io/io-context.h>
 #include <workerd/io/tracer.h>
@@ -85,18 +86,13 @@ jsg::JsValue UtilModule::parseMimeType(jsg::Lock& js, jsg::JsString input) {
   return js.undefined();
 }
 
-jsg::JsString UtilModule::serializeMimeType(jsg::Lock& js,
-    jsg::JsString type,
-    jsg::JsString subtype,
-    jsg::JsObject params,
-    int paramCount) {
-  KJ_REQUIRE(paramCount >= 0);
-  return serializeMimeTypeFromJs(js, type, subtype, params, paramCount);
+jsg::JsString UtilModule::serializeMimeType(
+    jsg::Lock& js, jsg::JsString type, jsg::JsString subtype, jsg::JsArray params) {
+  return serializeMimeTypeFromJs(js, type, subtype, params);
 }
 
-jsg::JsString UtilModule::serializeMimeParams(jsg::Lock& js, jsg::JsObject params, int paramCount) {
-  KJ_REQUIRE(paramCount >= 0);
-  return serializeMimeParamsFromJs(js, params, paramCount);
+jsg::JsString UtilModule::serializeMimeParams(jsg::Lock& js, jsg::JsArray params) {
+  return serializeMimeParamsFromJs(js, params);
 }
 
 bool UtilModule::isMimeToken(kj::String s) {
@@ -109,6 +105,14 @@ bool UtilModule::isMimeParamValue(kj::String s) {
 
 void UtilModule::markUncloneable(jsg::Lock& js, jsg::JsObject value) {
   value.setPrivate(js, jsg::JS_SERIALIZE_MODE_KEY, js.num(jsg::JS_SERIALIZE_MODE_UNCLONEABLE));
+}
+
+jsg::JsValue UtilModule::getRuntimeClassHelpers(jsg::Lock& js) {
+  return requireBootstrapExport(js, "runtime-class"_kj);
+}
+
+jsg::JsValue UtilModule::getSerializationHelpers(jsg::Lock& js) {
+  return requireBootstrapExport(js, "serialization"_kj);
 }
 
 #define V(Type)                                                                                    \
@@ -135,12 +139,16 @@ kj::Array<UtilModule::CallSiteEntry> UtilModule::getCallSites(
     JSG_REQUIRE(f >= 1 && f <= 200, Error, "Frame count should be between 1 and 200 inclusive."_kj);
   }
 
-  auto stack = v8::StackTrace::CurrentStackTrace(js.v8Isolate, frames.orDefault(10) + 1);
+  // Frame 0 is the JS wrapper in node:util; skip it. Request frames + 2 so up
+  // to frames + 1 caller frames are returned.
+  auto stack = v8::StackTrace::CurrentStackTrace(js.v8Isolate, frames.orDefault(10) + 2);
   const int frameCount = stack->GetFrameCount();
   auto objects = kj::Vector<CallSiteEntry>();
-  objects.reserve(frameCount - 1);
+  if (frameCount > 1) {
+    objects.reserve(frameCount - 1);
+  }
 
-  for (int i = 0; i < frameCount; ++i) {
+  for (int i = 1; i < frameCount; ++i) {
     auto stack_frame = stack->GetFrame(js.v8Isolate, i);
 
     auto function_name = stack_frame->GetFunctionName();

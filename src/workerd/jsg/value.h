@@ -532,6 +532,7 @@ class OptionalWrapper {
     }
   }
 
+  // TypeWrapperOps::unwrap() does the same for an Optional without calling this, so change both.
   template <typename U>
   kj::Maybe<Optional<U>> tryUnwrap(this auto&& self,
       Lock& js,
@@ -633,8 +634,13 @@ class MaybeWrapper {
       // There was a bug in the initial version of this method that failed to correctly handle
       // the following tryUnwrap returning a nullptr because of an incorrect type. The
       // noSubstituteNull compatibility flag is needed to fix that.
-      return self.tryUnwrap(js, context, handle, static_cast<kj::Decay<U>*>(nullptr), parentObject)
-          .map([](auto&& value) -> kj::Maybe<U> { return kj::fwd<decltype(value)>(value); });
+      kj::Maybe<kj::Maybe<U>> result;
+      auto unwrapped =
+          self.tryUnwrap(js, context, handle, static_cast<kj::Decay<U>*>(nullptr), parentObject);
+      KJ_IF_SOME(value, unwrapped) {
+        result.emplace(kj::fwd<RemoveMaybe<decltype(unwrapped)>>(value));
+      }
+      return result;
     } else {
       return self.tryUnwrap(js, context, handle, static_cast<kj::Decay<U>*>(nullptr), parentObject);
     }
@@ -712,7 +718,9 @@ class OneOfWrapper {
         return true;
       }
     } else if constexpr (Predicate<kj::Decay<U>>::value) {
-      KJ_IF_SOME(val, self.tryUnwrap(js, context, in, static_cast<U*>(nullptr), kj::none)) {
+      // A Maybe given to KJ_IF_SOME as an rvalue is moved first, so this one gets a name.
+      auto maybe = self.tryUnwrap(js, context, in, static_cast<U*>(nullptr), kj::none);
+      KJ_IF_SOME(val, maybe) {
         out.template init<U>(kj::mv(val));
         return true;
       }
@@ -791,7 +799,10 @@ class OneOfWrapper {
     //   believe this is actually what the Web IDL spec prescribes anyway, but verify.
     //
     // TODO(someday): Prove that this is the same algorithm as the one defined by Web IDL.
-    kj::OneOf<U...> result;
+
+    // `maybe` is returned on every path, so that it is built in the caller's variable.
+    kj::Maybe<kj::OneOf<U...>> maybe;
+    auto& result = maybe.emplace();
     if (self.template unwrapHelper<IsResourceType>(js, context, handle, result) ||
         self.template unwrapHelper<IsFallibleType>(js, context, handle, result) ||
         (handle->IsBoolean() &&
@@ -803,9 +814,10 @@ class OneOfWrapper {
         (self.template unwrapHelper<IsStringType>(js, context, handle, result)) ||
         (self.template unwrapHelper<IsNumericType>(js, context, handle, result)) ||
         (self.template unwrapHelper<IsBooleanType>(js, context, handle, result))) {
-      return kj::mv(result);
+      return maybe;
     }
-    return kj::none;
+    maybe = kj::none;
+    return maybe;
   }
 };
 
@@ -1129,7 +1141,7 @@ class DictWrapper {
     auto builder = kj::heapArrayBuilder<typename Dict<V, K>::Field>(length);
     for (auto i: kj::zeroTo(length)) {
       v8::Local<v8::String> name = check(check(names->Get(context, i))->ToString(context));
-      v8::Local<v8::Value> value = check(object->Get(context, name));
+      v8::Local<v8::Value> value = getProperty(js.v8Isolate, context, object, name);
 
       if constexpr (kj::isSameType<K, kj::String>()) {
         auto strName = JsString(name).toString(js);

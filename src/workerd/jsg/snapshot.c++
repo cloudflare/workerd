@@ -15,9 +15,51 @@
 
 namespace workerd::jsg {
 
+namespace {
+
+// The private property linkReferencedWrappers() gives an owner's wrapper.
+v8::Local<v8::Private> referencedWrappersKey(v8::Isolate* isolate) {
+  return v8::Private::ForApi(isolate, v8StrIntern(isolate, "jsg:snapshotReferencedWrappers"_kj));
+}
+
+}  // namespace
+
 SnapshotArtifact::~SnapshotArtifact() noexcept(false) {
   // v8::SnapshotCreator::CreateBlob() allocates the data with `new[]` and hands over ownership.
   delete[] blob.data;
+}
+
+void WrappablesSerializeMetadata::linkReferencedWrappers(
+    v8::Isolate* isolate, HeapTracer& tracer, v8::Local<v8::Context> context) {
+  struct Link {
+    v8::Local<v8::Object> owner;
+    kj::Vector<v8::Local<v8::Value>> referenced;
+  };
+  // Handles only, while iterating: an allocation on the V8 heap could start a GC that sweeps a
+  // wrapper the iteration has yet to reach. The handles keep the wrappers alive afterwards.
+  kj::Vector<Link> links;
+  tracer.forEachLiveWrapper(
+      [&](Wrappable& wrappable, v8::Object::Wrappable&, v8::CppHeapPointerTag) {
+    auto references = wrappable.snapshotReferences();
+    if (references.size() == 0) return;
+    KJ_IF_SOME(owner, wrappable.tryGetHandle(isolate)) {
+      kj::Vector<v8::Local<v8::Value>> referenced;
+      for (auto reference: references) {
+        // tryGetHandle() only reads, though it is not const.
+        KJ_IF_SOME(handle, const_cast<Wrappable*>(reference)->tryGetHandle(isolate)) {
+          referenced.add(handle);
+        }
+      }
+      if (referenced.size() > 0) {
+        links.add(Link{.owner = owner, .referenced = kj::mv(referenced)});
+      }
+    }
+  });
+  auto key = referencedWrappersKey(isolate);
+  for (auto& link: links) {
+    auto array = v8::Array::New(isolate, link.referenced.begin(), link.referenced.size());
+    check(link.owner->SetPrivate(context, key, array));
+  }
 }
 
 // The zygote's half of the live-wrappable transfer, under the isolate lock and before
@@ -154,6 +196,8 @@ void WrappableDeserializeMetadata::preallocateCppgcShims(Lock& js,
 }
 
 void WrappableDeserializeMetadata::relinkReferences(const SnapshotArtifact& artifact) {
+  auto context = isolate->GetCurrentContext();
+  auto key = referencedWrappersKey(isolate);
   for (auto i: kj::indices(slots)) {
     auto& references = artifact.liveWrappables[i].references;
     if (references.size() == 0 || !slots[i].linked) continue;
@@ -166,6 +210,11 @@ void WrappableDeserializeMetadata::relinkReferences(const SnapshotArtifact& arti
       restored.add(target);
     }
     instances[i]->snapshotRelink(restored.finish());
+    KJ_IF_SOME(wrapper, instances[i]->tryGetHandle(isolate)) {
+      // The edge served only the serializer; the instance holds its references from here on.
+      // Deleting a private property calls no JavaScript and cannot fail on a wrapper.
+      check(wrapper->DeletePrivate(context, key));
+    }
   }
 }
 

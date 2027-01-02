@@ -42,9 +42,12 @@ export function plain(env) {
   return { label: () => env.label, key: env.key };
 }
 
-// Holds an object no snapshot carries: an aborted AbortSignal.
+// Holds an object no snapshot carries: a decoder with the first byte of a two-byte character
+// pending.
 export function unclonable() {
-  return { signal: AbortSignal.abort() };
+  const decoder = new TextDecoder();
+  decoder.decode(new Uint8Array([0xc3]), { stream: true });
+  return { decoder };
 }
 
 // Maps a virtual host to the inner fetcher and keeps only its address, so that nothing the

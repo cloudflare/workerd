@@ -48,9 +48,7 @@ jsg::JsValue BootstrapUtils::mimeTypeSerialize(
       subtype.tryCast<jsg::JsString>(), TypeError, "mimeTypeSerialize() expects a string subtype");
   auto list = JSG_REQUIRE_NONNULL(
       params.tryCast<jsg::JsArray>(), TypeError, "mimeTypeSerialize() expects a parameter array");
-  JSG_REQUIRE(list.size() % 2 == 0, TypeError,
-      "mimeTypeSerialize() expects a name and a value for each parameter");
-  return serializeMimeTypeFromJs(js, typeStr, subtypeStr, list, list.size() / 2);
+  return serializeMimeTypeFromJs(js, typeStr, subtypeStr, list);
 }
 
 jsg::JsValue BootstrapUtils::base64(jsg::Lock& js, jsg::JsValue input, Base64Decode decode) {

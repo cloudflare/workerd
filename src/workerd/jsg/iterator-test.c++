@@ -340,6 +340,22 @@ KJ_TEST("AsyncGenerator works") {
                "{ yield 'a'; yield 'b'; }())",
       "undefined", "undefined");
 
+  // Symbol.asyncIterator is read once, and Symbol.iterator only after it, so a getter for the first
+  // can still change the second.
+  e.expectEval(R"(
+    let reads = 0;
+    const iterable = {
+      get [Symbol.asyncIterator]() {
+        reads++;
+        this[Symbol.iterator] = function*() { yield 'a'; yield 'b'; };
+        return undefined;
+      },
+      [Symbol.iterator]() { throw new Error('replaced'); },
+    };
+    [asyncGeneratorTest(iterable), reads].join();
+  )",
+      "string", "2,1");
+
   // e.expectEval("manualAsyncGeneratorTestThrow(async function* foo() { yield 'a'; yield 'b'; }())",
   //     "undefined", "undefined");
 

@@ -13,14 +13,16 @@
 // - Lone surrogates in an argument become three U+FFFD characters each, the result of converting
 //   them to UTF-8 and back.
 //
-// Besides the native calls, which take strings and objects with a null prototype, the code uses
-// only language syntax: string indexing, `length`, operators, and objects with a null prototype.
-// It calls no built-in methods and reads no globals, so user code that patches built-ins after
-// this module loads can't change its results.
+// Besides the native calls, which take strings and arrays or objects with a null prototype, the
+// code uses only language syntax (string indexing, `length`, operators, and null-prototype
+// objects/arrays) and a few references captured at load time (`TypeError`, `Object.setPrototypeOf`).
+// It calls no built-in methods and reads no globals after load, so user code that patches
+// built-ins after this module loads can't change its results.
 
 import { default as utilImpl } from 'node-internal:util';
 
 const TypeErrorCtor = TypeError;
+const setPrototypeOf = Object.setPrototypeOf;
 
 // The errors below match the ones the runtime throws for its built-in types.
 function illegalInvocation(): TypeError {
@@ -154,12 +156,20 @@ function listOf<T>(length: number, item: (i: number) => T): List<T> {
 // the order of the parameters after one is deleted.
 class ParamTable {
   // The entries as node-internal:util takes them: the key of entry `i` at `2 * i`, its value next.
-  #items = { __proto__: null } as unknown as Record<number, string>;
-  #size = 0;
+  // An array with a null prototype so that writing past the end can't reach a setter on
+  // Array.prototype or Object.prototype, while its own length tracks the entries without a separate
+  // count.
+  #items: string[];
   #index = { __proto__: null } as unknown as Record<string, number | undefined>;
 
+  constructor() {
+    const items: string[] = [];
+    setPrototypeOf(items, null);
+    this.#items = items;
+  }
+
   get size(): number {
-    return this.#size;
+    return this.#items.length / 2;
   }
 
   get(key: string): string | undefined {
@@ -170,56 +180,51 @@ class ParamTable {
   // Adds the entry unless the key is already present.
   add(key: string, value: string): void {
     if (this.#index[key] !== undefined) return;
-    const i = this.#size;
-    this.#index[key] = i;
-    this.#items[2 * i] = key;
-    this.#items[2 * i + 1] = value;
-    this.#size = i + 1;
+    const len = this.#items.length;
+    this.#index[key] = len / 2;
+    this.#items[len] = key;
+    this.#items[len + 1] = value;
   }
 
-  // Removes the entry's properties instead of leaving them behind, so that a long-lived table
+  // Truncates the array instead of leaving trailing entries behind, so that a long-lived table
   // that sets and deletes many distinct keys doesn't keep growing.
   delete(key: string): void {
     const i = this.#index[key];
     if (i === undefined) return;
     // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
     delete this.#index[key];
-    const last = this.#size - 1;
+    const last = this.#items.length / 2 - 1;
     if (i < last) {
       const lastKey = this.#items[2 * last] as string;
       this.#items[2 * i] = lastKey;
       this.#items[2 * i + 1] = this.#items[2 * last + 1] as string;
       this.#index[lastKey] = i;
     }
-    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-    delete this.#items[2 * last];
-    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-    delete this.#items[2 * last + 1];
-    this.#size = last;
+    this.#items.length = 2 * last;
   }
 
   // Copies of the entries, for iterators.
   keys(): List<string> {
-    return listOf(this.#size, (i) => this.#items[2 * i] as string);
+    return listOf(this.size, (i) => this.#items[2 * i] as string);
   }
 
   values(): List<string> {
-    return listOf(this.#size, (i) => this.#items[2 * i + 1] as string);
+    return listOf(this.size, (i) => this.#items[2 * i + 1] as string);
   }
 
   entries(): List<string[]> {
-    return listOf(this.#size, (i) => [
+    return listOf(this.size, (i) => [
       this.#items[2 * i] as string,
       this.#items[2 * i + 1] as string,
     ]);
   }
 
   serialize(): string {
-    return utilImpl.serializeMimeParams(this.#items, this.#size);
+    return utilImpl.serializeMimeParams(this.#items);
   }
 
   serializeWith(type: string, subtype: string): string {
-    return utilImpl.serializeMimeType(type, subtype, this.#items, this.#size);
+    return utilImpl.serializeMimeType(type, subtype, this.#items);
   }
 }
 

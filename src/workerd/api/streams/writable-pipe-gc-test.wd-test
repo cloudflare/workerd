@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  v8Flags = ["--expose-gc"],
+  services = [
+    (name = "writable-pipe-gc", worker = (
+      compatibilityFlags = [
+        "nodejs_compat",
+        "pipe_to_backward_propagation",
+        "streams_enable_constructors",
+      ],
+      modules = [(name = "worker", esModule = embed "writable-pipe-gc-test.js")],
+    )),
+    (name = "writable-pipe-legacy-backward", worker = (
+      compatibilityFlags = [
+        "nodejs_compat",
+        "no_pipe_to_backward_propagation",
+        "streams_enable_constructors",
+        "writable_stream_spec_compliant_writer",
+      ],
+      modules = [(name = "worker", esModule = embed "writable-pipe-gc-test.js")],
+    )),
+  ],
+);

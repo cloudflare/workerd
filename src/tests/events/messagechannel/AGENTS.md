@@ -53,9 +53,16 @@ dictionary PostMessageOptions { sequence<any> transfer = []; };
 
 ## Core semantics
 
-- **Transfer:** unsupported. A non-empty transfer list throws
-  `Error: Transfer list is not supported`, after the options and every
-  list element have been read and before the message is serialized.
+- **Transfer:** ArrayBuffers only. Once the options and every list
+  element have been read, a list holding the port itself throws a
+  `DataCloneError`, and one holding any other port throws
+  `Error: Transfer list is not supported`, before anything is
+  transferred or the message is serialized. The rest go to the
+  serializer, as with structuredClone(): an ArrayBuffer (or a view's
+  buffer) is detached once the message has been serialized, and anything
+  else throws a `DataCloneError` (a primitive a `TypeError`), leaving the
+  buffers attached. As there, duplicates and detached buffers are
+  accepted (src/tests/structured-clone/AGENTS.md).
   The options' `transfer` may be any iterable, which is stepped to the
   end, as WebIDL converts a `sequence<any>`; JSG took only an array.
   Anything else, `{}` included, throws JSG's TypeError for a non-array.
@@ -114,7 +121,7 @@ pinned everywhere for `node:assert`, `node:test`, `node:util` and
 | `inspect.js` | `util.inspect()` of a port, a channel and `MessagePort.prototype` |
 | `construction.js` | MessagePort not constructible, from a subclass either; `new` required; MessageChannel subclassable |
 | `illegal-invocation.js` | every member brand-checked against every non-port receiver |
-| `post-message-arguments.js` | options conversion errors; accepted empty forms; `transfer` type and iterables; non-empty lists refused; read order; proxied arrays |
+| `post-message-arguments.js` | options conversion errors; accepted empty forms; `transfer` type and iterables; ports refused, ArrayBuffers transferred; read order; proxied arrays |
 | `cloning.js` | SharedArrayBuffer and uncloneable values; closed pairs still serialize; closing during serialization drops the message; the receiver gets a copy; Blob round trip |
 | `delivery.js` | both directions, before and while listening; event shape; deferral and order |
 | `message-event.js` | user-constructed MessageEvent with port `source` and `ports` |
@@ -138,7 +145,6 @@ web workers in HTML files, so only cases from
 Known not to pass:
 
 - `Channel_postMessage_clone_port.any.js`
-- `Channel_postMessage_clone_port_error.any.js`
 - `Channel_postMessage_ports_readonly_array.any.js`
 - `Channel_postMessage_transfer_xsite_incoming_messages.window.js`
 - `Channel_postMessage_with_transfer_incoming_messages.any.js`

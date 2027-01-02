@@ -17,6 +17,15 @@
     WD_CONSUME are made through consume() when invoked on kj::Ptr.
   - `workerd-coroutine-hostile-raii`: flags hostile RAII objects that persist
     across coroutine suspension.
+  - `workerd-ctor-initializer-this-capture`: flags lambdas that capture `this`
+    in a constructor's mem-initializer list, before the object is fully
+    constructed.
+  - `workerd-legacy-abort-signal`: flags names of the C++ AbortSignal and
+    AbortController outside the JsAbortSignal bridge and the files that
+    implement them.
+  - `workerd-legacy-event-dispatch`: flags calls of EventTarget's dispatch and
+    listener methods, and allocation of the event classes moving to the
+    per-isolate bootstrap, outside the JsEventTarget / JsEvent bridge.
   - `workerd-legacy-stream-alloc`: flags direct allocation of the legacy C++
     ReadableStream / WritableStream (`js.alloc<ReadableStream>(...)`) outside
     JsReadableStream::create() / JsWritableStream::create(), the dispatch
@@ -24,6 +33,9 @@
   - `jsg-traced-own`: flags visitForGc() bodies that visit through a kj::Own,
     and moves of whole containers of jsg::TracedOwn, which leave handles traced
     with nothing visiting them.
+  - `workerd-promise-borrow`: flags escaping `kj::Promise` calls that borrow
+    from variant/optional members, weak lookups, or frame-local storage
+    without attaching an owner or canceling inside the variant.
   - `workerd-promise-ignore-result` - warns on superfluous `ignoreResult()`
     calls: on promises that are immediately `co_await`ed, and on
     `capnp::Request::send()` results, which should use `sendIgnoringResult()`
@@ -46,6 +58,8 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//:build/wd_sh_test.bzl", "wd_sh_test")
+load("//build/tools/clang_tidy:clang_tidy.bzl", "clang_tidy_lint")
 load(":test-headers.bzl", "cc_test_headers", "cc_test_toolchain_flags")
 
 filegroup(
@@ -54,8 +68,12 @@ filegroup(
         "angled-includes.c++",
         "consume.c++",
         "coroutine-hostile-raii.c++",
+        "ctor-initializer-this-capture.c++",
         "js-reentry.c++",
+        "legacy-abort-signal.c++",
+        "legacy-event-dispatch.c++",
         "legacy-stream-alloc.c++",
+        "promise-borrow.c++",
         "promise-ignore-result.c++",
         "shared-visit.c++",
         "thread-bound-member.c++",
@@ -75,8 +93,12 @@ filegroup(
         "angled-includes.h",
         "consume.h",
         "coroutine-hostile-raii.h",
+        "ctor-initializer-this-capture.h",
         "js-reentry.h",
+        "legacy-abort-signal.h",
+        "legacy-event-dispatch.h",
         "legacy-stream-alloc.h",
+        "promise-borrow.h",
         "promise-ignore-result.h",
         "shared-visit.h",
         "thread-bound-member.h",
@@ -198,6 +220,96 @@ sh_test(
     ],
 )
 
+# Use the root workspace's matching clang-tidy and plugin. Only the standalone
+# workerd binary bundles its libraries.
+_TIDY_LIBS = [] if repo_name() == "" else ["@//tools:clang-tidy-runfiles"]
+
+sh_test(
+    name = "ctor-initializer-this-capture-test",
+    srcs = ["clang-tidy-test.sh"],
+    args = [
+        "workerd-ctor-initializer-this-capture",
+        "$(rlocationpath @//tools:clang-tidy)",
+        "$(rlocationpath @//tools/clang-tidy:workerd-lint)",
+        "$(rlocationpath :toolchain-flags)",
+        "$(rlocationpath :ctor-initializer-this-capture-negative-test.c++)",
+        "$(rlocationpath :ctor-initializer-this-capture-positive-test.c++)",
+    ],
+    data = [
+        ":ctor-initializer-this-capture-negative-test.c++",
+        ":ctor-initializer-this-capture-positive-test.c++",
+        ":toolchain-flags",
+        "@//tools:clang-tidy",
+        "@//tools/clang-tidy:workerd-lint",
+    ] + _TIDY_LIBS,
+    env = {"CLANG_TIDY_LIBS": "$(rlocationpaths @//tools:clang-tidy-runfiles)"} if _TIDY_LIBS else {},
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+sh_test(
+    name = "promise-borrow-test",
+    srcs = ["clang-tidy-test.sh"],
+    args = [
+        "workerd-promise-borrow",
+        "$(rlocationpath @//tools:clang-tidy)",
+        "$(rlocationpath @//tools/clang-tidy:workerd-lint)",
+        "$(rlocationpath :toolchain-flags)",
+        "$(rlocationpath :promise-borrow-negative-test.c++)",
+        "$(rlocationpath :promise-borrow-positive-test.c++)",
+    ],
+    data = [
+        ":promise-borrow-negative-test.c++",
+        ":promise-borrow-positive-test.c++",
+        ":toolchain-flags",
+        "@//tools:clang-tidy",
+        "@//tools/clang-tidy:workerd-lint",
+    ] + _TIDY_LIBS,
+    env = {"CLANG_TIDY_LIBS": "$(rlocationpaths @//tools:clang-tidy-runfiles)"} if _TIDY_LIBS else {},
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+sh_test(
+    name = "legacy-abort-signal-test",
+    srcs = ["legacy-abort-signal-test.sh"],
+    data = [
+        ":legacy-abort-signal-negative-test.c++",
+        ":legacy-abort-signal-positive-test.c++",
+        ":tests/legacy-abort-signal/workerd/api/basics.h",
+        ":tests/legacy-abort-signal/workerd/api/js-abort-signal.h",
+        ":workerd-lint",
+        "//tools:clang-tidy",
+    ],
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+sh_test(
+    name = "legacy-event-dispatch-test",
+    srcs = ["legacy-event-dispatch-test.sh"],
+    data = [
+        ":legacy-event-dispatch-negative-test.c++",
+        ":legacy-event-dispatch-positive-test.c++",
+        ":workerd-lint",
+        "//tools:clang-tidy",
+    ],
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
 sh_test(
     name = "legacy-stream-alloc-test",
     srcs = ["legacy-stream-alloc-test.sh"],
@@ -221,6 +333,23 @@ sh_test(
         ":shared-visit-negative-test.c++",
         ":shared-visit-positive-test.c++",
         ":workerd-lint",
+        "//tools:clang-tidy",
+    ],
+    tags = ["no-asan"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+wd_sh_test(
+    name = "split-checks-test",
+    size = "small",
+    srcs = ["split-checks-test.sh"],
+    data = [
+        ":split-checks-test.c++",
+        ":workerd-lint",
+        "//build/tools/clang_tidy:clang_tidy_wrapper.sh",
         "//tools:clang-tidy",
     ],
     tags = ["no-asan"],
@@ -370,4 +499,13 @@ sh_test(
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+)
+
+# clang-tidy on what ships: the code that the released binary is built from. It lints nothing
+# until one of its output groups is built, as tools/cross/lint.sh does. It is here rather than
+# beside the binary so that a build that takes these sources as a dependency never analyzes it.
+clang_tidy_lint(
+    name = "released",
+    roots = ["//src/workerd/server:workerd"],
+    tags = ["manual"],
 )

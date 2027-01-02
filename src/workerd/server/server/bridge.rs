@@ -17,6 +17,7 @@
 
 pub use assets_router::mitigations::should_block_image_response;
 
+pub use crate::actor::next_alarm_seq;
 pub use crate::channels::ActorAlarms;
 pub use crate::channels::ActorClassChannel;
 pub use crate::channels::ActorHooks;
@@ -136,7 +137,7 @@ pub mod ffi {
     // =====================================================================================
     // Plain data
 
-    /// A TCP socket bound before the services start, so a worker can learn its own address
+    /// A TCP or UDP socket bound before the services start, so a worker can learn its own address
     /// (`Worker::Api::getInboundListeners()`).
     #[derive(Clone)]
     struct InboundListener {
@@ -173,7 +174,7 @@ pub mod ffi {
 
     struct WorkerSpec {
         name: String,
-        /// The worker's inbound TCP listeners, for `Worker::Api::getInboundListeners()`.
+        /// The worker's inbound TCP and UDP listeners, for `Worker::Api::getInboundListeners()`.
         inbound_listeners: Vec<InboundListener>,
         /// The `env` object: an encoded `Globals` message (compiled-bindings.capnp), in words.
         /// Unused for dynamic workers, whose env is a `Frankenvalue`.
@@ -250,7 +251,7 @@ pub mod ffi {
         report: Vec<u64>,
     }
 
-    /// How a worker's invocations are exported over OTLP (`worker_set_otlp_exporter`).
+    /// How a worker's invocations are exported over OTLP (`new_rust_otlp_span_exporter`).
     struct OtlpExportSettings {
         /// Invocations export their logs too.
         export_logs: bool,
@@ -382,6 +383,13 @@ pub mod ffi {
         multithreaded: bool,
     }
 
+    /// A compatibility flag refusal found while inspecting a config before V8 starts.
+    #[derive(Debug)]
+    struct MultithreadObstacle {
+        service: String,
+        reason: String,
+    }
+
     /// What the binary was built from, as `workerd bench`'s report records it.
     #[namespace = "workerd::server::cli"]
     struct BuildInfo {
@@ -460,6 +468,15 @@ pub mod ffi {
         /// factory built over it, since each holds a reference.
         fn loop_io_new(event_loop: Pin<&mut TokioAsyncIoContext>) -> Result<KjRc<LoopIo>>;
 
+        /// Whether this binary was built with ThreadSanitizer.
+        fn thread_sanitizer_build() -> bool;
+
+        /// Checks the config's Worker compatibility flags before starting V8.
+        fn config_refusals_for_multithreaded(
+            config: &[u64],
+            experimental: bool,
+        ) -> Result<Vec<MultithreadObstacle>>;
+
         /// The worker factory over `config` on `process` and `io`, holding a reference to both,
         /// which it drops after itself, the process's first, and retaining a shared reference to
         /// `config`. An error means the factory could not be built.
@@ -521,6 +538,7 @@ pub mod ffi {
 
     unsafe extern "C++" {
         include!("workerd/server/factory/worker-factory.h");
+        include!("workerd/server/factory/worker-factory-otlp.h");
 
         /// An immutable, atomically refcounted encoded `Config` message (segment table, then
         /// segments, in 8-byte words), shared across worker factories without copying its bytes.
@@ -639,20 +657,10 @@ pub mod ffi {
         /// Compiles `ctx.exports` from an encoded `Globals` message. Called once, after the
         /// server has numbered the worker's loopback channels.
         fn worker_set_ctx_exports(worker: &CompiledWorker, globals: &[u64]) -> Result<()>;
-        /// Installs the exporter for this worker's invocation spans, which hands their requests
-        /// to `exporter` (`otlp_export`), with `settings`. Without a call, the worker exports
-        /// nothing. The server selects eligible workers when it links their services, once per
-        /// worker.
-        fn worker_set_otlp_exporter(
-            worker: &CompiledWorker,
-            exporter: Box<OtlpExportHandle>,
-            settings: &OtlpExportSettings,
-        );
         /// Cancels the worker's requests still in flight (background work past the response: a
         /// `waitUntil()`, a tail worker's event), each of which holds the worker and its I/O
         /// channels; and drops a dynamic worker's tails, which may refer back to the worker that
-        /// loaded it. Releases the worker's OTLP exporter reference too. Called when the server
-        /// unlinks the worker.
+        /// loaded it. Called when the server unlinks the worker.
         fn worker_unlink(worker: &CompiledWorker);
         /// Whether this worker's isolate has exceeded its V8 heap limit and been terminated.
         fn worker_is_condemned(worker: &CompiledWorker) -> bool;
@@ -660,11 +668,22 @@ pub mod ffi {
         /// keeping its isolate alive.
         fn worker_is_idle(worker: &CompiledWorker) -> bool;
         fn worker_watch_termination(worker: &CompiledWorker, handle: Box<WorkerHandle>);
+        /// The C++ face of the server's OTLP exporter (factory/worker-factory-otlp.h), which a
+        /// worker's span submitters export through. The server builds one, and passes it with
+        /// each request of a worker whose invocations it exports.
+        type RustOtlpSpanExporter;
+        /// Exports through `handle` (`otlp_export`), as `settings` say.
+        fn new_rust_otlp_span_exporter(
+            handle: Box<OtlpExportHandle>,
+            settings: &OtlpExportSettings,
+        ) -> KjRc<RustOtlpSpanExporter>;
         /// Starts a request on the worker. `channels` is the worker's I/O channel table for this
         /// request; `tails` receive the request's trace once it completes (the server passes none
         /// for a request that is itself a tail worker's, so that tails do not trace themselves,
         /// and none for a dynamic worker, whose tails are its source's and the factory's own).
-        /// A static worker's entrypoint mints its own self token, which restores a stub to it.
+        /// `otlp` exports the request's invocation span over OTLP, if the server exports this
+        /// worker's. A static worker's entrypoint mints its own self token, which restores a stub
+        /// to it.
         fn worker_start_request(
             worker: &CompiledWorker,
             entrypoint: KjMaybe<&str>,
@@ -673,6 +692,7 @@ pub mod ffi {
             channels: Box<ChannelFactory>,
             metadata: KjOwn<RequestMetadata>,
             tails: Box<WorkerInterfaceList>,
+            otlp: KjMaybe<KjRc<RustOtlpSpanExporter>>,
         ) -> Result<KjOwn<WorkerInterface>>;
         /// Opens a request on the worker for a host that runs code in it in-process, such as
         /// `workerd repl`: an `IncomingRequest`, not yet delivered, whose `IoContext` reaches the
@@ -684,8 +704,8 @@ pub mod ffi {
         ) -> Result<KjOwn<IncomingRequest>>;
         /// Runs an idle actor's captured hook and flushes its writes, without starting a request
         /// through the container's retirement gate or counting the actor as active. `tails`
-        /// receive the hook's trace, as they would a request's on `class_name`. Only
-        /// `metadata`'s self token is used.
+        /// receive the hook's trace, and `otlp` exports its invocation span, as they would a
+        /// request's on `class_name`. Only `metadata`'s self token is used.
         async fn worker_run_actor_on_hibernate(
             worker: &CompiledWorker,
             actor: &ActorHandle,
@@ -693,6 +713,7 @@ pub mod ffi {
             channels: Box<ChannelFactory>,
             tails: Box<WorkerInterfaceList>,
             metadata: KjOwn<RequestMetadata>,
+            otlp: KjMaybe<KjRc<RustOtlpSpanExporter>>,
         ) -> Result<()>;
         /// `inner` with `keep` attached: dropped once `inner` has been.
         fn worker_interface_attach(
@@ -847,7 +868,12 @@ pub mod ffi {
             name: &str,
         ) -> Result<KjMaybe<u32>>;
         /// Removes the root actor `root_key`'s databases, its facets', and their index.
+        /// Called on the event loop, through the namespace's storage handle, whereas a takeover
+        /// calls `actor_storage_clear_at` on the blocking pool, by the directory's path.
         fn actor_storage_clear(storage: &ActorStorage, root_key: &str) -> Result<()>;
+        /// `actor_storage_clear` on the namespace directory at `directory`, which it opens
+        /// itself: callable from any thread.
+        fn actor_storage_clear_at(directory: &str, root_key: &str) -> Result<()>;
 
         /// A channel a Worker gave a container's egress, decoded from its token.
         type EgressChannel;
@@ -921,6 +947,9 @@ pub mod ffi {
         fn request_metadata_from_handoff(metadata: &RequestMetadata) -> bool;
         /// The objects whose work made the request, as its maker said.
         fn request_metadata_caused_by(metadata: &RequestMetadata) -> Vec<String>;
+        /// How long from now the request's caller sends it again if it fails before it reaches
+        /// the actor, in nanoseconds; zero if it does not.
+        fn request_metadata_actor_retry_within_ns(metadata: &RequestMetadata) -> u64;
         /// Sets what made the request, also for a peer it is sent to.
         fn request_metadata_set_cause(
             metadata: Pin<&mut RequestMetadata>,
@@ -974,7 +1003,7 @@ pub mod ffi {
         ) -> Result<()>;
         /// Serves a cluster peer's session: the debug port's interface, its `getActor` for
         /// clustered namespaces (`resolve_peer_actor`) and its `getEntrypoint` for the cluster's
-        /// caches (`resolve_peer_cache`). Once `closing` fails, the session disconnects with its
+        /// caches and internal System DO alarms (`resolve_peer_entrypoint`). Once `closing` fails, the session disconnects with its
         /// error, which fails every call the peer still has out on it; it resolves once the peer
         /// shut its side of the connection too.
         async fn factory_accept_cluster_peer(
@@ -1015,6 +1044,9 @@ pub mod ffi {
             session: &RpcClient,
             service: &str,
         ) -> Result<KjOwn<RpcClient>>;
+        /// The internal System DO alarm endpoint on a cluster peer, by
+        /// `WorkerdDebugPort.getEntrypoint` over `session`.
+        fn rpc_client_debug_system_alarms(session: &RpcClient) -> Result<KjOwn<RpcClient>>;
         /// Sends a custom event (a trace, a JS RPC session, a tail stream, a UDP flow) to the
         /// peer's `WorkerdBootstrap`.
         async fn rpc_client_custom_event(
@@ -1075,12 +1107,13 @@ pub mod ffi {
 
         // The listeners' shims (worker-factory-listen.c++).
 
-        /// A copy of `headers` with `edits` and then `injected` applied in order.
+        /// A shallow clone of `headers` with `edits` and then `injected` applied in order.
         ///
         /// # Safety
         ///
-        /// The copy keeps a reference to the header table of `headers`, which the `KjOwn` does
-        /// not carry: the caller keeps that table alive for as long as the copy exists.
+        /// The shallow clone borrows both the header strings and the header table of `headers`,
+        /// neither of which the `KjOwn` carries: the caller must keep `headers` and its header
+        /// table alive and unchanged for as long as the returned copy exists.
         unsafe fn edit_headers(
             table: &HttpHeaderTable,
             headers: &HttpHeaders,
@@ -1125,6 +1158,9 @@ pub mod ffi {
         /// `JsgifyWebSocketErrors`: the WebSocket error handler whose exceptions reach JS as
         /// `Error`s, for every server and client the Rust server runs.
         fn new_jsgify_websocket_errors() -> KjOwn<WebSocketErrorHandler>;
+        /// Whether the `OTHER_HTTP_METHODS` autogate is enabled, so that listeners pass a request
+        /// whose method is outside kj's list to the socket's service.
+        fn other_http_methods_enabled() -> bool;
         /// A `connect()` event delivering one UDP flow, addressed as `address`.
         fn new_udp_connect_event(address: &str, flow: Box<UdpFlow>) -> KjOwn<CustomEvent>;
         fn is_udp_egress(event: Pin<&mut CustomEvent>) -> bool;
@@ -1268,9 +1304,10 @@ pub mod ffi {
         /// between them took. The factory times the phases of a throwaway start with it.
         fn bench_clock_now() -> StartupPhaseTiming;
 
-        /// A worker's handle on the server's OTLP exporter (otlp_export.rs). `otlp_export`
-        /// queues an encoded request of `signal` holding `count` spans or log records; it never
-        /// fails, and does nothing once the server has unlinked its exporter.
+        /// The C++ `RustOtlpSpanExporter`'s weak reference to the server's OTLP export queues
+        /// (otlp_export.rs). `otlp_export` queues an encoded request of `signal` holding `count`
+        /// spans or log records; it never fails, and does nothing once the server has unlinked
+        /// its exporter.
         type OtlpExportHandle;
         fn otlp_export(handle: &OtlpExportHandle, signal: OtlpSignal, request: &[u8], count: u32);
 
@@ -1345,12 +1382,13 @@ pub mod ffi {
             actor_id: &str,
             actor_name: KjMaybe<&[u8]>,
         ) -> Result<Box<SubrequestChannel>>;
-        /// A cluster peer's `getEntrypoint`: a clustered `cache` service, whose requests
-        /// `session` counts.
-        fn resolve_peer_cache(
+        /// A cluster peer's `getEntrypoint`: either the internal System DO alarm
+        /// endpoint or a clustered `cache` service, whose requests `session` counts.
+        fn resolve_peer_entrypoint(
             self: &ServerHandle,
             session: &PeerSession,
             service_name: &str,
+            entrypoint: &str,
         ) -> Result<Box<SubrequestChannel>>;
         /// An in-process `--multithreaded` loop session's `getActor`: an actor owned by this
         /// worker thread, preserving `actor_name` and `origin`.
@@ -1501,21 +1539,29 @@ pub mod ffi {
         /// The database `file`, a root actor's or a facet's, was deleted with the facet's
         /// descendants.
         fn database_reset(self: &ActorNamespaceHandle, file: &str);
-        /// Indexes root actor `actor`'s alarm at `at_ms` (0: cleared) in the cluster: done once
-        /// a peer would find it. `name` is the one the actor was created with by
-        /// `idFromName()`, or empty: its bytes, which need not be UTF-8.
+        /// Allocates the next strictly monotonic per-process sequence number (`>= 1`) for
+        /// ordering `alarm_set` mutations in the cluster System DO alarm index.
+        fn next_alarm_seq() -> u64;
+        /// Indexes root actor `actor`'s alarm at `at_ms` (`None` clears it) at leadership
+        /// `epoch` and sequence `seq` in the cluster's System DO alarm index. `name` is the one
+        /// the actor was created with by `idFromName()`, if any: its bytes, which need not be
+        /// UTF-8.
         fn alarm_set(
             self: &ActorNamespaceHandle,
             actor: &str,
-            name: &[u8],
-            at_ms: u64,
+            epoch: u64,
+            seq: u64,
+            name: KjMaybe<&[u8]>,
+            at_ms: KjMaybe<u64>,
         ) -> Box<ResultTask>;
-        /// Indexes the alarm at `at_ms` that root actor `actor` came with as it opened here,
-        /// unless one is indexed no later. `name` is as for `alarm_set`.
+        /// Indexes the alarm at `at_ms` that root actor `actor` came with as it opened here at
+        /// leadership `epoch`, unless a newer state is already indexed. `name` is as for
+        /// `alarm_set`.
         fn alarm_opened(
             self: &ActorNamespaceHandle,
             actor: &str,
-            name: &[u8],
+            epoch: u64,
+            name: KjMaybe<&[u8]>,
             at_ms: u64,
         ) -> Box<ResultTask>;
 
@@ -1574,6 +1620,8 @@ pub mod ffi {
         fn stamp_cause(self: &ActorHooks, metadata: Pin<&mut RequestMetadata>);
 
         type Committer;
+        /// The actor's cluster leadership epoch.
+        fn epoch(self: &Committer) -> u64;
         /// Makes the commits captured so far durable.
         fn commit(self: &Committer) -> Box<ResultTask>;
         /// A Rust future C++ awaits with `result_task_run`, or already complete (`is_ready()`).
@@ -1593,6 +1641,7 @@ pub mod ffi {
         /// The next datagram, or `ended`. One call at a time.
         async unsafe fn receive<'a>(self: &'a UdpFlow) -> Result<UdpDatagram>;
         async unsafe fn send<'a>(self: &'a UdpFlow, datagram: &'a [u8]) -> Result<()>;
+        fn close(self: &UdpFlow);
 
         type UdpEgress;
         async unsafe fn udp_receive<'a>(self: &'a UdpEgress) -> Result<UdpDatagram>;
@@ -1685,8 +1734,8 @@ pub fn host_connect_response<'a>(
     }
 }
 
-/// The headers `edit_headers` returns. Borrows the headers they were copied from, whose header
-/// table they share.
+/// The headers `edit_headers` returns. Shallow-clones the source headers, borrowing both their
+/// strings and their header table for `'a`.
 pub struct EditedHeaders<'a> {
     headers: kj_rs::KjOwn<ffi::HttpHeaders>,
     _source: std::marker::PhantomData<&'a ffi::HttpHeaders>,
@@ -1707,7 +1756,8 @@ pub fn edit_headers<'a>(
     edits: &[ffi::HeaderEdit],
     injected: &[ffi::HeaderEdit],
 ) -> crate::Result<EditedHeaders<'a>> {
-    // SAFETY: the wrapper returned borrows `headers`, and their table outlives them.
+    // SAFETY: `EditedHeaders<'a>` borrows `headers` immutably for `'a`, keeping both its
+    // strings and its header table alive and unchanged while the shallow clone exists.
     let headers = unsafe { ffi::edit_headers(table, headers, edits, injected) }?;
     Ok(EditedHeaders {
         headers,

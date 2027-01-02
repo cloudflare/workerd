@@ -9,17 +9,25 @@ using EntrypointsModules = import "entrypoints-modules.capnp";
 #
 # No compatibilityDate: the wd_test variants supply the date axis and the
 # tests must hold at both extremes. nodejs_compat is for node:assert and
-# node:util, rpc for the dispatch checks under old dates.
+# node:util, rpc for the dispatch checks under old dates, unsafe_module (which
+# needs --experimental) for the startedFromSnapshot check.
+#
+# The second service exports an entrypoint instance (instance-handler.js),
+# which in the main service would keep a C++ cell from starting from the
+# startup snapshot in the @all-autogates variant.
+# It has the cell's opt-in flags, so that its instance is of the class as
+# this cell sees it.
 
 const unitTests :Workerd.Config = (
   services = [
     ( name = "entrypoints-opt-in-ts",
       worker = (
         modules = EntrypointsModules.modules,
-        compatibilityFlags = ["nodejs_compat", "rpc", "spec_compliant_property_attributes", "immutable_api_prototypes"],
+        compatibilityFlags = ["nodejs_compat", "rpc", "unsafe_module", "spec_compliant_property_attributes", "immutable_api_prototypes"],
         durableObjectNamespaces = [
           (className = "Checks", uniqueKey = "entrypoints-opt-in-ts-checks"),
           (className = "Legacy", uniqueKey = "entrypoints-opt-in-ts-legacy"),
+          (className = "BaseDurableObject", uniqueKey = "entrypoints-opt-in-ts-base-do"),
         ],
         durableObjectStorage = (inMemory = void),
         bindings = [
@@ -31,7 +39,24 @@ const unitTests :Workerd.Config = (
           (name = "FLOW", service = (name = "entrypoints-opt-in-ts", entrypoint = "Flow")),
           (name = "CHECKS", durableObjectNamespace = "Checks"),
           (name = "LEGACY", durableObjectNamespace = "Legacy"),
+          (name = "BASE_DURABLE_OBJECT", durableObjectNamespace = "BaseDurableObject"),
+          (name = "INSTANCE_RETURNER",
+           service = (name = "entrypoints-opt-in-ts", entrypoint = "InstanceReturner")),
+          (name = "REWIRED_GREETER",
+           service = (name = "entrypoints-opt-in-ts", entrypoint = "RewiredGreeter")),
+          (name = "INSTANCE_HANDLER",
+           service = (name = "entrypoints-opt-in-ts-instance", entrypoint = "instanceHandler")),
+          (name = "BASE_WORKER_ENTRYPOINT",
+           service = (name = "entrypoints-opt-in-ts", entrypoint = "BaseWorkerEntrypoint")),
+          (name = "BASE_WORKFLOW_ENTRYPOINT",
+           service = (name = "entrypoints-opt-in-ts", entrypoint = "BaseWorkflowEntrypoint")),
         ],
+      )
+    ),
+    ( name = "entrypoints-opt-in-ts-instance",
+      worker = (
+        modules = EntrypointsModules.instanceHandlerModules,
+        compatibilityFlags = ["spec_compliant_property_attributes", "immutable_api_prototypes"],
       )
     ),
   ],

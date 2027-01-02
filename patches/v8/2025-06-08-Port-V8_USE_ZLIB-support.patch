@@ -6,10 +6,10 @@ Subject: Port V8_USE_ZLIB support
 Change-Id: Icfedf3e90522f1ff5037517a39a5f0e3d44abace
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 0136351dcdba76b53bfc46ccf04cf11012db21f0..7453f0f4a506fb6af3fa14ac9eb46b763b0a0b30 100644
+index 62b03bfa16f62723ca2e0595cdad79b325bf5324..77c892b8492a3adfbf06f47d077faecba62c10c6 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -168,6 +168,11 @@ v8_flag(name = "v8_enable_verify_predictable")
+@@ -167,6 +167,11 @@ v8_flag(name = "v8_enable_verify_predictable")
  
  v8_flag(name = "v8_enable_test_features")
  
@@ -29,7 +29,7 @@ index 0136351dcdba76b53bfc46ccf04cf11012db21f0..7453f0f4a506fb6af3fa14ac9eb46b76
      },
      defines = [
          "GOOGLE3",
-@@ -5080,6 +5086,8 @@ v8_library(
+@@ -5019,6 +5025,8 @@ v8_library(
          "@highway//:hwy",
          "@fast_float",
          "@simdutf",

@@ -1,0 +1,28 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# transform-cpp-legacy-backpressure.wd-test against the TypeScript
+# implementation (the TS_WEB_STREAMS autogate) without
+# spec_compliant_streams, which then consults
+# fixup-transform-stream-backpressure as C++ does. The BUILD rule disables
+# the @all-compat-flags variant, which would turn the omitted flag back on.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-transform-ts-legacy-backpressure",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-backpressure-main.js"),
+          (name = "legacy-backpressure", esModule = embed "legacy-backpressure.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "capture_async_api_throws",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

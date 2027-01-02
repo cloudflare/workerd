@@ -58,31 +58,64 @@ def _sharded_rust_test_impl(ctx):
     ])
     rlocation = ctx.expand_location("$(rlocationpath {})".format(test.label), [test])
 
-    # The lint aspects that --config=lint applies are not run on targets that already have their
-    # output groups, so this one stands for the test it runs.
-    output_groups = test[OutputGroupInfo] if OutputGroupInfo in test else struct()
-    lint_checks = {
-        group: getattr(output_groups, group)
-        for group in ["clippy_checks", "rustfmt_checks"]
-        if hasattr(output_groups, group)
-    }
     return [
         DefaultInfo(executable = executable, runfiles = runfiles),
         RunEnvironmentInfo(environment = ctx.attr.env | {"WD_SHARDED_RUST_TEST": rlocation}),
-        OutputGroupInfo(**lint_checks),
     ]
+
+_ShardedClippyInfo = provider(
+    doc = "Forwards clippy_checks from a sharded rust_test's underlying manual test.",
+    fields = {"checks": "depset[File]"},
+)
+
+_ShardedRustfmtInfo = provider(
+    doc = "Forwards rustfmt_checks from a sharded rust_test's underlying manual test.",
+    fields = {"checks": "depset[File]"},
+)
+
+def _sharded_lint_aspect_impl(target, ctx, group, info_provider):
+    if ctx.rule.kind == "_sharded_rust_test":
+        test = ctx.rule.attr.test
+        if info_provider in test:
+            return [OutputGroupInfo(**{group: test[info_provider].checks})]
+        return []
+    if OutputGroupInfo in target and hasattr(target[OutputGroupInfo], group):
+        return [info_provider(checks = getattr(target[OutputGroupInfo], group))]
+    return []
+
+def _sharded_rust_clippy_aspect_impl(target, ctx):
+    return _sharded_lint_aspect_impl(target, ctx, "clippy_checks", _ShardedClippyInfo)
+
+def _sharded_rust_rustfmt_aspect_impl(target, ctx):
+    return _sharded_lint_aspect_impl(target, ctx, "rustfmt_checks", _ShardedRustfmtInfo)
+
+# Forward clippy_checks and rustfmt_checks from each _sharded_rust_test's manual rust_test
+# target only when lint aspects are requested on the command line (build/rust_lint.bazelrc),
+# instead of attaching the aspects directly to _sharded_rust_test.test. Attaching rustfmt_aspect
+# directly to the rule attribute would resolve the nightly rustfmt toolchain during every
+# non-lint `bazel build //...` and `bazel test //...`.
+sharded_rust_clippy_aspect = aspect(
+    implementation = _sharded_rust_clippy_aspect_impl,
+    attr_aspects = ["test"],
+    requires = [rust_clippy_aspect],
+)
+
+sharded_rust_rustfmt_aspect = aspect(
+    implementation = _sharded_rust_rustfmt_aspect_impl,
+    attr_aspects = ["test"],
+    requires = [rustfmt_aspect],
+)
 
 _sharded_rust_test = rule(
     implementation = _sharded_rust_test_impl,
     test = True,
     attrs = {
-        # The rust_test to shard. It is a manual target, which `bazel build //...` does not lint,
-        # so its lint checks become this target's.
+        # The rust_test to shard. It is a manual target, which `bazel build //...` does not lint;
+        # sharded_rust_clippy_aspect and sharded_rust_rustfmt_aspect propagate lint checks to it.
         "test": attr.label(
             mandatory = True,
             executable = True,
             cfg = "target",
-            aspects = [rust_clippy_aspect, rustfmt_aspect],
         ),
         "env": attr.string_dict(),
         "_platforms_os_windows": attr.label(default = "@platforms//os:windows"),

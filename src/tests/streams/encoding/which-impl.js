@@ -11,7 +11,17 @@ import { env } from 'cloudflare:workers';
 // USING_TS_IMPL binding.
 export const usingTsImpl = env.USING_TS_IMPL === true;
 
-// True in the encoding-cpp-pedantic cell: the dateless opt-in pedantic_wpt
-// flag aligns C++ behaviors with the spec where the default deviates.
+// True when the TypeScript implementation follows the spec, under
+// spec_compliant_streams. Without the flag, the TypeScript implementation
+// reproduces the C++ behaviors, so a test of a divergence the flag removes
+// branches on this rather than on usingTsImpl.
+export const tsSpec =
+  usingTsImpl &&
+  globalThis.Cloudflare.compatibilityFlags['spec_compliant_streams'] === true;
+
+// True in the encoding-cpp-pedantic and encoding-ts-compat-pedantic cells:
+// the dateless opt-in pedantic_wpt flag aligns C++ behaviors with the spec
+// where the default deviates, and TypeScript without spec_compliant_streams
+// follows it.
 export const pedanticWpt =
   globalThis.Cloudflare.compatibilityFlags['pedantic_wpt'];

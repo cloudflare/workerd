@@ -10,6 +10,7 @@
 #include <workerd/io/worker.h>
 #include <workerd/jsg/jsg.h>
 #include <workerd/server/workerd.capnp.h>
+#include <workerd/tests/termination-trigger.h>
 #include <workerd/util/autogate.h>
 
 #include <capnp/message.h>
@@ -57,6 +58,8 @@ struct TestFixture {
     // If true, use real timers instead of mock timers that never advance.
     // Requires waitScope to be kj::none (so that the fixture creates its own AsyncIoContext).
     bool useRealTimers = false;
+    // What the LimitEnforcer of every IoContext reports from getBufferingLimit().
+    size_t bufferingLimit = kj::maxValue;
     // If true, the actor's storage cache flushes writes to its stage, which is read-only, so a
     // write fails at flush time. Otherwise writes stay in the cache, as in a preview session.
     bool flushActorStorage = false;
@@ -174,8 +177,10 @@ struct TestFixture {
   // Performs HTTP request on the default module handler, and waits for full response.
   Response runRequest(kj::HttpMethod method, kj::StringPtr url, kj::StringPtr body);
 
-  // Constructs the same WorkerEntrypoint wrapper used in production.
-  kj::Own<WorkerInterface> makeWorkerEntrypoint();
+  // Constructs the same WorkerEntrypoint wrapper used in production. Its request reports to
+  // `workerTracer`, if given.
+  kj::Own<WorkerInterface> makeWorkerEntrypoint(
+      kj::Maybe<kj::Rc<BaseTracer>> workerTracer = kj::none);
 
   // Whether the calling thread is inside the startup CPU limit scope (enterStartupJs() or
   // enterStartupPython()) of a fixture's isolate.
@@ -280,7 +285,7 @@ struct TestFixture {
     waitUntilTasks.onEmpty().wait(getWaitScope());
   }
 
-  // Accessors for tests that want to construct objects (e.g. LegacyHibernationManagerImpl) outside
+  // Accessors for tests that want to construct objects (e.g. HibernationManagerImpl) outside
   // any IoContext, to keep their construction paths free of ambient state. Production usually
   // constructs such objects lazily inside an IoContext just because the trigger (a JS handler)
   // happens to run there, but the constructors themselves don't need one.
@@ -324,6 +329,21 @@ struct TestFixture {
   // Same, but the replacement actor answers to `id`, so a test can stand up a different Durable
   // Object rather than a new generation of the same one.
   void resetActor(Worker::Actor::Id id);
+
+  // Acquires the worker isolate lock and runs full V8 GC under DISALLOW_KJ_IO_DESTRUCTORS_SCOPE
+  // to verify no raw KJ I/O objects remain stranded on the V8 heap.
+  void expectNoKjIoOnV8Heap() {
+    enterWorkerLockSynchronously(
+        [](Worker::Lock& lock) { workerd::expectNoKjIoOnV8Heap(lock.getIsolate()); });
+  }
+
+  // Same as above, also resetting `termination`'s V8 handles under the isolate lock before GC.
+  void expectNoKjIoOnV8Heap(TerminationTrigger& termination) {
+    enterWorkerLockSynchronously([&](Worker::Lock& lock) {
+      termination.reset();
+      workerd::expectNoKjIoOnV8Heap(lock.getIsolate());
+    });
+  }
 
  private:
   kj::Maybe<kj::WaitScope&> waitScope;
@@ -371,6 +391,7 @@ struct TestFixture {
   kj::Maybe<uint&> topUpCount;
   kj::Maybe<ActorCallReplayMemoryReserver> actorCallReplayMemoryReserver;
   kj::Maybe<KvRequestCheck> kvRequestCheck;
+  size_t bufferingLimit;
   kj::Maybe<EventOutcome> limitsExceeded;
   kj::Maybe<EventOutcome> limitsExceededOnLeavingJs;
 

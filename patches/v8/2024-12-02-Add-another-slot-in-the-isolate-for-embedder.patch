@@ -6,10 +6,10 @@ Subject: Add another slot in the isolate for embedder
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/include/v8-internal.h b/include/v8-internal.h
-index 67f5f23053abab6e25df38126e98ae6a1752a7d0..096bdb54fcaedb412c456229f8dc4250320a5b76 100644
+index 2e7108a6bd0eeaa7633c339a8bd20b77a59a1e76..1e948c3b20a3594cd4541814dcc2f766e069ee33 100644
 --- a/include/v8-internal.h
 +++ b/include/v8-internal.h
-@@ -1014,7 +1014,7 @@ class Internals {
+@@ -1013,7 +1013,7 @@ class Internals {
    // AccessorInfo::data and InterceptorInfo::data field.
    static const int kCallbackInfoDataOffset = 1 * kApiTaggedSize;
  

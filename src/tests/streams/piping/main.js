@@ -62,6 +62,12 @@ export {
   syntheticAbortEventIgnored,
   stopImmediatePropagationDoesNotBlockAbort,
   abortAfterPipeSettled,
+  preAbortedPipeIntoInternal,
+  abortedPipeLeavesEarlierWriteAlone,
+  pipeBehindEarlierWriteReadsNothing,
+  failedPumpErrorsSource,
+  abortedJsSourcePipeWaitsForWrite,
+  abortDuringLastWriteWinsOverSourceClose,
 } from 'abort-signal';
 
 export {
@@ -85,6 +91,16 @@ export {
   destWriteThrowsMidPipePreventCancel,
   destControllerErrorsMidPipe,
   destErroringWaitsForInFlightWrite,
+  destStartsErroredCancelFails,
+  destErrorsMidPipeCancelFails,
+  destWriteThrowsMidPipeCancelFails,
+  closeQueuedDestCancelFails,
+  pipeIntoDestinationClosedBeforePipe,
+  pipeIntoClosingDestinationPreventCancel,
+  destReadableCancelledMidPipe,
+  closedDestReleasedAtOnce,
+  preventCloseHidesLastChunkFailure,
+  destErrorReasonThrowsOnConversion,
 } from 'close-propagation';
 
 export {
@@ -132,6 +148,20 @@ export {
 } from 'special-buffers';
 
 export { pipeCycleWarnings } from 'cycles';
+
+export {
+  byteSourceIntoDigestStream,
+  defaultSourceIntoDigestStream,
+  byteSourceIntoIdentityTransformStream,
+  teedByteSourceIntoDigestStreams,
+  nativeSourceIntoDigestStream,
+  nativeSourceIntoDigestStreamPreventAbort,
+  closedSourceIntoAbortingWritableStream,
+  unhandledPipeIntoDigestStreamIsReported,
+  unhandledPipeIntoIdentityTransformStreamIsReported,
+  unhandledReadOfAbortedIdentityReadableIsReported,
+  unhandledWriteBeforePipeIsReported,
+} from 'unhandled-rejection';
 
 // Serves cycles.js at /cycles.
 export default {

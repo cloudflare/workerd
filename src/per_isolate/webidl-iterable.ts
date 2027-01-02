@@ -13,7 +13,7 @@
 
 import type { IsObjectHelpers } from './is-object';
 
-const { FunctionPrototypeCall, TypeError } = primordials;
+const { FunctionPrototypeCall, ObjectDefineProperty, TypeError } = primordials;
 const { isObject } = require('is-object') as IsObjectHelpers;
 
 // The TypeError texts for the protocol's failures.
@@ -53,10 +53,25 @@ function forEachOfIterable(
   }
 }
 
+// Appends `value` to `list`, an array the caller made, to collect a
+// sequence's elements. Defined, not pushed: push() stores by assignment,
+// which an accessor that user code defines at the index on Array.prototype
+// would take over, leaving a hole.
+function appendElement(list: unknown[], value: unknown): void {
+  ObjectDefineProperty(list, list.length, {
+    __proto__: null,
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 export type WebIdlIterableHelpers = {
+  appendElement: typeof appendElement;
   forEachOfIterable: typeof forEachOfIterable;
   kForOfMessages: IterableMessages;
 };
 export type { IterableMessages };
 
-module.exports = { forEachOfIterable, kForOfMessages };
+module.exports = { appendElement, forEachOfIterable, kForOfMessages };

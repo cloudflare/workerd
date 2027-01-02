@@ -4,13 +4,13 @@
 
 #pragma once
 
+#include <workerd/api/js-abort-signal.h>
 #include <workerd/api/service-stub.h>
 #include <workerd/io/io-context.h>
 #include <workerd/jsg/jsg.h>
 
 namespace workerd::api {
 
-class AbortSignal;
 class Response;
 struct RequestInitializerDict;
 
@@ -40,7 +40,7 @@ class RequestIo final: public jsg::Object {
 
   // Resolves after `milliseconds` on the request's after-limit timer, or rejects with `signal`'s
   // reason when it aborts first.
-  jsg::Promise<void> wait(jsg::Lock& js, uint32_t milliseconds, jsg::Ref<AbortSignal> signal);
+  jsg::Promise<void> wait(jsg::Lock& js, uint32_t milliseconds, JsAbortSignal signal);
 
   // Logs `error` as an exception uncaught by an asynchronous task of the request.
   void logUncaughtException(jsg::Lock& js, jsg::JsValue error);

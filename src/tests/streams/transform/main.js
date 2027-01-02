@@ -155,3 +155,8 @@ export {
   writeReachesSinkAfterCancelClearedAlgorithms,
   writeAfterCancelSameTurn,
 } from 'cancel-outcomes';
+
+export {
+  queuedWritesAfterPairErrors,
+  overlappingFinishHooks,
+} from 'overlapping-shutdown';

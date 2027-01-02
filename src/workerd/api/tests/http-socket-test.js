@@ -7,12 +7,13 @@ import { strict as assert } from 'node:assert';
 import unsafe from 'workerd:unsafe';
 
 // Whether the streams are the TypeScript implementation (the TS_WEB_STREAMS
-// autogate), whose lock errors are worded differently. User code cannot read
+// autogate) with spec_compliant_streams, whose lock errors are worded
+// differently; without the flag, it uses C++'s wording. User code cannot read
 // an autogate, but unlike a JSG class, a TypeScript class's source text is not
 // [native code].
-const usingTsStreams = !Function.prototype.toString
-  .call(ReadableStream)
-  .includes('[native code]');
+const usingTsSpecStreams =
+  !Function.prototype.toString.call(ReadableStream).includes('[native code]') &&
+  globalThis.Cloudflare.compatibilityFlags['spec_compliant_streams'] === true;
 
 // Basic connectivity and GET test
 export const oneRequest = {
@@ -178,7 +179,7 @@ export const socketFetcherUnusable = {
       },
       {
         name: 'TypeError',
-        message: usingTsStreams
+        message: usingTsSpecStreams
           ? 'Cannot get a writer for a stream that is locked'
           : 'This WritableStream is currently locked to a writer.',
       }
@@ -190,7 +191,7 @@ export const socketFetcherUnusable = {
       },
       {
         name: 'TypeError',
-        message: usingTsStreams
+        message: usingTsSpecStreams
           ? 'Cannot get a reader for a stream that is locked'
           : 'This ReadableStream is currently locked to a reader.',
       }

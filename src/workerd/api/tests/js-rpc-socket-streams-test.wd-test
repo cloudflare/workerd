@@ -1,0 +1,89 @@
+# Same as js-rpc-streams-test.wd-test but sending RPC over a real socket, also enabling
+# socket transfer assertions.
+#
+# Note that in the BUILD file we explicitly disable info logging for this test because it's too
+# noisy.
+
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "js-rpc-streams-test",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-streams-test.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = .bindings,
+      )
+    ),
+    ( name = "js-rpc-test-target",
+      worker = (
+        modules = [
+          (name = "worker", esModule = embed "js-rpc-test-target.js"),
+        ],
+        compatibilityFlags = .compatibilityFlags,
+        bindings = .bindings,
+      )
+    ),
+    ( name = "MyService-loop",
+      external = (
+        address = "loopback:MyService-loop",
+        http = (capnpConnectHost = "cappy")
+      )
+    ),
+    ( name = "nonClass-loop",
+      external = (
+        address = "loopback:nonClass-loop",
+        http = (capnpConnectHost = "cappy")
+      )
+    ),
+    ( name = "default-loop",
+      external = (
+        address = "loopback:default-loop",
+        http = (capnpConnectHost = "cappy")
+      )
+    ),
+    ( name = "internet", network = ( allow = ["private"] ) ),
+  ],
+  sockets = [
+    ( name = "MyService-loop",
+      address = "loopback:MyService-loop",
+      service = (name = "js-rpc-test-target", entrypoint = "MyService"),
+      http = (capnpConnectHost = "cappy")
+    ),
+    ( name = "nonClass-loop",
+      address = "loopback:nonClass-loop",
+      service = (name = "js-rpc-test-target", entrypoint = "nonClass"),
+      http = (capnpConnectHost = "cappy")
+    ),
+    ( name = "default-loop",
+      address = "loopback:default-loop",
+      service = (name = "js-rpc-test-target"),
+      http = (capnpConnectHost = "cappy")
+    ),
+  ],
+);
+
+const compatibilityFlags :List(Text) = [
+  "nodejs_compat",
+  "fetcher_no_get_put_delete",
+  "enable_abortsignal_rpc",
+  "enhanced_error_serialization",
+  "enable_ctx_exports",
+  "experimental",
+  "streams_enable_constructors",
+  "http_headers_getsetcookie",
+  "fetch_legacy_url",
+  "rpc_params_transfer_stubs",
+];
+
+const bindings :List(Workerd.Worker.Binding) = [
+  (name = "self", service = "nonClass-loop"),
+  (name = "MyService", service = "MyService-loop"),
+  (name = "defaultExport", service = "default-loop"),
+  (name = "twelve", json = "12"),
+  # Only present in the socket (loopback) variants: gates the socket-transfer assertions in
+  # js-rpc-streams-test.js, which require a real RPC boundary to keep the producer context alive.
+  (name = "socketTransfer", json = "true"),
+];

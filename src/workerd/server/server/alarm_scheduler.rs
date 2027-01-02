@@ -176,22 +176,102 @@ impl AlarmScheduler {
 
     /// Ensures `actor` has an alarm scheduled at `scheduled_time` or earlier, without replacing a
     /// waiting alarm or queueing behind a running or retrying alarm that already covers
-    /// `scheduled_time`. When the covered alarm lacks a persisted name and `actor` supplies one,
-    /// fills in the name in storage and in memory without changing the alarm time or resetting
-    /// retries. Used when opening an existing database that carries an alarm. Returns whether the
-    /// storage changed.
+    /// `scheduled_time`. When the covered alarm came from a cluster wake (`wake_alarm`), refines
+    /// its timestamp to the exact `scheduled_time` from SQLite without resetting retries so retries
+    /// and abandonment match SQLite's stored time. When the covered alarm lacks a persisted name
+    /// and `actor` supplies one, fills in the name in storage and in memory without changing the
+    /// alarm time or resetting retries. Used when opening an existing database that carries an
+    /// alarm. Returns whether the storage changed.
     pub fn ensure_alarm(&self, actor: &ActorKey, scheduled_time: SystemTime) -> Result<bool> {
-        let covered_for_name_fill = {
+        enum Action {
+            Set(ActorKey),
+            RefineInPlace(ActorKey),
+            FillName(SystemTime),
+            Noop,
+        }
+        let action = {
             let alarms = self.0.alarms.borrow();
             match alarms.get(&actor.id) {
-                None => None,
+                None => Action::Set(actor.clone()),
                 Some(alarm) => {
                     // When a replacement is already queued behind a running or retrying alarm,
                     // `alarm_ran()` will promote `queued_alarm` unconditionally when the current
                     // run finishes, so compare against `queued_alarm` rather than the in-flight
                     // `scheduled_time`.
                     let covered = alarm.queued_alarm.unwrap_or(alarm.scheduled_time);
+                    let merged = || ActorKey {
+                        id: actor.id.clone(),
+                        name: actor.name.clone().or_else(|| alarm.actor.name.clone()),
+                    };
                     if covered > scheduled_time {
+                        Action::Set(merged())
+                    } else if alarm.approximate && alarm.queued_alarm.is_none() {
+                        if alarm.status == Status::Waiting {
+                            Action::Set(merged())
+                        } else {
+                            Action::RefineInPlace(merged())
+                        }
+                    } else if alarm.actor.name.is_none() && actor.name.is_some() {
+                        Action::FillName(covered)
+                    } else {
+                        Action::Noop
+                    }
+                }
+            }
+        };
+        match action {
+            Action::Set(merged) => self.set_alarm(&merged, scheduled_time),
+            Action::RefineInPlace(merged) => {
+                let changed = self.0.storage.set(&merged, scheduled_time)?;
+                if let Some(alarm) = self.0.alarms.borrow_mut().get_mut(&actor.id)
+                    && alarm.approximate
+                    && alarm.queued_alarm.is_none()
+                    && alarm.scheduled_time <= scheduled_time
+                {
+                    alarm.scheduled_time = scheduled_time;
+                    alarm.approximate = false;
+                    if alarm.actor.name.is_none() && merged.name.is_some() {
+                        alarm.actor.name = merged.name;
+                    }
+                }
+                Ok(changed)
+            }
+            Action::FillName(covered) => {
+                let changed = self.0.storage.set(actor, covered)?;
+                if let Some(alarm) = self.0.alarms.borrow_mut().get_mut(&actor.id)
+                    && alarm.actor.name.is_none()
+                {
+                    alarm.actor.name.clone_from(&actor.name);
+                }
+                Ok(changed)
+            }
+            Action::Noop => Ok(false),
+        }
+    }
+
+    /// Schedules a wake hint delivered by the cluster System DO alarm index, unless the actor
+    /// already has an alarm running, retrying, or waiting for `scheduled_time` (within 1 ms for
+    /// millisecond truncation in the cluster index). A newly scheduled wake is marked `approximate`
+    /// so `ensure_alarm` refines sub-millisecond SQLite timestamps in place on open without
+    /// resetting retry counts.
+    pub fn wake_alarm(&self, actor: &ActorKey, scheduled_time: SystemTime) -> Result<bool> {
+        let mut reschedule_key = None;
+        let covered_for_name_fill = {
+            let alarms = self.0.alarms.borrow();
+            match alarms.get(&actor.id) {
+                None => None,
+                Some(alarm) => {
+                    let covered = alarm.queued_alarm.unwrap_or(alarm.scheduled_time);
+                    let within_ms = scheduled_time
+                        .checked_add(Duration::from_millis(1))
+                        .unwrap_or(scheduled_time);
+                    if alarm.status == Status::Waiting && covered >= within_ms {
+                        if actor.name.is_none() && alarm.actor.name.is_some() {
+                            reschedule_key = Some(ActorKey {
+                                id: actor.id.clone(),
+                                name: alarm.actor.name.clone(),
+                            });
+                        }
                         None
                     } else if alarm.actor.name.is_none() && actor.name.is_some() {
                         Some(Some(covered))
@@ -202,7 +282,17 @@ impl AlarmScheduler {
             }
         };
         match covered_for_name_fill {
-            None => self.set_alarm(actor, scheduled_time),
+            None => {
+                let key = reschedule_key.as_ref().unwrap_or(actor);
+                let changed = self.set_alarm(key, scheduled_time)?;
+                if let Some(alarm) = self.0.alarms.borrow_mut().get_mut(&actor.id)
+                    && alarm.queued_alarm.is_none()
+                    && alarm.scheduled_time == scheduled_time
+                {
+                    alarm.approximate = true;
+                }
+                Ok(changed)
+            }
             Some(None) => Ok(false),
             Some(Some(covered)) => {
                 let changed = self.0.storage.set(actor, covered)?;
@@ -262,6 +352,9 @@ enum Status {
 struct ScheduledAlarm {
     actor: ActorKey,
     scheduled_time: SystemTime,
+    /// True when created by a cluster wake (`wake_alarm`) and not yet refined to SQLite's exact
+    /// alarm timestamp by `ensure_alarm`.
+    approximate: bool,
     task: Task,
     queued_alarm: Option<SystemTime>,
     status: Status,
@@ -321,6 +414,7 @@ impl Inner {
         ScheduledAlarm {
             actor: actor.clone(),
             scheduled_time,
+            approximate: false,
             task: self.alarm_task(delay, actor.clone(), scheduled_time),
             queued_alarm: None,
             status: Status::Waiting,
@@ -386,12 +480,11 @@ impl Inner {
         Ok(removed)
     }
 
-    /// Decides what follows a run of `actor`'s alarm at `scheduled_time`: the alarm queued
-    /// behind it, a retry, its abandonment, or nothing. The task that ran it then ends.
+    /// Decides what follows a run of `actor`'s alarm: the alarm queued behind it, a retry, its
+    /// abandonment, or nothing. The task that ran it then ends.
     fn alarm_ran(
         &self,
         actor: &ActorKey,
-        scheduled_time: SystemTime,
         outcome: &AlarmOutcome,
         garbage: &mut Garbage,
     ) -> Result<()> {
@@ -407,6 +500,10 @@ impl Inner {
                 garbage.alarms.push(self.reschedule(now, alarm, queued));
                 return Ok(());
             }
+
+            // Use the alarm's current `scheduled_time`, which `ensure_alarm` may have refined
+            // from a cluster wake to SQLite's exact stored timestamp while the handler opened.
+            let scheduled_time = alarm.scheduled_time;
 
             // A finished alarm can be deleted while it waits to retry.
             alarm.status = Status::Finished;
@@ -507,7 +604,7 @@ async fn run_alarm(
         return;
     };
     let mut garbage = Garbage::default();
-    if let Err(e) = inner.alarm_ran(&actor, scheduled_time, &outcome, &mut garbage) {
+    if let Err(e) = inner.alarm_ran(&actor, &outcome, &mut garbage) {
         tracing::error!(
             "Failed to run alarm and was unable to schedule a retry: {}",
             e.description()

@@ -23,6 +23,7 @@
 namespace workerd::api::pyodide {
 
 WD_STRONG_BOOL(CreateBaselineSnapshot);
+WD_STRONG_BOOL(ForDynamicWorker);
 WD_STRONG_BOOL(IsTracing);
 WD_STRONG_BOOL(IsValidating);
 WD_STRONG_BOOL(IsWorkerd);
@@ -352,18 +353,18 @@ struct ArtifactBundler_State {
   bool isDynamicWorkerFlag;
 
   ArtifactBundler_State(kj::Maybe<kj::Array<const kj::byte>> existingSnapshot,
-      bool isValidating = false,
-      bool isDynamicWorker = false)
+      IsValidating isValidating = IsValidating::NO,
+      ForDynamicWorker forDynamicWorker = ForDynamicWorker::NO)
       : storedSnapshot(kj::none),
         existingSnapshot(kj::mv(existingSnapshot)),
-        isValidating(isValidating),
-        isDynamicWorkerFlag(isDynamicWorker) {};
+        isValidating(isValidating.toBool()),
+        isDynamicWorkerFlag(forDynamicWorker.toBool()) {};
 
   kj::Own<ArtifactBundler_State> clone() {
     return kj::heap<ArtifactBundler_State>(
         existingSnapshot.map(
             [](kj::Array<const kj::byte>& data) { return kj::heapArray<const kj::byte>(data); }),
-        isValidating, isDynamicWorkerFlag);
+        IsValidating(isValidating), ForDynamicWorker(isDynamicWorkerFlag));
   }
 };
 

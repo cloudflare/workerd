@@ -1,0 +1,27 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+# encoding-cpp-legacy-hwm.wd-test against the TypeScript implementation
+# (the TS_WEB_STREAMS autogate) without spec_compliant_streams, which then
+# consults encoder_stream_spec_compliant_backpressure as C++ does.
+# @all-compat-flags disabled in the BUILD rule.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-encoding-ts-legacy-hwm",
+      worker = (
+        modules = [
+          (name = "main", esModule = embed "legacy-hwm-main.js"),
+          (name = "legacy-backpressure-hwm", esModule = embed "legacy-backpressure-hwm.js"),
+        ],
+        compatibilityFlags = [
+          "nodejs_compat",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "fixup-transform-stream-backpressure",
+        ],
+        bindings = [(name = "USING_TS_IMPL", json = "true")],
+      )
+    ),
+  ],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

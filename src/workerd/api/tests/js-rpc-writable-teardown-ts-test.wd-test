@@ -12,6 +12,8 @@ const unitTests :Workerd.Config = (
         ],
         compatibilityFlags = [
           "nodejs_compat",
+          # Without it, the TypeScript implementation reproduces the C++ behaviors.
+          "spec_compliant_streams",
           "experimental",
           "streams_enable_constructors",
           "rpc",
@@ -29,6 +31,8 @@ const unitTests :Workerd.Config = (
         ],
         compatibilityFlags = [
           "nodejs_compat",
+          # Without it, the TypeScript implementation reproduces the C++ behaviors.
+          "spec_compliant_streams",
           "experimental",
           "streams_enable_constructors",
           "rpc",

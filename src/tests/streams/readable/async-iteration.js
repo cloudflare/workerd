@@ -17,7 +17,7 @@
 // call.
 
 import { strictEqual, ok, rejects, deepStrictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // Test that breaking out of for-await-of cancels the stream
 // Inspired by: Bun test/js/web/streams/streams.test.js
@@ -135,8 +135,8 @@ export const asyncIteratorPreventCancel = {
 
 // values()'s options convert as a WebIDL dictionary (parity): null means
 // no options, so return() cancels; a function's members are read, here
-// preventCancel; every other primitive throws TypeError (messages
-// differ).
+// preventCancel; every other primitive throws TypeError, with jsg's text
+// except under TypeScript with spec_compliant_streams.
 export const valuesOptionsShapes = {
   async test() {
     const cancelled = [];
@@ -162,12 +162,13 @@ export const valuesOptionsShapes = {
     deepStrictEqual(cancelled, ['null']);
     strictEqual(rs.locked, false);
     for (const options of [5, 'x', true, 1n, Symbol('s')]) {
-      throws(
-        () => new ReadableStream().values(options),
-        usingTsImpl
-          ? { name: 'TypeError', message: 'Options must be an object' }
-          : TypeError
-      );
+      throws(() => new ReadableStream().values(options), {
+        name: 'TypeError',
+        message: tsSpec
+          ? 'Options must be an object'
+          : "Failed to execute 'values' on 'ReadableStream': parameter 1 is " +
+            "not of type 'ValuesOptions'.",
+      });
     }
   },
 };
@@ -287,7 +288,8 @@ export const nextThenReturnNoAwait = {
 // the iterator's prototype exposes next and return on both sides, but C++
 // also exposes a constructor property. The class string is WebIDL's
 // "ReadableStream AsyncIterator" (non-writable) in TS, and
-// "ReadableStreamAsyncIterator" (writable) in C++.
+// "ReadableStreamAsyncIterator" (writable) in C++. TS without
+// spec_compliant_streams has C++'s shape.
 export const iteratorPrototypeShape = {
   async test() {
     const rs = new ReadableStream();
@@ -296,19 +298,16 @@ export const iteratorPrototypeShape = {
     const proto = Object.getPrototypeOf(it);
     deepStrictEqual(
       Object.getOwnPropertyNames(proto).sort(),
-      (usingTsImpl
-        ? ['next', 'return']
-        : ['constructor', 'next', 'return']
-      ).sort()
+      (tsSpec ? ['next', 'return'] : ['constructor', 'next', 'return']).sort()
     );
-    const tag = usingTsImpl
+    const tag = tsSpec
       ? 'ReadableStream AsyncIterator'
       : 'ReadableStreamAsyncIterator';
     deepStrictEqual(
       Object.getOwnPropertyDescriptor(proto, Symbol.toStringTag),
       {
         value: tag,
-        writable: !usingTsImpl,
+        writable: !tsSpec,
         enumerable: false,
         configurable: true,
       }
@@ -319,9 +318,10 @@ export const iteratorPrototypeShape = {
 };
 
 // DIVERGENCE (ledger #25): next() and return() called on anything but a
-// stream's iterator return a promise rejected with a TypeError (WebIDL);
-// C++ throws it synchronously. A different stream's iterator is a valid
-// receiver: the call acts on that iterator.
+// stream's iterator throw a TypeError synchronously in C++, and in
+// TypeScript without spec_compliant_streams; TypeScript with the flag
+// returns a promise rejected with it (WebIDL). A different stream's
+// iterator is a valid receiver: the call acts on that iterator.
 export const iteratorMethodsRejectForeignThis = {
   async test() {
     const it = new ReadableStream().values();
@@ -333,7 +333,7 @@ export const iteratorMethodsRejectForeignThis = {
     const proto = Object.getPrototypeOf(it);
     for (const method of ['next', 'return']) {
       for (const receiver of [undefined, {}, proto, new ReadableStream()]) {
-        if (usingTsImpl) {
+        if (tsSpec) {
           const result = it[method].call(receiver);
           ok(result instanceof Promise, method);
           await rejects(result, TypeError);
@@ -413,8 +413,9 @@ export const nextFromPullReadsBehindOuter = {
 };
 
 // Ledger #22: n1; a continuation on n1 calls next() (n3); then n2. Per
-// spec, n3 reads before n2: n2 gets 'c', n3 gets 'b'. C++ keeps call
-// order.
+// spec, n3 reads before n2: n2 gets 'c', n3 gets 'b', as TypeScript with
+// spec_compliant_streams does. C++, and TypeScript without the flag, keep
+// call order.
 export const nextFromEarlierContinuationReadsAhead = {
   async test() {
     let controller;
@@ -439,7 +440,7 @@ export const nextFromEarlierContinuationReadsAhead = {
     strictEqual((await n1).value, 'a');
     deepStrictEqual(
       [(await n2).value, (await n3).value],
-      usingTsImpl ? ['c', 'b'] : ['b', 'c']
+      tsSpec ? ['c', 'b'] : ['b', 'c']
     );
     await it.return();
   },
@@ -447,7 +448,8 @@ export const nextFromEarlierContinuationReadsAhead = {
 
 // Ledger #22: n1; a continuation on n1 calls next() (n2); then return().
 // Per spec, n2 runs before the return and reads queued data; the return
-// still cancels. C++ reports n2 done.
+// still cancels. C++, and TypeScript without spec_compliant_streams, report
+// n2 done.
 export const nextFromEarlierContinuationBeatsReturn = {
   async test() {
     let controller;
@@ -478,8 +480,8 @@ export const nextFromEarlierContinuationBeatsReturn = {
     strictEqual((await n1).value, 'a');
     await continued;
     const r2 = await n2;
-    strictEqual(r2.done, !usingTsImpl);
-    strictEqual(r2.value, usingTsImpl ? 'b' : undefined);
+    strictEqual(r2.done, !tsSpec);
+    strictEqual(r2.value, tsSpec ? 'b' : undefined);
     deepStrictEqual(await ret, { value: 'bye', done: true });
     strictEqual(cancelReason, 'bye');
   },
@@ -487,7 +489,8 @@ export const nextFromEarlierContinuationBeatsReturn = {
 
 // Ledger #22: two next() calls pending when the stream errors. Per spec,
 // the first rejects and the iterator is finished, so later ones report
-// done. C++ rejects them all.
+// done, as TypeScript with spec_compliant_streams does. C++, and
+// TypeScript without the flag, reject them all.
 export const nextAfterRejectedNextIsDone = {
   async test() {
     let controller;
@@ -505,11 +508,43 @@ export const nextAfterRejectedNextIsDone = {
     const n3 = it.next();
     await rejects(n1, (e) => e === boom);
     for (const p of [n2, n3]) {
-      if (usingTsImpl) {
+      if (tsSpec) {
         deepStrictEqual(await p, { value: undefined, done: true });
       } else {
         await rejects(p, (e) => e === boom);
       }
     }
+  },
+};
+
+// Ledger #42: the result objects next() and return() resolve with. C++,
+// and TypeScript without spec_compliant_streams, list `done` first, and,
+// without enable_fast_jsg_struct, leave `value` out when there is none: a
+// next() that reports done, or a return() given undefined. TypeScript with
+// the flag resolves with { value, done } every time (WebIDL
+// CreateIterResultObject).
+export const iteratorResultShape = {
+  async test() {
+    const keys = async (promise) => Object.keys(await promise);
+    const both = tsSpec ? ['value', 'done'] : ['done', 'value'];
+    const fastStruct =
+      globalThis.Cloudflare.compatibilityFlags['enable_fast_jsg_struct'];
+    const doneOnly = tsSpec || fastStruct ? both : ['done'];
+    const rs = new ReadableStream({
+      start(c) {
+        c.enqueue(undefined);
+        c.close();
+      },
+    });
+    const it = rs.values();
+    deepStrictEqual(await keys(it.next()), both);
+    deepStrictEqual(await keys(it.next()), doneOnly);
+    deepStrictEqual(await keys(it.return()), doneOnly);
+    deepStrictEqual(await keys(it.return(null)), both);
+    deepStrictEqual(
+      await keys(new ReadableStream().values().return()),
+      doneOnly
+    );
+    deepStrictEqual(await keys(new ReadableStream().values().return(0)), both);
   },
 };

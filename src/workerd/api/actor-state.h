@@ -16,11 +16,11 @@
 #include <workerd/io/io-own.h>
 #include <workerd/io/worker.h>
 #include <workerd/jsg/jsg.h>
+#include <workerd/util/strong-bool.h>
 
 #include <kj/async.h>
 
 namespace workerd::api {
-class SqlStorage;
 class SyncKvStorage;
 
 // Forward-declared to avoid dependency cycle (actor.h -> http.h -> basics.h -> actor-state.h)
@@ -237,7 +237,8 @@ class DurableObjectStorage: public jsg::Object, public DurableObjectStorageOpera
 
   jsg::Promise<void> sync(jsg::Lock& js);
 
-  jsg::Ref<SqlStorage> getSql(jsg::Lock& js);
+  // The `storage.sql` object that the per-isolate bootstrap makes (src/per_isolate/storage/sql.ts).
+  jsg::JsObject getSql(jsg::Lock& js);
 
   jsg::Ref<SyncKvStorage> getKv(jsg::Lock& js);
 
@@ -376,6 +377,8 @@ class DurableObjectStorage: public jsg::Object, public DurableObjectStorageOpera
 
       transaction<T>(closure: (txn: DurableObjectTransaction) => Promise<T>): Promise<T>;
       transactionSync<T>(closure: () => T): T;
+
+      sql: SqlStorage;
     });
   }
 
@@ -471,10 +474,15 @@ class DurableObjectTransaction final: public jsg::Object, public DurableObjectSt
   friend DurableObjectStorage;
 };
 
+// Whether a Durable Object is a read replica, which can't change its data or its facets.
+WD_STRONG_BOOL(IsReplica);
+
 class DurableObjectFacets: public jsg::Object {
  public:
-  DurableObjectFacets(kj::Maybe<IoPtr<Worker::Actor::FacetManager>> facetManager)
-      : facetManager(kj::mv(facetManager)) {}
+  DurableObjectFacets(
+      kj::Maybe<IoPtr<Worker::Actor::FacetManager>> facetManager, IsReplica isReplica)
+      : facetManager(kj::mv(facetManager)),
+        isReplica(isReplica) {}
 
   // Describes how to run a facet. The app provides this when first accessing a facet that isn't
   // already running.
@@ -532,11 +540,15 @@ class DurableObjectFacets: public jsg::Object {
 
  private:
   kj::Maybe<IoPtr<Worker::Actor::FacetManager>> facetManager;
+  IsReplica isReplica;
 
   Worker::Actor::FacetManager& getFacetManager() {
     return *JSG_REQUIRE_NONNULL(
         facetManager, Error, "This Durable Object does not support creating facets.");
   }
+
+  // `method` is the calling method's name in JavaScript.
+  void requireNotReplica(kj::StringPtr method);
 };
 
 // The type placed in event.actorState (pre-modules API).
@@ -674,7 +686,11 @@ class DurableObjectState: public jsg::Object {
   }
 
   jsg::Ref<DurableObjectFacets> getFacets(jsg::Lock& js) {
-    return js.alloc<DurableObjectFacets>(facetManager);
+    bool isReplica = false;
+    KJ_IF_SOME(s, storage) {
+      isReplica = s->isReplica();
+    }
+    return js.alloc<DurableObjectFacets>(facetManager, IsReplica(isReplica));
   }
 
   jsg::Promise<jsg::JsRef<jsg::JsValue>> blockConcurrencyWhile(

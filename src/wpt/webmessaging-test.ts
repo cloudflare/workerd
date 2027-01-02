@@ -12,28 +12,21 @@ export default {
   'Channel_postMessage_DataCloneErr.any.js': {},
   'Channel_postMessage_clone_port.any.js': {
     comment:
-      'MessagePort.postMessage() rejects any transfer list, so the top-level postMessage() ' +
+      'MessagePort.postMessage() cannot transfer ports, so the top-level postMessage() ' +
       'that transfers a port throws and the file never registers a result',
     disabledTests: true,
   },
-  'Channel_postMessage_clone_port_error.any.js': {
-    comment:
-      'MessagePort.postMessage() rejects any transfer list with a plain Error before it ' +
-      'checks for the source port, so no DataCloneError is thrown',
-    expectedFailures: [
-      'Test Description: Throw a DataCloneError if transfer array in postMessage contains source port.',
-    ],
-  },
+  'Channel_postMessage_clone_port_error.any.js': {},
   'Channel_postMessage_event_properties.any.js': {},
   'Channel_postMessage_ports_readonly_array.any.js': {
     comment:
-      'MessagePort.postMessage() rejects any transfer list, so the top-level postMessage() ' +
+      'MessagePort.postMessage() cannot transfer ports, so the top-level postMessage() ' +
       'that transfers a port throws and the file never registers a result',
     disabledTests: true,
   },
   'Channel_postMessage_target_source.any.js': {},
   'Channel_postMessage_transfer_target_port.any.js': {
-    comment: 'MessagePort.postMessage() rejects any transfer list',
+    comment: 'MessagePort.postMessage() cannot transfer ports',
     expectedFailures: [
       'Transferring the entangled target port does not throw',
       'Transferring the entangled target port detaches it',
@@ -84,6 +77,16 @@ export default {
     comment: 'BroadcastChannel is not implemented in workerd',
     disabledTests: true,
   },
+  'broadcastchannel/cross-origin-redirect.window.js': {
+    comment:
+      'Requires document and iframes; BroadcastChannel is not implemented',
+    omittedTests: true,
+  },
+  'broadcastchannel/inherited-origin.window.js': {
+    comment:
+      'Requires document and iframes; BroadcastChannel is not implemented',
+    omittedTests: true,
+  },
   'broadcastchannel/interface.any.js': {
     comment: 'BroadcastChannel is not implemented in workerd',
     disabledTests: true,
@@ -96,23 +99,22 @@ export default {
   'message-channels/basics.any.js': {},
   'message-channels/close.any.js': {
     comment:
-      'MessagePort.postMessage() rejects any transfer list, so ports cannot be transferred ' +
-      'and closed ports are not detected as detached (no DataCloneError)',
+      'MessagePort.postMessage() cannot transfer ports, so a port cannot be sent ' +
+      'and a closed port is not detected as detached (no DataCloneError)',
     expectedFailures: [
       'Message sent to closed port from transferred port should not arrive.',
       'close() detaches a MessagePort (but not the one its entangled with)',
     ],
   },
+  'message-channels/detach-iframe-during-serialization.window.js': {
+    comment: 'Requires iframes and service worker helpers',
+    omittedTests: true,
+  },
   'message-channels/detached-iframe.window.js': {
     comment: 'Requires iframes and service worker helpers',
     omittedTests: true,
   },
-  'message-channels/dictionary-transferrable.any.js': {
-    comment:
-      'MessagePort.postMessage() rejects any transfer list, even a plain ArrayBuffer ' +
-      '(src/per_isolate/messagechannel/messagechannel.ts, "Transfer list is not supported")',
-    expectedFailures: [''],
-  },
+  'message-channels/dictionary-transferrable.any.js': {},
   'message-channels/historical.any.js': {
     comment:
       'Like Node.js, workerd dispatches a close event on both ports when one is closed ' +
@@ -129,6 +131,25 @@ export default {
       'addEventListener(); per spec the port stays disabled until start() is called. ' +
       'See src/per_isolate/messagechannel/messagechannel.ts.',
     expectedFailures: [''],
+  },
+  'message-channels/transfer-from-closed-port.any.js': {
+    comment:
+      'MessagePort.postMessage() does not support transferring MessagePort objects (src/per_isolate/messagechannel/messagechannel.ts)',
+    expectedFailures: [
+      'Transferring a port from a closed port detaches it (transfer sequence)',
+      'Transferring a port from a closed port detaches it (StructuredSerializeOptions)',
+      'Transferring both ports of a channel from a closed port detaches both',
+      'Transferring a port and an ArrayBuffer from a closed port detaches both',
+      'Transferring the formerly entangled port from a closed port detaches it',
+    ],
+  },
+  'message-channels/transfer-source-port-during-serialization.any.js': {
+    comment:
+      'MessagePort.postMessage() and structuredClone() do not support transferring MessagePort objects',
+    expectedFailures: [
+      'A getter can transfer the sending port during postMessage()',
+      'A getter can transfer the sending port with structuredClone() during postMessage()',
+    ],
   },
   'message-channels/worker-post-after-close.any.js': {
     comment:

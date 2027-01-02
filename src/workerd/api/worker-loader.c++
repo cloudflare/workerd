@@ -211,7 +211,10 @@ DynamicWorkerSource WorkerLoader::toDynamicWorkerSource(jsg::Lock& js,
 
   kj::Array<kj::Rc<IoChannelFactory::SubrequestChannel>> streamingTailChannels;
   KJ_IF_SOME(streamingTails, code.streamingTails) {
-    JSG_REQUIRE(code.allowExperimental.orDefault(false), Error,
+    // A copy: orDefault() returns a reference to its argument, which JSG_REQUIRE would read after
+    // the temporary `false` is destroyed.
+    bool allowExperimental = code.allowExperimental.orDefault(false);
+    JSG_REQUIRE(allowExperimental, Error,
         "Streaming tail workers are experimental. You must pass the option "
         "'allowExperimental: true' to the worker loader to use them");
 
@@ -222,6 +225,20 @@ DynamicWorkerSource WorkerLoader::toDynamicWorkerSource(jsg::Lock& js,
     };
   }
 
+  // Compiled Wasm owns its wire bytes independently of the parent isolate. The parent's V8
+  // handles do not keep those bytes alive after isolate disposal, and the child may recompile
+  // rather than retain the original compiled module.
+  kj::Vector<v8::CompiledWasmModule> compiledWasmModules;
+  KJ_IF_SOME(modules, extractedSource.variant.tryGet<Worker::Script::ModulesSource>()) {
+    for (auto& module: modules.modules) {
+      KJ_IF_SOME(wasm, module.content.tryGet<Worker::Script::WasmModule>()) {
+        KJ_IF_SOME(compiled, wasm.compiledModule) {
+          compiledWasmModules.add(compiled);
+        }
+      }
+    }
+  }
+
   return {.source = kj::mv(extractedSource),
     .compatibilityFlags = compatFlags,
     .limits = code.limits,
@@ -229,15 +246,17 @@ DynamicWorkerSource WorkerLoader::toDynamicWorkerSource(jsg::Lock& js,
     .globalOutbound = kj::mv(globalOutbound),
     .tails = kj::mv(tailChannels),
     .streamingTails = kj::mv(streamingTailChannels),
-    .ownContent = ownCompatFlags.attach(kj::mv(code.modules), kj::mv(code.mainModule)),
+    .ownContent = ownCompatFlags.attach(
+        kj::mv(code.modules), kj::mv(code.mainModule), compiledWasmModules.releaseAsArray()),
     .ownContentIsRpcResponse = false};
 }
 
 // Builds WASM module content from an already-compiled `WebAssembly.Module`, sharing the compiled
 // code with the loaded worker rather than recompiling. `body` points at the module's wire bytes,
-// which are owned by the compiled module itself.
+// which are owned by the compiled module itself. Takes `wasmModule` by value so the parent-isolate
+// V8 handle is released synchronously under `js` rather than retained in `ownContent`.
 static Worker::Script::ModuleContent extractWasmModuleContent(
-    jsg::Lock& js, jsg::V8Ref<v8::WasmModuleObject>& wasmModule) {
+    jsg::Lock& js, jsg::V8Ref<v8::WasmModuleObject> wasmModule) {
   auto compiled = wasmModule.getHandle(js)->GetCompiledModule();
   auto wireBytes = compiled.GetWireBytesRef();
   return Worker::Script::WasmModule{
@@ -295,7 +314,7 @@ Worker::Script::Source WorkerLoader::extractSource(jsg::Lock& js, WorkerCode& co
         // An already-compiled `WebAssembly.Module` (e.g. from a source phase import).
         return {
           .name = entry.name,
-          .content = extractWasmModuleContent(js, wasmModule),
+          .content = extractWasmModuleContent(js, kj::mv(wasmModule)),
         };
       }
       KJ_CASE_ONEOF(module, Module) {
@@ -342,7 +361,9 @@ Worker::Script::Source WorkerLoader::extractSource(jsg::Lock& js, WorkerCode& co
               KJ_CASE_ONEOF(wasmModule, jsg::V8Ref<v8::WasmModuleObject>) {
                 // No copy needed here: the wire bytes are owned by the compiled module itself,
                 // not the V8 heap.
-                return extractWasmModuleContent(js, wasmModule);
+                auto content = extractWasmModuleContent(js, kj::mv(wasmModule));
+                module.wasm = kj::none;
+                return content;
               }
             }
             KJ_UNREACHABLE;

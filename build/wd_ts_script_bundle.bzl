@@ -10,8 +10,7 @@ execution at isolate creation time.
 
 load("@aspect_rules_ts//ts:defs.bzl", "ts_config", "ts_project")
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
-load("@capnp-cpp//src/capnp:cc_capnp_library.bzl", "cc_capnp_library")
-load("@workerd//:build/wd_js_bundle.bzl", _gen_compile_cache = "compile_cache_rule")
+load("@workerd//:build/wd_js_bundle.bzl", "cc_capnp_bundle_library", _gen_compile_cache = "compile_cache_rule")
 
 SCRIPT_CAPNP_TEMPLATE = """@{schema_id};
 
@@ -135,14 +134,14 @@ def wd_ts_script_bundle(
     """Build a per-isolate script bundle from TypeScript sources.
 
     Compiles TypeScript to JavaScript, optionally generates V8 compile caches,
-    and produces a cc_capnp_library target containing all scripts as an
+    and produces a C++ library target containing all scripts as an
     embedded Cap'n Proto Bundle constant.
 
     Scripts are named with bare specifiers (e.g., "main", "foo") rather
     than prefixed module names. All scripts use type = internal.
 
     Args:
-      name: Target name. Produces a cc_capnp_library with this name.
+      name: Target name. Produces a C++ library with this name.
       schema_id: Capnp schema id (generate with `capnp id`).
       scripts: List of .ts source files (typically from glob).
       tsconfig_json: Path to tsconfig.json.
@@ -234,23 +233,25 @@ def wd_ts_script_bundle(
         data = data + [compile_cache]
 
     # 4. Generate .capnp file with bare script names
+    const_name = _to_bundle_const_name(name)
     _gen_script_bundle_capnp(
         name = name + "@gen",
         out = name + ".capnp",
         schema_id = schema_id,
-        const_name = _to_bundle_const_name(name),
+        const_name = const_name,
         scripts = scripts_dict,
         data = data,
         compile_cache = compile_cache,
     )
 
     # 5. Compile capnp to C++
-    cc_capnp_library(
+    cc_capnp_bundle_library(
         name = name,
-        srcs = [name + ".capnp"],
-        strip_include_prefix = "",
-        visibility = ["//visibility:public"],
+        declaration = SCRIPT_CAPNP_TEMPLATE.format(
+            schema_id = schema_id,
+            modules = "",
+            const_name = const_name,
+        ),
         data = data,
-        deps = ["@workerd//src/workerd/jsg:modules_capnp"],
         include_prefix = name,
     )

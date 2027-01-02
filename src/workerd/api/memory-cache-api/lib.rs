@@ -3,8 +3,9 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 //! `MemoryCache`, the JavaScript API of a memory cache binding, over the cache in
-//! `src/rust/memory-cache`. It does what `src/workerd/api/memory-cache.c++` does, and records
-//! the same trace spans.
+//! `src/rust/memory-cache`. It replaced a C++ class, and keeps its observable behaviour: the
+//! promises it returns settle in the same turns, it fails with the same errors, and it records the
+//! same trace spans.
 
 mod fallback;
 mod ffi;
@@ -29,7 +30,7 @@ use memory_cache::WaitKind;
 use crate::fallback::PendingRead;
 use crate::trace::ReadSpans;
 
-/// The longest key, in UTF-8 bytes, as in memory-cache.c++.
+/// The longest key, in UTF-8 bytes.
 const MAX_KEY_SIZE: usize = 2 * 1024;
 
 #[jsg_resource(name = "MemoryCache")]
@@ -59,7 +60,8 @@ impl MemoryCache {
         key: Key,
         fallback: Option<v8::Local<'s, v8::Value>>,
     ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
-        // The promise C++ returns, JSG follows through a reaction of its own.
+        // Through a reaction, as JSG follows a promise that a C++ method returns, so that the
+        // read settles one microtask later.
         self.read_promise(lock, key, fallback)?.pass_through(lock)
     }
 
@@ -93,7 +95,8 @@ impl MemoryCache {
         Key(key): Key,
         fallback: Option<v8::Local<'s, v8::Value>>,
     ) -> jsg::Result<v8::Local<'s, v8::Promise>> {
-        // JSG checks the parameters of C++'s read() before it runs, and starts any span.
+        // Before the read starts any span, as JSG checks the parameters of a C++ method before
+        // it runs.
         let fallback = fallback
             .map(|fallback| {
                 v8::Local::<v8::Function>::try_from(fallback).map_err(|_| {
@@ -104,7 +107,7 @@ impl MemoryCache {
                 })
             })
             .transpose()?;
-        // As memory-cache.c++, which rejects explicitly, whatever capture_async_api_throws says.
+        // Rejects, whatever capture_async_api_throws says.
         if key.len() > MAX_KEY_SIZE {
             let err = jsg::Error::new_range_error("Key too large.");
             return v8::Promise::rejected_with_error(lock, &err);
@@ -169,7 +172,7 @@ fn read_with_fallback<'s>(
             trace::tag_leader(&mut spans.read, &read_trace);
             let permit = decision.take_permit().map_err(cache_error)?;
             let (pending, promise) = PendingRead::new(lock, fallback, key, spans)?;
-            // As in C++, the fallback runs in a later turn, not while `read` is running.
+            // The fallback runs in a later turn, not while `read` is running.
             io_context.await_io_and_run(async move { permit }, move |lock, permit| {
                 pending.run_fallback(lock, permit);
                 Ok(())
@@ -211,17 +214,16 @@ jsg::jsg_traced_unchecked!(CacheBinding);
 
 impl Drop for CacheBinding {
     fn drop(&mut self) {
-        // As memory-cache.c++'s cacheNow(): the request's clock if a request is current, and the
-        // system clock otherwise. The clock tells which entries have expired if releasing the
-        // binding shrinks the cache.
+        // The request's clock if a request is current, and the system clock otherwise. The clock
+        // tells which entries have expired if releasing the binding shrinks the cache.
         let now = IoContextRef::now_in_current_request().unwrap_or_else(SystemTime::now);
         self.0.release(millis_since_epoch(now));
     }
 }
 
-/// A key, which, as C++'s `jsg::NonCoercible<kj::String>`, only a string converts to. It holds
-/// the key as UTF-8, with lone surrogates encoded as such, as `kj::String` holds them, so that
-/// keys differing only in them are distinct.
+/// A key, which, as with C++ JSG's `jsg::NonCoercible<kj::String>`, only a string converts to. It
+/// holds the key as UTF-8, with lone surrogates encoded as such, as `kj::String` holds them, so
+/// that keys differing only in them are distinct.
 struct Key(Vec<u8>);
 
 impl jsg::TypeInfo for Key {

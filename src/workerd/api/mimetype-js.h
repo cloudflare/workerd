@@ -10,7 +10,7 @@
 // they agree with the C++ code that parses Content-Type values. JS strings cross to them as UTF-8
 // slices of one buffer, with no MimeType in between.
 //
-// Parameters cross as a list of names and values: the name of parameter `i` at index `2 * i`,
+// Parameters cross as an array of names and values: the name of parameter `i` at index `2 * i`,
 // and its value at `2 * i + 1`.
 
 #include <workerd/jsg/jsg.h>
@@ -22,16 +22,13 @@ namespace workerd::api {
 // subtype and parameter names are lowercased, and a repeated parameter keeps its first value.
 kj::Maybe<jsg::JsArray> parseMimeTypeToJs(jsg::Lock& js, jsg::JsString input);
 
-// Serializes a MIME type of `paramCount` parameters, listed in `params`, a list as described
-// above. Every index of `params` below `2 * paramCount` must be an own data property holding a
-// string, so that reading it runs no user code; a value that is not a string is a TypeError.
-jsg::JsString serializeMimeTypeFromJs(jsg::Lock& js,
-    jsg::JsString type,
-    jsg::JsString subtype,
-    jsg::JsObject params,
-    uint32_t paramCount);
+// Serializes a MIME type whose parameters are listed in `params`, an array of even length as
+// described above. Every index below `params.size()` must be an own property holding a string;
+// odd lengths, holes, and non-strings throw TypeError.
+jsg::JsString serializeMimeTypeFromJs(
+    jsg::Lock& js, jsg::JsString type, jsg::JsString subtype, jsg::JsArray params);
 
 // Serializes the parameters alone, as the part of a serialized MIME type after the first ';'.
-jsg::JsString serializeMimeParamsFromJs(jsg::Lock& js, jsg::JsObject params, uint32_t paramCount);
+jsg::JsString serializeMimeParamsFromJs(jsg::Lock& js, jsg::JsArray params);
 
 }  // namespace workerd::api

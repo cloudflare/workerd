@@ -56,13 +56,17 @@ import type {
   WritableStream as WritableStreamType,
 } from '../webstreams/types';
 import type { ViewExtentHelpers } from '../webstreams/view-extent';
+import type { CompatFlags } from '../webstreams/compat';
 import type { RuntimeClassHelpers } from '../runtime-class';
+import type { SerializationHelpers } from '../serialization';
 
 const {
   ArrayBufferPrototypeByteLengthGet,
   BigInt,
   ObjectDefineProperties,
+  PromisePrototypeThen,
   PromiseWithResolvers,
+  ReflectDeleteProperty,
   SymbolDispose,
   SymbolToStringTag,
   TypeError,
@@ -75,8 +79,12 @@ const { createDigestContext } = nativeOps('digest');
 const {
   kNullProtoObject,
   kEnumerable,
+  nullPrototypeRecord,
   UnderlyingSinkRecord,
+  legacyInstanceProperties,
+  instanceAccessors,
 } = require('webstreams/common');
+const { cppCompat } = require('webstreams/compat') as CompatFlags;
 
 const { WritableStream } = require('webstreams/writable') as {
   WritableStream: typeof WritableStreamType;
@@ -85,15 +93,37 @@ const { viewByteLength } =
   require('webstreams/view-extent') as ViewExtentHelpers;
 const { markAsInternalClass, removeToStringTagUnlessFlagged } =
   require('runtime-class') as RuntimeClassHelpers;
+const { markUncloneable } = require('serialization') as SerializationHelpers;
 
 type Chunk = ArrayBuffer | ArrayBufferView | string;
+
+// cpp-compat (DG-2, DG-3): what the digest's internal promise resolves
+// with without spec_compliant_streams. C++ keeps a jsg::Promise of a JsRef,
+// which jsg resolves with an opaque wrapper around the ArrayBuffer, and
+// the wrapper has no prototype, so resolving with it looks up no `then`.
+class DigestResult {
+  buffer: ArrayBuffer;
+
+  constructor(buffer: ArrayBuffer) {
+    this.buffer = buffer;
+  }
+}
+nullPrototypeRecord(DigestResult);
+
+function unwrapDigestResult(result: DigestResult): ArrayBuffer {
+  return result.buffer;
+}
 
 type DigestState = {
   // Cleared once the digest is finalized or discarded, so a stale sink can
   // never reach a context that native code has already consumed.
   context: DigestContext | undefined;
-  promise: Promise<ArrayBuffer>;
-  resolve: (value: ArrayBuffer) => void;
+  // With spec_compliant_streams, the promise `digest` returns, resolved
+  // with the ArrayBuffer. Without it, C++'s internal promise, resolved with
+  // a DigestResult, and `derived` is the promise `digest` returns.
+  promise: Promise<ArrayBuffer | DigestResult>;
+  derived: Promise<ArrayBuffer> | undefined;
+  resolve: (value: ArrayBuffer | DigestResult) => void;
   reject: (reason?: unknown) => void;
   state: 'ready' | 'closed' | 'errored';
   storedError: unknown;
@@ -159,8 +189,8 @@ function createDigestState(algorithm: unknown, options: unknown): DigestState {
   const name = normalizeAlgorithmName(algorithm);
   const context = createDigestContext(name, readToWellFormed(options));
   const { promise, resolve, reject } = PromiseWithResolvers() as {
-    promise: Promise<ArrayBuffer>;
-    resolve: (value: ArrayBuffer) => void;
+    promise: Promise<ArrayBuffer | DigestResult>;
+    resolve: (value: ArrayBuffer | DigestResult) => void;
     reject: (reason?: unknown) => void;
   };
   // Reading `digest` is optional - a stream may be used only for bytesWritten,
@@ -169,10 +199,13 @@ function createDigestState(algorithm: unknown, options: unknown): DigestState {
   // not worth reporting. Marked before returning, so no rejecting path can run
   // first. Derived promises are unaffected: `stream.digest.then(f)` with no
   // catch still reports, so a real consumer mistake stays visible.
-  markPromiseHandled(promise);
+  // cpp-compat (DG-2): C++ leaves its internal promise unmarked, so a
+  // rejection that no `digest` read derived from is reported.
+  if (!cppCompat) markPromiseHandled(promise);
   return {
     context,
     promise,
+    derived: undefined,
     resolve,
     reject,
     state: 'ready',
@@ -225,7 +258,9 @@ function digestClose(state: DigestState): void {
   state.bytesWritten += context.flush();
   state.context = undefined;
   state.state = 'closed';
-  state.resolve(context.digest());
+  const digest = context.digest();
+  // cpp-compat (DG-3)
+  state.resolve(cppCompat ? new DigestResult(digest) : digest);
 }
 
 function digestError(state: DigestState, reason: unknown): void {
@@ -236,6 +271,10 @@ function digestError(state: DigestState, reason: unknown): void {
   state.storedError = reason;
   state.reject(reason);
 }
+
+// Under legacyInstanceProperties (webstreams/common.ts), the stream's own
+// `digest`.
+let digestOwnProperties: PropertyDescriptorMap | undefined = undefined;
 
 class DigestStream extends WritableStream<ArrayBuffer | ArrayBufferView> {
   #state: DigestState;
@@ -265,7 +304,14 @@ class DigestStream extends WritableStream<ArrayBuffer | ArrayBufferView> {
       } // write
     ) as UnderlyingSink<ArrayBuffer | ArrayBufferView>;
     super(sink);
+    // Without spec_compliant_streams, a WritableStream's mark carries C++'s
+    // message for one cloned outside RPC. In C++ this class is a type of its
+    // own, with no serializer, so an instance has the default message.
+    markUncloneable(this);
     this.#state = state;
+    if (digestOwnProperties !== undefined) {
+      ObjectDefineProperties(this, digestOwnProperties);
+    }
   }
 
   // Returns the identical promise object on every access, matching the C++
@@ -274,7 +320,18 @@ class DigestStream extends WritableStream<ArrayBuffer | ArrayBufferView> {
     if (!isActualObject(this) || !(#state in this)) {
       throw new TypeError('Illegal invocation');
     }
-    return this.#state.promise;
+    const state = this.#state;
+    if (!cppCompat) return state.promise as Promise<ArrayBuffer>;
+    // cpp-compat (DG-2, DG-3): jsg::MemoizedIdentity wraps the internal
+    // promise on the first read, deriving the promise it returns through a
+    // reaction that unwraps the ArrayBuffer. Resolving the derived promise
+    // with the ArrayBuffer is the one `then` lookup, and from then on the
+    // derived promise reports a rejection, not the internal one.
+    state.derived ??= PromisePrototypeThen(
+      state.promise as Promise<DigestResult>,
+      unwrapDigestResult
+    ) as Promise<ArrayBuffer>;
+    return state.derived;
   }
 
   get bytesWritten(): bigint {
@@ -311,6 +368,15 @@ ObjectDefineProperties(DigestStream.prototype, {
 markAsInternalClass(DigestStream.prototype);
 // This module loads on first use, after main-post.ts.
 removeToStringTagUnlessFlagged(DigestStream.prototype);
+// cpp-compat: without workers_api_getters_setters_on_prototype, `digest` is
+// an own property of each instance, an accessor, since a data property would
+// derive the promise at construction (DG-2), and the prototype has none.
+// `bytesWritten` stays on the prototype, as JSG registers it there whatever
+// the flag says.
+if (legacyInstanceProperties) {
+  digestOwnProperties = instanceAccessors(DigestStream.prototype, ['digest']);
+  ReflectDeleteProperty(DigestStream.prototype, 'digest');
+}
 
 module.exports = {
   DigestStream,

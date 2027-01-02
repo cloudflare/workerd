@@ -4,8 +4,8 @@
 
 // Surface shape of ReadableStream and its default reader/controller.
 
-import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
+import { tsSpec } from 'which-impl';
 
 export const readableGlobalsExist = {
   test() {
@@ -46,7 +46,8 @@ export const defaultStreamNoByobReader = {
 
 // getReader()'s options convert as a WebIDL dictionary (parity): null
 // means no options, a function's members are read, and every other
-// primitive throws TypeError (messages differ).
+// primitive throws TypeError, with jsg's text except under TypeScript with
+// spec_compliant_streams.
 export const getReaderOptionsShapes = {
   test() {
     let modeReads = 0;
@@ -63,12 +64,13 @@ export const getReaderOptionsShapes = {
     }
     strictEqual(modeReads, 1);
     for (const opts of [5, 'x', true, 1n, Symbol('s')]) {
-      throws(
-        () => new ReadableStream().getReader(opts),
-        usingTsImpl
-          ? { name: 'TypeError', message: 'Reader options must be an object' }
-          : TypeError
-      );
+      throws(() => new ReadableStream().getReader(opts), {
+        name: 'TypeError',
+        message: tsSpec
+          ? 'Reader options must be an object'
+          : "Failed to execute 'getReader' on 'ReadableStream': parameter 1 " +
+            "is not of type 'GetReaderOptions'.",
+      });
     }
   },
 };
@@ -113,6 +115,73 @@ export const runtimeClassMark = {
           configurable: false,
         },
         cls.name
+      );
+    }
+  },
+};
+
+// The messages of cancel(), tee() and values() on a locked stream (ledger
+// #45).
+export const lockedStreamMessages = {
+  async test() {
+    const cpp = 'This ReadableStream is currently locked to a reader.';
+    for (const rs of [
+      new ReadableStream(),
+      new IdentityTransformStream().readable,
+    ]) {
+      rs.getReader();
+      await rejects(rs.cancel(), {
+        name: 'TypeError',
+        message: tsSpec ? 'Cannot cancel a stream that is locked' : cpp,
+      });
+      throws(() => rs.tee(), {
+        name: 'TypeError',
+        message: tsSpec
+          ? 'Cannot tee a stream that is locked'
+          : 'This ReadableStream is currently locked to a reader,',
+      });
+      throws(() => rs.values(), {
+        name: 'TypeError',
+        message: tsSpec
+          ? 'Cannot get an iterator for a stream that is locked'
+          : cpp,
+      });
+    }
+  },
+};
+
+// Where the stream classes are on the global, and with which attributes
+// (ledger #46).
+export const streamClassesOnGlobal = {
+  test() {
+    const own =
+      Cloudflare.compatibilityFlags['spec_compliant_property_attributes'] ===
+      true;
+    const prototype = Object.getPrototypeOf(globalThis);
+    for (const name of [
+      'ReadableStream',
+      'ReadableStreamDefaultController',
+      'WritableStream',
+      'TransformStream',
+      'IdentityTransformStream',
+      'CompressionStream',
+      'TextDecoderStream',
+    ]) {
+      const descriptor = (enumerable) => ({
+        value: globalThis[name],
+        writable: true,
+        enumerable,
+        configurable: true,
+      });
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(globalThis, name),
+        tsSpec || own ? descriptor(false) : undefined,
+        name
+      );
+      deepStrictEqual(
+        Object.getOwnPropertyDescriptor(prototype, name),
+        tsSpec ? undefined : descriptor(true),
+        name
       );
     }
   },

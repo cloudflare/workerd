@@ -17,9 +17,9 @@ class ProcessModule final: public jsg::Object {
 
   jsg::JsValue getBuiltinModule(jsg::Lock& js, kj::String specifier);
 
-  // Returns the namespace of a node-internal: module, resolving and evaluating it if
-  // necessary. node-internal:public_process uses this to load the parts of `process`
-  // that are expensive to set up, such as the stdio streams, on first use.
+  // Returns the namespace of an allowlisted node-internal: module, resolving and evaluating
+  // it if necessary. Used by node-internal:public_process and node-internal:internal_timers
+  // to lazily load internal modules on first use. Throws a TypeError for any other specifier.
   jsg::JsObject getInternalModule(jsg::Lock& js, kj::String specifier);
 
 // This process.platform implementation is always gated behind the

@@ -9,7 +9,8 @@
 //
 // Compression-specific facts: no declared expectedLength, and — because the
 // eager codec's output is queued ahead of demand, in pieces of at most
-// 64 KiB — a closed stream's entire backlog (all queued pieces plus the
+// 64 KiB — a closed stream's entire
+// backlog (all queued pieces plus the
 // close sentinel) is swept by a SINGLE read reporting done, no tee sibling
 // needed (contrast the encoding suite, where HWM-0 production means nothing
 // is ever synchronously buffered).

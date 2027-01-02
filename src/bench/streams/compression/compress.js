@@ -22,9 +22,8 @@ export const compress = {
     for (const format of FORMATS) {
       for (const size of format === 'gzip' ? [256, 4096, 65536] : [4096]) {
         const chunks = chunked(PAYLOAD, size);
-        // The output can depend on how the input is split (it does with
-        // zlib-rs, under the compression-rs autogate), so the expected size
-        // comes from compressing the same chunks once beforehand.
+        // The output can depend on how the input is split, so the expected
+        // size comes from compressing the same chunks once beforehand.
         const expected = await pump(new CompressionStream(format), chunks);
         expectCompressedSize(expected);
         b.run(

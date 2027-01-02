@@ -9,13 +9,14 @@
 //   ("Inter-TransformStream ReadableStream.pipeTo() is not implemented."),
 //   while pipeThrough() THROWS the same TypeError synchronously (this
 //   particular throw is not converted by capture_async_api_throws).
-// - TypeScript implements the full pipe: delivery, completion, and error
-//   propagation in both directions, with the original reason instances
-//   surfacing (everything stays in JavaScript).
+// - TypeScript with spec_compliant_streams implements the full pipe:
+//   delivery, completion, and error propagation in both directions, with
+//   the original reason instances surfacing (everything stays in
+//   JavaScript). TypeScript without the flag refuses it as C++ does.
 
 import { ok, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
-import { captureRejection } from 'propagation-helpers';
+import { tsSpec } from 'which-impl';
+import { captureRejection, assertRejectsWithReason } from 'propagation-helpers';
 import { writePatternedBody, assertPatternedBytes } from 'payload-helpers';
 
 const INTER_TS_PIPE =
@@ -47,7 +48,7 @@ export const pipeToBetweenIdentityStreams = {
     // Both implementations take the locks synchronously.
     strictEqual(its1.readable.locked, true);
     strictEqual(its2.writable.locked, true);
-    if (usingTsImpl) {
+    if (tsSpec) {
       const feedPromise = feed(its1.writable, 'piped');
       strictEqual(await readAllText(its2.readable), 'piped');
       await pipePromise;
@@ -65,7 +66,7 @@ export const pipeToDeliversLargeBody = {
     const its1 = new IdentityTransformStream();
     const its2 = new IdentityTransformStream();
     const pipePromise = its1.readable.pipeTo(its2.writable);
-    if (usingTsImpl) {
+    if (tsSpec) {
       // Multi-megabyte body through the pipe pump, verified byte-for-byte
       // on the far side.
       const total = 2 * 1024 * 1024 + 13;
@@ -86,16 +87,13 @@ export const pipeToPropagatesSourceError = {
     const its1 = new IdentityTransformStream();
     const its2 = new IdentityTransformStream();
     const pipePromise = its1.readable.pipeTo(its2.writable);
-    if (usingTsImpl) {
+    if (tsSpec) {
       const reason = new Error('src boom');
       await its1.writable.getWriter().abort(reason);
-      // The pipe rejects with the original reason, and the destination's
-      // readable side observes it too.
-      strictEqual(await captureRejection(pipePromise), reason);
-      strictEqual(
-        await captureRejection(its2.readable.getReader().read()),
-        reason
-      );
+      // The pipe rejects with the reason, and the destination's readable
+      // side observes it too: the original instance.
+      await assertRejectsWithReason(pipePromise, reason);
+      await assertRejectsWithReason(its2.readable.getReader().read(), reason);
     } else {
       // Error propagation is unreachable behind the not-implemented wall.
       const err = await captureRejection(pipePromise);
@@ -110,16 +108,14 @@ export const pipeToPropagatesDestinationError = {
     const its1 = new IdentityTransformStream();
     const its2 = new IdentityTransformStream();
     const pipePromise = its1.readable.pipeTo(its2.writable);
-    if (usingTsImpl) {
+    if (tsSpec) {
       const reason = new Error('dst boom');
       await its2.readable.cancel(reason);
-      // The pipe rejects with the original reason, and the source's
-      // writable side observes it too.
-      strictEqual(await captureRejection(pipePromise), reason);
-      strictEqual(
-        await captureRejection(
-          its1.writable.getWriter().write(new Uint8Array([1]))
-        ),
+      // The pipe rejects with the reason, and the source's writable side
+      // observes it too: the original instance.
+      await assertRejectsWithReason(pipePromise, reason);
+      await assertRejectsWithReason(
+        its1.writable.getWriter().write(new Uint8Array([1])),
         reason
       );
     } else {
@@ -134,7 +130,7 @@ export const pipeThroughIdentityStream = {
   async test() {
     const its1 = new IdentityTransformStream();
     const its2 = new IdentityTransformStream();
-    if (usingTsImpl) {
+    if (tsSpec) {
       const out = its1.readable.pipeThrough(its2);
       // pipeThrough returns the transform's readable side, and content
       // flows through the chain.
@@ -158,7 +154,7 @@ export const circularPipeThrough = {
     // the stream into its own writable side, a cycle with no legitimate
     // use.
     const its = new IdentityTransformStream();
-    if (usingTsImpl) {
+    if (tsSpec) {
       // The pipe starts, as any cycle's does, and logs a warning that it
       // made a cycle of 1 transform stream (the piping suite's cycles.js):
       // the call returns the stream's own readable, and both sides stay

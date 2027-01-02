@@ -23,6 +23,15 @@ wd_test(
     data = readable_suite_srcs,
 )
 
+# The TypeScript cell without spec_compliant_streams, where the TypeScript
+# implementation reproduces the C++ behaviors.
+wd_test(
+    size = "large",
+    src = "readable-ts-compat.wd-test",
+    args = ["--experimental"],
+    data = readable_suite_srcs,
+)
+
 # The main C++ cell plus the dateless opt-in pedantic_wpt flag; probed to
 # produce no observable deltas on this suite's surface, so the shared
 # modules run unbranched.

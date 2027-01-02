@@ -748,3 +748,54 @@ fn binding_teardown_during_fallback_keeps_fallback_and_clears_entries() {
     assert_eq!(stats(&replacement).entries, 0);
     drop(permit);
 }
+
+#[test]
+fn bindings_outlive_their_namespace() {
+    let namespace = test_namespace(None);
+    let named = binding(&namespace, "shared", limits(4, 8, 16));
+    let private = namespace.bind(None, limits(4, 8, 16)).unwrap();
+    drop(namespace);
+    for binding in [&named, &private] {
+        put(binding, "key", vec![1], None, 1.0);
+        let mut decision = read(binding, "key", 2.0, false).unwrap();
+        assert_eq!(decision.take_value().unwrap().bytes(), [1]);
+    }
+}
+
+#[test]
+fn concurrent_final_release_and_acquisition_share_one_cache() {
+    let namespace = test_namespace(None);
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                for _ in 0..1000 {
+                    // While the other thread's final release of the cache drops it, this
+                    // thread's binding may create its replacement, which the dropping cache must
+                    // leave in the namespace for the next binding to share.
+                    let held = binding(&namespace, "shared", limits(4, 8, 16));
+                    let again = binding(&namespace, "shared", limits(4, 8, 16));
+                    assert!(Arc::ptr_eq(&held.cache, &again.cache));
+                }
+            });
+        }
+    });
+    let first = binding(&namespace, "shared", limits(4, 8, 16));
+    let second = binding(&namespace, "shared", limits(4, 8, 16));
+    assert_eq!(stats(&first).bindings, 2);
+    assert!(Arc::ptr_eq(&first.cache, &second.cache));
+}
+
+#[test]
+fn fallback_completes_after_its_binding_is_dropped() {
+    let namespace = test_namespace(None);
+    // Keeps the shared cache alive once the writer's binding is gone.
+    let reader = binding(&namespace, "shared", limits(4, 8, 16));
+    let permit = {
+        let writer = binding(&namespace, "shared", limits(4, 8, 16));
+        leader(&writer, "key")
+    };
+    fallback_succeed(permit, vec![1, 2, 3], false, 0.0, 1.0).unwrap();
+    let mut decision = read(&reader, "key", 2.0, false).unwrap();
+    assert_eq!(decision.kind(), ReadKind::Value);
+    assert_eq!(decision.take_value().unwrap().bytes(), [1, 2, 3]);
+}

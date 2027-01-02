@@ -24,7 +24,8 @@ export class DurableObjectExample {
     } else if (request.url.endsWith('/throw')) {
       throw new Error('boom');
     } else {
-      server.accept();
+      // Let the close handler choose the reply instead of echoing the peer's Close.
+      server.accept({ allowHalfOpen: true });
       server.addEventListener('message', () => {
         server.send('regular message from DO');
       });
@@ -62,14 +63,12 @@ export const test = {
       });
 
       let ws = req.webSocket;
-      if (!ws) {
-        return new Error('Failed to get ws');
-      }
+      assert.ok(ws);
       ws.accept();
       let prom = new Promise((resolve, reject) => {
         ws.addEventListener('close', (close) => {
-          if ((close.code != 1000) & (close.reason != expected)) {
-            reject(`got ${close.reason}`);
+          if (close.code !== 1000 || close.reason !== expected) {
+            reject(new Error(`got ${close.code} ${close.reason}`));
           }
           resolve();
         });

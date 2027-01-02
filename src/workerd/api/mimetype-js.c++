@@ -19,8 +19,8 @@ kj::ArrayPtr<const char> chars(::rust::Slice<const uint8_t> s) {
   return kj::arrayPtr(reinterpret_cast<const char*>(s.data()), s.size());
 }
 
-jsg::JsString readString(jsg::Lock& js, jsg::JsObject list, uint32_t index) {
-  auto value = list.get(js, js.num(static_cast<double>(index)));
+jsg::JsString readString(jsg::Lock& js, jsg::JsArray list, uint32_t index) {
+  auto value = list.get(js, index);
   return JSG_REQUIRE_NONNULL(
       value.tryCast<jsg::JsString>(), TypeError, "a MIME parameter list must hold only strings");
 }
@@ -108,16 +108,30 @@ class Utf8Strings {
 
   static size_t totalLength(jsg::Lock& js, kj::ArrayPtr<const jsg::JsString> strings) {
     size_t total = 0;
-    for (auto& s: strings) total += s.utf8Length(js);
+    for (auto& s: strings) {
+      const size_t len = s.utf8Length(js);
+      // Every input byte is written to the serialized output, which js.str() rejects above
+      // v8::String::kMaxLength. Rejecting here avoids allocating a large buffer only to fail there.
+      JSG_REQUIRE(len <= v8::String::kMaxLength && total <= v8::String::kMaxLength - len,
+          RangeError, "String is too long for a V8 string");
+      total += len;
+    }
     return total;
   }
 };
 
-// The names and values in `params`, read once.
-kj::Vector<jsg::JsString> readParamStrings(
-    jsg::Lock& js, jsg::JsObject params, uint32_t paramCount, size_t extra) {
-  kj::Vector<jsg::JsString> strings(extra + 2 * static_cast<size_t>(paramCount));
-  for (uint32_t i = 0; i < 2 * paramCount; i++) {
+// The names and values in `params`, read once. `params` must have an even length and hold an own
+// string at every index below its length; reading stops at the first hole or non-string so a
+// sparse array with a huge length cannot trigger a large allocation.
+kj::Vector<jsg::JsString> readParamStrings(jsg::Lock& js, jsg::JsArray params, size_t extra) {
+  const uint32_t count = params.size();
+  JSG_REQUIRE(count % 2 == 0, TypeError,
+      "a MIME parameter list must have a name and a value for each parameter");
+  constexpr size_t kMaxInitialReserve = 64;
+  kj::Vector<jsg::JsString> strings(kj::min(extra + count, kMaxInitialReserve));
+  for (auto i: kj::zeroTo(count)) {
+    JSG_REQUIRE(
+        params.hasOwnIndex(js, i), TypeError, "a MIME parameter list must not contain holes");
     strings.add(readString(js, params, i));
   }
   return strings;
@@ -134,6 +148,7 @@ void fillParamViews(kj::ArrayPtr<ffi::Param> views, const Utf8Strings& utf8) {
 // string.
 template <typename Write>
 jsg::JsString serializeToJs(jsg::Lock& js, size_t len, Write&& write) {
+  JSG_REQUIRE(len <= v8::String::kMaxLength, RangeError, "String is too long for a V8 string");
   kj::SmallArray<char, 256> out(len);
   auto written = write(::rust::Slice<uint8_t>(reinterpret_cast<uint8_t*>(out.begin()), len));
   KJ_ASSERT(written == len, "MIME type serialized to an unexpected length");
@@ -159,12 +174,10 @@ kj::Maybe<jsg::JsArray> parseMimeTypeToJs(jsg::Lock& js, jsg::JsString input) {
   return js.arr(parts.asPtr());
 }
 
-jsg::JsString serializeMimeTypeFromJs(jsg::Lock& js,
-    jsg::JsString type,
-    jsg::JsString subtype,
-    jsg::JsObject params,
-    uint32_t paramCount) {
-  auto strings = readParamStrings(js, params, paramCount, 2);
+jsg::JsString serializeMimeTypeFromJs(
+    jsg::Lock& js, jsg::JsString type, jsg::JsString subtype, jsg::JsArray params) {
+  auto strings = readParamStrings(js, params, 2);
+  const size_t paramCount = strings.size() / 2;
   strings.add(type);
   strings.add(subtype);
   Utf8Strings utf8(js, strings);
@@ -179,8 +192,9 @@ jsg::JsString serializeMimeTypeFromJs(jsg::Lock& js,
   });
 }
 
-jsg::JsString serializeMimeParamsFromJs(jsg::Lock& js, jsg::JsObject params, uint32_t paramCount) {
-  auto strings = readParamStrings(js, params, paramCount, 0);
+jsg::JsString serializeMimeParamsFromJs(jsg::Lock& js, jsg::JsArray params) {
+  auto strings = readParamStrings(js, params, 0);
+  const size_t paramCount = strings.size() / 2;
   Utf8Strings utf8(js, strings);
   kj::SmallArray<ffi::Param, 8> views(paramCount);
   fillParamViews(views, utf8);

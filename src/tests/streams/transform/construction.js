@@ -7,17 +7,18 @@
 // narrow to error TYPES (both implementations do validate).
 
 import { deepStrictEqual, strictEqual, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec } from 'which-impl';
 
 // DIVERGENCE: transformer.readableType / writableType must be undefined;
-// a defined value throws RangeError under TypeScript (spec) but
-// TypeError under C++ (with a trailing period in the message).
+// a defined value throws RangeError under TypeScript with
+// spec_compliant_streams (spec) but TypeError under C++, and under
+// TypeScript without the flag (with a trailing period in the message).
 export const readableWritableTypeValidation = {
   test() {
     for (const key of ['readableType', 'writableType']) {
       throws(() => new TransformStream({ [key]: 'bytes' }), {
-        name: usingTsImpl ? 'RangeError' : 'TypeError',
-        message: usingTsImpl
+        name: tsSpec ? 'RangeError' : 'TypeError',
+        message: tsSpec
           ? `transformer.${key} must be undefined`
           : `transformer.${key} must be undefined.`,
       });
@@ -29,11 +30,12 @@ export const readableWritableTypeValidation = {
 
 // DIVERGENCE (same family as the writable suite's ledger #1): an invalid
 // highWaterMark on either strategy throws RangeError under TypeScript
-// (spec) but TypeError from the C++ jsg uint64 boundary — for the
-// writable AND the readable strategy alike.
+// with spec_compliant_streams (spec) but TypeError from the C++ jsg uint64
+// boundary, as without the flag — for the writable AND the readable
+// strategy alike.
 export const highWaterMarkValidated = {
   test() {
-    const expected = usingTsImpl ? RangeError : TypeError;
+    const expected = tsSpec ? RangeError : TypeError;
     for (const hwm of [-1, NaN]) {
       throws(
         () => new TransformStream({}, { highWaterMark: hwm }, {}),
@@ -49,15 +51,16 @@ export const highWaterMarkValidated = {
 
 // DIVERGENCE, and the root cause of most WPT reentrant-strategies (and
 // several errors.any/strategies.any) C++ expectedFailures: a readable
-// strategy with highWaterMark: Infinity is ACCEPTED by TypeScript (the
-// spec allows any non-negative number) but REJECTED by the C++
-// constructor's integer conversion. The WPT scenarios built on
+// strategy with highWaterMark: Infinity is ACCEPTED by TypeScript with
+// spec_compliant_streams (the spec allows any non-negative number) but
+// REJECTED by the C++ constructor's integer conversion, as by TypeScript
+// without the flag. The WPT scenarios built on
 // { highWaterMark: Infinity } therefore never construct the stream under
 // C++ — re-probed with finite high-water marks, most of those behaviors
 // are parity (see reentrancy.js).
 export const hwmInfinityRejected = {
   test() {
-    if (usingTsImpl) {
+    if (tsSpec) {
       new TransformStream(undefined, undefined, {
         highWaterMark: Infinity,
       });
@@ -78,7 +81,7 @@ export const hwmInfinityRejected = {
 };
 
 // DIVERGENCE: argument conversion order, every member logged. The spec
-// (TypeScript) converts both strategies first, the writable then the
+// (TypeScript with spec_compliant_streams) converts both strategies first, the writable then the
 // readable (each highWaterMark and its ToNumber, then size), and only
 // then reads the transformer's members, in lexicographic order. C++
 // reads the transformer's members first, in its own order, then each
@@ -111,7 +114,7 @@ export const argumentConversionOrder = {
       'readable.size',
     ];
     const members = (
-      usingTsImpl
+      tsSpec
         ? [
             'cancel',
             'expectedLength',
@@ -157,33 +160,35 @@ export const argumentConversionOrder = {
       );
       deepStrictEqual(
         order,
-        usingTsImpl ? [...strategies, ...members] : [...members, ...strategies]
+        tsSpec ? [...strategies, ...members] : [...members, ...strategies]
       );
     }
   },
 };
 
 // DIVERGENCE: a null transformer is accepted by C++, which converts it as
-// a WebIDL dictionary (no transformer), but rejected by TypeScript (spec:
-// the argument is typed `object`, which null is not). Every other
-// primitive throws TypeError, and a function is accepted and its members
-// read, in both (spec).
+// a WebIDL dictionary (no transformer), and by TypeScript without
+// spec_compliant_streams, but rejected with the flag (spec: the argument
+// is typed `object`, which null is not). Every other primitive throws
+// TypeError, with jsg's text except with the flag, and a function is
+// accepted and its members read, in both (spec).
+const transformerError = tsSpec
+  ? { name: 'TypeError', message: 'transformer must be an object' }
+  : {
+      name: 'TypeError',
+      message:
+        "Failed to construct 'TransformStream': constructor parameter 1 is " +
+        "not of type 'Transformer'.",
+    };
 export const garbageTransformerValidation = {
   test() {
-    const transformerError = {
-      name: 'TypeError',
-      message: 'transformer must be an object',
-    };
-    if (usingTsImpl) {
+    if (tsSpec) {
       throws(() => new TransformStream(null), transformerError);
     } else {
       new TransformStream(null);
     }
     for (const transformer of [42, 'x', true, 1n, Symbol('s')]) {
-      throws(
-        () => new TransformStream(transformer),
-        usingTsImpl ? transformerError : TypeError
-      );
+      throws(() => new TransformStream(transformer), transformerError);
     }
     let started = false;
     new TransformStream(
@@ -199,11 +204,12 @@ export const garbageTransformerValidation = {
 
 // DIVERGENCE: each strategy argument converts as a WebIDL dictionary in
 // both (spec): a function's members are read, and every primitive except
-// null throws TypeError (messages differ). A readable strategy without a
-// highWaterMark (null or {}) differs: C++ applies the TransformStream
-// default highWaterMark (0) only when the argument is omitted, so the
-// readable side takes the ReadableStream default (1); TypeScript applies
-// 0 to any strategy without one, as the spec's ExtractHighWaterMark does.
+// null throws TypeError, with jsg's text except under TypeScript with
+// spec_compliant_streams. A readable strategy without a highWaterMark
+// (null or {}) differs: C++ applies the TransformStream default
+// highWaterMark (0) only when the argument is omitted, so the readable
+// side takes the ReadableStream default (1); the spec applies 0 to any
+// strategy without one, as its ExtractHighWaterMark does.
 export const strategyArgumentShapes = {
   test() {
     // The writable's and the readable's desiredSize at construction.
@@ -222,21 +228,22 @@ export const strategyArgumentShapes = {
     };
     deepStrictEqual(desiredSizes(undefined, undefined), [1, 0]);
     for (const empty of [null, {}]) {
-      deepStrictEqual(desiredSizes(empty, empty), [1, usingTsImpl ? 0 : 1]);
+      deepStrictEqual(desiredSizes(empty, empty), [1, tsSpec ? 0 : 1]);
     }
     const strategy = Object.assign(function strategy() {}, {
       highWaterMark: 3,
     });
     deepStrictEqual(desiredSizes(strategy, strategy), [3, 3]);
-    const strategyError = usingTsImpl
-      ? {
-          name: 'TypeError',
-          message: 'The queuing strategy must be an object.',
-        }
-      : TypeError;
+    const strategyError = (parameter) => ({
+      name: 'TypeError',
+      message: tsSpec
+        ? 'The queuing strategy must be an object.'
+        : "Failed to construct 'TransformStream': constructor parameter " +
+          `${parameter} is not of type 'StreamQueuingStrategy'.`,
+    });
     for (const primitive of [5, 'x', true, 1n, Symbol('s')]) {
-      throws(() => desiredSizes(primitive, undefined), strategyError);
-      throws(() => desiredSizes(undefined, primitive), strategyError);
+      throws(() => desiredSizes(primitive, undefined), strategyError(2));
+      throws(() => desiredSizes(undefined, primitive), strategyError(3));
     }
   },
 };
@@ -248,7 +255,8 @@ export const strategyArgumentShapes = {
 // strategy getter beats readableType: 'bytes' (spec). C++ converts each
 // highWaterMark to an integer while converting the arguments, so an
 // invalid writable highWaterMark (TypeError) beats readableType: 'bytes'
-// and a throwing readable strategy getter. TypeScript follows the spec:
+// and a throwing readable strategy getter. TypeScript with
+// spec_compliant_streams follows the spec:
 // both strategies are converted, then readableType is checked, then each
 // highWaterMark's range, so readableType: 'bytes' and the readable
 // strategy getter's error both beat an invalid writable highWaterMark.
@@ -273,12 +281,7 @@ export const conversionErrorPrecedence = {
       message:
         'The value cannot be converted because it is negative and this API expects a positive bigint.',
     };
-    throws(
-      () => new TransformStream(42, throwingStrategy),
-      usingTsImpl
-        ? { name: 'TypeError', message: 'transformer must be an object' }
-        : TypeError
-    );
+    throws(() => new TransformStream(42, throwingStrategy), transformerError);
     throws(
       () => new TransformStream({ readableType: 'bytes' }, throwingStrategy),
       (e) => e === boom
@@ -286,15 +289,15 @@ export const conversionErrorPrecedence = {
     throws(
       () =>
         new TransformStream({ readableType: 'bytes' }, { highWaterMark: -1 }),
-      usingTsImpl ? readableTypeError : negativeHighWaterMark
+      tsSpec ? readableTypeError : negativeHighWaterMark
     );
     throws(
       () => new TransformStream({}, { highWaterMark: -1 }, throwingStrategy),
-      usingTsImpl ? (e) => e === boom : negativeHighWaterMark
+      tsSpec ? (e) => e === boom : negativeHighWaterMark
     );
     const startError = {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'transformer.start must be a function'
         : "Incorrect type for the 'start' field on 'Transformer': the provided value is not of type 'function'.",
     };
@@ -314,7 +317,7 @@ export const conversionErrorPrecedence = {
     );
     throws(() => new TransformStream({ readableType: 'bytes', flush: 1 }), {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'transformer.flush must be a function'
         : "Incorrect type for the 'flush' field on 'Transformer': the provided value is not of type 'function'.",
     });

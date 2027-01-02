@@ -1,0 +1,32 @@
+using Workerd = import "/workerd/workerd.capnp";
+using ValueEventModules = import "value-events-modules.capnp";
+
+# Runs the value events suite against the C++ implementation
+# (api/events.h).
+#
+# No compatibilityDate: the wd_test variants supply the date axis and the
+# tests must hold at both extremes. Date-gated semantics are pinned by flag:
+# - nodejs_compat: node:assert.
+# - workers_api_getters_setters_on_prototype: Event's attributes are
+#   accessors of Event.prototype.
+# - set_tostring_tag: [object OpenEvent] and the like.
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "events-value-events-cpp",
+      worker = (
+        modules = ValueEventModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          "expose_global_message_channel",
+          "workers_api_getters_setters_on_prototype",
+          "set_tostring_tag",
+        ],
+        bindings = [
+          (name = "subrequest", service = "events-value-events-cpp"),
+          (name = "USING_TS_IMPL", json = "false"),
+        ],
+      )
+    ),
+  ],
+);

@@ -857,3 +857,58 @@ fn serving_nodes_for_filters_by_configured_namespaces_and_keeps_legacy() {
         assert_eq!(observer.serving_nodes_for("z", 15_000), ["legacy"]);
     });
 }
+
+#[test]
+fn served_namespaces_listed_serving_and_membership_notifications() {
+    block_on(async {
+        let bucket = Bucket::memory("cluster");
+        let obs = Registry::new(bucket.clone(), "obs", "o:1", 10_000).with_namespaces(vec![]);
+        let a = Registry::new(bucket.clone(), "a", "a:1", 10_000)
+            .with_namespaces(vec!["ns-b".into(), "ns-a".into()]);
+        let b =
+            Registry::new(bucket.clone(), "b", "b:1", 10_000).with_namespaces(vec!["ns-c".into()]);
+        let draining = Registry::new(bucket.clone(), "draining", "d:1", 10_000)
+            .with_namespaces(vec!["ns-draining".into()]);
+        draining.start_draining();
+
+        let mut rx = obs.subscribe_membership();
+        obs.renew(1_000).await.unwrap();
+        a.renew(1_000).await.unwrap();
+        draining.renew(1_000).await.unwrap();
+
+        obs.peers(2_000).await.unwrap();
+        assert!(rx.has_changed().unwrap());
+        let _ = rx.borrow_and_update();
+
+        assert!(obs.listed_serving("a", 2_000));
+        assert!(!obs.listed_serving("draining", 2_000));
+        assert_eq!(obs.serving_address("a", 2_000).as_deref(), Some("a:1"));
+        assert_eq!(obs.serving_address("draining", 2_000), None);
+        assert_eq!(
+            obs.served_namespaces(2_000),
+            ServedNamespaces::Only(vec!["ns-a".into(), "ns-b".into()])
+        );
+
+        // Routine lease renewal without topology change does not trigger membership notification.
+        a.renew(3_000).await.unwrap();
+        obs.peers(3_000).await.unwrap();
+        assert!(!rx.has_changed().unwrap());
+
+        // Adding a new serving node with a new namespace notifies and expands union.
+        b.renew(4_000).await.unwrap();
+        obs.peers(4_000).await.unwrap();
+        assert!(rx.has_changed().unwrap());
+        let _ = rx.borrow_and_update();
+        assert_eq!(
+            obs.served_namespaces(4_000),
+            ServedNamespaces::Only(vec!["ns-a".into(), "ns-b".into(), "ns-c".into()])
+        );
+
+        // A live legacy node (no `namespaces` field) widens served_namespaces to All.
+        let legacy = Registry::new(bucket.clone(), "legacy", "l:1", 10_000).without_namespaces();
+        legacy.renew(5_000).await.unwrap();
+        obs.peers(5_000).await.unwrap();
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(obs.served_namespaces(5_000), ServedNamespaces::All);
+    });
+}

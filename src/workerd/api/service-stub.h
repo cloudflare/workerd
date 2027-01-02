@@ -5,6 +5,7 @@
 #pragma once
 
 #include <workerd/jsg/jsg.h>
+#include <workerd/util/strong-bool.h>
 
 #include <kj/one-of.h>
 
@@ -17,6 +18,10 @@ class JsRpcPromise;
 class JsRpcProperty;
 class ServiceTarget;
 class ServiceTargetHolder;
+
+// Whether a stub's virtual host ignores the socket options passed to `connect()` for it, rather
+// than forwarding them to the stub. See Fetcher::mapVirtualHost() in http.h.
+WD_STRONG_BOOL(IgnoreSocketOptions);
 
 namespace servicestub {
 
@@ -73,7 +78,7 @@ class Fetcher {
 
   // Registers the stub's connection string override (if not already registered) and returns the
   // mapped `host:port`. Shared by ctx.mapVirtualHost() and the internal Hyperdrive binding.
-  kj::String mapVirtualHost(jsg::Lock& js, uint16_t port);
+  kj::String mapVirtualHost(jsg::Lock& js, uint16_t port, IgnoreSocketOptions ignoreSocketOptions);
 
   // A copy of the stub of the same kind for the snapshotClone() of an object that holds it, made
   // outside any isolate or IoContext. None if the stub does not transfer through a startup

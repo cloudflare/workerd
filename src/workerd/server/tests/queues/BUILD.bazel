@@ -10,7 +10,7 @@ wd_test(
 # `workerd serve` of the queues module, killed and started again.
 [wd_js_test(
     name = name,
-    size = "medium",
+    size = "large",
     data = ["//src/workerd/server:workerd"],
     entry_point = "queues-restart-test.mjs",
     env = env,

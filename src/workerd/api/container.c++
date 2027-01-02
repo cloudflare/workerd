@@ -115,25 +115,25 @@ capnp::ByteStream::Client makeExecPipe(
 // after an abort, so that ExecProcess can kill a process that starts late.
 jsg::Promise<jsg::Ref<ExecProcess>> rejectOnAbort(jsg::Lock& js,
     IoContext& ioContext,
-    jsg::Ref<AbortSignal>& signal,
+    JsAbortSignal& signal,
     jsg::Promise<jsg::Ref<ExecProcess>> promise) {
   auto [result, resolver] = js.newPromiseAndResolver<jsg::Ref<ExecProcess>>();
-  auto registration = signal->addAbortAction(js,
+  auto registration = signal.addAbortAction(js,
       [weakSignal = signal.getWeakRef(js), resolver = resolver.addRef(js)](
           jsg::Lock& js, const kj::Exception&) mutable {
     KJ_IF_SOME(aborted, weakSignal.tryAddRef(js)) {
-      resolver.reject(js, aborted->getReason(js));
+      resolver.reject(js, aborted.getReason(js));
     }
   });
   auto errorResolver = resolver.addRef(js);
   promise.then(js,
-      [resolver = kj::mv(resolver), signal = signal.addRef(),
+      [resolver = kj::mv(resolver), signal = signal.addRef(js),
           registration = ioContext.addObject(kj::heap(kj::mv(registration)))](
           jsg::Lock& js, jsg::Ref<ExecProcess> process) mutable {
     // An abort from another request reaches the action above only once this context runs it,
     // which can be after the process arrives.
-    if (signal->getAborted(js)) {
-      resolver.reject(js, signal->getReason(js));
+    if (signal.getAborted(js)) {
+      resolver.reject(js, signal.getReason(js));
     } else {
       resolver.resolve(js, kj::mv(process));
     }
@@ -170,7 +170,7 @@ ExecProcess::ExecProcess(jsg::Lock& js,
     int pid,
     rpc::Container::ProcessHandle::Client handle,
     IsPty isPty,
-    kj::Maybe<jsg::Ref<AbortSignal>> abortSignal)
+    kj::Maybe<JsAbortSignal> abortSignal)
     : stdinStream(kj::mv(stdinStream)),
       stdoutStream(kj::mv(stdoutStream)),
       stderrStream(kj::mv(stderrStream)),
@@ -184,10 +184,10 @@ ExecProcess::ExecProcess(jsg::Lock& js,
     // RPC is in flight, i.e. before this constructor runs in the RPC's continuation. exec() has
     // rejected already in that case, so kill the freshly-started process immediately; there's no
     // point registering an abort action.
-    if (signal->getAborted(js)) {
+    if (signal.getAborted(js)) {
       sendKill(kSigKill);
     } else {
-      abortRegistration = signal->addAbortAction(
+      abortRegistration = signal.addAbortAction(
           js, [self = JSG_THIS_WEAK(js)](jsg::Lock& js, const kj::Exception&) {
         KJ_IF_SOME(process, self.tryGet()) {
           process.sendKill(kSigKill);
@@ -255,13 +255,14 @@ jsg::Promise<jsg::Ref<ExecOutput>> ExecProcess::output(jsg::Lock& js) {
   JSG_REQUIRE(!outputCalled, TypeError, "output() can only be called once.");
   outputCalled = true;
 
+  auto limit = IoContext::current().getLimitEnforcer().getBufferingLimit();
+
   auto stdoutPromise = js.resolvedPromise(emptyByteArray());
   KJ_IF_SOME(stream, stdoutStream) {
     JSG_REQUIRE(!stream.isDisturbed(js), TypeError,
         "Cannot call output() after stdout has started being consumed.");
-    stdoutPromise =
-        stream.arrayBuffer(js, IoContext::current().getLimitEnforcer().getBufferingLimit())
-            .then(js, [](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> bytes) {
+    stdoutPromise = stream.arrayBuffer(js, limit).then(
+        js, [](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> bytes) {
       return bytes.getHandle(js).copy();
     });
   }
@@ -270,18 +271,28 @@ jsg::Promise<jsg::Ref<ExecOutput>> ExecProcess::output(jsg::Lock& js) {
   KJ_IF_SOME(stream, stderrStream) {
     JSG_REQUIRE(!stream.isDisturbed(js), TypeError,
         "Cannot call output() after stderr has started being consumed.");
-    stderrPromise = stream.arrayBuffer(js, kj::maxValue)
-                        .then(js, [](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> bytes) {
+    stderrPromise = stream.arrayBuffer(js, limit).then(
+        js, [](jsg::Lock& js, jsg::JsRef<jsg::JsArrayBuffer> bytes) {
       return bytes.getHandle(js).copy();
     });
   }
 
   auto exitCodePromise = getExitCodeForOutput(js);
+  // Otherwise unhandled if a read fails first; output() reports that failure instead.
+  exitCodePromise.markAsHandled(js);
 
-  return stdoutPromise.then(js,
-      [stderrPromise = kj::mv(stderrPromise), exitCodePromise = kj::mv(exitCodePromise)](
-          jsg::Lock& js,
-          kj::Array<kj::byte> stdoutBytes) mutable -> jsg::Promise<jsg::Ref<ExecOutput>> {
+  // Not the chain below, so that a stderr failure doesn't wait for stdout to end.
+  auto result = js.newPromiseAndResolver<jsg::Ref<ExecOutput>>();
+  stderrPromise.whenResolved(js).catch_(
+      js, [resolver = result.resolver.addRef(js)](jsg::Lock& js, jsg::Value error) mutable {
+    resolver.reject(js, error.getHandle(js));
+  });
+
+  stdoutPromise
+      .then(js,
+          [stderrPromise = kj::mv(stderrPromise), exitCodePromise = kj::mv(exitCodePromise)](
+              jsg::Lock& js,
+              kj::Array<kj::byte> stdoutBytes) mutable -> jsg::Promise<jsg::Ref<ExecOutput>> {
     return stderrPromise.then(js,
         [stdoutBytes = kj::mv(stdoutBytes), exitCodePromise = kj::mv(exitCodePromise)](
             jsg::Lock& js,
@@ -292,7 +303,15 @@ jsg::Promise<jsg::Ref<ExecOutput>> ExecProcess::output(jsg::Lock& js) {
         return js.alloc<ExecOutput>(kj::mv(stdoutBytes), kj::mv(stderrBytes), exitCode);
       });
     });
+  })
+      .then(js,
+          [resolver = result.resolver.addRef(js)](jsg::Lock& js,
+              jsg::Ref<ExecOutput> output) mutable { resolver.resolve(js, kj::mv(output)); },
+          [resolver = result.resolver.addRef(js)](jsg::Lock& js, jsg::Value error) mutable {
+    resolver.reject(js, error.getHandle(js));
   });
+
+  return kj::mv(result.promise);
 }
 
 void ExecProcess::kill(jsg::Lock& js, jsg::Optional<int> signal) {
@@ -610,10 +629,8 @@ jsg::Promise<Container::DirectorySnapshot> Container::snapshotDirectory(
     req.setName(name);
   }
 
-  return IoContext::current()
-      .awaitIo(js, req.send())
-      .then(
-          js, [](jsg::Lock& js, capnp::Response<rpc::Container::SnapshotDirectoryResults> results) {
+  return IoContext::current().awaitIo(js, req.send(),
+      [](jsg::Lock& js, capnp::Response<rpc::Container::SnapshotDirectoryResults> results) {
     auto snapshot = results.getSnapshot();
     JSG_REQUIRE(snapshot.getSize() <= jsg::MAX_SAFE_INTEGER, RangeError,
         "Snapshot size exceeds Number.MAX_SAFE_INTEGER");
@@ -644,10 +661,8 @@ jsg::Promise<Container::Snapshot> Container::snapshotContainer(
     }
   }
 
-  return IoContext::current()
-      .awaitIo(js, req.send())
-      .then(
-          js, [](jsg::Lock& js, capnp::Response<rpc::Container::SnapshotContainerResults> results) {
+  return IoContext::current().awaitIo(js, req.send(),
+      [](jsg::Lock& js, capnp::Response<rpc::Container::SnapshotContainerResults> results) {
     auto snapshot = results.getSnapshot();
     JSG_REQUIRE(snapshot.getSize() <= jsg::MAX_SAFE_INTEGER, RangeError,
         "Snapshot size exceeds Number.MAX_SAFE_INTEGER");
@@ -788,7 +803,7 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
 
   // If an already-aborted signal is provided, fail fast before spawning anything.
   KJ_IF_SOME(signal, options.signal) {
-    signal->throwIfAborted(js);
+    signal.throwIfAborted(js);
   }
 
   auto& ioContext = IoContext::current();
@@ -852,18 +867,14 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
     }
   }
 
-  auto signal = options.signal.map([](jsg::Ref<AbortSignal>& signal) { return signal.addRef(); });
+  auto signal = options.signal.map([&js](JsAbortSignal& signal) { return signal.addRef(js); });
 
   // We have to await, because PID won't be available until the response resolves
-  auto promise =
-      ioContext.awaitIo(js, req.send())
-          .then(js,
-              [weakIoContext = ioContext.getWeakRef(), options = kj::mv(options), ptyEnabled,
-                  stdoutInput = kj::mv(stdoutInput), stderrInput = kj::mv(stderrInput)](
-                  jsg::Lock& js, capnp::Response<rpc::Container::ExecResults> results) mutable
-              -> jsg::Ref<ExecProcess> {
-    auto& ioContext =
-        KJ_REQUIRE_NONNULL(weakIoContext->tryGet(), "IoContext destroyed before exec() resolved");
+  auto promise = ioContext.awaitIo(js, req.send(),
+      [options = kj::mv(options), ptyEnabled, stdoutInput = kj::mv(stdoutInput),
+          stderrInput = kj::mv(stderrInput)](jsg::Lock& js,
+          capnp::Response<rpc::Container::ExecResults> results) mutable -> jsg::Ref<ExecProcess> {
+    auto& ioContext = IoContext::current();
     // The factory belongs to the thread context, so re-taking it here yields the same object.
     auto& byteStreamFactory = ioContext.getByteStreamFactory();
     auto process = results.getProcess();
@@ -928,7 +939,7 @@ jsg::Promise<jsg::Ref<ExecProcess>> Container::exec(
   });
 
   KJ_IF_SOME(s, signal) {
-    if (!s->getNeverAborts()) {
+    if (!s.getNeverAborts(js)) {
       return rejectOnAbort(js, ioContext, s, kj::mv(promise));
     }
   }

@@ -72,3 +72,24 @@ expectType<BrowserRunScrapeSuccessResponse['result'] | undefined>(
 expectType<Record<string, unknown> | unknown[] | null | undefined>(
   snapshotBody.result.json
 );
+
+// Session guardrails accept allowlists, denylists, and domain sets.
+const sessionGuardrails: BrowserRunAcquireGuardrails = {
+  allowedDomains: ['*.example.com'],
+  allowedDomainSets: ['common-cdns'],
+  deniedDomains: ['blocked.example.com'],
+  deniedDomainSets: ['https://example.com/denylist.txt'],
+};
+expectType<Promise<BrowserRunAcquireResult>>(
+  browser.acquire({ guardrails: sessionGuardrails })
+);
+expectType<Promise<BrowserRunConnection>>(
+  browser.launch({
+    guardrails: {
+      deniedDomains: ['blocked.example.com'],
+      deniedDomainSets: ['https://example.com/denylist.txt'],
+    },
+  })
+);
+// @ts-expect-error `mode` belongs to connection guardrails, not acquire guardrails.
+browser.acquire({ guardrails: { mode: 'readonly' } });

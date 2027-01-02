@@ -5,7 +5,7 @@ Subject: Return false on Object.hasOwnProperty with interceptors
 
 
 diff --git a/src/objects/js-objects.cc b/src/objects/js-objects.cc
-index 4cadd105854738d3aaafdd4da8d014881e065e81..1c3fa5ccea423b93d508fba56c58506b06a928c4 100644
+index 0fc5161e0662fb51f35d389b3eb0a0ac76c5be71..70f1700e33326e987dcbf968db311df5b9b56900 100644
 --- a/src/objects/js-objects.cc
 +++ b/src/objects/js-objects.cc
 @@ -162,6 +162,9 @@ Maybe<bool> JSReceiver::HasOwnProperty(Isolate* isolate,

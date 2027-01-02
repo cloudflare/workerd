@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "sql-engine-test",
+      worker = (
+        modules = [(name = "worker", esModule = embed "sql-engine-test.js")],
+        compatibilityFlags = ["nodejs_compat", "rpc"],
+        durableObjectNamespaces = [
+          (className = "Engine", uniqueKey = "sql-engine", enableSql = true),
+        ],
+        durableObjectStorage = (localDisk = "TEST_TMPDIR"),
+        bindings = [
+          (name = "ns", durableObjectNamespace = "Engine"),
+          # Which of the cases to run, when Bazel shards the test (see the end of
+          # sql-engine-test.js).
+          (name = "TEST_TOTAL_SHARDS", fromEnvironment = "TEST_TOTAL_SHARDS"),
+          (name = "TEST_SHARD_INDEX", fromEnvironment = "TEST_SHARD_INDEX"),
+        ],
+      )
+    ),
+    (name = "TEST_TMPDIR", disk = (writable = true)),
+  ],
+);

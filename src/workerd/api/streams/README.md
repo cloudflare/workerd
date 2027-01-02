@@ -381,10 +381,14 @@ impl.controller->runIfAlive(
 - **Why**: The owner holds the controller, so a strong back-reference can create a GC
   tracing cycle or keep the stream alive only through its own controller. A raw
   back-reference can also outlive the owner when async cleanup crosses ownership
-  boundaries.
-- **How**: Store a weak owner reference during stream construction, then re-acquire
-  the owner only at the point of use. This is an internal owner back-link pattern,
-  distinct from weak refs used for handles exposed to user code.
+  boundaries, or dangle mid-call if teardown callbacks drop the last reference and run GC.
+- **How**: `ReadableStreamJsController` and `WritableStreamJsController` (owned directly
+  by the stream via `kj::Own<...Controller>`) store a `kj::Weak` owner back-link and
+  promote it to a strong `jsg::Ref` via `tryAddOwnerRef()` (skipping condemned wrappers)
+  across operations that can enter JavaScript. Separate JSG controller objects that can
+  outlive the stream (`WritableImpl` in `WritableStreamDefaultController`) store
+  `jsg::WeakRef<WritableStream>` and promote via `tryAddRef(js)` for the duration of each
+  owner call.
 
 ```cpp
 ReadableStream::ReadableStream(kj::Own<ReadableStreamController> controller)
@@ -591,16 +595,23 @@ void doClose(jsg::Lock& js) {
 
 ### Pattern: Native Read Ownership
 
-- **When**: An Internal controller starts an asynchronous native read
+- **When**: An Internal controller starts an asynchronous native read or pipe pump
 - **Why**: A pipe can release its lock and transfer or cancel its source while the read is pending
 - **How**: The KJ read promise owns both a `kj::Rc<ReadableStreamSource>` and its non-sandbox
   destination buffer until completion or cancellation. JS-heap continuations do not own the
   pending read's buffer. Copy bytes into JS buffers only under the isolate lock after validating
   the destination. A retained BackingStore alone does not grant sandbox memory access.
+- **Pumps**: `PipeLocked::tryPumpTo()` attaches a shared source claim to the KJ promise until
+  the pump completes or is canceled. The controller can close or error and drop its own claim
+  while the pump is waiting for a sink write.
 - **Transfers**: Move the existing shared source claim directly when detaching a controller.
   Round-tripping it through `Own` and another `Rc` would add a recursively destroyed ownership
   layer on every transfer. `preventCancel` preserves the native read and source; ownership must
-  not change that behavior.
+  not change that behavior. Socket handoffs (`Socket::detachStreams()`) rely on detaching with
+  `IgnoreDisturbed::YES` and immediately force-canceling the source even while a read is pending.
+- **Teeing**: `EncodedAsyncInputStream::tryTee()` declines while its `canceler` is non-empty so
+  it never moves `inner` into `kj::newTee()` while an async read still references it, and
+  `ReadableStreamInternalController::tee()` rejects when `readPending && state.is<Readable>()`.
 
 ## Cross-Request Model
 

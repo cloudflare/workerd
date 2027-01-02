@@ -1,0 +1,45 @@
+using Workerd = import "/workerd/workerd.capnp";
+using IdentityModules = import "identity-modules.capnp";
+
+# Runs the same modules as identity-ts.wd-test against the TypeScript streams
+# implementation with spec_compliant_streams off, where the TypeScript
+# implementation reproduces the C++ implementation's behaviors. The cell names
+# the flag's disable name, legacy_streams, so the flag stays off at every
+# compatibility date, including in the @all-compat-flags variant.
+#
+# Its flags are those of identity-ts.wd-test plus the ones
+# identity-cpp.wd-test pins beyond them, so that where a test branches on
+# tsSpec, the C++ expectation this cell asserts holds under the C++ cell's
+# flags.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-identity-ts-compat",
+      worker = (
+        # The shared module list: see identity-modules.capnp.
+        modules = IdentityModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "set_tostring_tag",
+          "streams_byob_reader_detaches_buffer",
+          "expose_draining_reader",
+          "experimental",
+          # Pinned by identity-cpp.wd-test.
+          "internal_stream_byob_return_view",
+          "internal_writable_stream_abort_clears_queue",
+          "workers_api_getters_setters_on_prototype",
+          "capture_async_api_throws",
+          "enhanced_error_serialization",
+        ],
+        bindings = [
+          ( name = "SELF", service = "streams-identity-ts-compat" ),
+          ( name = "USING_TS_IMPL", json = "true" ),
+        ],
+      )
+    ),
+  ],
+  # For gc-interplay.js.
+  v8Flags = ["--expose-gc"],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);

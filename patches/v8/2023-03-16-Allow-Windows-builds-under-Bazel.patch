@@ -6,10 +6,10 @@ Subject: Allow Windows builds under Bazel
 Signed-off-by: James M Snell <jsnell@cloudflare.com>
 
 diff --git a/BUILD.bazel b/BUILD.bazel
-index d872729a1616284f3ac234c7584599277fe6f409..3c5144831d51624109ec6e8eae761a6143693177 100644
+index 5cecdf97f3c5277cec9e8a2ad2b55a4d8f8fba7d..274c5d68025f8a52c903b6edb2aca8d445be9b7b 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -4287,6 +4287,8 @@ filegroup(
+@@ -4237,6 +4237,8 @@ filegroup(
          "@v8//bazel/config:is_inline_asm_x64": ["src/heap/base/asm/x64/push_registers_asm.cc"],
          "@v8//bazel/config:is_inline_asm_arm": ["src/heap/base/asm/arm/push_registers_asm.cc"],
          "@v8//bazel/config:is_inline_asm_arm64": ["src/heap/base/asm/arm64/push_registers_asm.cc"],
@@ -88,7 +88,7 @@ index fabe803265abc565c2a565623859f670eaa8f3a7..73ebaddb7068a7eb20155c28cf166e50
      name = "is_clang",
      match_any = [
 diff --git a/bazel/defs.bzl b/bazel/defs.bzl
-index 3e8a5f37a44d3dd75d543d10fcfdf2d9d9ca76aa..ff737ee9e29a9a825d478daee3b36e2e84922ce0 100644
+index 5ebb01ae02287d4e1d2deea9d9723c90e238f7b6..09b21b265635fd7f3a01da0f937380d375e2c508 100644
 --- a/bazel/defs.bzl
 +++ b/bazel/defs.bzl
 @@ -154,6 +154,24 @@ def _default_args():

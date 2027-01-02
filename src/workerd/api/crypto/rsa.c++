@@ -4,6 +4,8 @@
 #include "keys.h"
 #include "util.h"
 
+#include <workerd/util/sentry.h>
+
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -482,6 +484,100 @@ bool Rsa::isRSAPrivateKey(kj::ArrayPtr<const kj::byte> keyData) {
   return false;
 }
 
+namespace {
+// RSA_check_key() can't check d without the prime factors, so this checks it by raising 2 to the
+// power of e and then of d. Returns kj::none if the check can't run, such as when an allocation
+// fails. Leaves the OpenSSL error queue as it was.
+kj::Maybe<bool> privateExponentInvertsPublicExponent(const RSA& rsa) {
+  MarkPopErrorOnReturn markPopErrorOnReturn;
+  BN_CTX* ctx = BN_CTX_new();
+  KJ_DEFER(BN_CTX_free(ctx));
+  if (ctx == nullptr) {
+    return kj::none;
+  }
+  BN_CTX_start(ctx);
+  KJ_DEFER(BN_CTX_end(ctx));
+  BIGNUM* two = BN_CTX_get(ctx);
+  BIGNUM* power = BN_CTX_get(ctx);
+  BIGNUM* result = BN_CTX_get(ctx);
+  if (result == nullptr || !BN_set_word(two, 2) ||
+      !BN_mod_exp(power, two, RSA_get0_e(&rsa), RSA_get0_n(&rsa), ctx) ||
+      !BN_mod_exp_mont_consttime(result, power, RSA_get0_d(&rsa), RSA_get0_n(&rsa), ctx, nullptr)) {
+    return kj::none;
+  }
+  return BN_cmp(result, two) == 0;
+}
+
+// Returns the error RSA_check_key() reports, if it rejects the key. Leaves the OpenSSL error queue
+// as it was.
+kj::Maybe<uint32_t> rsaCheckKeyError(const RSA& key) {
+  MarkPopErrorOnReturn markPopErrorOnReturn;
+  if (RSA_check_key(&key) == 1) {
+    return kj::none;
+  }
+  return ERR_peek_last_error();
+}
+}  // namespace
+
+kj::Maybe<kj::StringPtr> Rsa::findKeyProblem() const {
+  const RSA& key = *rsa;
+  KJ_IF_SOME(error, rsaCheckKeyError(key)) {
+    if (ERR_GET_LIB(error) == ERR_LIB_RSA) {
+      switch (ERR_GET_REASON(error)) {
+        case RSA_R_VALUE_MISSING:
+          return "the modulus (\"n\") or public exponent (\"e\") is missing."_kj;
+        case RSA_R_ONLY_ONE_OF_P_Q_GIVEN:
+          return "only one of the prime factors (\"p\", \"q\") is present."_kj;
+        case RSA_R_INCONSISTENT_SET_OF_CRT_VALUES:
+          return "only some of the CRT exponents and coefficient (\"dp\", \"dq\", \"qi\") are "
+                 "present."_kj;
+        case RSA_R_MODULUS_TOO_LARGE:
+          return "the modulus (\"n\") is too large."_kj;
+        case RSA_R_KEY_SIZE_TOO_SMALL:
+          return "the modulus (\"n\") must be at least 512 bits."_kj;
+        case RSA_R_BAD_RSA_PARAMETERS:
+          return "the modulus (\"n\") must be odd."_kj;
+        case RSA_R_BAD_E_VALUE:
+          return "the public exponent (\"e\") is invalid."_kj;
+        case RSA_R_D_OUT_OF_RANGE:
+          return "the private exponent (\"d\") must be less than the modulus (\"n\")."_kj;
+        case RSA_R_N_NOT_EQUAL_P_Q:
+          return "the modulus (\"n\") is not the product of the prime factors (\"p\", \"q\")."_kj;
+        case RSA_R_D_E_NOT_CONGRUENT_TO_1:
+          return "the private exponent (\"d\") is not the inverse of the public exponent "
+                 "(\"e\")."_kj;
+        case RSA_R_CRT_VALUES_INCORRECT:
+          return "the CRT exponents or coefficient (\"dp\", \"dq\", \"qi\") are incorrect."_kj;
+      }
+    }
+    return kj::none;
+  }
+
+  if (RSA_get0_p(&key) == nullptr && RSA_get0_d(&key) != nullptr) {
+    KJ_IF_SOME(inverts, privateExponentInvertsPublicExponent(key)) {
+      if (!inverts) {
+        return "the private exponent (\"d\") is not the inverse of the public exponent "
+               "(\"e\")."_kj;
+      }
+    }
+  }
+  return kj::none;
+}
+
+kj::Maybe<kj::StringPtr> Rsa::findPrivateExponentProblem() const {
+  KJ_IF_SOME(error, rsaCheckKeyError(*rsa)) {
+    if (ERR_GET_LIB(error) == ERR_LIB_RSA) {
+      switch (ERR_GET_REASON(error)) {
+        case RSA_R_D_E_NOT_CONGRUENT_TO_1:
+          return "D_E_NOT_CONGRUENT_TO_1"_kj;
+        case RSA_R_D_OUT_OF_RANGE:
+          return "D_OUT_OF_RANGE"_kj;
+      }
+    }
+  }
+  return kj::none;
+}
+
 // ======================================================================================
 // Web Crypto Impl: RSASSA-PKCS1-V1_5, RSA-PSS, RSA-OEAP, RSA-RAW
 
@@ -521,6 +617,16 @@ class RsaBase: public AsymmetricKeyCryptoKeyImpl {
 
   CryptoKey::AsymmetricKeyDetails getAsymmetricKeyDetail(jsg::Lock& js) const override {
     return KJ_ASSERT_NONNULL(Rsa::tryGetRsa(getEvpPkey())).getAsymmetricKeyDetail(js);
+  }
+
+  // BoringSSL reports a private key whose parameters don't fit together as an internal error.
+  kj::Maybe<kj::String> explainSignFailure() const override {
+    KJ_IF_SOME(rsa, Rsa::tryGetRsa(getEvpPkey())) {
+      KJ_IF_SOME(problem, rsa.findKeyProblem()) {
+        return kj::str("Invalid RSA private key: ", problem);
+      }
+    }
+    return kj::none;
   }
 
   virtual kj::String jwkHashAlgorithmName() const = 0;
@@ -833,6 +939,18 @@ kj::Own<EVP_PKEY> rsaJwkReader(SubtleCrypto::JsonWebKey&& keyDataJwk) {
           "Invalid RSA private key in JSON Web Key; if one Prime "
           "Factor or CRT Exponent/Coefficient parameter is present, then they must all be "
           "present (\"p\", \"q\", \"dp\", \"dq\", \"qi\").");
+    }
+
+    // Keys that fail RSA_check_key() are accepted, because a key with a wrong "d" can still sign
+    // and decrypt: BoringSSL usually uses the CRT parameters instead. This logs those keys, to tell
+    // whether rejecting them at import would break anyone, and never the key's values. Keys
+    // rejected for other reasons can't sign or decrypt, apart from encodings that standard tools
+    // don't produce, so they aren't logged.
+    KJ_IF_SOME(reason, Rsa(rsaKey.get()).findPrivateExponentProblem()) {
+      LOG_WARNING_PERIODICALLY(
+          "RSA private JWK has a wrong \"d\"; rejecting it at import may break signing or "
+          "decryption",
+          reason);
     }
   }
 

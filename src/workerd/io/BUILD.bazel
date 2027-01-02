@@ -121,7 +121,6 @@ wd_cc_library(
         "io-context.c++",
         "io-own.c++",
         "io-util.c++",
-        "legacy-hibernation-manager.c++",
         "stored-value.c++",
         "timer-queue.c++",
         "trace-stream.c++",
@@ -137,7 +136,6 @@ wd_cc_library(
         "io-context.h",
         "io-own.h",
         "io-util.h",
-        "legacy-hibernation-manager.h",
         "stored-value.h",
         "timer-queue.h",
         "trace-stream.h",
@@ -155,7 +153,6 @@ wd_cc_library(
         "//src/rust/jsg",
         "//src/workerd/api:compression",
         "//src/workerd/api:crypto-crc-impl",
-        "//src/workerd/api:crypto-endianness",
         "//src/workerd/api:data-url",
         "//src/workerd/api:mimetype-js",
         "//src/workerd/api/node:exceptions",
@@ -383,12 +380,16 @@ wd_cc_library(
     name = "actor",
     srcs = [
         "actor-cache.c++",
+        "actor-committer.c++",
         "actor-sqlite.c++",
+        "actor-sqlite-base.c++",
         "actor-storage.c++",
     ],
     hdrs = [
         "actor-cache.h",
+        "actor-committer.h",
         "actor-sqlite.h",
+        "actor-sqlite-base.h",
         "actor-storage.h",
     ],
     visibility = ["//visibility:public"],
@@ -399,6 +400,7 @@ wd_cc_library(
         "//src/workerd/jsg:exception",
         "//src/workerd/util:duration-exceeded-logger",
         "//src/workerd/util:exception",
+        "//src/workerd/util:sentry",
         "//src/workerd/util:sqlite",
         "//src/workerd/util:strong-bool",
         "@capnp-cpp//src/capnp:capnp-rpc",
@@ -542,6 +544,7 @@ wd_cc_library(
     srcs = ["worker-entrypoint.c++"],
     hdrs = ["worker-entrypoint.h"],
     implementation_deps = [
+        ":on-hibernate-event",
         "//src/workerd/io/entrypoint",
         "//src/workerd/io/entrypoint:ffi",
         "//src/workerd/util:autogate",
@@ -990,8 +993,6 @@ kj_test(
 
 kj_test(
     src = "async-trace-io-test.c++",
-    # Most cases start an isolate. Running them all in one process can exceed 15s on ARM64.
-    shard_count = 2,
     deps = [
         ":io",
         "//src/workerd/tests:test-fixture",
@@ -1008,11 +1009,12 @@ kj_test(
 
 kj_test(
     src = "worker-entrypoint-test.c++",
-    # Each case creates a fresh TestFixture isolate; running them all in one process can exceed
-    # the 15s medium-test timeout in debug builds with all autogates enabled.
-    shard_count = 4,
+    # Each case creates a fresh TestFixture isolate. Two shards keep each run well within the 15s
+    # medium-test timeout on loaded ARM64 debug executors.
+    shard_count = 2,
     deps = [
         ":bench_capnp",
+        ":on-hibernate-event",
         ":timer-test-fixture",
         ":worker-entrypoint",
         "//src/workerd/tests:test-fixture",
@@ -1028,6 +1030,7 @@ kj_test(
     src = "hibernation-manager-test.c++",
     deps = [
         ":io",
+        "//src/workerd/tests:forwarding-web-socket",
         "//src/workerd/tests:test-fixture",
     ],
 )
@@ -1038,7 +1041,8 @@ kj_test(
     # push a shard past the 15s medium-test timeout on loaded executors.
     size = "large",
     src = "incoming-request-test.c++",
-    shard_count = 4,
+    # Two shards keep each run well within the timeout on loaded ARM64 debug executors.
+    shard_count = 2,
     deps = [
         ":io",
         ":on-hibernate-event",
@@ -1120,9 +1124,9 @@ kj_test(
 
 kj_test(
     src = "io-context-timer-test.c++",
-    # Each case creates a fresh TestFixture isolate; running them all in one process can exceed
-    # the 15s medium-test timeout in debug builds with all autogates enabled.
-    shard_count = 8,
+    # Each case creates one or more fresh TestFixture isolates. Six shards keep each run well
+    # within the 15s medium-test timeout on loaded ARM64 debug executors with all autogates on.
+    shard_count = 6,
     deps = [":timer-test-fixture"],
 )
 

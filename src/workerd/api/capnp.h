@@ -21,7 +21,12 @@ void fillCapnpFieldFromJs(capnp::DynamicStruct::Builder builder,
 capnp::Orphan<capnp::DynamicValue> capnpValueFromJs(
     jsg::Lock& js, capnp::Orphanage orphanage, capnp::Type type, v8::Local<v8::Value> jsValue);
 
-class CapnpServer final: public capnp::DynamicCapability::Server, public kj::PtrTarget {
+// Implements a Cap'n Proto interface with a JS object.
+//
+// The interface's schema belongs to the SchemaLoader of the Worker's script, which only the
+// IoContext keeps alive, but an RPC peer can hold on to this server for longer. So the server
+// refuses calls once its IoContext is gone, before anything reads the schema.
+class CapnpServer final: public capnp::Capability::Server, public kj::PtrTarget {
  public:
   CapnpServer(jsg::Lock& js,
       capnp::InterfaceSchema schema,
@@ -29,10 +34,31 @@ class CapnpServer final: public capnp::DynamicCapability::Server, public kj::Ptr
       CapnpTypeWrapperBase& wrapper);
   ~CapnpServer() noexcept(false);
 
-  kj::Promise<void> call(capnp::InterfaceSchema::Method method,
-      capnp::CallContext<capnp::DynamicStruct, capnp::DynamicStruct> context) override;
+  DispatchCallResult dispatchCall(uint64_t interfaceId,
+      uint16_t methodId,
+      capnp::CallContext<capnp::AnyPointer, capnp::AnyPointer> context) override;
 
  private:
+  // Looks up the method in the schema and converts the call, for CapnpServer::call().
+  class Dispatcher final: public capnp::DynamicCapability::Server {
+   public:
+    Dispatcher(capnp::InterfaceSchema schema, kj::Ptr<CapnpServer> server)
+        : capnp::DynamicCapability::Server(schema),
+          server(kj::mv(server)) {}
+
+    kj::Promise<void> call(capnp::InterfaceSchema::Method method,
+        capnp::CallContext<capnp::DynamicStruct, capnp::DynamicStruct> context) override {
+      return server->call(method, kj::mv(context));
+    }
+
+   private:
+    kj::Ptr<CapnpServer> server;
+  };
+
+  kj::Promise<void> call(capnp::InterfaceSchema::Method method,
+      capnp::CallContext<capnp::DynamicStruct, capnp::DynamicStruct> context);
+
+  Dispatcher dispatcher;
   kj::Own<IoContext::WeakRef> ioContext;
   jsg::V8Ref<v8::Object> object;
   kj::Maybe<jsg::V8Ref<v8::Function>> closeMethod;
@@ -346,8 +372,11 @@ class CapnpTypeWrapper: private CapnpTypeWrapperBase {
 
       CapnpTypeWrapperBase& wrapper = TypeWrapper::from(js.v8Isolate);
       capnp::DynamicCapability::Client client =
-          IoContext::current().getLocalCapSet().add(kj::heap<CapnpServer>(js, schema.asInterface(),
-              jsg::V8Ref<v8::Object>(js.v8Isolate, arg.As<v8::Object>()), wrapper));
+          IoContext::current()
+              .getLocalCapSet()
+              .add(kj::heap<CapnpServer>(js, schema.asInterface(),
+                  jsg::V8Ref<v8::Object>(js.v8Isolate, arg.As<v8::Object>()), wrapper))
+              .castAs<capnp::DynamicCapability>(schema.asInterface());
       auto ptr = js.alloc<CapnpCapability>(kj::mv(client));
 
       ptr.attachWrapper(js.v8Isolate, obj, TypeWrapper::template wrappableTag<CapnpCapability>());

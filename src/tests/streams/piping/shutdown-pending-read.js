@@ -8,8 +8,10 @@
 // later chunks stay readable. Every await is bounded.
 //
 // DIVERGENCES: a chunk that arrives while the abort waits for an in-flight
-// write is written on TypeScript (spec); C++ has not read it, and it stays
-// in the source (ledger #14). With no write in flight TypeScript settles
+// write is written on TypeScript with spec_compliant_streams (spec); C++,
+// and TypeScript without the flag, have not read it, and it stays in the
+// source (ledger #14; the `tsSpec` branches). With no write in flight
+// TypeScript settles
 // the pipe and a later chunk stays readable (spec); C++ keeps the pipe and
 // its read pending until a chunk arrives, and drops that chunk (ledger #15).
 //
@@ -20,7 +22,7 @@
 // wait has already ended.
 
 import { strictEqual, deepStrictEqual } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 const outcomeOf = (p, ms = 250) =>
   Promise.race([
@@ -78,9 +80,9 @@ const pipeOptions = (signal) => ({
 });
 
 // With a destination highWaterMark of 2 the pipe reads again while chunk
-// 0's write is in flight. On TypeScript a chunk reaching that read during
-// the abort's wait is written, and the pipe settles only once that write
-// has too (ledger #14).
+// 0's write is in flight under TypeScript with spec_compliant_streams. A
+// chunk reaching that read during the abort's wait is written, and the
+// pipe settles only once that write has too (ledger #14).
 export const lateChunkDuringShutdownWait = {
   async test() {
     const source = pushSource([0]);
@@ -96,7 +98,7 @@ export const lateChunkDuringShutdownWait = {
     await scheduler.wait(10);
     sink.releaseNext();
     await scheduler.wait(10);
-    if (usingTsImpl) {
+    if (tsSpec) {
       deepStrictEqual(sink.wrote, [0, 'late']);
       strictEqual((await outcomeOf(pipeP, 10)).state, 'pending');
       sink.releaseNext();
@@ -106,7 +108,7 @@ export const lateChunkDuringShutdownWait = {
     const outcome = await outcomeOf(pipeP);
     strictEqual(outcome.state, 'rejected');
     strictEqual(outcome.reason, reason);
-    const remaining = usingTsImpl ? [] : ['late'];
+    const remaining = tsSpec ? [] : ['late'];
     deepStrictEqual(await readValues(source.stream, 1), remaining);
   },
 };

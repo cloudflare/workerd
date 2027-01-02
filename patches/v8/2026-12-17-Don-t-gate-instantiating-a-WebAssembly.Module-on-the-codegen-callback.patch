@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: svc_ew_v8_patches <ew-v8-patches@cloudflare.com>
+Date: Thu, 17 Dec 2026 09:00:00 +0000
+Subject: Don't gate instantiating a WebAssembly.Module on the codegen callback
+
+V8 16.1 (4eb53e0d488, "[wasm] Gate WebAssembly.Instance and
+instantiate(module) behind CSP") makes `new WebAssembly.Instance(module)`
+and `WebAssembly.instantiate(module)` ask the
+AllowWasmCodeGenerationCallback, unless the module came from an ESM
+source phase import in the same context.
+
+The embedder uses that callback to stop code from compiling Wasm at
+run time, and has always let it instantiate modules that were compiled
+when compilation was allowed. Modules made by
+WasmModuleObject::FromCompiledModule(), deserialized ones, and those
+that new WebAssembly.Module() compiled at startup don't count as ESM
+modules, so the gate refuses to instantiate them during requests, and
+during startups that don't allow compilation, such as Python's.
+
+Remove the gate, as V8 16.0 had none. The is_esm flag stays, unused.
+
+diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
+index 49b4636e07850ec9a34a140e486ba37ba98fcd7a..3b53a6df8b5eec9505e2768b04c79d036ed7d6a8 100644
+--- a/src/wasm/wasm-js.cc
++++ b/src/wasm/wasm-js.cc
+@@ -1072,21 +1072,6 @@ void WebAssemblyModuleCustomSectionsImpl(
+   info.GetReturnValue().Set(Utils::ToLocal(custom_sections));
+ }
+ 
+-bool CheckCodegenAllowedForInstantiation(
+-    Isolate* isolate, DirectHandle<WasmModuleObject> module_object,
+-    ErrorThrower* thrower) {
+-  DirectHandle<NativeContext> native_context = isolate->native_context();
+-  if (module_object->is_esm() &&
+-      module_object->GetCreationContext() == *native_context) {
+-    return true;
+-  }
+-  if (wasm::IsWasmCodegenAllowed(isolate, native_context)) return true;
+-  DirectHandle<String> error =
+-      wasm::ErrorStringForCodegen(isolate, native_context);
+-  thrower->CompileError("%s", error->ToCString().get());
+-  return false;
+-}
+-
+ // new WebAssembly.Instance(module, imports) -> WebAssembly.Instance
+ BUILTIN(WebAssemblyInstance) {
+   WasmJSConstructorScope js_api_scope{isolate, "WebAssembly.Instance()"};
+@@ -1119,10 +1104,6 @@ BUILTIN(WebAssemblyInstance) {
+     return js_api_scope.AssertException();
+   }
+ 
+-  if (!CheckCodegenAllowedForInstantiation(isolate, module_object, &thrower)) {
+-    return js_api_scope.AssertException();
+-  }
+-
+   DirectHandle<Map> map;
+   if (!GetDerivedMap(isolate, args).ToHandle(&map)) {
+     return js_api_scope.AssertException();
+@@ -1327,13 +1308,6 @@ void WebAssemblyInstantiateImpl(
+   if (IsWasmModuleObject(*first_arg)) {
+     DirectHandle<WasmModuleObject> module_obj =
+         Cast<WasmModuleObject>(first_arg);
+-    if (!CheckCodegenAllowedForInstantiation(i_isolate, module_obj, &thrower)) {
+-      InstantiateModuleResultResolver::FailInstantiation(
+-          isolate, context, instantiation_promise_resolver,
+-          Utils::ToLocal(thrower.Reify()));
+-      return;
+-    }
+-
+     std::unique_ptr<wasm::InstantiationResultResolver> resolver(
+         new InstantiateModuleResultResolver(isolate, context,
+                                             instantiation_promise_resolver));

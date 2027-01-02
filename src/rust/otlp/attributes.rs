@@ -40,6 +40,26 @@ impl Attributes {
         }
     }
 
+    /// Applies `set` for every entry of `other`.
+    pub fn set_all(&mut self, other: Self) {
+        for (key, value) in other.0 {
+            self.set(&key, value);
+        }
+    }
+
+    /// Cuts every string value to at most `max_bytes` bytes, between characters.
+    pub fn truncate_strings(&mut self, max_bytes: usize) {
+        for (_, value) in &mut self.0 {
+            if let Value::String(s) = value {
+                s.truncate(s.floor_char_boundary(max_bytes));
+            }
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.0.iter().map(|(key, value)| (key.as_str(), value))
+    }
+
     /// Removes every entry with the given key.
     pub fn remove(&mut self, key: &str) {
         self.0.retain(|(k, _)| k != key);

@@ -31,3 +31,11 @@ pub enum ResourceAndNullableResource {
     Thing(jsg::Rc<Thing>),
     Nullable(Nullable<jsg::Rc<Thing>>), //~ ERROR E0119
 }
+
+type SameBytes = jsg::Bytes;
+
+#[jsg_oneof] //~ ERROR E0080: may not contain the same type twice
+pub enum BytesTwice {
+    First(jsg::Bytes),
+    Second(SameBytes), //~ ERROR E0119
+}

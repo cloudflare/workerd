@@ -109,3 +109,39 @@ export const deliveryIgnoresPollutedPrototypes = {
     return checked;
   },
 };
+
+// The transfer list is copied into an array of the implementation's own
+// without assignment, so an accessor at an index on Array.prototype neither
+// sees its elements nor leaves a hole in it.
+export const transferListIgnoresArrayPrototypeAccessors = {
+  async test() {
+    const { port1, port2 } = new MessageChannel();
+    const received = [];
+    const { promise, resolve } = Promise.withResolvers();
+    // Listening first, so the messages are delivered rather than queued.
+    port2.onmessage = ({ data }) => {
+      if (received.push([...new Uint8Array(data)]) === 2) resolve();
+    };
+    // Counted, not recorded in an array, which the accessor would see.
+    let sets = 0;
+    Object.defineProperty(Array.prototype, 0, {
+      configurable: true,
+      set() {
+        sets++;
+      },
+    });
+    const fromArray = new Uint8Array([7]).buffer;
+    const fromSet = new Uint8Array([8]).buffer;
+    try {
+      port1.postMessage(fromArray, [fromArray]);
+      port1.postMessage(fromSet, { transfer: new Set([fromSet]) });
+    } finally {
+      delete Array.prototype[0];
+    }
+    deepStrictEqual(sets, 0);
+    deepStrictEqual([fromArray.detached, fromSet.detached], [true, true]);
+    await promise;
+    deepStrictEqual(received, [[7], [8]]);
+    port1.close();
+  },
+};

@@ -7,16 +7,18 @@
 // beyond the writes made before the shutdown, and the chunks never read
 // stay in the source. Every await is bounded.
 //
-// DIVERGENCES: with a destination highWaterMark above 1, TypeScript fills
-// the destination queue before the shutdown and waits for those writes
-// (spec); C++ reads and writes one chunk at a time (ledger #11). After a
-// non-fatal write rejection C++ has already read, and drops, the next
-// chunk (ledger #12). An invalid chunk that fails a pipe waiting to close
-// its destination leaves the destination open under TypeScript with
-// preventAbort, while C++ errors it (ledger #17).
+// DIVERGENCES: with a destination highWaterMark above 1, TypeScript with
+// spec_compliant_streams fills the destination queue before the shutdown
+// and waits for those writes (spec); C++, and TypeScript without the flag,
+// read and write one chunk at a time (ledger #11; the `tsSpec` branch).
+// After a non-fatal write rejection C++ has already read, and drops, the
+// next chunk (ledger #12). An invalid chunk that fails a pipe waiting to
+// close its destination leaves the destination open under TypeScript with
+// preventAbort, while C++ errors it (ledger #17; the `tsSpec` branch).
+// Ledger #12 branches on `usingTsImpl`.
 
 import { strictEqual, deepStrictEqual, rejects } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 const outcomeOf = (p, ms = 250) =>
   Promise.race([
@@ -117,7 +119,7 @@ export const abortWithBacklogHighWaterMark = {
     strictEqual(outcome.state, 'rejected');
     strictEqual(outcome.reason, reason);
     deepStrictEqual(sink.aborts, [reason]);
-    if (usingTsImpl) {
+    if (tsSpec) {
       deepStrictEqual(sink.wrote, [0, 1, 2]);
       deepStrictEqual(await readValues(rs, 5), [3, 4, 5, 6, 7]);
     } else {
@@ -179,17 +181,18 @@ export const invalidChunkWithBacklogEndsPipe = {
 // highWaterMark in bytes, the pipe writes both chunks and sees the source
 // close in one batch, so the invalid write's non-fatal rejection arrives
 // while the pipe waits for its writes before closing the destination. The
-// pipe fails with it instead, and releases both streams. TypeScript aborts
-// the destination, or with preventAbort and preventCancel leaves it open;
-// in C++ the invalid write errors the identity stream either way (ledger
-// #17).
+// pipe fails with it instead, and releases both streams. TypeScript with
+// spec_compliant_streams aborts the destination, or with preventAbort and
+// preventCancel leaves it open; in C++, and TypeScript without the flag,
+// the pipe checks the chunk before writing it and errors the identity
+// stream either way (ledger #17).
 export const invalidLastChunkFailsClosingPipe = {
   async test() {
     const enc = new TextEncoder();
     const dec = new TextDecoder();
     const invalid = {
       name: 'TypeError',
-      message: usingTsImpl
+      message: tsSpec
         ? 'IdentityTransformStream: chunk must be a BufferSource or string'
         : 'This WritableStream only supports writing byte types.',
     };
@@ -208,7 +211,7 @@ export const invalidLastChunkFailsClosingPipe = {
       const reader = readable.getReader();
       strictEqual(dec.decode((await reader.read()).value), 'before');
       const next = await outcomeOf(reader.read());
-      if (usingTsImpl && options.preventAbort) {
+      if (tsSpec && options.preventAbort) {
         strictEqual(next.state, 'pending');
       } else {
         strictEqual(next.state, 'rejected');

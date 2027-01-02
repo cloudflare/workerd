@@ -26,7 +26,7 @@
 /* global ReadableStreamDrainingReader */
 
 import { strictEqual, deepStrictEqual, ok, throws } from 'node:assert';
-import { usingTsImpl } from 'which-impl';
+import { tsSpec, usingTsImpl } from 'which-impl';
 
 export const drainingReaderSweepsQueuedBacklog = {
   async test() {
@@ -103,6 +103,9 @@ export const drainingReaderSizeOverflowEndsAtClose = {
     // Infinity: here by the second of two chunks of size
     // Number.MAX_VALUE, the last before the close. It reaches the close
     // all the same: it reports done, and the stream closes in that call.
+    // Without spec_compliant_streams a size converts as a uint64, as in
+    // C++, so no total reaches Infinity.
+    if (!tsSpec) return;
     const rs = new ReadableStream(
       {
         start(c) {
@@ -239,7 +242,8 @@ export const drainingReaderReportsDeclaredLength = {
 
 // The length the C++ bridge sees (#35 has the Content-Length): none once
 // the stream has been read from, nor on a tee branch forked after that
-// read, while a branch forked before it keeps the declaration.
+// read, while a branch forked before it keeps the declaration. Without
+// spec_compliant_streams no branch has one, as in C++.
 export const drainingReaderReportsNoLengthAfterRead = {
   async test() {
     if (!usingTsImpl) {
@@ -266,7 +270,7 @@ export const drainingReaderReportsNoLengthAfterRead = {
     reader.releaseLock();
     strictEqual(lengthOf(read), undefined);
     const [late] = read.tee();
-    strictEqual(lengthOf(early), 2n);
+    strictEqual(lengthOf(early), tsSpec ? 2n : undefined);
     strictEqual(lengthOf(late), undefined);
   },
 };

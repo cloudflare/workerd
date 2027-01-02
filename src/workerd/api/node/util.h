@@ -120,6 +120,12 @@ class UtilModule final: public jsg::Object {
   // structuredClone() copies such an instance as a plain object of its own properties.
   void markUncloneable(jsg::Lock& js, jsg::JsObject value);
 
+  // The exports of the per-isolate bootstrap's runtime-class and serialization modules, for
+  // classes implemented in src/node that stand in for a JSG resource type the way the bootstrap's
+  // own classes do.
+  jsg::JsValue getRuntimeClassHelpers(jsg::Lock& js);
+  jsg::JsValue getSerializationHelpers(jsg::Lock& js);
+
   struct CallSiteEntry {
     kj::String functionName;
     kj::String scriptName;
@@ -136,15 +142,12 @@ class UtilModule final: public jsg::Object {
   kj::Array<CallSiteEntry> getCallSites(jsg::Lock& js, jsg::Optional<int> frames);
 
   // MIME types for node:util MIMEType (src/node/internal/internal_mime.ts), which keeps the
-  // parameters in a list of names and values with `paramCount` parameters; see
-  // api/mimetype-js.h. parseMimeType() returns undefined if `input` is not a MIME type.
+  // parameters in a flat array of names and values; see api/mimetype-js.h. parseMimeType() returns
+  // undefined if `input` is not a MIME type.
   jsg::JsValue parseMimeType(jsg::Lock& js, jsg::JsString input);
-  jsg::JsString serializeMimeType(jsg::Lock& js,
-      jsg::JsString type,
-      jsg::JsString subtype,
-      jsg::JsObject params,
-      int paramCount);
-  jsg::JsString serializeMimeParams(jsg::Lock& js, jsg::JsObject params, int paramCount);
+  jsg::JsString serializeMimeType(
+      jsg::Lock& js, jsg::JsString type, jsg::JsString subtype, jsg::JsArray params);
+  jsg::JsString serializeMimeParams(jsg::Lock& js, jsg::JsArray params);
   bool isMimeToken(kj::String s);
   bool isMimeParamValue(kj::String s);
 
@@ -156,6 +159,8 @@ class UtilModule final: public jsg::Object {
 
   JSG_RESOURCE_TYPE(UtilModule) {
     JSG_READONLY_INSTANCE_PROPERTY(kResourceTypeInspect, getResourceTypeInspect);
+    JSG_READONLY_INSTANCE_PROPERTY(runtimeClass, getRuntimeClassHelpers);
+    JSG_READONLY_INSTANCE_PROPERTY(serialization, getSerializationHelpers);
 
     JSG_STATIC_CONSTANT(ALL_PROPERTIES);
     JSG_STATIC_CONSTANT(ONLY_ENUMERABLE);

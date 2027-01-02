@@ -10,3 +10,4 @@ export {
   legacyFallbackIgnoresPatchedIdentityGetters,
 } from 'legacy-identity-fallback';
 export { legacyFallbackWarnsOnce } from 'legacy-warning';
+export { legacyAttributesAreOwnProperties } from 'legacy-api-surface';

@@ -1,0 +1,52 @@
+using Workerd = import "/workerd/workerd.capnp";
+using ReadableModules = import "readable-modules.capnp";
+
+# Runs the same modules as readable-ts.wd-test against the TypeScript streams
+# implementation with spec_compliant_streams off, where the TypeScript
+# implementation reproduces the C++ implementation's behaviors. The cell names
+# the flag's disable name, legacy_streams, so the flag stays off at every
+# compatibility date, including in the @all-compat-flags variant.
+#
+# Its flags are those of readable-ts.wd-test plus the ones
+# readable-cpp.wd-test pins beyond them, so that where a test branches on
+# tsSpec, the C++ expectation this cell asserts holds under the C++ cell's
+# flags.
+const unitTests :Workerd.Config = (
+  services = [
+    ( name = "streams-readable-ts-compat",
+      worker = (
+        modules = ReadableModules.modules,
+        compatibilityFlags = [
+          "nodejs_compat",
+          # Keeps the TypeScript implementation reproducing the C++ behaviors.
+          "legacy_streams",
+          "streams_enable_constructors",
+          "transformstream_enable_standard_constructor",
+          "set_tostring_tag",
+          "strip_bom_in_read_all_text",
+          "expose_draining_reader",
+          "experimental",
+          "fetch_iterable_type_support",
+          "enable_weak_ref",
+          "handle_cross_request_promise_resolution",
+          # Pinned by readable-cpp.wd-test.
+          "fixup-transform-stream-backpressure",
+          "capture_async_api_throws",
+          "workers_api_getters_setters_on_prototype",
+          "writable_stream_spec_compliant_writer",
+        ],
+        bindings = [
+          ( name = "SELF", service = "streams-readable-ts-compat" ),
+          ( name = "USING_TS_IMPL", json = "true" ),
+        ],
+      )
+    ),
+  ],
+  # For gc.js. Optimizing compiles run on the main thread so that a
+  # concurrent compile job cannot hold a stream's source-capturing pull
+  # closure, and so the source, past the collections sourceReleasedOnceEnded
+  # checks. A job that finishes while the isolate is unlocked is finalized
+  # only once a later job's interrupt arrives, which can take many tests.
+  v8Flags = ["--expose-gc", "--no-concurrent-recompilation"],
+  autogates = ["workerd-autogate-ts-web-streams"],
+);
