@@ -560,7 +560,7 @@ const ATTEMPT: std::time::Duration = std::time::Duration::from_millis(600);
 /// copy, which is not sent again however late it answers.
 const STALLED_ATTEMPT: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The first pause of the bucket client's 429/503 backoff, against
+/// The first pause of the bucket client's 429/500/503 backoff, against
 /// `ATTEMPT` as 250 ms is against a 1 s bound.
 const BACKOFF: std::time::Duration = ATTEMPT.checked_div(4).unwrap();
 
